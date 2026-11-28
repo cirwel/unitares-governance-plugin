@@ -127,9 +127,9 @@ FUNDAMENTALS_SKILL_MD="${PLUGIN_ROOT}/skills/governance-fundamentals/SKILL.md"
 LIFECYCLE_SKILL_MD="${PLUGIN_ROOT}/skills/governance-lifecycle/SKILL.md"
 if [[ "${FUNDAMENTALS_EXCERPT_MODE}" != "on" && -f "${FUNDAMENTALS_SKILL_MD}" && -f "${LIFECYCLE_SKILL_MD}" ]]; then
   if [[ "${HOOK_HOST}" == "claude" ]]; then
-    SKILL_POINTER="Full reference available on demand: invoke \`unitares-governance:governance-fundamentals\` for metric semantics (EISV dimensions, basins, verdicts, calibration, recovery), or \`unitares-governance:governance-lifecycle\` for the identity ontology (onboarding, \`force_new\`, lineage via \`parent_agent_id\`, proof-owned resume). Read the relevant one before interpreting metrics or declaring lineage; do not guess semantics."
+    SKILL_POINTER="Before interpreting metrics or declaring lineage, invoke \`unitares-governance:governance-fundamentals\` (metric semantics) or \`unitares-governance:governance-lifecycle\` (identity ontology and lineage)."
   else
-    SKILL_POINTER="Full reference available on demand: read ${FUNDAMENTALS_SKILL_MD} (skill \`unitares-governance:governance-fundamentals\`) for metric semantics (EISV dimensions, basins, verdicts, calibration, recovery), or ${LIFECYCLE_SKILL_MD} (\`unitares-governance:governance-lifecycle\`) for the identity ontology (onboarding, \`force_new\`, lineage via \`parent_agent_id\`, proof-owned resume). Read the relevant one before interpreting metrics or declaring lineage; do not guess semantics."
+    SKILL_POINTER="Before interpreting metrics or declaring lineage, read ${FUNDAMENTALS_SKILL_MD} (\`unitares-governance:governance-fundamentals\`, metric semantics) or ${LIFECYCLE_SKILL_MD} (\`unitares-governance:governance-lifecycle\`, identity ontology and lineage)."
   fi
 elif [[ -f "${FETCH_SKILLS_HELPER}" ]]; then
   SKILL_STDERR_FILE=$(mktemp -t unitares-fetch-skills.XXXXXX 2>/dev/null || true)
@@ -399,11 +399,9 @@ if [[ -z "${COMPACTION_CONTEXT}" && -n "${ENV_PARENT_UUID}" ]]; then
     if [[ ! "${ENV_SPAWN_REASON}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
       ENV_SPAWN_REASON="new_session"
     fi
-    WORKSPACE_LINEAGE_HINT="Orchestrator-provisioned lineage candidate (spawn-context env). The process that spawned this instance set \`UNITARES_PARENT_AGENT_ID\` — ground truth from the spawner, not an inference from workspace files. Spawn reason: ${ENV_SPAWN_REASON}.
-
-Under the identity ontology, a fresh process-instance declares lineage rather than resuming identity. To record the inheritance chain, include in the start_session/onboard call below:
+    WORKSPACE_LINEAGE_HINT="Orchestrator-provisioned lineage candidate: the process that spawned this instance set \`UNITARES_PARENT_AGENT_ID\` (spawn reason: ${ENV_SPAWN_REASON}). To declare it, bind with:
     start_session(force_new=true, parent_agent_id=\"${ENV_PARENT_UUID}\", spawn_reason=\"${ENV_SPAWN_REASON}\")
-This is a candidate, not an obligation — if it does not match how this process came to exist, omit \`parent_agent_id\` and onboard fresh. Memory, KG notes, and self-knowledge persist across instances; governance-identity does not."
+This is a candidate, not an obligation; if it does not match how this process came to exist, omit \`parent_agent_id\`."
   fi
 fi
 
@@ -435,17 +433,11 @@ if date_part:
 header += f"; UUID `{uuid}`."
 
 print(
-    header + "\n\nUnder the identity ontology a fresh process-instance "
-    "onboards fresh — co-location in this workspace is not lineage. "
-    "Onboard fresh:\n"
-    "    start_session(force_new=true)\n"
-    "Declare this UUID as a parent ONLY if that prior session has EXITED "
-    "and you are a deliberate continuation of it:\n"
+    header + " Co-location is not lineage. Declare it as parent ONLY if "
+    "that session has EXITED and this one deliberately continues its work:\n"
     f"    start_session(force_new=true, parent_agent_id=\"{uuid}\", spawn_reason=\"explicit\")\n"
-    "If that session is still running it is a concurrent sibling, not a "
-    "predecessor, and the server rejects the claim "
-    "(lineage_coincidental_rejected). Memory, KG notes, and self-knowledge "
-    "persist across instances; governance-identity does not."
+    "Otherwise do not declare it: a live session is a concurrent sibling, "
+    "and the server rejects the claim (lineage_coincidental_rejected)."
 )
 PY
 )
@@ -582,21 +574,15 @@ else:
 # so an agent that copies the literal string also copies its
 # lineage-only intent.
 print(
-    "Scan-newest workspace slot (NOT a slot match for the current "
-    "session, and NOT lineage by default). Another process-instance "
-    f"previously wrote a slot file in this workspace — slot `{slot}`, last "
-    f"active {date_part} ({age_text}). The prior process may have been a "
-    "different client session (for example before a context reset), another "
-    "dispatch worker, or an ad-hoc script.\n\nUnder the identity ontology "
-    "onboard fresh — co-location is not lineage:\n"
-    "    start_session(force_new=true)\n"
-    "Declare this UUID as a parent ONLY if that prior process has EXITED "
-    "and you are a deliberate continuation of its work:\n"
+    "Scan-newest workspace slot (NOT a slot match for this session, and NOT "
+    f"lineage by default): slot `{slot}`, last active {date_part} "
+    f"({age_text}), written by another process-instance in this workspace "
+    "(perhaps an earlier client session, a dispatch worker or a script). "
+    "Declare it as parent ONLY if that process has EXITED and this session "
+    "deliberately continues its work:\n"
     f"    start_session(force_new=true, parent_agent_id=\"{uuid}\", spawn_reason=\"explicit\")\n"
-    "If it is still running it is a concurrent sibling, not a predecessor — "
-    "the server rejects such claims (lineage_coincidental_rejected) and "
-    "false ancestry pollutes the lineage DAG. Memory, KG notes, and "
-    "self-knowledge persist across instances; governance-identity does not."
+    "Otherwise do not declare it: a live process is a concurrent sibling, "
+    "and the server rejects the claim (lineage_coincidental_rejected)."
 )
 PY
 )
@@ -956,9 +942,9 @@ ${COMPACTION_CONTEXT}"
     # operator escape hatch — drop everything else.
     CONTEXT="UNITARES Governance: ONLINE
 Slot-scoped governance state is present for this session. Continue normally.
-Use \`sync_state(...)\` only for meaningful state worth reporting; do not create a check-in just to satisfy a hook reminder.
-If you intentionally need a fresh governance identity for this process, use \`start_session(force_new=true)\` (\`onboard(...)\` canonical) and declare \`parent_agent_id\` only for a real spawn/handoff (see lineage hint below), not for co-location.
-After governance calls, read \`next_action\`, \`memory_suggestions\`, and \`recovery_hint\` when present.
+Use \`sync_state(...)\` only for meaningful state worth reporting.
+Only if this process needs a fresh identity: \`start_session(force_new=true)\`; declare \`parent_agent_id\` only for a real spawn/handoff, never for co-location.
+After governance calls, read \`next_action\`, \`memory_suggestions\` and \`recovery_hint\`.
 ${RECOVERY_GUIDANCE}"
   elif [[ "${NUDGE_ALREADY_SHOWN}" == "1" ]]; then
     CONTEXT="UNITARES Governance: ONLINE
@@ -982,42 +968,25 @@ start_session(force_new=true): it would mint a second identity for this same
 process. Lineage needs a new mint only for a real spawn or a handoff from an
 exited predecessor; then pass parent_agent_id (or spawn_reason=\"explicit\")."
     else
-      IDENTITY_BLOCK="Identity attribution: bind this process to governance before substantive
-work when you can. Call:
-
-    start_session(force_new=true)          # canonical/raw: onboard(force_new=true)
-
-SessionStart has not created an identity yet. ${AUTO_ONBOARD_NOTE}
-Manual start_session is still preferred when you need governance MCP calls
-during the turn."
+      IDENTITY_BLOCK="Identity attribution: bind this process before substantive work with
+\`start_session(force_new=true)\` (alias: \`onboard(force_new=true)\`).
+SessionStart has not created an identity yet. ${AUTO_ONBOARD_NOTE}"
     fi
     CONTEXT="UNITARES Governance: ONLINE
 
 ${IDENTITY_BLOCK}
-
-Do not manufacture a check-in to satisfy this note. Use \`sync_state(...)\`
-only when there is meaningful state worth reporting:
-
-    sync_state(response_text=..., complexity=..., confidence=...)
-
-Substrate hooks may record observations automatically. Those observations are
-not agent-authored check-ins and do not require you to echo them. Lazy
-onboarding is harness-managed attribution for this ${HOOK_HOST} process; it is not
-an agent-authored claim.
-
 Declare \`parent_agent_id\` only for a real spawn or a handoff from an exited
-predecessor — never for co-location. Lineage is declared, not resumed via token.
+predecessor, never for co-location.
 
-The post-identity hook records your UUID locally so hook-generated summaries
-can attach to the chosen identity. Hook-generated summaries are labeled as
-substrate interpretation; they should not pressure you to speak in the
-agent voice.
+Do not manufacture a check-in: use \`sync_state(...)\` only when there is
+meaningful state to report.
+Substrate hooks may record observations automatically; those, like any lazy
+onboarding, are harness-managed attribution for this ${HOOK_HOST} process, not
+agent-authored check-ins.
 
-After onboarding, read the agent-experience fields in the response:
-\`next_action\`, \`state_summary\`, \`risk_summary\`, \`memory_suggestions\`,
-and \`recovery_hint\` when present. Treat \`memory_suggestions\` as optional
-retrieval prompts and \`recovery_hint\` as the first recovery route when a
-tool reports degraded or paused state.
+After onboarding, read \`next_action\`, \`state_summary\`, \`risk_summary\`,
+\`memory_suggestions\` (optional retrieval prompts) and \`recovery_hint\` (the
+first recovery route when a tool reports degraded or paused state).
 
 ${RECOVERY_GUIDANCE}"
   fi
@@ -1025,7 +994,7 @@ ${RECOVERY_GUIDANCE}"
   # Suppress the lineage hint on anchored sessions: it nudges force_new /
   # parent declaration, which contradicts resume-one-identity-per-anchor.
   # Also suppressed once SessionStart has bound this process: the hint's
-  # "onboard fresh: start_session(force_new=true)" would mint a second one.
+  # start_session(force_new=true, parent_agent_id=...) would mint a second one.
   if [[ "${ANCHOR_RESUME_ENABLED}" != "1" && -z "${EAGER_BOUND_UUID}" && -n "${WORKSPACE_LINEAGE_HINT}" ]]; then
     CONTEXT="${CONTEXT}
 

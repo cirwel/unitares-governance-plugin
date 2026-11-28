@@ -738,6 +738,11 @@ class TestScanNewestLineageFallback:
         # literal string then also copies the lineage-only intent.
         bare_backticked = "`22222222-aaaa-bbbb-cccc-000000000002`"
         assert bare_backticked not in ctx
+        # One plain bind instruction (the base block); the hint adds only the
+        # parent template and the single decision, not another fresh-onboard
+        # call.
+        assert ctx.count("start_session(force_new=true)") == 1
+        assert "Otherwise do not declare it" in ctx
 
     def test_scan_newest_filtered_by_ttl(self, tmp_path):
         workspace = tmp_path / "workspace"
@@ -1106,7 +1111,7 @@ class TestCompactMode:
         assert "memory_suggestions" in ctx
         assert "recovery_hint" in ctx
         # The full-prose marker is gone
-        assert "No identity has been created on your behalf" not in ctx
+        assert "SessionStart has not created an identity yet" not in ctx
         # Fundamentals excerpt is suppressed in compact mode
         assert "Governance Fundamentals" not in ctx
 
@@ -1184,6 +1189,14 @@ class TestCompactMode:
         assert "Stop hook will lazily create a slot-scoped identity" in ctx
         assert "Governance Fundamentals" in ctx
 
+    # Blocks appended to every variant alike (the file-lease status line, the
+    # git sibling briefing) say nothing about compact mode; leave them out so
+    # the ratio compares the two variants' own prose.
+    SIZE_ENV = {
+        "UNITARES_FILE_LEASES_ENABLED": "0",
+        "UNITARES_HOOK_SKIP_WORKSPACE_BRIEFING": "1",
+    }
+
     def test_compact_mode_substantially_reduces_context_size(self, tmp_path):
         """The whole point of this mode — verify the compact path is
         materially smaller. Both hosts' full paths now carry a skill
@@ -1195,7 +1208,8 @@ class TestCompactMode:
         self._make_fresh_cache(workspace, slot)
 
         compact_stdout, _ = _serve_and_run(
-            tmp_path, cwd=workspace, claude_session_id=slot
+            tmp_path, cwd=workspace, claude_session_id=slot,
+            extra_env=self.SIZE_ENV,
         )
         compact_len = len(_context(compact_stdout))
 
@@ -1203,7 +1217,7 @@ class TestCompactMode:
             tmp_path,
             cwd=workspace,
             claude_session_id=slot,
-            extra_env={"UNITARES_HOOK_COMPACT_TTL": "0"},
+            extra_env={**self.SIZE_ENV, "UNITARES_HOOK_COMPACT_TTL": "0"},
         )
         full_len = len(_context(full_stdout))
 
@@ -1221,7 +1235,8 @@ class TestCompactMode:
         self._make_fresh_cache(workspace, slot)
 
         compact_stdout, _ = _serve_and_run(
-            tmp_path, cwd=workspace, claude_session_id=slot, host="codex"
+            tmp_path, cwd=workspace, claude_session_id=slot, host="codex",
+            extra_env=self.SIZE_ENV,
         )
         compact_len = len(_context(compact_stdout))
 
@@ -1230,7 +1245,7 @@ class TestCompactMode:
             cwd=workspace,
             claude_session_id=slot,
             host="codex",
-            extra_env={"UNITARES_HOOK_COMPACT_TTL": "0"},
+            extra_env={**self.SIZE_ENV, "UNITARES_HOOK_COMPACT_TTL": "0"},
         )
         full_len = len(_context(full_stdout))
 

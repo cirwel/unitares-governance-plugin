@@ -177,7 +177,7 @@ def test_home_only_binding_is_shown_not_reminted(tmp_path):
     assert onboards == []
     context = _context(stdout)
     assert UUID in context and "already bound" in context
-    assert "start_session(force_new=true)          #" not in context
+    assert "(alias: `onboard(force_new=true)`)" not in context
 
 
 def test_bind_overrides_compact_mode_for_an_unusable_recent_cache(tmp_path):
