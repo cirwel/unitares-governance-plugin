@@ -401,7 +401,7 @@ if [[ -z "${COMPACTION_CONTEXT}" && -n "${ENV_PARENT_UUID}" ]]; then
     fi
     WORKSPACE_LINEAGE_HINT="Orchestrator-provisioned lineage candidate: the process that spawned this instance set \`UNITARES_PARENT_AGENT_ID\` (spawn reason: ${ENV_SPAWN_REASON}). To declare it, bind with:
     start_session(force_new=true, parent_agent_id=\"${ENV_PARENT_UUID}\", spawn_reason=\"${ENV_SPAWN_REASON}\")
-This is a candidate, not an obligation; if it does not match how this process came to exist, bind fresh with plain \`start_session(force_new=true)\` instead."
+This is a candidate, not an obligation; if it does not match how this process came to exist, omit \`parent_agent_id\` and onboard fresh."
   fi
 fi
 
