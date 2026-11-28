@@ -20,7 +20,7 @@ Recovery: run /diagnose.
 
 Orchestrator-provisioned lineage candidate: the process that spawned this instance set `UNITARES_PARENT_AGENT_ID` (spawn reason: subagent). To declare it, bind with:
     start_session(force_new=true, parent_agent_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", spawn_reason="subagent")
-This is a candidate, not an obligation; if it does not match how this process came to exist, omit `parent_agent_id`.
+This is a candidate, not an obligation; if it does not match how this process came to exist, bind fresh with plain `start_session(force_new=true)` instead.
 
 --- Governance Fundamentals (via skill) ---
 Before interpreting metrics or declaring lineage, invoke `unitares-governance:governance-fundamentals` (metric semantics) or `unitares-governance:governance-lifecycle` (identity ontology and lineage).
