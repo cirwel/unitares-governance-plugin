@@ -945,7 +945,7 @@ ${COMPACTION_CONTEXT}"
     CONTEXT="UNITARES Governance: ONLINE
 Slot-scoped governance state is present for this session. Continue normally.
 Use \`sync_state(...)\` only for meaningful state worth reporting.
-Only if this process needs a fresh identity: \`start_session(force_new=true)\`; declare \`parent_agent_id\` only for a real spawn/handoff, never for co-location.
+Only if this process needs a fresh identity: \`start_session(force_new=true)\` (raw fallback: \`onboard(force_new=true)\`); declare \`parent_agent_id\` only for a real spawn/handoff, never for co-location.
 After governance calls, read \`next_action\`, \`memory_suggestions\` and \`recovery_hint\` when present.
 ${RECOVERY_GUIDANCE}"
   elif [[ "${NUDGE_ALREADY_SHOWN}" == "1" ]]; then
