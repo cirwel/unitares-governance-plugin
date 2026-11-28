@@ -738,11 +738,12 @@ class TestScanNewestLineageFallback:
         # literal string then also copies the lineage-only intent.
         bare_backticked = "`22222222-aaaa-bbbb-cccc-000000000002`"
         assert bare_backticked not in ctx
-        # One plain bind instruction (the base block); the hint adds only the
-        # parent template and the single decision, not another fresh-onboard
-        # call.
-        assert ctx.count("start_session(force_new=true)") == 1
+        # The hint carries its own plain fallback: a repeated SessionStart can
+        # skip the base bind block, and the hint's only other command is the
+        # parented one, which a live sibling must not copy.
         assert "Otherwise do not declare it" in ctx
+        assert "Bind fresh instead with plain `start_session(force_new=true)`" in ctx
+        assert ctx.count("start_session(force_new=true)") <= 2
 
     def test_scan_newest_filtered_by_ttl(self, tmp_path):
         workspace = tmp_path / "workspace"
