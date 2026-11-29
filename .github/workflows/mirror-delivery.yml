@@ -25,7 +25,11 @@ jobs:
       github.ref == 'refs/heads/master' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
        (github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.head_branch == 'auto/plugin-skill-sync'))
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.head_branch == 'auto/plugin-skill-sync' ||
+         github.event.workflow_run.head_branch == 'auto/plugin-release-prep')) ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'master'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No human reviewer required. The environment restricts secrets to master.
@@ -52,3 +56,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: python3 scripts/dev/merge-skill-mirror.py --apply
+      # Files a host loads that changed at an unchanged version block the local
+      # deploy (Claude's plugin cache is keyed by version). This opens, refreshes,
+      # closes or merges the one bump PR, after any mirror delivery above, and
+      # merges only a head that is master plus exactly the six version fields.
+      - name: Open, refresh or deliver the release bump
+        # Runs after a held mirror (exit 1), never after a cancel.
+        if: "!cancelled() && steps.app.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 scripts/dev/release-prep.py --apply
