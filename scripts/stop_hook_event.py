@@ -316,8 +316,23 @@ def _brain_session_mismatch(parts: tuple[str, ...], session_id: str) -> bool:
     return idx + 1 < len(parts) and parts[idx + 1] != session_id
 
 
-def _agy_transcript_candidates(payload: Mapping[str, Any], session_id: str) -> list[str]:
+def _brain_session_bound(parts: tuple[str, ...], session_id: str) -> bool:
+    """Return True only when ``parts`` explicitly contains ``brain/<session_id>``."""
+    if not session_id or "brain" not in parts:
+        return False
+    idx = parts.index("brain")
+    return idx + 1 < len(parts) and parts[idx + 1] == session_id
+
+
+def _agy_transcript_candidates(
+    payload: Mapping[str, Any],
+    session_id: str,
+    *,
+    require_slot_bound: bool = False,
+) -> list[str]:
     """Return validated candidate transcript paths for an Antigravity payload."""
+    if require_slot_bound and not session_id:
+        return []
     candidates: list[str] = []
     for key in ("transcriptPath", "transcript_path"):
         raw = payload.get(key)
@@ -341,10 +356,16 @@ def _agy_transcript_candidates(payload: Mapping[str, Any], session_id: str) -> l
         parts = Path(cand).parts
         if ".." in parts:
             continue
-        if _brain_session_mismatch(parts, session_id):
+        if require_slot_bound:
+            if not _brain_session_bound(parts, session_id):
+                continue
+        elif _brain_session_mismatch(parts, session_id):
             continue
         real_parts = Path(os.path.realpath(cand)).parts
-        if _brain_session_mismatch(real_parts, session_id):
+        if require_slot_bound:
+            if not _brain_session_bound(real_parts, session_id):
+                continue
+        elif _brain_session_mismatch(real_parts, session_id):
             continue
         if cand not in valid:
             valid.append(cand)
@@ -720,19 +741,32 @@ def clear_agy_turn_mint_marker(slot: str) -> None:
 
 def inspect_current_turn_agy_onboards(
     payload: Mapping[str, Any],
+    *,
+    require_slot_bound: bool = False,
 ) -> tuple[
     list[tuple[dict[str, Any], dict[str, str]]],
     list[dict[str, Any]],
     int | None,
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
-    session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
+    conv_id = str(payload.get("conversationId") or "").strip()
+    sess_id = str(payload.get("session_id") or "").strip()
+    if require_slot_bound:
+        if conv_id and sess_id and conv_id != sess_id:
+            return [], [], None
+        session_id = conv_id or sess_id
+        if not session_id:
+            return [], [], None
+    else:
+        session_id = conv_id or sess_id
     window = _AGY_TRANSCRIPT_TAIL_BYTES
     turn_entries_reversed: list[dict[str, Any]] = []
     transcript_path_used = ""
     turn_boundary_step: int | None = None
 
-    for path in _agy_transcript_candidates(payload, session_id):
+    for path in _agy_transcript_candidates(
+        payload, session_id, require_slot_bound=require_slot_bound
+    ):
         fd = _open_regular_transcript_fd(path)
         if fd is None:
             continue
@@ -810,6 +844,83 @@ def find_current_turn_agy_onboards(
     return candidates, turn_boundary_step
 
 
+def resolve_agy_turn_candidates(
+    candidates: list[tuple[dict[str, Any], dict[str, str]]],
+    *,
+    current: Mapping[str, Any] | None = None,
+    inherited: bool = False,
+    slot: str = "",
+) -> tuple[dict[str, Any] | None, bool]:
+    """Apply chronological agy slot-binding rules to current-turn candidates.
+
+    Shared by Stop transcript recovery and PreToolUse Turn-1 fallback so both
+    paths select the exact same binding after initial mints, same-UUID resumes,
+    and declared lineage switches while ignoring unparented duplicate mints.
+    Returns ``(chosen_state_or_None, matched_existing)``.
+    """
+    state = dict(current or {})
+    state_uuid = str(state.get("uuid") or "").strip()
+    state_csid = str(state.get("client_session_id") or "").strip()
+    state_inherited = bool(inherited)
+
+    mutated = False
+    matched_existing = False
+    # Evaluate candidates in chronological order so that on an unbound/idle
+    # slot the FIRST valid mint binds the slot and any subsequent unparented
+    # duplicate in the same turn is rejected by live-slot protection.
+    for candidate, meta in candidates:
+        cand_uuid = str(candidate.get("uuid") or "").strip()
+        cand_csid = str(candidate.get("client_session_id") or "").strip()
+        if not cand_uuid or not cand_csid:
+            continue
+        is_new = candidate.get("_is_new")
+        lineage_rejected = bool(candidate.get("_lineage_rejected"))
+        public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
+        entry_cache = {
+            **public_fields,
+            "continuity_token": "",
+            "prior_process": False,
+            "schema_version": 2,
+            "slot": slot,
+        }
+        if not state_uuid or not state_csid or state_inherited:
+            state = {**state, **entry_cache}
+            state_uuid = cand_uuid
+            state_csid = cand_csid
+            state_inherited = False
+            mutated = True
+            continue
+        if cand_uuid == state_uuid:
+            if cand_csid == state_csid:
+                matched_existing = True
+                continue
+            if meta.get("tool") in ("identity", "bind_session") or is_new is False:
+                if state.get("onboard_origin"):
+                    entry_cache["onboard_origin"] = state["onboard_origin"]
+                if state.get("onboard_origin_basis"):
+                    entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
+            state = {**state, **entry_cache}
+            state_csid = cand_csid
+            mutated = True
+            continue
+        # Protect a live, non-idle slot binding against silent overwrites by
+        # unparented duplicate mints, mismatched parent_agent_id, rejected
+        # server lineage dispositions (e.g. rejected_coincidental), or
+        # foreign identity/bind_session resumes (#416).
+        declared_switch = (
+            meta.get("tool") in ("onboard", "start_session")
+            and meta.get("parent_agent_id") == state_uuid
+            and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+            and not lineage_rejected
+        )
+        if declared_switch:
+            state = {**state, **entry_cache}
+            state_uuid = cand_uuid
+            state_csid = cand_csid
+            mutated = True
+    return (state if mutated else None), matched_existing
+
+
 def recover_agy_identity_from_transcript(
     raw: str | Mapping[str, Any],
     *,
@@ -851,69 +962,23 @@ def recover_agy_identity_from_transcript(
 
     def _commit_if_eligible(current: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal chosen, matched_existing
-        state = dict(current)
-        state_uuid = str(state.get("uuid") or "").strip()
-        state_csid = str(state.get("client_session_id") or "").strip()
-        state_inherited = bool(state.get("prior_process"))
+        state_uuid = str(current.get("uuid") or "").strip()
+        state_csid = str(current.get("client_session_id") or "").strip()
+        state_inherited = bool(current.get("prior_process"))
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid, state_csid):
                 state_inherited = True
-
-        mutated = False
-        # Evaluate candidates in chronological order so that on an unbound/idle
-        # slot the FIRST valid mint binds the slot and any subsequent unparented
-        # duplicate in the same turn is rejected by live-slot protection.
-        for candidate, meta in candidates:
-            cand_uuid = str(candidate.get("uuid") or "").strip()
-            cand_csid = str(candidate.get("client_session_id") or "").strip()
-            is_new = candidate.get("_is_new")
-            lineage_rejected = bool(candidate.get("_lineage_rejected"))
-            public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
-            entry_cache = {
-                **public_fields,
-                "continuity_token": "",
-                "prior_process": False,
-                "schema_version": 2,
-                "slot": slot_clean,
-            }
-            if not state_uuid or not state_csid or state_inherited:
-                state = {**state, **entry_cache}
-                state_uuid = cand_uuid
-                state_csid = cand_csid
-                state_inherited = False
-                mutated = True
-                continue
-            if cand_uuid == state_uuid:
-                if cand_csid == state_csid:
-                    matched_existing = True
-                    continue
-                if meta.get("tool") in ("identity", "bind_session") or is_new is False:
-                    if state.get("onboard_origin"):
-                        entry_cache["onboard_origin"] = state["onboard_origin"]
-                    if state.get("onboard_origin_basis"):
-                        entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
-                state = {**state, **entry_cache}
-                state_csid = cand_csid
-                mutated = True
-                continue
-            # Protect a live, non-idle slot binding against silent overwrites by
-            # unparented duplicate mints, mismatched parent_agent_id, rejected
-            # server lineage dispositions (e.g. rejected_coincidental), or
-            # foreign identity/bind_session resumes (#416).
-            declared_switch = (
-                meta.get("tool") in ("onboard", "start_session")
-                and meta.get("parent_agent_id") == state_uuid
-                and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
-                and not lineage_rejected
-            )
-            if declared_switch:
-                state = {**state, **entry_cache}
-                state_uuid = cand_uuid
-                state_csid = cand_csid
-                mutated = True
-        if mutated:
-            chosen = state
-            return state
+        resolved, matched = resolve_agy_turn_candidates(
+            candidates,
+            current=current,
+            inherited=state_inherited,
+            slot=slot_clean,
+        )
+        if matched:
+            matched_existing = True
+        if resolved is not None:
+            chosen = resolved
+            return resolved
         return None
 
     _auth, committed = _update_cache_transaction(

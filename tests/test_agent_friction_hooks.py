@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +19,14 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import file_lease_hook  # noqa: E402
 import governance_call_inject  # noqa: E402
+from binding_activity import touch as touch_binding_activity  # noqa: E402
+
+
+UUID_A = "0f4b42f4-6415-4ff5-bd84-b22533ecc96a"
+CSID_A = "agent-0f4b42f4-641-active"
+UUID_B = "5d79c3c6-f417-4840-a426-259a99b60497"
+CSID_B = "agent-5d79c3c6-f41-handoff"
+CSID_A2 = "agent-0f4b42f4-641-rebound"
 
 
 def _write_slot_session(
@@ -26,7 +36,8 @@ def _write_slot_session(
     uuid: str,
     csid: str,
     continuity_token: str = "tok-secret-never-leak",
-) -> None:
+    mtime: float | None = None,
+) -> Path:
     safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)[:64]
     path = workspace / ".unitares" / f"session-{safe}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +56,61 @@ def _write_slot_session(
         encoding="utf-8",
     )
     path.chmod(0o600)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def _write_transcript(path: Path, entries: list[dict]) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(json.dumps(e) for e in entries) + "\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+def _turn_start_session_entries(
+    *,
+    step_base: int,
+    tool: str,
+    args: dict,
+    resp_uuid: str,
+    resp_csid: str,
+    is_new: bool = True,
+) -> list[dict]:
+    return [
+        {
+            "step_index": step_base,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [
+                {
+                    "id": f"call_{step_base}",
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": '"unitares-governance"',
+                        "ToolName": json.dumps(tool),
+                        "Arguments": json.dumps(args),
+                    },
+                }
+            ],
+        },
+        {
+            "step_index": step_base + 1,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps(
+                {
+                    "success": True,
+                    "tool": tool,
+                    "agent_uuid": resp_uuid,
+                    "client_session_id": resp_csid,
+                    "is_new": is_new,
+                }
+            ),
+        },
+    ]
 
 
 def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token(
@@ -53,19 +119,17 @@ def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     slot = "conv-agy-1"
-    active_uuid = "0f4b42f4-6415-4ff5-bd84-b22533ecc96a"
-    active_csid = "agent-0f4b42f4-641-active"
     secret_tok = "tok-super-secret-do-not-print"
     _write_slot_session(
         tmp_path,
         slot,
-        uuid=active_uuid,
-        csid=active_csid,
+        uuid=UUID_A,
+        csid=CSID_A,
         continuity_token=secret_tok,
     )
 
     data = {
-        "session_id": slot,
+        "conversationId": slot,
         "toolCall": {
             "name": "call_mcp_tool",
             "args": {
@@ -75,19 +139,19 @@ def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token
             },
         },
     }
-    raw = json.dumps(data)
-    out = governance_call_inject._decide_agy(data, raw)
+    out = governance_call_inject._decide_agy(data, json.dumps(data))
     assert out["decision"] == "deny"
     reason = out["reason"]
     assert "protected current-slot identity" in reason
-    assert active_uuid in reason
-    assert active_csid in reason
-    assert "Omit client_session_id" in reason
+    assert UUID_A in reason
+    assert CSID_A in reason
+    assert "omit client_session_id so the hook injects" in reason
+    assert 'spawn_reason="subagent"' in reason
     assert secret_tok not in reason
 
     # Passing a foreign continuity_token must also never leak the cached token.
     tok_data = {
-        "session_id": slot,
+        "conversationId": slot,
         "toolCall": {
             "name": "call_mcp_tool",
             "args": {
@@ -99,39 +163,323 @@ def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token
     }
     tok_out = governance_call_inject._decide_agy(tok_data, json.dumps(tok_data))
     assert tok_out["decision"] == "deny"
-    assert active_uuid in tok_out["reason"]
-    assert active_csid in tok_out["reason"]
+    assert UUID_A in tok_out["reason"]
+    assert CSID_A in tok_out["reason"]
+    assert 'spawn_reason="subagent"' in tok_out["reason"]
     assert secret_tok not in tok_out["reason"]
 
 
-def test_agy_turn1_injects_csid_from_transcript_before_stop_writes_cache(
+def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    data = {
-        "session_id": "conv-turn1-fresh",
+    slot = "conv-agy-idle-1"
+    old_ts = time.time() - 40 * 3600
+    secret_tok = "tok-idle-secret-never-leak"
+    _write_slot_session(
+        tmp_path,
+        slot,
+        uuid=UUID_A,
+        csid=CSID_A,
+        continuity_token=secret_tok,
+        mtime=old_ts,
+    )
+    touch_binding_activity(slot, UUID_A, CSID_A, at=old_ts)
+
+    # Without a current-turn mint, foreign proof is denied without promising injection.
+    foreign_data = {
+        "conversationId": slot,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares-governance",
+                "ToolName": "sync_state",
+                "Arguments": {"response_text": "hi", "client_session_id": "agent-other"},
+            },
+        },
+    }
+    deny_out = governance_call_inject._decide_agy(foreign_data, json.dumps(foreign_data))
+    assert deny_out["decision"] == "deny"
+    reason = deny_out["reason"]
+    assert "idle slot binding" in reason
+    assert "will not be auto-injected" in reason
+    assert "omit client_session_id so the hook injects" not in reason
+    assert "start_session(force_new=true)" in reason
+    assert secret_tok not in reason
+
+    # Omitting proof on an idle slot with no current-turn mint does NOT inject the idle csid.
+    omitted_data = {
+        "conversationId": slot,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares-governance",
+                "ToolName": "sync_state",
+                "Arguments": {"response_text": "hi"},
+            },
+        },
+    }
+    assert governance_call_inject._decide_agy(omitted_data, json.dumps(omitted_data)) == {
+        "decision": "allow"
+    }
+
+    # Once this resumed turn mints UUID_B in a verified slot-bound transcript, both
+    # validation and injection resolve to UUID_B/CSID_B consistently.
+    tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_transcript(
+        tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "resume"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_B,
+                resp_csid=CSID_B,
+            ),
+        ],
+    )
+    resumed_omitted = {
+        "conversationId": slot,
+        "transcriptPath": str(tx),
         "toolCall": {
             "name": "call_mcp_tool",
             "args": {
                 "ServerName": "unitares-governance",
                 "ToolName": "store_finding",
-                "Arguments": {"summary": "Turn-1 finding"},
+                "Arguments": {"summary": "resumed finding"},
             },
         },
     }
-    raw = json.dumps(data)
-    fake_candidates = [
-        ({"uuid": "11111111-1111-1111-1111-111111111111", "client_session_id": "agent-turn1-csid"}, 0)
-    ]
-    with patch(
-        "stop_hook_event.inspect_current_turn_agy_onboards",
-        return_value=(fake_candidates, [], 1),
-    ):
-        out = governance_call_inject._decide_agy(data, raw)
+    out_inject = governance_call_inject._decide_agy(
+        resumed_omitted, json.dumps(resumed_omitted)
+    )
+    assert out_inject["decision"] == "allow"
+    assert out_inject["overwrite"]["Arguments"]["client_session_id"] == CSID_B
 
-    assert out["decision"] == "allow"
-    assert out["overwrite"]["Arguments"]["client_session_id"] == "agent-turn1-csid"
+    # Explicit CSID_B is allowed (not wrongly rejected against the old idle cache).
+    resumed_explicit_b = {
+        **resumed_omitted,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares-governance",
+                "ToolName": "store_finding",
+                "Arguments": {"summary": "resumed finding", "client_session_id": CSID_B},
+            },
+        },
+    }
+    assert governance_call_inject._decide_agy(
+        resumed_explicit_b, json.dumps(resumed_explicit_b)
+    ) == {"decision": "allow"}
+
+    # Stale old CSID_A is now denied in favor of active CSID_B.
+    resumed_stale_a = {
+        **resumed_omitted,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares-governance",
+                "ToolName": "store_finding",
+                "Arguments": {"summary": "resumed finding", "client_session_id": CSID_A},
+            },
+        },
+    }
+    out_stale = governance_call_inject._decide_agy(
+        resumed_stale_a, json.dumps(resumed_stale_a)
+    )
+    assert out_stale["decision"] == "deny"
+    assert UUID_B in out_stale["reason"]
+    assert CSID_B in out_stale["reason"]
+
+
+def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    slot = "conv-turn1-bound"
+    bound_tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+
+    def _call(
+        tx_path: Path | str,
+        *,
+        conv_id: str | None = slot,
+        extra_args: dict | None = None,
+    ) -> dict:
+        args = {"summary": "Turn-1 finding", **(extra_args or {})}
+        payload: dict = {
+            "transcriptPath": str(tx_path),
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "unitares-governance",
+                    "ToolName": "store_finding",
+                    "Arguments": args,
+                },
+            },
+        }
+        if conv_id is not None:
+            payload["conversationId"] = conv_id
+        return governance_call_inject._decide_agy(payload, json.dumps(payload))
+
+    # (a) Unverified transcript outside brain/<slot> or slotless payload MUST NOT inject.
+    unbound_tx = tmp_path / "stray_transcript.jsonl"
+    _write_transcript(
+        unbound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+        ],
+    )
+    assert _call(unbound_tx) == {"decision": "allow"}
+    assert _call(bound_tx, conv_id=None) == {"decision": "allow"}
+
+    other_conv_tx = (
+        tmp_path / "brain" / "other-conv" / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    _write_transcript(
+        other_conv_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+        ],
+    )
+    assert _call(other_conv_tx) == {"decision": "allow"}
+
+    # (b) Subagent-only mint in Turn 1 MUST NOT inject into driver calls.
+    _write_transcript(
+        bound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "spawn"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True, "spawn_reason": "subagent"},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+        ],
+    )
+    assert _call(bound_tx) == {"decision": "allow"}
+
+    # (c) Single driver mint A: injects A when omitted, denies foreign csid naming A.
+    _write_transcript(
+        bound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "start"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+        ],
+    )
+    out_a = _call(bound_tx)
+    assert out_a["decision"] == "allow"
+    assert out_a["overwrite"]["Arguments"]["client_session_id"] == CSID_A
+
+    deny_foreign = _call(bound_tx, extra_args={"client_session_id": "agent-foreign-999"})
+    assert deny_foreign["decision"] == "deny"
+    assert UUID_A in deny_foreign["reason"]
+    assert CSID_A in deny_foreign["reason"]
+
+    # (d) Same-turn unparented duplicate mint B after A keeps A (matches Stop).
+    _write_transcript(
+        bound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "dup"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+            *_turn_start_session_entries(
+                step_base=3,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_B,
+                resp_csid=CSID_B,
+            ),
+        ],
+    )
+    out_dup = _call(bound_tx)
+    assert out_dup["overwrite"]["Arguments"]["client_session_id"] == CSID_A
+
+    # (e) Same-turn declared handoff A -> B switches to B (matches Stop).
+    _write_transcript(
+        bound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "handoff"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+            *_turn_start_session_entries(
+                step_base=3,
+                tool="start_session",
+                args={
+                    "force_new": True,
+                    "parent_agent_id": UUID_A,
+                    "spawn_reason": "explicit",
+                },
+                resp_uuid=UUID_B,
+                resp_csid=CSID_B,
+            ),
+        ],
+    )
+    out_handoff = _call(bound_tx)
+    assert out_handoff["overwrite"]["Arguments"]["client_session_id"] == CSID_B
+
+    deny_predecessor = _call(bound_tx, extra_args={"client_session_id": CSID_A})
+    assert deny_predecessor["decision"] == "deny"
+    assert UUID_B in deny_predecessor["reason"]
+    assert CSID_B in deny_predecessor["reason"]
+
+    # (f) Same-UUID identity resume updates csid to CSID_A2 (matches Stop).
+    _write_transcript(
+        bound_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "rebind"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+            *_turn_start_session_entries(
+                step_base=3,
+                tool="identity",
+                args={"resume": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A2,
+                is_new=False,
+            ),
+        ],
+    )
+    out_rebind = _call(bound_tx)
+    assert out_rebind["overwrite"]["Arguments"]["client_session_id"] == CSID_A2
 
 
 def test_codex_duplicate_mint_reason_discloses_write_tool_explicit_csid_requirement(
@@ -150,7 +498,9 @@ def test_codex_duplicate_mint_reason_discloses_write_tool_explicit_csid_requirem
     )
     assert active_uuid in reason
     assert active_csid in reason
-    assert "explicitly on shared-memory, outcome, review, and use_tool calls" in reason
+    for suffix in governance_call_inject.CODEX_REWRITE_SUFFIXES:
+        assert suffix in reason
+    assert "explicitly on every other governance call" in reason
 
 
 def test_file_lease_self_block_identifies_same_session_prior_edit(
@@ -174,6 +524,9 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
     prior_holder = file_lease_hook._holder_uuid(tmp_path, prior_event, {})
     prior_lease_id = "lease-own-prior-001"
     surface_id = file_lease_hook._surface_id(str(target), tmp_path)
+    near_expiry = (
+        datetime.now(timezone.utc) + timedelta(seconds=25)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     prior_state = {
         "version": file_lease_hook.STATE_VERSION,
@@ -187,7 +540,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
                 "path": str(target),
                 "surface_id": surface_id,
                 "requested_surface_id": surface_id,
-                "expires_at": "2099-01-01T00:00:30Z",
+                "expires_at": near_expiry,
                 "acquired_at": time.time(),
                 "idempotent": False,
                 "holder_uuid": prior_holder,
@@ -210,7 +563,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
     assert found["tool_use_id"] == prior_tid
     assert found["lease_id"] == prior_lease_id
 
-    # End-to-end pre-edit block message must diagnose THIS session, not another agent.
+    # End-to-end pre-edit block message must diagnose THIS session and include ETA.
     retry_stdin = json.dumps(
         {
             "session_id": slot,
@@ -241,7 +594,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
             "surface_id": surface_id,
             "blocking_lease_id": prior_lease_id,
             "held_by_uuid": prior_holder,
-            "expires_at": "2099-01-01T00:00:30Z",
+            "expires_at": near_expiry,
         },
     ):
         rc = file_lease_hook._cmd_pre_edit_locked(args, retry_stdin)
@@ -250,6 +603,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
     err = capsys.readouterr().err
     assert "THIS session (not another agent)" in err
     assert prior_tid in err
+    assert "(expiring now — should clear within a reaper cycle)" in err
 
     # A genuinely foreign lease must return None so it still reports another agent.
     foreign = file_lease_hook._find_own_session_blocking_lease(
@@ -261,3 +615,89 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
         token=token,
     )
     assert foreign is None
+
+
+def test_file_lease_corrupt_integrity_and_expired_deadline_preserve_block_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    token = "test-lease-token-corrupt"
+    slot = "codex-session-corrupt"
+    prior_tid = "call-corrupt-1"
+    retry_tid = "call-retry-2"
+    target = tmp_path / "broken.py"
+    target.write_text("y = 2\n", encoding="utf-8")
+    surface_id = file_lease_hook._surface_id(str(target), tmp_path)
+
+    # Write a 64-char non-ASCII integrity value that makes hmac.compare_digest raise TypeError.
+    corrupt_path = file_lease_hook._state_path(tmp_path, slot, prior_tid)
+    corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_text(
+        json.dumps(
+            {
+                "version": file_lease_hook.STATE_VERSION,
+                "slot": slot,
+                "workspace": str(tmp_path.resolve()),
+                "tool_use_id": prior_tid,
+                "holder_uuid": "holder-corrupt",
+                "integrity": "é" * 64,
+                "leases": {
+                    surface_id: {
+                        "lease_id": "lease-corrupt-001",
+                        "path": str(target),
+                        "surface_id": surface_id,
+                        "holder_uuid": "holder-corrupt",
+                        "tool_use_id": prior_tid,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    corrupt_path.chmod(0o600)
+
+    # Expired deadline must immediately return None.
+    assert (
+        file_lease_hook._find_own_session_blocking_lease(
+            tmp_path,
+            slot,
+            blocking_lease_id="lease-corrupt-001",
+            held_by_uuid="holder-corrupt",
+            current_tool_use_id=retry_tid,
+            token=token,
+            deadline=time.monotonic() - 1.0,
+        )
+        is None
+    )
+
+    # Corrupt integrity must NOT escape with TypeError or replace exit code 2.
+    retry_event = file_lease_hook.EditHookEvent(
+        host="codex",
+        session_id=slot,
+        tool_name="apply_patch",
+        tool_use_id=retry_tid,
+        paths=(str(target),),
+    )
+    args = argparse.Namespace(workspace=str(tmp_path), host="codex")
+    monkeypatch.setenv("UNITARES_FILE_LEASES", "1")
+    with patch.object(
+        file_lease_hook, "_bearer_token_with_source", return_value=(token, "env")
+    ), patch.object(
+        file_lease_hook, "normalize_edit_hook", return_value=retry_event
+    ), patch.object(
+        file_lease_hook,
+        "_http_json",
+        return_value={
+            "ok": False,
+            "error": "held_by_other",
+            "surface_id": surface_id,
+            "blocking_lease_id": "lease-corrupt-001",
+            "held_by_uuid": "holder-corrupt",
+            "expires_at": "2099-01-01T00:00:30Z",
+        },
+    ):
+        rc = file_lease_hook._cmd_pre_edit_locked(args, "{}")
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "BLOCKED: file lease held by another agent" in err

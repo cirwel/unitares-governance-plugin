@@ -1297,6 +1297,7 @@ def _find_own_session_blocking_lease(
     held_by_uuid: str,
     current_tool_use_id: str,
     token: str,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Return prior-edit lease metadata if THIS session holds the blocking lease.
 
@@ -1304,20 +1305,30 @@ def _find_own_session_blocking_lease(
     leaves its per-call lease active until TTL expiry. Matching against trusted
     local state files for the same slot lets the block message tell the caller
     it hit its own stale edit lease rather than falsely blaming another agent.
+    Bounded by ``deadline`` and defensive against corrupt state records so a
+    diagnostic failure can never displace a confirmed ``held_by_other`` block.
     """
     if not slot or (not blocking_lease_id and not held_by_uuid):
         return None
-    for path in _state_paths(workspace, slot):
-        data = _read_protected_state(path)
-        prior_tool_use_id = str(data.get("tool_use_id") or "")
-        if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
-            continue
-        if not _state_has_valid_mac(data, token) or not _state_is_bound(
-            data,
-            workspace=workspace,
-            slot=slot,
-            tool_use_id=prior_tool_use_id,
-        ):
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
+    for path in _state_paths(workspace, slot, deadline=deadline):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        try:
+            data = _read_protected_state(path)
+            prior_tool_use_id = str(data.get("tool_use_id") or "")
+            if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
+                continue
+            if not _state_has_valid_mac(data, token) or not _state_is_bound(
+                data,
+                workspace=workspace,
+                slot=slot,
+                tool_use_id=prior_tool_use_id,
+            ):
+                continue
+        except Exception as exc:
+            _debug(f"skipping unreadable lease state during contention lookup ({path}): {exc}")
             continue
         leases = data.get("leases")
         if not isinstance(leases, dict):
@@ -1591,14 +1602,20 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             blocking_lease_id = str(result.get("blocking_lease_id") or "")
             held_by_uuid = str(result.get("held_by_uuid") or "")
             eta = _self_heal_eta(expires_at)
-            own_prior = _find_own_session_blocking_lease(
-                workspace,
-                payload.session_id,
-                blocking_lease_id=blocking_lease_id,
-                held_by_uuid=held_by_uuid,
-                current_tool_use_id=payload.tool_use_id,
-                token=token,
-            )
+            diag_deadline = min(deadline, time.monotonic() + 0.25)
+            try:
+                own_prior = _find_own_session_blocking_lease(
+                    workspace,
+                    payload.session_id,
+                    blocking_lease_id=blocking_lease_id,
+                    held_by_uuid=held_by_uuid,
+                    current_tool_use_id=payload.tool_use_id,
+                    token=token,
+                    deadline=diag_deadline,
+                )
+            except Exception as exc:
+                _debug(f"own-session lease diagnostic failed: {exc}")
+                own_prior = None
             if own_prior is not None:
                 prior_tid = own_prior.get("tool_use_id") or "?"
                 return _block(
