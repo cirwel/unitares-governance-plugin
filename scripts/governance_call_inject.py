@@ -680,13 +680,17 @@ def _handle_agy_mint_call(
     *,
     binding: dict | None = None,
     binding_idle: bool = False,
+    proof_binding: dict | None = None,
 ) -> tuple[dict | None, dict | None]:
     """Evaluate a direct or use_tool-wrapped start_session/onboard call for agy.
 
     Returns ``(deny_output, updated_mint_args)``.
     """
     mismatch = _foreign_slot_proof_reason(
-        mint_args, raw, binding=binding, binding_idle=binding_idle
+        mint_args,
+        raw,
+        binding=binding if proof_binding is None else proof_binding,
+        binding_idle=binding_idle,
     )
     if mismatch:
         return _deny_output(mismatch, host="agy"), None
@@ -842,8 +846,13 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             if truncated:
                 # The turn exceeded the 2 MiB scan window without reaching its
                 # turn boundary, so an earlier handoff or first mint may have
-                # scrolled off. Fail safe: never inject a potentially superseded
-                # live cache binding or bind a visible unparented duplicate.
+                # scrolled off. Withhold auto-injection (state != live/turn_transcript)
+                # while retaining any cached binding for bare-identity and
+                # duplicate-mint guards.
+                if is_live_cache and cached:
+                    return cached, "truncated"
+                if is_idle_cache and cached:
+                    return cached, "truncated_idle"
                 return {}, "truncated"
             if candidates:
                 chosen, _ = resolve_agy_turn_candidates(
@@ -885,8 +894,13 @@ def _decide_agy(data: dict, raw: str) -> dict:
         return allow
 
     binding, binding_state = _agy_effective_binding(data, raw)
-    binding_idle = binding_state == "idle"
+    binding_idle = binding_state in ("idle", "truncated_idle")
     can_inject = binding_state in ("live", "turn_transcript")
+    # On a live-cache truncated turn (>2 MiB without turn boundary), a valid
+    # same-turn handoff may have scrolled off, so skip foreign-proof mismatch
+    # checks (avoiding false denies on a successor's CSID) while keeping
+    # bare-identity and duplicate-mint guards active and withholding injection.
+    proof_binding = {} if binding_state == "truncated" else binding
 
     if suffix in GATEWAY_SUFFIXES:
         inner_tool = str(
@@ -905,6 +919,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 raw,
                 binding=binding,
                 binding_idle=binding_idle,
+                proof_binding=proof_binding,
             )
             if deny_resp is not None:
                 return deny_resp
@@ -927,7 +942,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             mismatch = _foreign_slot_proof_reason(
-                inner_args, raw, binding=binding, binding_idle=binding_idle
+                inner_args, raw, binding=proof_binding, binding_idle=binding_idle
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
@@ -938,7 +953,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if not _gateway_target_injectable(tool_input):
             mismatch = (
                 _foreign_slot_proof_reason(
-                    inner_args, raw, binding=binding, binding_idle=binding_idle
+                    inner_args, raw, binding=proof_binding, binding_idle=binding_idle
                 )
                 if isinstance(inner_args, dict)
                 else None
@@ -949,7 +964,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
         mismatch = _foreign_slot_proof_reason(
-            tool_input, raw, binding=binding, binding_idle=binding_idle
+            tool_input, raw, binding=proof_binding, binding_idle=binding_idle
         )
         if mismatch:
             return _deny_output(mismatch, host="agy")
@@ -965,6 +980,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             raw,
             binding=binding,
             binding_idle=binding_idle,
+            proof_binding=proof_binding,
         )
         if deny_resp is not None:
             return deny_resp
@@ -981,7 +997,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         tool_input,
         raw,
         auto_inject=can_inject,
-        binding=binding,
+        binding=proof_binding,
         binding_idle=binding_idle,
     )
     if mismatch:
@@ -1075,7 +1091,23 @@ def _foreign_slot_proof_reason(
             # driver's hook slot a subagent would otherwise receive the
             # driver's proof in the denial text.
             if uuid and csid:
+                missing_stored_tok = field == "continuity_token" and not (
+                    isinstance(expected, str) and expected.strip()
+                )
                 if binding_idle:
+                    if missing_stored_tok:
+                        return (
+                            f"Refusing {field} because the idle slot binding "
+                            f"(agent_uuid {uuid}) does not store "
+                            "continuity_token for hook verification and is "
+                            "idle past the session lifetime; start a new "
+                            "governed session with start_session(force_new=true), "
+                            "or declare a real handoff with "
+                            f'start_session(force_new=true, parent_agent_id="{uuid}", '
+                            'spawn_reason="explicit"). If you are a separate '
+                            "subagent, start a subagent session with "
+                            'spawn_reason="subagent".'
+                        )
                     return (
                         f"Refusing {field} that conflicts with the idle slot "
                         f"binding (agent_uuid {uuid}). That binding is idle "
@@ -1087,9 +1119,7 @@ def _foreign_slot_proof_reason(
                         "If you are a separate subagent, start a subagent "
                         'session with spawn_reason="subagent".'
                     )
-                if field == "continuity_token" and not (
-                    isinstance(expected, str) and expected.strip()
-                ):
+                if missing_stored_tok:
                     if auto_inject:
                         return (
                             f"Refusing {field} because the protected slot "

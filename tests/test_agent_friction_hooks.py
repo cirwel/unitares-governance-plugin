@@ -399,9 +399,17 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
                 {"step_index": 23, "type": "GENERIC", "content": "y" * 1024},
             ],
         )
+        # Omitted proof: withhold auto-injection rather than reverting to stale A.
         assert _call("store_finding", {"summary": "after long output"}) == {
             "decision": "allow"
         }
+        # Explicit successor CSID_B: allowed (handoff may have scrolled off).
+        assert _call(
+            "store_finding", {"summary": "after long output", "client_session_id": CSID_B}
+        ) == {"decision": "allow"}
+        # Bare identity() and unparented force_new mint MUST still be denied!
+        assert _call("identity", {})["decision"] == "deny"
+        assert _call("start_session", {"force_new": True})["decision"] == "deny"
 
 
 def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(

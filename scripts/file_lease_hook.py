@@ -128,6 +128,37 @@ def _state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Path:
 _MAX_DIAGNOSTIC_STATE_BYTES = 262_144
 
 
+def _read_bounded_regular_json(
+    path: Path, *, max_bytes: int, require_private_owner: bool = False
+) -> dict[str, Any]:
+    """Open ``path`` once with O_NOFOLLOW, verify fstat/size, and parse JSON."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return {}
+        if require_private_owner and os.name != "nt":
+            getuid = getattr(os, "getuid", None)
+            if info.st_mode & 0o077 or (callable(getuid) and info.st_uid != getuid()):
+                return {}
+        raw = os.read(fd, max_bytes + 1)
+        if len(raw) > max_bytes:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _state_paths(
     workspace: Path,
     slot: str,
@@ -147,17 +178,14 @@ def _state_paths(
         if path in paths:
             return True
         if max_bytes is not None:
-            try:
-                st = os.lstat(path)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-                    return True
-            except OSError:
+            parsed = _read_bounded_regular_json(path, max_bytes=max_bytes)
+        else:
+            if not path.is_file():
                 return True
-        elif not path.is_file():
-            return True
+            parsed = _read_json(path)
         # Legacy sanitized names can collide. Trust only the exact raw slot
         # persisted inside the state, never the filename prefix alone.
-        if _read_json(path).get("slot") == slot:
+        if parsed.get("slot") == slot:
             paths.append(path)
             seen.add(path)
         return True
@@ -1335,10 +1363,13 @@ def _find_own_session_blocking_lease(
         if deadline is not None and time.monotonic() >= deadline:
             return None
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_DIAGNOSTIC_STATE_BYTES:
+            data = _read_bounded_regular_json(
+                path,
+                max_bytes=_MAX_DIAGNOSTIC_STATE_BYTES,
+                require_private_owner=True,
+            )
+            if not data:
                 continue
-            data = _read_protected_state(path)
             prior_tool_use_id = str(data.get("tool_use_id") or "")
             if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
                 continue
