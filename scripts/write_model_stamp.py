@@ -1,4 +1,4 @@
-"""Stamp a Claude Code knowledge-graph write with the model that made it.
+"""Stamp a Claude Code knowledge-graph call with the model that made it.
 
 The server records a call's ``runtime_provenance`` on every knowledge-graph
 row it creates. Claude Code reports no model in PreToolUse input, and the
@@ -14,18 +14,27 @@ exact for this call, whatever was switched before it. The transcript is
 written asynchronously, so the entry can be missing when the hook runs; then
 no model is stamped rather than one guessed from an older message.
 
+Which calls: ``knowledge``, ``store_finding`` and ``leave_note`` called
+directly (the only knowledge tools whose MCP schema keeps runtime provenance),
+and any knowledge-family target of ``use_tool``, whatever the action. The
+server records the stamp only where it creates a row and ignores it on a read
+or an edit, so the hook does not have to predict the server's action routing
+to get it right. The caller passes through ``normalize_call`` first, which
+flattens ``kwargs`` wrappers into the form server dispatch acts on; the hook
+checks, stamps and forwards that one form.
+
 A call made inside a subagent carries ``agent_id``. So can other in-process
 agents, so ``agent_id`` alone is not taken as proof of a subagent: the call is
 marked ``execution_scope="subagent"`` (with ``subagent_type``) and looked up in
 ``<session transcript without .jsonl>/subagents/agent-<id>.jsonl`` only when
-that file exists. Otherwise it gets no scope mark and no model, because its
-model cannot be read from the driver's transcript. A subagent's row is
-attributed to the driver identity whose session it shares; the mark says so.
+that file exists under real (not symlinked) directories. Otherwise it gets no
+scope mark and no model, because its model cannot be read from the driver's
+transcript. A subagent's row is attributed to the driver identity whose
+session it shares; the mark says so.
 
-Model fields the caller put on the call are always removed, and that removal
-does not depend on the lookup succeeding. They travel in arguments an agent
-writes, so a caller-supplied ``source=harness_reported`` would otherwise be
-indistinguishable from this stamp.
+Model fields the caller put on the call are always removed, whether or not
+the lookup succeeds, so a caller-supplied ``source=harness_reported`` cannot
+pass for this stamp.
 
 Descriptive only: nothing here touches identity, the session binding, or any
 cache file.
@@ -43,22 +52,21 @@ from typing import Any, Optional
 
 try:
     from _redact import redact_secrets
+    from kwargs_flatten import flatten_kwargs
 except ImportError:  # pragma: no cover - package-relative import in tests
     from scripts._redact import redact_secrets
+    from scripts.kwargs_flatten import flatten_kwargs
 
-# Knowledge-graph calls that create a row. Updates are left alone: an edit must
-# not change the model a row says created it.
-NOTE_SUFFIX = "leave_note"  # its own tool: always creates a row
-KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
-KNOWLEDGE_SUFFIX = "knowledge"
+KNOWLEDGE_FAMILY = frozenset({
+    "knowledge", "store_finding", "leave_note", "update_finding", "search_shared_memory",
+})
+# Called directly, only these keep runtime provenance through the server's MCP
+# argument boundary (unitares SELECTED_ARGUMENT_PASSTHROUGH_TOOLS); the
+# others drop it before dispatch, so there is nothing to stamp or forge. A
+# use_tool target is dispatched without that boundary, so the whole family
+# counts there.
+DIRECT_PROVENANCE_TOOLS = frozenset({"knowledge", "store_finding", "leave_note"})
 GATEWAY_SUFFIX = "use_tool"
-# Aliases of `knowledge` and the action the server injects when the caller
-# names none (tool_stability._TOOL_ALIASES); an explicit action wins.
-KNOWLEDGE_ALIAS_ACTIONS = {
-    "store_finding": "store",
-    "update_finding": "update",
-    "search_shared_memory": "search",
-}
 
 # Fields a caller could use to claim a model or scope for this write.
 CALLER_MODEL_FIELDS = (
@@ -80,6 +88,9 @@ _MODEL_MAX = 160
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+@-]*$")
 _AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _TOOL_USE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)  # absent on native Windows
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 
 def _identifier(value: Any, maximum: int = _MODEL_MAX) -> Optional[str]:
@@ -96,98 +107,103 @@ def _identifier(value: Any, maximum: int = _MODEL_MAX) -> Optional[str]:
     return text if _IDENTIFIER_RE.fullmatch(text) else None
 
 
-def _action(value: Any) -> Optional[str]:
-    # The server lowercases actions, so " Store " creates a row too.
-    return value.strip().casefold() if isinstance(value, str) else None
-
-
-def unwrap_like_server(arguments: dict) -> dict:
-    """The arguments as server dispatch acts on them (params_step.unwrap_kwargs).
-
-    One ``kwargs`` level, an object or a JSON-object string, is merged over
-    the outer keys with its keys winning; any other ``kwargs`` value is left
-    in place, as the server leaves it. Returns a new dict.
-    """
-    if "kwargs" not in arguments:
-        return dict(arguments)
-    wrapped = arguments["kwargs"]
-    if isinstance(wrapped, str):
-        try:
-            wrapped = json.loads(wrapped)
-        except (ValueError, RecursionError):
-            return dict(arguments)
-    if not isinstance(wrapped, dict):
-        return dict(arguments)
-    flat = {key: value for key, value in arguments.items() if key != "kwargs"}
-    flat.update(wrapped)
-    return flat
-
-
-def _creates_row(tool: str, arguments: dict) -> bool:
-    if tool == NOTE_SUFFIX:
-        return True
-    if tool == KNOWLEDGE_SUFFIX:
-        action = arguments.get("action")
-    elif tool in KNOWLEDGE_ALIAS_ACTIONS:
-        # The alias's action applies only when the caller names none.
-        action = arguments["action"] if "action" in arguments else KNOWLEDGE_ALIAS_ACTIONS[tool]
-    else:
-        return False
-    return _action(action) in KNOWLEDGE_CREATE_ACTIONS
-
-
 def _tool(value: Any) -> Optional[str]:
     return value.strip().casefold() if isinstance(value, str) else None
 
 
-def creation_target(suffix: str, tool_input: dict) -> Optional[dict]:
-    """The row's arguments, as the server will read them, if this call creates
-    a row; else None. Does not modify ``tool_input``."""
-    flat = unwrap_like_server(tool_input)
-    if suffix != GATEWAY_SUFFIX:
-        return flat if _creates_row(suffix, flat) else None
-    target, nested = _tool(flat.get("tool_name")), flat.get("arguments")
-    if target is None or target == GATEWAY_SUFFIX or not isinstance(nested, dict):
-        return None  # the server refuses use_tool invoking use_tool
-    inner = unwrap_like_server(nested)
-    return inner if _creates_row(target, inner) else None
-
-
-def prepare_creation(suffix: str, updated: dict) -> Optional[dict]:
-    """Rewrite ``updated`` into the form the server acts on and return the dict
-    that holds the row's arguments, or None (``updated`` untouched) when the
-    call creates no row. Sending the unwrapped form means no wrapped value can
-    later override the stamp."""
-    target = creation_target(suffix, updated)
-    if target is None:
-        return None
+def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
+    """Whether this call (or the ``use_tool`` target) is a knowledge-family call."""
+    if suffix in DIRECT_PROVENANCE_TOOLS:
+        return True
     if suffix == GATEWAY_SUFFIX:
-        outer = unwrap_like_server(updated)
-        outer["arguments"] = target
-        updated.clear()
-        updated.update(outer)
-        return target
-    updated.clear()
-    updated.update(target)
-    return updated
+        try:
+            flat = flatten_kwargs(tool_input)
+        except ValueError:
+            return False  # the server cannot read a target through it either
+        return _tool(flat.get("tool_name")) in KNOWLEDGE_FAMILY
+    return False
 
 
-def _open_regular(path: Path) -> Optional[int]:
-    """Open a regular file without following a symlink or blocking on a FIFO."""
-    flags = os.O_RDONLY | os.O_NONBLOCK
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+def normalize_call(suffix: str, tool_input: dict) -> dict:
+    """A knowledge-family call in the flat form server dispatch acts on.
+
+    ``kwargs`` wrappers are merged in (inner keys winning), for both the
+    ``use_tool`` call and its target's arguments. Raises ValueError for a
+    wrapper the server could read differently (a non-object ``kwargs`` or one
+    nested deeper than it unwraps). Returns a new dict.
+    """
+    flat = flatten_kwargs(tool_input)
+    if suffix == GATEWAY_SUFFIX:
+        nested = flat.get("arguments")
+        if nested is not None:
+            if not isinstance(nested, dict):
+                raise ValueError("refusing use_tool arguments that are not an object")
+            flat["arguments"] = flatten_kwargs(nested, "arguments.arguments")
+    return flat
+
+
+def _target(suffix: str, normalized: dict) -> Optional[dict]:
+    """The dict a normalized knowledge call's own arguments live in."""
+    if suffix in DIRECT_PROVENANCE_TOOLS:
+        return normalized
+    if suffix == GATEWAY_SUFFIX and _tool(normalized.get("tool_name")) in KNOWLEDGE_FAMILY:
+        nested = normalized.get("arguments")
+        nested = dict(nested) if isinstance(nested, dict) else {}
+        normalized["arguments"] = nested  # never edit a dict the caller holds
+        return nested
+    return None
+
+
+def _open_at(name: str, dir_fd: Optional[int], flags: int) -> Optional[int]:
     try:
-        fd = os.open(path, flags)
-    except (OSError, ValueError):  # ValueError: embedded NUL or lone surrogate
+        if dir_fd is None:
+            return os.open(name, flags)
+        return os.open(name, flags, dir_fd=dir_fd)
+    except (OSError, ValueError, NotImplementedError, TypeError):
+        return None
+
+
+def _is_regular(fd: int) -> bool:
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        return False
+
+
+def _open_file(path: Path) -> Optional[int]:
+    """A regular file opened without following a symlink or blocking on a FIFO."""
+    fd = _open_at(str(path), None, os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW)
+    if fd is not None and not _is_regular(fd):
+        os.close(fd)
+        return None
+    return fd
+
+
+def _open_subagent_file(session_dir: Path, name: str) -> Optional[int]:
+    """``<session_dir>/subagents/<name>``, each directory pinned as a
+    descriptor and refused if it is a symlink, the file opened relative to the
+    pinned ``subagents`` directory. Read from the returned descriptor, so a
+    directory swapped after the check cannot redirect the read."""
+    if os.open not in getattr(os, "supports_dir_fd", set()) or not _O_DIRECTORY:
+        return None  # no descriptor-relative opens on this platform
+    dir_flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
+    session_fd = _open_at(str(session_dir), None, dir_flags)
+    if session_fd is None:
         return None
     try:
-        if stat.S_ISREG(os.fstat(fd).st_mode):
-            return fd
-    except OSError:
-        pass
-    os.close(fd)
-    return None
+        subagents_fd = _open_at("subagents", session_fd, dir_flags)
+    finally:
+        os.close(session_fd)
+    if subagents_fd is None:
+        return None
+    try:
+        fd = _open_at(name, subagents_fd, os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW)
+    finally:
+        os.close(subagents_fd)
+    if fd is not None and not _is_regular(fd):
+        os.close(fd)
+        return None
+    return fd
 
 
 def _read_tail(fd: int) -> bytes:
@@ -205,11 +221,9 @@ def _read_tail(fd: int) -> bytes:
     return b"".join(chunks)
 
 
-def model_for_tool_use(transcript: Path, tool_use_id: str) -> Optional[str]:
-    """The ``message.model`` of the assistant entry holding ``tool_use_id``."""
-    fd = _open_regular(transcript)
-    if fd is None:
-        return None
+def _model_in(fd: int, tool_use_id: str) -> Optional[str]:
+    """The ``message.model`` of the assistant entry holding ``tool_use_id``.
+    Closes ``fd``."""
     try:
         chunk = _read_tail(fd)
     except OSError:
@@ -242,6 +256,12 @@ def model_for_tool_use(transcript: Path, tool_use_id: str) -> Optional[str]:
     return None
 
 
+def model_for_tool_use(transcript: Path, tool_use_id: str) -> Optional[str]:
+    """The model of the assistant entry holding ``tool_use_id`` in ``transcript``."""
+    fd = _open_file(transcript)
+    return None if fd is None else _model_in(fd, tool_use_id)
+
+
 def _main_transcript(data: dict) -> Optional[str]:
     transcript = data.get("transcript_path")
     if (
@@ -254,39 +274,15 @@ def _main_transcript(data: dict) -> Optional[str]:
     return transcript
 
 
-def _is_real_dir(path: Path) -> bool:
-    try:
-        mode = os.lstat(path).st_mode
-    except (OSError, ValueError):
-        return False
-    return stat.S_ISDIR(mode) and not stat.S_ISLNK(mode)
-
-
-def _subagent_transcript(transcript: str, agent_id: str) -> Optional[Path]:
-    """The subagent's own transcript, when this call came from one.
-
-    The session directory and its ``subagents`` directory must be real
-    directories, not symlinks: O_NOFOLLOW guards only the file itself.
-    """
+def _subagent_fd(transcript: str, agent_id: str) -> Optional[int]:
+    """An open descriptor on the subagent's own transcript, or None."""
     name = f"agent-{agent_id}.jsonl"
     given = Path(transcript)
     if given.name == name and given.parent.name == "subagents":
-        candidate = given  # already the subagent's file
+        session_dir = given.parent.parent  # transcript_path is already that file
     else:
-        candidate = given.with_suffix("") / "subagents" / name
-    if not (_is_real_dir(candidate.parent) and _is_real_dir(candidate.parent.parent)):
-        return None
-    fd = _open_regular(candidate)
-    if fd is None:
-        return None
-    os.close(fd)
-    return candidate
-
-
-def strip_caller_model(suffix: str, updated: dict) -> bool:
-    """Remove caller-supplied model fields from a row-creating call in place."""
-    target = prepare_creation(suffix, updated)
-    return False if target is None else _strip(target)
+        session_dir = given.with_suffix("")
+    return _open_subagent_file(session_dir, name)
 
 
 def _strip(target: dict) -> bool:
@@ -304,6 +300,12 @@ def _strip(target: dict) -> bool:
     return changed
 
 
+def strip_caller_model(suffix: str, normalized: dict) -> bool:
+    """Remove caller-supplied model fields from a normalized knowledge call."""
+    target = _target(suffix, normalized)
+    return False if target is None else _strip(target)
+
+
 def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
     """(model, scope fields) for this call; either may be None."""
     transcript = _main_transcript(data)
@@ -318,8 +320,8 @@ def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
         return model, None
     if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
         return None, None
-    own = _subagent_transcript(transcript, agent_id)
-    if own is None:
+    fd = _subagent_fd(transcript, agent_id)
+    if fd is None:
         # Not established to be a subagent (another in-process agent also
         # carries agent_id): no scope mark, and no model from the driver's file.
         return None, None
@@ -327,21 +329,22 @@ def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
     agent_type = _identifier(data.get("agent_type"), 64)
     if agent_type:
         scope["subagent_type"] = agent_type
-    model = model_for_tool_use(own, tool_use_id) if tool_use_id else None
-    return model, scope
+    if tool_use_id is None:
+        os.close(fd)
+        return None, scope
+    return _model_in(fd, tool_use_id), scope
 
 
-def stamp_write_model(data: dict, suffix: str, updated: dict) -> bool:
-    """Stamp ``updated`` (the call's new input) in place; True if it changed.
+def stamp_write_model(data: dict, suffix: str, normalized: dict) -> bool:
+    """Stamp a normalized knowledge call in place; True if it changed.
 
     Caller model fields are removed before the lookup runs, and a failed
     lookup only means no stamp: the removal stands either way.
     """
-    original = dict(updated)
-    target = prepare_creation(suffix, updated)
+    target = _target(suffix, normalized)
     if target is None:
         return False
-    changed = _strip(target) or updated != original
+    changed = _strip(target)
     try:
         model, scope = _lookup(data)
     except Exception:

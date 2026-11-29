@@ -175,30 +175,35 @@ The `session-start` hook remains read-only: it tells the agent to call `start_se
 
 For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md).
 
-The `pre-governance-call` hook stamps each knowledge-graph row it creates
-(`leave_note`, and `knowledge` or its aliases whose effective action is
-`store`, `note` or `promote`, also through `use_tool`) with the model that made
-the write. It reads a call the way server dispatch will: one `kwargs` level
-(object or JSON-object string) merged over the outer arguments, and an alias's
-own action only when the caller names none. It sends that unwrapped form, so
-no wrapped value can override the stamp. It finds the transcript entry
-holding the call's `tool_use_id`, the assistant message that issued it, and
-sends that message's `model` as `runtime_provenance` (`harness_reported`,
-`exact`, channel `host_hook_payload`). The model is the one in effect for that
-call, after a `/model` switch or an automatic fallback too. A call carrying
-`agent_id` whose own transcript exists
-(`<session>/subagents/agent-<agent_id>.jsonl`) is looked up there and marked
+The `pre-governance-call` hook stamps `knowledge`, `store_finding` and
+`leave_note` calls (the knowledge tools whose MCP schema keeps runtime
+provenance) and any knowledge-family target of `use_tool`, whatever the
+action, with the model that made it. The server records the stamp where the call
+creates a row and ignores it on a read or an edit, so the hook needs no copy
+of the server's action routing. Before any check, the hook flattens `kwargs`
+wrappers into the form server dispatch acts on (objects or JSON-object
+strings, inner keys winning, up to four levels, at both `use_tool` layers;
+anything it cannot read that way is refused) and checks, stamps and forwards
+that one form, so no wrapped value can override the stamp or slip past the
+slot-proof check. `scripts/kwargs_flatten.py` holds that rule, shared with
+the sidecar.
+
+The model comes from the transcript entry holding the call's `tool_use_id`,
+the assistant message that issued it: that message's `model` is sent as
+`runtime_provenance` (`harness_reported`, `exact`, channel
+`host_hook_payload`), the model in effect for that call after a `/model`
+switch or an automatic fallback too. A call carrying `agent_id` whose own
+transcript exists (`<session>/subagents/agent-<agent_id>.jsonl`, under real
+directories opened as descriptors) is looked up there and marked
 `execution_scope="subagent"` with its `subagent_type`, because the row is
 attributed to the driver identity whose session it shares. Without that file
-it is not taken for a subagent (other in-process agents carry `agent_id` too)
-and gets no model. When the entry is
-not in the transcript yet (it is written asynchronously), no model is sent
-rather than one taken from an older message. Model fields the caller put on
-the call are always removed, even when the lookup fails, so an agent cannot
-claim a harness-reported model. Transcripts are opened without following
-symlinks or blocking, the session and `subagents` directories must be real
-directories, and only the last 2 MiB is read.
-Edits are not stamped. Nothing here touches identity or the slot cache.
+it is not taken for a subagent (other in-process agents carry `agent_id`
+too) and gets no model. When the entry is not in the transcript yet (it is
+written asynchronously), no model is sent rather than one taken from an
+older message. Model fields the caller put on the call are always removed,
+even when the lookup fails, so an agent cannot claim a harness-reported
+model. Transcripts are opened without following symlinks or blocking, and
+only the last 2 MiB is read. Nothing here touches identity or the slot cache.
 `scripts/write_model_stamp.py` holds the rules.
 
 ## Codex
