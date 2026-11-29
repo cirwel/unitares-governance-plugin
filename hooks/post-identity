@@ -132,10 +132,22 @@ if suffix not in _id_tools:
 # still cannot replace a current driver binding.
 _tool_input = data.get("tool_input")
 if isinstance(_tool_input, dict):
-    if str(_tool_input.get("spawn_reason") or "").strip().lower() == "subagent":
+    _effective_input = dict(_tool_input)
+    _raw_kwargs = _effective_input.get("kwargs")
+    if isinstance(_raw_kwargs, dict):
+        _effective_input.update(_raw_kwargs)
+    elif isinstance(_raw_kwargs, str) and _raw_kwargs.strip().startswith("{"):
+        try:
+            _parsed_kw = json.loads(_raw_kwargs)
+            if isinstance(_parsed_kw, dict):
+                _effective_input.update(_parsed_kw)
+        except Exception:
+            pass
+    if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
         _skip("subagent_onboard_not_cached")
 else:
     _tool_input = {}
+    _effective_input = {}
 
 try:
     from _slot_from_stdin import slot_from_payload
@@ -209,11 +221,10 @@ if not uuid_val:
 
 # Read the existing owner from the protected HOME primary, never the
 # workspace-controlled compatibility mirror. A different UUID may replace it
-# when the slot is already marked prior_process (session-start / idle / stale-
-# binding eviction) or when a live-process mint declares exact parent lineage
-# that the server accepted. Missing caller role evidence or a server-rejected
-# coincidental lineage claim cannot turn a subagent result into the driver's
-# identity.
+# only when the slot is already marked prior_process (session-start / idle /
+# stale-binding eviction) and the call is either an unparented owner mint or an
+# explicit/compaction handoff from the cached UUID (never a child role or a
+# foreign parent claim).
 _existing = {}
 try:
     sys.path.insert(0, sys.argv[2])
@@ -225,60 +236,10 @@ _cached_uuid = str(_existing.get("uuid") or "")
 _resumed = resp.get("is_new") is False or canonical.get("is_new") is False
 
 
-def _lineage_claim_rejected(resp_obj, canon_obj, expected_parent):
-    summary = resp_obj.get("state_summary") if isinstance(resp_obj.get("state_summary"), dict) else {}
-    canon_summary = canon_obj.get("state_summary") if isinstance(canon_obj.get("state_summary"), dict) else {}
-    id_ctx = resp_obj.get("identity_context") if isinstance(resp_obj.get("identity_context"), dict) else {}
-    canon_id_ctx = canon_obj.get("identity_context") if isinstance(canon_obj.get("identity_context"), dict) else {}
-
-    def _collect_str(val):
-        if isinstance(val, str) and val.strip():
-            return [val.strip().lower()]
-        if isinstance(val, dict):
-            if val.get("rejected") is True:
-                return ["rejected"]
-            out = []
-            for key in ("status", "outcome", "state", "reason", "lineage_state"):
-                item = val.get(key)
-                if isinstance(item, str) and item.strip():
-                    out.append(item.strip().lower())
-            return out
-        return []
-
-    signals = []
-    for candidate in (
-        resp_obj.get("lineage_state"),
-        canon_obj.get("lineage_state"),
-        summary.get("lineage_state"),
-        canon_summary.get("lineage_state"),
-        resp_obj.get("lineage_resolution"),
-        canon_obj.get("lineage_resolution"),
-        summary.get("lineage_resolution"),
-        canon_summary.get("lineage_resolution"),
-        resp_obj.get("identity_resolution_outcome"),
-        canon_obj.get("identity_resolution_outcome"),
-        id_ctx.get("identity_resolution_outcome"),
-        canon_id_ctx.get("identity_resolution_outcome"),
-    ):
-        signals.extend(_collect_str(candidate))
-
-    for token in signals:
-        if "rejected" in token or token in ("no_lineage_declared", "demoted", "cleared"):
-            return True
-
-    for container in (resp_obj, canon_obj):
-        if "parent_agent_id" in container:
-            recorded_parent = container.get("parent_agent_id")
-            if not isinstance(recorded_parent, str) or recorded_parent.strip() != expected_parent:
-                return True
-        thread_ctx = container.get("thread_context")
-        if isinstance(thread_ctx, dict) and thread_ctx.get("parent_cleared") is True:
-            return True
-        next_act = container.get("next_action")
-        if isinstance(next_act, str) and "declared parent was not recorded as lineage" in next_act.lower():
-            return True
-
-    return False
+def _is_truthy(val):
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 # Resume-shaped tools (identity, bind_session) don't carry spawn_reason, so
@@ -310,26 +271,24 @@ if suffix in ("identity", "bind_session"):
     ):
         _skip("resume_uuid_mismatch_not_cached")
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
-    _spawn_reason = str((_tool_input or {}).get("spawn_reason") or "").strip().lower()
-    _parent = str((_tool_input or {}).get("parent_agent_id") or "").strip()
-    _lineage_rejected = _lineage_claim_rejected(resp, canonical, _parent) if _parent else False
-    _declared_successor = (
-        not _resumed
-        and _parent == _cached_uuid
-        and _spawn_reason in {"explicit", "compaction", "dispatch", "dialectic_reviewer"}
-        and not _lineage_rejected
+    _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
+    _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
+    _child_spawn_reasons = {"subagent", "dispatch", "dialectic_reviewer"}
+    _unparented_owner_mint = (
+        not _parent
+        and _spawn_reason not in _child_spawn_reasons
     )
-    _inherited_mint = (
+    _declared_successor = (
+        _parent == _cached_uuid
+        and _spawn_reason in {"explicit", "compaction"}
+    )
+    _allowed_inherited_replacement = (
         _existing.get("prior_process") is True
         and not _resumed
-        and not _lineage_rejected
+        and (_unparented_owner_mint or _declared_successor)
     )
-    if _cached_uuid and not (_declared_successor or _inherited_mint):
-        _skip(
-            "mint_lineage_rejected_not_cached"
-            if _lineage_rejected
-            else "mint_uuid_mismatch_without_authoritative_lineage"
-        )
+    if _cached_uuid and not _allowed_inherited_replacement:
+        _skip("mint_uuid_mismatch_without_authoritative_lineage")
 
 # Identity ontology (, §S11): the
 # workspace cache is a lineage anchor, not a resume credential. We stamp
@@ -365,6 +324,18 @@ payload = {
 # onboard/start_session can also RESUME (is_new=false); that is no mint, so the
 # cached provenance stays (a resume's state_summary describes the call, not
 # the identity's birth).
+_new_csid = str(payload.get("client_session_id") or "").strip()
+_cached_csid = str(_existing.get("client_session_id") or "").strip()
+_proven_same_uuid_rebind = (
+    bool(_cached_uuid)
+    and str(uuid_val) == _cached_uuid
+    and bool(_new_csid)
+    and (
+        _is_truthy(_effective_input.get("resume"))
+        or bool(str(_effective_input.get("continuity_token") or "").strip())
+        or (bool(_cached_csid) and _new_csid != _cached_csid)
+    )
+)
 if suffix in ("onboard", "start_session"):
     _summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
     _canon_summary = canonical.get("state_summary") if isinstance(canonical.get("state_summary"), dict) else {}
@@ -378,10 +349,16 @@ if suffix in ("onboard", "start_session"):
             _summary.get("onboard_origin_basis") or _canon_summary.get("onboard_origin_basis")
             or _response_field("onboard_origin_basis") or ""
         )
+    elif _proven_same_uuid_rebind:
+        payload["prior_process"] = False
 elif suffix == "identity" and _identity_status == "created":
     # Positive server evidence that this process minted the returned UUID.
     # Consume the inherited-slot exemption so a second bare identity() is
     # denied by pre-governance-call instead of minting again.
+    payload["prior_process"] = False
+elif suffix in ("identity", "bind_session") and _proven_same_uuid_rebind:
+    # Proven same-owner PATH 0 / resume=true rebind or refreshed session id
+    # restores automatic PreToolUse injection for an evicted/inherited slot.
     payload["prior_process"] = False
 # Emit session_id on stdout line 1, JSON payload on line 2 — the shell
 # splits them to pass --slot and --json separately.

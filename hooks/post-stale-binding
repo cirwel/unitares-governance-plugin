@@ -27,30 +27,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" && "${HOOK_HOST}" != "agy" ]]; then
+if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
 fi
 
 # Fast path (<1ms): authoritative slot bindings live under $HOME/.unitares.
 # When absent or stdin is a TTY, there is nothing to evict.
 if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
-  if [[ "${HOOK_HOST}" == "agy" ]]; then
-    printf '{}\n'
-  fi
   exit 0
 fi
 
 HELPER="${PLUGIN_ROOT}/scripts/stale_binding.py"
 if [[ ! -f "${HELPER}" ]]; then
-  if [[ "${HOOK_HOST}" == "agy" ]]; then
-    printf '{}\n'
-  fi
   exit 0
 fi
 
-python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || {
-  if [[ "${HOOK_HOST}" == "agy" ]]; then
-    printf '{}\n'
-  fi
-}
+python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
 exit 0
