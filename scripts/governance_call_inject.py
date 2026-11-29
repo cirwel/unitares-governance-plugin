@@ -1090,9 +1090,15 @@ def _insecure_bundled_transport_reason(
         return ""
     if _bundled_transport_is_secure():
         return ""
-    effective = specific.get("updatedInput", data.get("tool_input"))
+    original = data.get("tool_input")
+    effective = specific.get("updatedInput", original)
+    # Both forms count: a rewrite (model stamping strips caller provenance
+    # objects) can remove a proof the original carried, and Claude can replay
+    # the original without the rewrite, so a clean rewrite proves nothing.
     try:
-        carries = _carries_proof(effective)
+        carries = _carries_proof(effective) or (
+            effective is not original and _carries_proof(original)
+        )
     except Exception:
         carries = True
     return _INSECURE_TRANSPORT_REASON if carries else ""

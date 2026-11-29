@@ -433,3 +433,21 @@ def test_use_tool_arguments_are_not_replaced_when_nothing_changes(tmp_path):
     call = {"tool_name": "knowledge", "arguments": nested}
     assert not stamp_write_model(_data(transcript), "use_tool", call)
     assert call["arguments"] is nested
+
+
+
+def test_cleartext_guard_checks_the_original_when_stamping_strips_a_proof(tmp_path):
+    """Review on #499: stamping can remove a caller provenance object holding
+    a proof field; the cleartext guard must still deny, since Claude can
+    replay the original call without the rewrite."""
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    hook_input = _hook_input(transcript, {
+        "summary": "x", "runtime_provenance": {"client_session_id": "agent-leak"}})
+    env = _env(tmp_path)
+    env["UNITARES_SERVER_URL"] = "http://gov.example.test"
+    result = subprocess.run([str(HOOK)], input=json.dumps(hook_input), text=True,
+                            capture_output=True, timeout=15, cwd=str(tmp_path), env=env)
+    assert result.returncode == 0, result.stderr
+    decision = json.loads(result.stdout)["hookSpecificOutput"]
+    assert decision.get("permissionDecision") == "deny"
+    assert "cleartext HTTP" in decision.get("permissionDecisionReason", "")

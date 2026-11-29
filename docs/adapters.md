@@ -200,8 +200,9 @@ too) and gets no model. When the entry is not in the transcript yet (it is
 written asynchronously), no model is sent rather than one taken from an
 older message. Model fields the caller put on the call are always removed,
 even when the lookup fails, so an agent cannot claim a harness-reported
-model. Transcripts are opened without following symlinks or blocking, and
-only the last 2 MiB is read. Nothing here touches identity or the slot cache.
+model. A transcript file (and a subagent's session and `subagents`
+directories) is opened without following a symlink or blocking, and only
+the last 2 MiB is read; ancestor directories are resolved normally. Nothing here touches identity or the slot cache.
 The stamp is the harness's best report of the model, not proof: tool
 arguments are written by the agent, and an agent set on misreporting its own
 model can still reach the field by routes this hook does not rewrite (the
