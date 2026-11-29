@@ -36,9 +36,17 @@ except ImportError:  # Executed directly from an installed plugin.
     from edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
 
 try:
-    from ._http_auth import authorization_safe_urlopen, read_limited_response
+    from ._http_auth import (
+        ResponseTooLargeError,
+        authorization_safe_urlopen,
+        read_limited_response,
+    )
 except ImportError:  # Executed directly from an installed plugin.
-    from _http_auth import authorization_safe_urlopen, read_limited_response
+    from _http_auth import (
+        ResponseTooLargeError,
+        authorization_safe_urlopen,
+        read_limited_response,
+    )
 
 try:
     from ._session_cache_io import session_cache_lock
@@ -266,7 +274,33 @@ def _state_is_bound(
             or not row.get("lease_id")
         ):
             return False
+    pending = state.get("pending_acquires", {})
+    if not isinstance(pending, dict):
+        return False
+    for surface, row in pending.items():
+        # A pending acquire has no lease_id by definition; everything else must
+        # bind it to this exact holder and edit event, like a held lease.
+        if (
+            not isinstance(surface, str)
+            or not surface.startswith("file://")
+            or not isinstance(row, dict)
+            or row.get("surface_id") != surface
+            or row.get("holder_uuid") != holder_uuid
+            or row.get("tool_use_id") != state_tool_use_id
+            or not isinstance(row.get("path"), str)
+            or not row.get("path")
+        ):
+            return False
     return True
+
+
+def _has_tracked_rows(state: dict[str, Any]) -> bool:
+    """Whether the state still owns a held lease or an unresolved acquire."""
+    leases = state.get("leases")
+    pending = state.get("pending_acquires")
+    return bool(isinstance(leases, dict) and leases) or bool(
+        isinstance(pending, dict) and pending
+    )
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -722,6 +756,26 @@ def _ttl_s() -> int:
         return DEFAULT_TTL_S
 
 
+# Failures that happen before the request reaches the plane, so nothing it asked
+# for can have happened. Anything else may have been applied before the reply
+# was lost.
+_PRE_SEND_FAILURES: tuple[type[BaseException], ...] = (
+    urllib.error.URLError,
+    UnixSocketValidationError,
+    FileNotFoundError,
+    ConnectionRefusedError,
+    socket.gaierror,
+)
+
+
+def _failed_before_send(exc: BaseException) -> bool:
+    # A ValueError here is local validation (a malformed URL or port, or an
+    # InsecureBearerTransportError), except an oversized reply, which arrived.
+    if isinstance(exc, ValueError):
+        return not isinstance(exc, ResponseTooLargeError)
+    return isinstance(exc, _PRE_SEND_FAILURES)
+
+
 def _http_json(
     method: str,
     path: str,
@@ -770,13 +824,30 @@ def _http_json(
             except urllib.error.HTTPError as exc:
                 raw = read_limited_response(exc)
     except Exception as exc:
-        return {"ok": False, "error": "service_unavailable", "reason": type(exc).__name__}
+        return {
+            "ok": False,
+            "error": "service_unavailable",
+            "reason": type(exc).__name__,
+            # urllib wraps a failure to connect or send in URLError; a timeout
+            # waiting for the reply surfaces bare, after the plane has the
+            # request. Only the latter may have taken effect server-side.
+            "delivery_uncertain": not _failed_before_send(exc),
+        }
 
+    # A reply that cannot be decoded (for example one cut off mid-body) still
+    # means the plane had the request, so what it asked for may have happened.
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else {}
     except Exception:
-        return {"ok": False, "error": "schema_invalid", "detail": "response was not JSON"}
-    return payload if isinstance(payload, dict) else {"ok": False, "error": "schema_invalid"}
+        return {
+            "ok": False,
+            "error": "schema_invalid",
+            "detail": "response was not JSON",
+            "delivery_uncertain": True,
+        }
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "schema_invalid", "delivery_uncertain": True}
+    return payload
 
 
 def _deadline_timeout(deadline: float | None, cap: float) -> float | None:
@@ -1167,6 +1238,94 @@ def _release(
     )
 
 
+# An acquire whose reply times out may still have been granted: the plane has the
+# request and creates the lease, but the hook fails open without knowing it holds
+# one, and the orphan blocks this session's next edit of the same file until the
+# TTL reaps it (governance-plugin#500). Such acquires are recorded as pending and
+# resolved only once the tool call is over (post-edit, batch release, session
+# end). Pre-edit never resolves them: a release it sent could time out, commit
+# later, and take the lease from a retry of the same call that had reacquired it.
+#
+# A lookup that finds nothing may have run before a late grant committed, so the
+# row is kept for this long after the request, except on the session's final pass.
+_PENDING_LATE_GRANT_GRACE_S = 10.0
+
+
+def _resolve_pending_acquire(
+    token: str,
+    surface_id: str,
+    row: dict[str, Any],
+    *,
+    deadline: float,
+    final: bool,
+) -> bool:
+    """Release the lease a timed-out acquire may hold. True when resolved.
+
+    Looks up the surface's current lease and releases it only when its holder is
+    this edit's own per-call holder uuid, so a lease held by any other edit or
+    agent is never touched. A lookup or release that cannot complete leaves the
+    row for a later release path; the TTL stays the final backstop.
+    """
+    timeout_s = _remaining_timeout(deadline)
+    if timeout_s is None:
+        return False
+    status = _http_json(
+        "GET",
+        "/v1/lease/status?surface_id=" + urllib.parse.quote(surface_id, safe=""),
+        token=token,
+        timeout_s=timeout_s,
+    )
+    if status.get("ok") is not True:
+        _debug(f"pending acquire lookup failed for {surface_id}: {status.get('error')}")
+        return False
+    # Another request of this edit (a retry) may still be queued and grant later,
+    # so even after a release the row is kept within the grace window.
+    requested_at = row.get("requested_at")
+    settled = (
+        final
+        or not isinstance(requested_at, (int, float))
+        or time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
+    )
+    lease = status.get("lease")
+    holder = row.get("holder_uuid")
+    if not isinstance(lease, dict) or not holder or lease.get("holder_agent_uuid") != holder:
+        return settled  # nothing of ours is held now
+    lease_id = str(lease.get("lease_id") or "")
+    timeout_s = _remaining_timeout(deadline)
+    if not lease_id or timeout_s is None:
+        return False
+    result = _release(token, lease_id, timeout_s=timeout_s)
+    if result.get("ok") is True or result.get("error") in {"not_found", "expired"}:
+        _debug(f"released orphaned lease {lease_id} from a timed-out acquire")
+        return settled
+    _debug(f"pending acquire release failed for {surface_id}: {result.get('error')}")
+    return False
+
+
+def _resolve_pending_acquires(
+    token: str,
+    state: dict[str, Any],
+    *,
+    deadline: float,
+    final: bool = False,
+) -> bool:
+    """Resolve every pending acquire in ``state``. True if the deadline ran out."""
+    pending = state.get("pending_acquires")
+    if not isinstance(pending, dict):
+        return False
+    for surface_id, row in list(pending.items()):
+        if _remaining_timeout(deadline) is None:
+            _debug("pending acquire deadline reached; TTL cleanup remains")
+            return True
+        if isinstance(row, dict) and _resolve_pending_acquire(
+            token, surface_id, row, deadline=deadline, final=final
+        ):
+            pending.pop(surface_id, None)
+    if not pending:
+        state.pop("pending_acquires", None)
+    return False
+
+
 def _self_heal_eta(expires_at: Any) -> str:
     """Human phrase for when a `file://` lease auto-clears.
 
@@ -1219,8 +1378,7 @@ def _persist_or_remove_state(
     token: str,
     keep_lock_sidecar: bool = False,
 ) -> None:
-    leases = state.get("leases")
-    if isinstance(leases, dict) and leases:
+    if _has_tracked_rows(state):
         _save_state(workspace, slot, state, tool_use_id, token=token)
     else:
         _state_path(workspace, slot, tool_use_id).unlink(missing_ok=True)
@@ -1279,6 +1437,8 @@ def _rollback_batch_leases(
             leases.pop(key, None)
         else:
             _debug(f"rollback release failed for {key}: {result.get('error')}")
+    # Pending acquires are kept for the post-call release paths; see
+    # _PENDING_LATE_GRANT_GRACE_S for why rollback never resolves them.
     _persist_or_remove_state(
         workspace,
         slot,
@@ -1520,6 +1680,10 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             }
             if key not in rollback_keys:
                 rollback_keys.append(key)
+            # A pending row for this surface is kept even when this reply is
+            # idempotent: one grant does not account for every earlier request
+            # of this edit, and any still queued can commit later. The
+            # post-call release settles it.
             try:
                 _save_state(
                     workspace,
@@ -1535,6 +1699,20 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                 )
             continue
 
+        if result.get("delivery_uncertain") is True:
+            # The plane may have granted this lease without the reply arriving.
+            # Record it so the post-edit release and session end can find and
+            # release it instead of leaving it to block the next edit.
+            state["holder_uuid"] = holder_uuid
+            pending = state.setdefault("pending_acquires", {})
+            pending[surface_id] = {
+                "surface_id": surface_id,
+                "path": file_path,
+                "holder_uuid": holder_uuid,
+                "tool_use_id": payload.tool_use_id,
+                "host": payload.host,
+                "requested_at": time.time(),
+            }
         rollback()
         if result.get("error") == "held_by_other":
             expires_at = result.get("expires_at", "?")
@@ -1596,11 +1774,15 @@ def _release_state_file(
     deadline: float,
     expected_slot: str | None = None,
     expected_tool_use_id: str | None = None,
+    final: bool = False,
+    resolve_pending: bool = True,
 ) -> bool:
     """Release one state file under its stable lock.
 
     Returns whether the aggregate deadline was reached. Unsupported or
     ownership-mismatched state is preserved for a newer client or TTL cleanup.
+    ``final`` marks the session's last pass, which stops waiting for late grants.
+    ``resolve_pending=False`` releases only leases with a known id.
     """
     if not state_path.is_file():
         return False
@@ -1641,7 +1823,14 @@ def _release_state_file(
                         leases.pop(surface, None)
                     else:
                         _debug(f"release failed for {surface}: {result.get('error')}")
-            if isinstance(leases, dict) and leases:
+            if resolve_pending and not deadline_reached:
+                deadline_reached = _resolve_pending_acquires(
+                    token, state, deadline=deadline, final=final
+                )
+            if _has_tracked_rows(state):
+                # Re-sign the state: it changed, and an unsigned rewrite would
+                # read as untrusted to the next release and be left to the TTL.
+                state["integrity"] = _state_mac(state, token)
                 _write_json(state_path, state)
             else:
                 state_path.unlink(missing_ok=True)
@@ -1673,18 +1862,23 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
         )
     deadline = time.monotonic() + release_budget
     state_paths = _state_paths(workspace, session_id, deadline=deadline)
-    for state_path in state_paths:
-        if time.monotonic() >= deadline:
-            _debug("release-session deadline reached; TTL cleanup remains")
-            break
-        if _release_state_file(
-            state_path,
-            workspace=workspace,
-            token=token,
-            deadline=deadline,
-            expected_slot=session_id,
-        ):
-            break
+    # Leases with a known id go first across every file, so the budget is not
+    # spent looking up pending acquires that may have nothing left to release.
+    for resolve_pending in (False, True):
+        for state_path in state_paths:
+            if time.monotonic() >= deadline:
+                _debug("release-session deadline reached; TTL cleanup remains")
+                return 0
+            if _release_state_file(
+                state_path,
+                workspace=workspace,
+                token=token,
+                deadline=deadline,
+                expected_slot=session_id,
+                final=True,
+                resolve_pending=resolve_pending,
+            ):
+                return 0
     return 0
 
 
@@ -1732,7 +1926,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
         _debug(f"release-edit preserved state: {exc}")
         return 0
     leases = state.get("leases")
-    if not isinstance(leases, dict) or not leases:
+    if not isinstance(leases, dict) or not _has_tracked_rows(state):
         return 0
     release_budget = min(_batch_timeout_s(), 1.5) if args.host == "codex" else _batch_timeout_s()
     deadline = time.monotonic() + release_budget
@@ -1753,6 +1947,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             _debug(f"release-edit failed for {key}: {result.get('error')}")
             continue
         leases.pop(key, None)
+    _resolve_pending_acquires(token, state, deadline=deadline)
     _persist_or_remove_state(
         workspace,
         payload.session_id,
