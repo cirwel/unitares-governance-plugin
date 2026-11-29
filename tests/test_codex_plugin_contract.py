@@ -94,7 +94,9 @@ def test_codex_mcp_file_uses_concrete_supported_transport():
     assert "${" not in server["url"]
     assert "bearer_token_env_var" not in server
     assert server["startup_timeout_sec"] == 10
-    assert server["tool_timeout_sec"] == 60
+    # Covers the server's longest tool budgets (consult and delegate_inference,
+    # 480 s, plus 30 s cleanup); Codex's 60 s default abandoned them.
+    assert server["tool_timeout_sec"] == 600
 
 
 def test_defaults_preserve_explicit_operator_environment():

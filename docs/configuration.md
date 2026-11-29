@@ -80,6 +80,23 @@ Codex hooks trust only the bare `unitares-governance` server alias. Claude's
 plugin-scoped alias is host-specific and is not accepted at the Codex hook
 boundary.
 
+### Tool-call time limits
+
+Some governance tools run for minutes: `consult` and `delegate_inference` may
+take up to 480 seconds on the server, plus 30 seconds of cleanup. By default
+Claude Code abandons an HTTP MCP call after 300 seconds with no reply, and
+Codex after 60 seconds, which can discard an answer that was about to arrive.
+The bundled transports therefore set a 10-minute limit: `"timeout": 600000`
+(milliseconds) in `.mcp.json` and `tool_timeout_sec = 600` in
+`.codex-mcp.json`. The server enforces each tool's own limit, so these values
+only stop the client from giving up first.
+
+A server you register yourself replaces the bundled entry as a whole, so give
+it the same limit. For Claude Code, add `"timeout": 600000` to its entry in
+`~/.claude.json` or the project `.mcp.json`. For Codex, add
+`tool_timeout_sec = 600` under its `[mcp_servers.unitares-governance]` table in
+`~/.codex/config.toml`.
+
 ## Environment variables
 
 Explicit environment values take precedence over plugin defaults,
