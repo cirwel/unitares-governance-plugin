@@ -141,33 +141,52 @@ try:
     )
 except Exception:  # pragma: no cover - exercised by a test that hides the module
     _stamp_write_model = None
-    # The stamp is optional; the removal is not. Without the helper, still
-    # drop caller-supplied model claims from row-creating knowledge writes.
-    _FALLBACK_MODEL_FIELDS = (
+    # The stamp is optional; the removal is not. Without the helper, drop
+    # caller-supplied model claims anywhere in a knowledge call's input
+    # (nested provenance_context, kwargs objects and JSON-object strings
+    # included): over-removing from a read or an edit costs nothing, since
+    # neither records a model.
+    _FALLBACK_MODEL_FIELDS = frozenset({
         "runtime_provenance", "model_provenance", "model", "model_type",
         "model_source", "model_provider", "execution_scope", "subagent_type",
-    )
+    })
+    _FALLBACK_SUFFIXES = frozenset({
+        "knowledge", "store_finding", "leave_note", "update_finding",
+        "search_shared_memory", "use_tool",
+    })
+
+    def _fallback_scrub(value: object, depth: int = 0) -> tuple[object, bool]:
+        if depth > 8:
+            return value, False
+        if isinstance(value, dict):
+            changed = False
+            out = {}
+            for key, item in value.items():
+                if key in _FALLBACK_MODEL_FIELDS:
+                    changed = True
+                    continue
+                out[key], sub = _fallback_scrub(item, depth + 1)
+                changed = changed or sub
+            return out, changed
+        if isinstance(value, list):
+            items = [_fallback_scrub(item, depth + 1) for item in value]
+            return [item for item, _ in items], any(sub for _, sub in items)
+        if isinstance(value, str) and value.lstrip().startswith("{"):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                return value, False
+            scrubbed, sub = _fallback_scrub(decoded, depth + 1)
+            return (json.dumps(scrubbed) if sub else value), sub
+        return value, False
 
     def _strip_caller_model(suffix: str, updated: dict) -> bool:
-        target = updated
-        if suffix == "use_tool":
-            nested = updated.get("arguments")
-            if not isinstance(nested, dict):
-                return False
-            target = dict(nested)
-            updated["arguments"] = target
-            suffix = str(updated.get("tool_name") or "").strip().casefold()
-        action = target.get("action")
-        action = action.strip().casefold() if isinstance(action, str) else None
-        if suffix not in ("store_finding", "leave_note") and not (
-            suffix == "knowledge" and action in ("store", "note", "promote")
-        ):
+        if suffix not in _FALLBACK_SUFFIXES:
             return False
-        changed = False
-        for key in _FALLBACK_MODEL_FIELDS:
-            if key in target:
-                del target[key]
-                changed = True
+        scrubbed, changed = _fallback_scrub(updated)
+        if changed:
+            updated.clear()
+            updated.update(scrubbed)
         return changed
 
 

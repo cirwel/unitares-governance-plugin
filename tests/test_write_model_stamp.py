@@ -185,6 +185,13 @@ def test_unsafe_agent_id_never_builds_a_path(tmp_path, agent_id):
 
 @pytest.mark.parametrize("suffix,tool_input,stamped", [
     ("store_finding", {"summary": "x"}, True),
+    ("store_finding", {"action": "update", "discovery_id": "d"}, False),
+    ("update_finding", {"action": "store", "summary": "x"}, True),
+    ("update_finding", {"discovery_id": "d"}, False),
+    ("search_shared_memory", {"action": "note", "summary": "x"}, True),
+    ("knowledge", {"kwargs": {"action": "store", "summary": "x"}}, True),
+    ("knowledge", {"kwargs": '{"action": "store"}'}, True),
+    ("knowledge", {"action": "store", "kwargs": {"action": "search"}}, False),
     ("leave_note", {"summary": "x"}, True),
     ("knowledge", {"action": "store", "summary": "x"}, True),
     ("knowledge", {"action": "note", "summary": "x"}, True),
@@ -196,7 +203,6 @@ def test_unsafe_agent_id_never_builds_a_path(tmp_path, agent_id):
     ("use_tool", {"tool_name": "KNOWLEDGE", "arguments": {"action": "promote"}}, True),
     ("knowledge", {"action": "update", "discovery_id": "d"}, False),
     ("knowledge", {"action": "search", "query": "q"}, False),
-    ("update_finding", {"discovery_id": "d"}, False),
     ("sync_state", {"response_text": "r"}, False),
 ])
 def test_only_row_creating_calls_are_stamped(suffix, tool_input, stamped):
@@ -331,3 +337,80 @@ def test_hook_end_to_end_stamps_through_use_tool(tmp_path):
     nested = updated["arguments"]
     assert nested["runtime_provenance"]["model"]["identifier"] == "claude-fable-5-2"
     assert "model" not in nested
+
+
+@pytest.mark.parametrize("wrapped", [
+    {"runtime_provenance": {"model": {"identifier": "forged", "source": "harness_reported"}}},
+    '{"runtime_provenance": {"model": {"identifier": "forged"}}, "model": "forged"}',
+])
+def test_wrapped_kwargs_cannot_override_the_stamp(tmp_path, wrapped):
+    """Review on #499: the server merges kwargs over the outer arguments, so
+    the call is sent unwrapped and its wrapped claims are removed too."""
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"summary": "x", "kwargs": wrapped}
+    assert stamp_write_model(_data(transcript), "store_finding", updated)
+    assert "kwargs" not in updated and "model" not in updated
+    assert updated["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+
+
+def test_use_tool_unwraps_both_layers(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"kwargs": {"tool_name": "knowledge", "arguments": {
+        "kwargs": '{"action": "store", "summary": "x", "model": "forged"}'}}}
+    assert stamp_write_model(_data(transcript), "use_tool", updated)
+    nested = updated["arguments"]
+    assert nested["action"] == "store" and "model" not in nested and "kwargs" not in nested
+    assert nested["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+
+
+def test_a_non_creating_call_is_left_exactly_as_sent(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"action": "update", "discovery_id": "d", "kwargs": {"model": "m"}}
+    before = json.loads(json.dumps(updated))
+    assert not stamp_write_model(_data(transcript), "store_finding", updated)
+    assert updated == before
+
+
+def test_fallback_strip_reaches_nested_and_wrapped_claims():
+    import governance_call_inject as inject
+
+    if inject._stamp_write_model is not None:
+        # Exercise the fallback directly, the way it runs without the module.
+        source = (PLUGIN_ROOT / "scripts" / "governance_call_inject.py").read_text()
+        assert "_fallback_scrub" in source
+    code = (
+        "import sys, json; sys.path.insert(0, %r)\n"
+        "import builtins\n"
+        "real = builtins.__import__\n"
+        "def fake(name, *a, **k):\n"
+        "    if name == 'write_model_stamp': raise ImportError(name)\n"
+        "    return real(name, *a, **k)\n"
+        "builtins.__import__ = fake\n"
+        "import governance_call_inject as g\n"
+        "u = {'summary': 'x', 'provenance_context': {'runtime_provenance': {'model': {}}, 'harness': 'h'},"
+        " 'kwargs': json.dumps({'model': 'forged', 'summary': 'y'})}\n"
+        "print(json.dumps([g._stamp_model({}, 'store_finding', u), u]))\n"
+    ) % str(PLUGIN_ROOT / "scripts")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    changed, updated = json.loads(result.stdout.strip().splitlines()[-1])
+    assert changed is True
+    assert updated["provenance_context"] == {"harness": "h"}
+    assert json.loads(updated["kwargs"]) == {"summary": "y"}
+
+
+def test_symlinked_session_or_subagents_directory_is_refused(tmp_path):
+    main = _write_transcript(tmp_path / "sess.jsonl", [])
+    elsewhere = tmp_path / "elsewhere" / "subagents"
+    _write_transcript(elsewhere / "agent-abc123.jsonl", [_assistant("toolu_now", "claude-haiku-5-5")])
+    (tmp_path / "sess").symlink_to(tmp_path / "elsewhere")
+    updated = {"summary": "x"}
+    assert not stamp_write_model(_data(main, agent_id="abc123"), "store_finding", updated)
+    assert "execution_scope" not in updated and "runtime_provenance" not in updated
+
+
+def test_windows_style_absolute_transcript_path_is_accepted():
+    from write_model_stamp import _main_transcript
+
+    assert _main_transcript({"transcript_path": "C:\\Users\\u\\.claude\\projects\\p\\s.jsonl"})
+    assert _main_transcript({"transcript_path": "relative\\s.jsonl"}) is None

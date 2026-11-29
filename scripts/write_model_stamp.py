@@ -34,6 +34,7 @@ cache file.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 import stat
@@ -47,10 +48,17 @@ except ImportError:  # pragma: no cover - package-relative import in tests
 
 # Knowledge-graph calls that create a row. Updates are left alone: an edit must
 # not change the model a row says created it.
-CREATE_SUFFIXES = frozenset({"store_finding", "leave_note"})
+NOTE_SUFFIX = "leave_note"  # its own tool: always creates a row
 KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
 KNOWLEDGE_SUFFIX = "knowledge"
 GATEWAY_SUFFIX = "use_tool"
+# Aliases of `knowledge` and the action the server injects when the caller
+# names none (tool_stability._TOOL_ALIASES); an explicit action wins.
+KNOWLEDGE_ALIAS_ACTIONS = {
+    "store_finding": "store",
+    "update_finding": "update",
+    "search_shared_memory": "search",
+}
 
 # Fields a caller could use to claim a model or scope for this write.
 CALLER_MODEL_FIELDS = (
@@ -93,22 +101,75 @@ def _action(value: Any) -> Optional[str]:
     return value.strip().casefold() if isinstance(value, str) else None
 
 
+def unwrap_like_server(arguments: dict) -> dict:
+    """The arguments as server dispatch acts on them (params_step.unwrap_kwargs).
+
+    One ``kwargs`` level, an object or a JSON-object string, is merged over
+    the outer keys with its keys winning; any other ``kwargs`` value is left
+    in place, as the server leaves it. Returns a new dict.
+    """
+    if "kwargs" not in arguments:
+        return dict(arguments)
+    wrapped = arguments["kwargs"]
+    if isinstance(wrapped, str):
+        try:
+            wrapped = json.loads(wrapped)
+        except (ValueError, RecursionError):
+            return dict(arguments)
+    if not isinstance(wrapped, dict):
+        return dict(arguments)
+    flat = {key: value for key, value in arguments.items() if key != "kwargs"}
+    flat.update(wrapped)
+    return flat
+
+
+def _creates_row(tool: str, arguments: dict) -> bool:
+    if tool == NOTE_SUFFIX:
+        return True
+    if tool == KNOWLEDGE_SUFFIX:
+        action = arguments.get("action")
+    elif tool in KNOWLEDGE_ALIAS_ACTIONS:
+        # The alias's action applies only when the caller names none.
+        action = arguments["action"] if "action" in arguments else KNOWLEDGE_ALIAS_ACTIONS[tool]
+    else:
+        return False
+    return _action(action) in KNOWLEDGE_CREATE_ACTIONS
+
+
+def _tool(value: Any) -> Optional[str]:
+    return value.strip().casefold() if isinstance(value, str) else None
+
+
 def creation_target(suffix: str, tool_input: dict) -> Optional[dict]:
-    """The argument dict a row-creating call sends to the server, or None."""
-    if suffix in CREATE_SUFFIXES:
-        return tool_input
-    if suffix == KNOWLEDGE_SUFFIX:
-        return tool_input if _action(tool_input.get("action")) in KNOWLEDGE_CREATE_ACTIONS else None
+    """The row's arguments, as the server will read them, if this call creates
+    a row; else None. Does not modify ``tool_input``."""
+    flat = unwrap_like_server(tool_input)
+    if suffix != GATEWAY_SUFFIX:
+        return flat if _creates_row(suffix, flat) else None
+    target, nested = _tool(flat.get("tool_name")), flat.get("arguments")
+    if target is None or target == GATEWAY_SUFFIX or not isinstance(nested, dict):
+        return None  # the server refuses use_tool invoking use_tool
+    inner = unwrap_like_server(nested)
+    return inner if _creates_row(target, inner) else None
+
+
+def prepare_creation(suffix: str, updated: dict) -> Optional[dict]:
+    """Rewrite ``updated`` into the form the server acts on and return the dict
+    that holds the row's arguments, or None (``updated`` untouched) when the
+    call creates no row. Sending the unwrapped form means no wrapped value can
+    later override the stamp."""
+    target = creation_target(suffix, updated)
+    if target is None:
+        return None
     if suffix == GATEWAY_SUFFIX:
-        target = tool_input.get("tool_name")
-        nested = tool_input.get("arguments")
-        if not isinstance(target, str) or not isinstance(nested, dict):
-            return None
-        target = target.strip().casefold()
-        if target == GATEWAY_SUFFIX:
-            return None  # the server refuses use_tool invoking use_tool
-        return creation_target(target, nested)
-    return None
+        outer = unwrap_like_server(updated)
+        outer["arguments"] = target
+        updated.clear()
+        updated.update(outer)
+        return target
+    updated.clear()
+    updated.update(target)
+    return updated
 
 
 def _open_regular(path: Path) -> Optional[int]:
@@ -185,21 +246,36 @@ def _main_transcript(data: dict) -> Optional[str]:
     transcript = data.get("transcript_path")
     if (
         not isinstance(transcript, str)
-        or not transcript.startswith("/")
+        or not (os.path.isabs(transcript) or ntpath.isabs(transcript))
         or not transcript.endswith(".jsonl")
-        or len(transcript) <= len("/.jsonl")
+        or len(Path(transcript).name) <= len(".jsonl")
     ):
         return None
     return transcript
 
 
+def _is_real_dir(path: Path) -> bool:
+    try:
+        mode = os.lstat(path).st_mode
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISDIR(mode) and not stat.S_ISLNK(mode)
+
+
 def _subagent_transcript(transcript: str, agent_id: str) -> Optional[Path]:
-    """The subagent's own transcript, when this call came from one."""
+    """The subagent's own transcript, when this call came from one.
+
+    The session directory and its ``subagents`` directory must be real
+    directories, not symlinks: O_NOFOLLOW guards only the file itself.
+    """
     name = f"agent-{agent_id}.jsonl"
-    if transcript.endswith(f"/subagents/{name}"):
-        candidate = Path(transcript)  # already the subagent's file
+    given = Path(transcript)
+    if given.name == name and given.parent.name == "subagents":
+        candidate = given  # already the subagent's file
     else:
-        candidate = Path(transcript[: -len(".jsonl")]) / "subagents" / name
+        candidate = given.with_suffix("") / "subagents" / name
+    if not (_is_real_dir(candidate.parent) and _is_real_dir(candidate.parent.parent)):
+        return None
     fd = _open_regular(candidate)
     if fd is None:
         return None
@@ -209,20 +285,8 @@ def _subagent_transcript(transcript: str, agent_id: str) -> Optional[Path]:
 
 def strip_caller_model(suffix: str, updated: dict) -> bool:
     """Remove caller-supplied model fields from a row-creating call in place."""
-    target = creation_target(suffix, updated)
-    if target is None:
-        return False
-    if suffix == GATEWAY_SUFFIX:
-        target = _own_nested(updated)
-    return _strip(target)
-
-
-def _own_nested(updated: dict) -> dict:
-    # `updated` is a shallow copy; its nested arguments are still the caller's
-    # dict, so edit a copy of them instead.
-    nested = dict(updated["arguments"])
-    updated["arguments"] = nested
-    return nested
+    target = prepare_creation(suffix, updated)
+    return False if target is None else _strip(target)
 
 
 def _strip(target: dict) -> bool:
@@ -273,12 +337,11 @@ def stamp_write_model(data: dict, suffix: str, updated: dict) -> bool:
     Caller model fields are removed before the lookup runs, and a failed
     lookup only means no stamp: the removal stands either way.
     """
-    target = creation_target(suffix, updated)
+    original = dict(updated)
+    target = prepare_creation(suffix, updated)
     if target is None:
         return False
-    if suffix == GATEWAY_SUFFIX:
-        target = _own_nested(updated)
-    changed = _strip(target)
+    changed = _strip(target) or updated != original
     try:
         model, scope = _lookup(data)
     except Exception:
