@@ -84,6 +84,17 @@ head and honors `automerge-hold`, `do-not-merge`, and `governance-sensitive`.
 It updates a behind branch and waits for fresh CI, or merges the verified head
 using GitHub's normal protections. It never executes code from the PR.
 
+Operator-approved on 2026-11-28: the same workflow owns the version bump, on
+`auto/plugin-release-prep`. Claude's plugin cache is keyed by version, so the
+local deploy refuses any change to a file a host loads (everything except
+`skills/.attestations/`) at an unchanged version. When master has such a
+change, `scripts/dev/release-prep.py` writes one commit: parent current master,
+tree master with the six version fields moved to the next unused patch version.
+It waits while a healthy mirror PR is open, so one bump covers both. It merges
+only a head whose parent and tree are exactly that commit's, after CI passes,
+and honors the same hold labels. A hand bump on master closes its PR. You may
+still bump by hand in a PR; keep all six fields in step (CI checks this).
+
 Checks of what a skill says live in `cirwel/unitares`, beside the text they
 check. A test here that pins mirrored skill wording fails only after the
 canonical change has merged, on a mirror PR its author does not watch (#204,

@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Open, refresh, close or deliver the one patch-version bump master needs.
+
+Why: Claude's plugin cache is keyed by version, so the local deploy refuses a
+same-version change to any file a host loads. Package changes (mostly verified
+skill-mirror deliveries) used to land without a bump and wait on a hand-written
+"prepare vX" PR. This lane makes that PR, and merges it only when its head is
+the one commit this script would write: parent = current master, tree = master
+with the six version fields moved from V to the next unused patch version.
+
+Safety: runs trusted default-branch code only. The PR's commit is inspected as
+Git objects (parents, tree id); nothing from it is checked out or executed.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+REPO = "cirwel/unitares-governance-plugin"
+BRANCH = "auto/plugin-release-prep"
+MIRROR_BRANCH = "auto/plugin-skill-sync"
+HOLD_LABELS = ("automerge-hold", "do-not-merge", "governance-sensitive")
+# Paths no host loads, so a change there needs no bump. Keep equal to fleet-ops
+# unitares-local/deploy/gov-plugin-hosts.py CACHE_EXCLUDED_PREFIXES, which the
+# local deploy uses for the same decision.
+EXCLUDED_PREFIXES = ("skills/.attestations/",)
+MANIFEST = ".claude-plugin/plugin.json"
+# A mirror PR that is open, ready, unheld and not red usually lands within an
+# hour; bumping first would only force a second bump. Past this age it is not
+# clearing by itself, and it must not starve every other release.
+MIRROR_WAIT_SECONDS = 3 * 3600
+BOT_NAME = "unitares-agents[bot]"
+BOT_EMAIL = "342195540+unitares-agents[bot]@users.noreply.github.com"
+
+SEMVER = r"\d+\.\d+\.\d+"
+# Each site names exactly one version field. Anchored so that an unrelated
+# version string (a dependency, a link) can never be rewritten.
+SITES = (
+    (".claude-plugin/plugin.json", re.compile(rf'^(  "version": ")({SEMVER})(",?)$', re.M)),
+    (".claude-plugin/marketplace.json", re.compile(rf'^(      "version": ")({SEMVER})(",?)$', re.M)),
+    (".codex-plugin/plugin.json", re.compile(rf'^(  "version": ")({SEMVER})(",?)$', re.M)),
+    ("pyproject.toml", re.compile(rf'^(version = ")({SEMVER})(")$', re.M)),
+    ("README.md", re.compile(rf'(img\.shields\.io/badge/version-)({SEMVER})(-blue\.svg)')),
+    ("scripts/checkin.py", re.compile(rf'^(DEFAULT_PLUGIN_VERSION = ")({SEMVER})(")$', re.M)),
+)
+
+
+class Hold(Exception):
+    """This run cannot establish a safe next step; nothing was written."""
+
+
+class Stuck(Hold):
+    """Later runs will not clear this by themselves; it needs a person or agent."""
+
+
+class Waiting(Hold):
+    """Expected to clear on a later run (pending CI, an open mirror PR)."""
+
+
+def git(*args: str, env: dict | None = None, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", *args], capture_output=True, input=data, check=False,
+                            env=None if env is None else {**os.environ, **env})
+    if result.returncode:
+        raise Hold("Git verification failed; nothing written")
+    return result.stdout
+
+
+def api(path: str, method: str = "GET", body=None):
+    command = ["gh", "api", "--method", method, f"repos/{REPO}/{path}"]
+    if body is not None:
+        command += ["--input", "-"]
+    result = subprocess.run(command, input=None if body is None else json.dumps(body),
+                            text=True, capture_output=True, check=False)
+    if result.returncode:
+        # Error bodies can carry untrusted text; keep the hold message fixed.
+        raise Hold(f"GitHub {method} {path.split('?')[0]} failed; no bypass attempted")
+    return json.loads(result.stdout) if result.stdout else None
+
+
+def key(version: str) -> tuple[int, int, int]:
+    major, minor, patch = (int(p) for p in version.split("."))
+    return major, minor, patch
+
+
+def bump(version: str) -> str:
+    major, minor, patch = key(version)
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def blob(ref: str, path: str) -> bytes:
+    return git("cat-file", "blob", f"{ref}:{path}")
+
+
+def manifest_version(ref: str) -> str | None:
+    try:
+        value = json.loads(git("cat-file", "blob", f"{ref}:{MANIFEST}"))["version"]
+    except (Hold, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(SEMVER, value) else None
+
+
+def site_versions(ref: str) -> dict[str, str]:
+    found = {}
+    for path, pattern in SITES:
+        matches = pattern.findall(blob(ref, path).decode("utf-8"))
+        if len(matches) != 1:
+            raise Stuck(f"{path} must carry exactly one version field")
+        found[path] = matches[0][1]
+    return found
+
+
+def loadable_tree(ref: str) -> dict[str, tuple[str, str]]:
+    entries = {}
+    for record in git("ls-tree", "-r", "-z", ref).split(b"\0"):
+        if not record:
+            continue
+        meta, raw = record.split(b"\t", 1)
+        mode, kind, oid = meta.decode("ascii").split()
+        path = raw.decode("utf-8", "surrogateescape")
+        if path.startswith(EXCLUDED_PREFIXES):
+            continue
+        if kind != "blob" or mode not in ("100644", "100755"):
+            # The deploy refuses these too; a bump cannot make them deployable.
+            raise Stuck("Master has a symlink or non-file entry the deploy cannot cache")
+        entries[path] = (mode, oid)
+    return entries
+
+
+def plan(master: str) -> tuple[str, str] | None:
+    """Return (current, target) when master needs a bump, else None."""
+    master = git("rev-parse", "--verify", f"{master}^{{commit}}").decode().strip()
+    current = site_versions(master)
+    versions = set(current.values())
+    if len(versions) != 1:
+        raise Stuck("The six version fields on master disagree; fix them by hand")
+    (version,) = versions
+    if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise Stuck("Shallow clone; full first-parent history is required")
+    history = git("log", "--first-parent", "--format=%H", master, "--", MANIFEST).decode().split()
+    if not history:
+        raise Stuck("No history for the plugin manifest; is the clone shallow?")
+    introduced, earlier = None, set()
+    for commit in history:
+        here = manifest_version(commit)
+        if introduced is None:
+            if here == version and manifest_version(f"{commit}^") != version:
+                introduced = commit
+            continue
+        if here:
+            earlier.add(here)
+    if introduced is None:
+        raise Stuck("Could not find the commit that set the current version")
+    reused = version in earlier
+    changed = loadable_tree(master) != loadable_tree(introduced)
+    if not (changed or reused):
+        return None
+    if reused and introduced == master:
+        # A revert back to an old version just landed. A bot bump here could
+        # chase a human's deliberate change; let someone look first.
+        raise Stuck(f"Master reuses version {version}; bump it by hand past the highest seen")
+    target = bump(max([version, *earlier], key=key))
+    return version, target
+
+
+def expected_tree(master: str, current: str, target: str) -> str:
+    """The exact tree the release commit must have: master with six fields moved."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        git("read-tree", master, env=env)
+        for path, pattern in SITES:
+            text = blob(master, path).decode("utf-8")
+            new, count = pattern.subn(lambda m: m.group(1) + target + m.group(3), text)
+            if count != 1 or pattern.findall(text)[0][1] != current:
+                raise Stuck(f"{path} did not carry exactly one {current} version field")
+            mode = git("ls-tree", master, "--", path).split()[0].decode()
+            oid = git("hash-object", "-w", "--stdin", data=new.encode("utf-8")).decode().strip()
+            git("update-index", "--cacheinfo", f"{mode},{oid},{path}", env=env)
+        return git("write-tree", env=env).decode().strip()
+
+
+def is_release_commit(commit: str, master: str, tree: str) -> bool:
+    lines = git("cat-file", "-p", commit).decode("utf-8", "replace").split("\n")
+    header = lines[:lines.index("")] if "" in lines else lines
+    parents = [line.split()[1] for line in header if line.startswith("parent ")]
+    trees = [line.split()[1] for line in header if line.startswith("tree ")]
+    return parents == [master] and trees == [tree]
+
+
+def commit_message(current: str, target: str) -> str:
+    return (f"chore(release): prepare v{target}\n\n"
+            f"Moves the six plugin version fields from {current} to {target}, because\n"
+            f"files a host loads changed at {current}. Written by scripts/dev/release-prep.py.\n")
+
+
+def write_commit(master: str, tree: str, current: str, target: str) -> str:
+    who = {"GIT_AUTHOR_NAME": BOT_NAME, "GIT_AUTHOR_EMAIL": BOT_EMAIL,
+           "GIT_COMMITTER_NAME": BOT_NAME, "GIT_COMMITTER_EMAIL": BOT_EMAIL}
+    return git("commit-tree", tree, "-p", master, "-m", commit_message(current, target),
+               env=who).decode().strip()
+
+
+def push(commit: str, expected_remote: str) -> None:
+    # Compare-and-swap against what this run saw, so a concurrent writer wins
+    # and this run's next pass re-plans. The token stays out of argv.
+    helper = "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f"
+    git("-c", "credential.helper=", "-c", f"credential.helper={helper}",
+        "push", "-q", f"--force-with-lease=refs/heads/{BRANCH}:{expected_remote}",
+        f"https://github.com/{REPO}.git", f"{commit}:refs/heads/{BRANCH}")
+
+
+def same_repo(pr: dict) -> bool:
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    return ((head.get("repo") or {}).get("full_name") == REPO
+            and (base.get("repo") or {}).get("full_name") == REPO
+            and base.get("ref") == "master")
+
+
+def open_prs(branch: str) -> list[dict]:
+    prs = api(f"pulls?state=open&head=cirwel:{branch}&base=master&per_page=100")
+    return [p for p in prs if same_repo(p) and (p.get("head") or {}).get("ref") == branch]
+
+
+def latest_ci(head: str) -> dict | None:
+    runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")["workflow_runs"]
+    eligible = [r for r in runs if r.get("path") == ".github/workflows/ci.yml"
+                and r.get("head_sha") == head
+                and (r.get("head_repository") or {}).get("full_name") == REPO]
+    return max(eligible, key=lambda r: r["id"], default=None)
+
+
+def held(pr: dict) -> bool:
+    return any(label["name"] in HOLD_LABELS for label in pr.get("labels", []))
+
+
+def mirror_pending() -> int | None:
+    """A healthy mirror PR that should land first, or None."""
+    for pr in open_prs(MIRROR_BRANCH):
+        if pr.get("draft") or held(pr):
+            continue
+        run = latest_ci(pr["head"]["sha"])
+        if run and run.get("status") == "completed" and run.get("conclusion") != "success":
+            continue
+        stamp = api(f"commits/{pr['head']['sha']}")["commit"]["committer"]["date"]
+        age = (datetime.now(timezone.utc)
+               - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds()
+        if age < MIRROR_WAIT_SECONDS:
+            return pr["number"]
+    return None
+
+
+def remote_branch() -> str:
+    refs = git("ls-remote", f"https://github.com/{REPO}.git", f"refs/heads/{BRANCH}").split()
+    return refs[0].decode() if refs else ""
+
+
+def body(current: str, target: str) -> str:
+    return (f"Moves the plugin version from {current} to {target} in its six fields. No other change.\n\n"
+            f"Files a host loads changed on master at {current}, and Claude's plugin cache is keyed by "
+            "version, so the local deploy refuses to advance until the version moves.\n\n"
+            "Opened by `scripts/dev/release-prep.py` from the Verified mirror delivery workflow. It merges "
+            "only a head whose parent is current master and whose tree is exactly master with these six "
+            "fields changed, after CI passes, under normal repository protections. A newer master "
+            "replaces this branch; a hand bump on master closes this PR.\n\n"
+            "Classification: fix\n")
+
+
+def reconcile(*, apply: bool) -> str:
+    master = api("branches/master")["commit"]["sha"]
+    git("fetch", "--quiet", "--no-tags", "origin",
+        "+refs/heads/master:refs/release-prep/base")
+    if git("rev-parse", "refs/release-prep/base").decode().strip() != master:
+        raise Waiting("Master moved while fetching; the next run re-plans")
+    prs = open_prs(BRANCH)
+    if len(prs) > 1:
+        raise Stuck("Multiple release-prep PRs require reconciliation")
+    pr = prs[0] if prs else None
+    needed = plan(master)
+    if needed is None:
+        if pr is None:
+            return "Master needs no version bump"
+        if not apply:
+            return f"Would close #{pr['number']}: master needs no version bump"
+        api(f"issues/{pr['number']}/comments", "POST",
+            {"body": "Master no longer needs this bump (its version already covers its files). Closing."})
+        api(f"pulls/{pr['number']}", "PATCH", {"state": "closed"})
+        return f"Closed #{pr['number']}: master needs no version bump"
+    current, target = needed
+    waiting = mirror_pending()
+    if waiting:
+        raise Waiting(f"Mirror PR #{waiting} lands first, so one bump covers both")
+    tree = expected_tree(master, current, target)
+    if pr is not None:
+        if held(pr):
+            raise Waiting(f"#{pr['number']} carries a maintainer hold label")
+        head = pr["head"]["sha"]
+        git("fetch", "--quiet", "--no-tags", "origin",
+            f"+refs/pull/{pr['number']}/head:refs/release-prep/head")
+        if git("rev-parse", "refs/release-prep/head").decode().strip() != head:
+            raise Waiting("PR head moved while fetching; the next run re-checks")
+        if not is_release_commit(head, master, tree):
+            if not apply:
+                return f"Would refresh #{pr['number']} to {target} on {master[:12]}"
+            push(write_commit(master, tree, current, target), head)
+            api(f"pulls/{pr['number']}", "PATCH",
+                {"title": f"chore(release): prepare v{target}", "body": body(current, target)})
+            return f"Refreshed #{pr['number']}: {current} -> {target} on {master[:12]}"
+        if pr.get("draft"):
+            raise Waiting(f"#{pr['number']} is a draft; a maintainer turned it back")
+        run = latest_ci(head)
+        if not run or run.get("status") != "completed":
+            raise Waiting(f"CI for #{pr['number']} has not finished")
+        if run.get("conclusion") != "success":
+            raise Stuck(f"CI failed on #{pr['number']}; read that run, then fix master or re-run it")
+        if not apply:
+            return f"Verified #{pr['number']} at {head}; would merge {current} -> {target}"
+        fresh = api(f"pulls/{pr['number']}")
+        if (fresh["head"]["sha"] != head or held(fresh) or fresh.get("draft")
+                or fresh.get("state") != "open"
+                or api("branches/master")["commit"]["sha"] != master):
+            raise Waiting("PR or master changed during verification")
+        result = api(f"pulls/{pr['number']}/merge", "PUT", {
+            "sha": head, "merge_method": "squash",
+            "commit_title": f"chore(release): prepare v{target} (#{pr['number']})",
+            "commit_message": f"Verified release commit: parent {master}, tree {tree}.\n",
+        })
+        if not result.get("merged"):
+            raise Hold("GitHub did not merge the verified head; protections remain in force")
+        return f"Merged #{pr['number']}: {current} -> {target}, merge {result['sha']}"
+    if not apply:
+        return f"Would open a release-prep PR: {current} -> {target} on {master[:12]}"
+    push(write_commit(master, tree, current, target), remote_branch())
+    opened = api("pulls", "POST", {"title": f"chore(release): prepare v{target}", "head": BRANCH,
+                                   "base": "master", "body": body(current, target), "draft": False})
+    return f"Opened #{opened['number']}: {current} -> {target}"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        message, status = reconcile(apply=args.apply), 0
+    except Waiting as exc:
+        message, status = f"Release prep waiting: {exc}", 0
+    except Hold as exc:
+        message, status = f"Release prep held: {exc}", 1
+    except (KeyError, ValueError, TypeError):
+        message, status = "Release prep held: GitHub returned an unexpected response; nothing written", 1
+    print(message)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            summary.write(message + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

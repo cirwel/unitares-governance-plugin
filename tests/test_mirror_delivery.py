@@ -423,7 +423,8 @@ def test_privileged_workflow_uses_only_trusted_code_and_scoped_token():
     assert triggers["workflow_run"]["workflows"] == ["CI"]
     job = workflow["jobs"]["deliver"]
     assert job["environment"] == "mirror-delivery"
-    checkout, app, execute = job["steps"]
+    checkout, app, execute, release = job["steps"]
+    assert release["run"] == "python3 scripts/dev/release-prep.py --apply"
     assert checkout["with"]["ref"] == "master"
     assert checkout["with"]["persist-credentials"] is False
     assert app["with"]["repositories"] == "unitares-governance-plugin"
