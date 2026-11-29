@@ -132,7 +132,11 @@ def _read_bounded_regular_json(
     path: Path, *, max_bytes: int, require_private_owner: bool = False
 ) -> dict[str, Any]:
     """Open ``path`` once with O_NOFOLLOW, verify fstat/size, and parse JSON."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError:

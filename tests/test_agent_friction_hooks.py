@@ -300,6 +300,44 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     assert UUID_B in out_stale["reason"]
     assert CSID_B not in out_stale["reason"]
 
+    # Truncated idle turn (>2 MiB without boundary): withhold injection, allow explicit
+    # replacement CSID_B (not falsely denied against idle cache A), still deny bare identity().
+    with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 512):
+        _write_transcript(
+            tx,
+            [
+                {"step_index": 10, "type": "USER_INPUT", "content": "resume long"},
+                *_turn_start_session_entries(
+                    step_base=11,
+                    tool="start_session",
+                    args={"force_new": True},
+                    resp_uuid=UUID_B,
+                    resp_csid=CSID_B,
+                ),
+                {"step_index": 13, "type": "GENERIC", "content": "z" * 1024},
+            ],
+        )
+        assert governance_call_inject._decide_agy(
+            resumed_omitted, json.dumps(resumed_omitted)
+        ) == {"decision": "allow"}
+        assert governance_call_inject._decide_agy(
+            resumed_explicit_b, json.dumps(resumed_explicit_b)
+        ) == {"decision": "allow"}
+        idle_trunc_bare_id = {
+            **resumed_omitted,
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "unitares-governance",
+                    "ToolName": "identity",
+                    "Arguments": {},
+                },
+            },
+        }
+        assert governance_call_inject._decide_agy(
+            idle_trunc_bare_id, json.dumps(idle_trunc_bare_id)
+        )["decision"] == "deny"
+
 
 def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -840,7 +878,7 @@ def test_file_lease_corrupt_integrity_oversized_record_and_expired_deadline_pres
     corrupt_path.write_text(json.dumps(corrupt_state), encoding="utf-8")
     corrupt_path.chmod(0o600)
 
-    # Oversized record (> _MAX_DIAGNOSTIC_STATE_BYTES) AND symlink to one are skipped before parsing.
+    # Oversized record (> _MAX_DIAGNOSTIC_STATE_BYTES), symlink, and FIFO are skipped cleanly.
     huge_path = file_lease_hook._state_path(tmp_path, slot, huge_tid)
     huge_path.write_text(
         json.dumps({"slot": slot, "pad": "a" * (file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES + 1024)}),
@@ -849,11 +887,15 @@ def test_file_lease_corrupt_integrity_oversized_record_and_expired_deadline_pres
     huge_path.chmod(0o600)
     symlink_path = file_lease_hook._state_path(tmp_path, slot, "call-symlink-1")
     symlink_path.symlink_to(huge_path)
+    fifo_path = file_lease_hook._state_path(tmp_path, slot, "call-fifo-1")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(fifo_path, 0o600)
     discovered = file_lease_hook._state_paths(
         tmp_path, slot, max_bytes=file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES
     )
     assert huge_path not in discovered
     assert symlink_path not in discovered
+    assert fifo_path not in discovered
 
     # Expired deadline must immediately return None.
     assert (

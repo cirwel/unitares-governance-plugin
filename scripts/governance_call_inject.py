@@ -796,6 +796,15 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     - ``"idle"``: slot cache exists and is not marked ``prior_process``, but is
       idle past the session TTL with no current-turn replacement; still guards
       against foreign proof and bare identity(), but is NOT auto-injected.
+    - ``"truncated"``: the current turn exceeded the 2 MiB transcript scan
+      window without reaching its boundary; withholds auto-injection and
+      foreign-proof denies (a same-turn handoff may have scrolled off) while
+      retaining any live cached binding for bare-identity and duplicate-mint
+      guards.
+    - ``"truncated_idle"``: same truncated-turn safeguard over an idle cache;
+      withholds auto-injection and foreign-proof denies (so a scrolled-off
+      replacement session's explicit proof is not falsely rejected) while
+      retaining bare-identity protection.
     - ``"none"``: no usable or idle binding found.
     """
     cached: dict = {}
@@ -896,11 +905,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
     binding, binding_state = _agy_effective_binding(data, raw)
     binding_idle = binding_state in ("idle", "truncated_idle")
     can_inject = binding_state in ("live", "turn_transcript")
-    # On a live-cache truncated turn (>2 MiB without turn boundary), a valid
-    # same-turn handoff may have scrolled off, so skip foreign-proof mismatch
-    # checks (avoiding false denies on a successor's CSID) while keeping
-    # bare-identity and duplicate-mint guards active and withholding injection.
-    proof_binding = {} if binding_state == "truncated" else binding
+    # On any truncated turn (>2 MiB without turn boundary), a valid same-turn
+    # handoff or idle-slot replacement may have scrolled off, so skip
+    # foreign-proof mismatch checks (avoiding false denies on the replacement
+    # session's CSID) while keeping bare-identity and duplicate-mint guards
+    # active and withholding injection.
+    proof_binding = {} if binding_state in ("truncated", "truncated_idle") else binding
 
     if suffix in GATEWAY_SUFFIXES:
         inner_tool = str(
