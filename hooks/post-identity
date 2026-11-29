@@ -209,9 +209,11 @@ if not uuid_val:
 
 # Read the existing owner from the protected HOME primary, never the
 # workspace-controlled compatibility mirror. A different UUID may replace it
-# only when session-start already marked that slot as a prior process and the
-# tool declares exact parent lineage. Missing caller role evidence therefore
-# cannot turn a subagent result into the driver's identity.
+# when the slot is already marked prior_process (session-start / idle / stale-
+# binding eviction) or when a live-process mint declares exact parent lineage
+# that the server accepted. Missing caller role evidence or a server-rejected
+# coincidental lineage claim cannot turn a subagent result into the driver's
+# identity.
 _existing = {}
 try:
     sys.path.insert(0, sys.argv[2])
@@ -220,6 +222,64 @@ try:
 except Exception:
     _existing = {}
 _cached_uuid = str(_existing.get("uuid") or "")
+_resumed = resp.get("is_new") is False or canonical.get("is_new") is False
+
+
+def _lineage_claim_rejected(resp_obj, canon_obj, expected_parent):
+    summary = resp_obj.get("state_summary") if isinstance(resp_obj.get("state_summary"), dict) else {}
+    canon_summary = canon_obj.get("state_summary") if isinstance(canon_obj.get("state_summary"), dict) else {}
+    id_ctx = resp_obj.get("identity_context") if isinstance(resp_obj.get("identity_context"), dict) else {}
+    canon_id_ctx = canon_obj.get("identity_context") if isinstance(canon_obj.get("identity_context"), dict) else {}
+
+    def _collect_str(val):
+        if isinstance(val, str) and val.strip():
+            return [val.strip().lower()]
+        if isinstance(val, dict):
+            if val.get("rejected") is True:
+                return ["rejected"]
+            out = []
+            for key in ("status", "outcome", "state", "reason", "lineage_state"):
+                item = val.get(key)
+                if isinstance(item, str) and item.strip():
+                    out.append(item.strip().lower())
+            return out
+        return []
+
+    signals = []
+    for candidate in (
+        resp_obj.get("lineage_state"),
+        canon_obj.get("lineage_state"),
+        summary.get("lineage_state"),
+        canon_summary.get("lineage_state"),
+        resp_obj.get("lineage_resolution"),
+        canon_obj.get("lineage_resolution"),
+        summary.get("lineage_resolution"),
+        canon_summary.get("lineage_resolution"),
+        resp_obj.get("identity_resolution_outcome"),
+        canon_obj.get("identity_resolution_outcome"),
+        id_ctx.get("identity_resolution_outcome"),
+        canon_id_ctx.get("identity_resolution_outcome"),
+    ):
+        signals.extend(_collect_str(candidate))
+
+    for token in signals:
+        if "rejected" in token or token in ("no_lineage_declared", "demoted", "cleared"):
+            return True
+
+    for container in (resp_obj, canon_obj):
+        if "parent_agent_id" in container:
+            recorded_parent = container.get("parent_agent_id")
+            if not isinstance(recorded_parent, str) or recorded_parent.strip() != expected_parent:
+                return True
+        thread_ctx = container.get("thread_context")
+        if isinstance(thread_ctx, dict) and thread_ctx.get("parent_cleared") is True:
+            return True
+        next_act = container.get("next_action")
+        if isinstance(next_act, str) and "declared parent was not recorded as lineage" in next_act.lower():
+            return True
+
+    return False
+
 
 # Resume-shaped tools (identity, bind_session) don't carry spawn_reason, so
 # the subagent guard above can't see a subagent's identity() call — observed
@@ -252,13 +312,24 @@ if suffix in ("identity", "bind_session"):
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_tool_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_tool_input or {}).get("parent_agent_id") or "").strip()
+    _lineage_rejected = _lineage_claim_rejected(resp, canonical, _parent) if _parent else False
     _declared_successor = (
-        _existing.get("prior_process") is True
+        not _resumed
         and _parent == _cached_uuid
-        and _spawn_reason in {"explicit", "compaction"}
+        and _spawn_reason in {"explicit", "compaction", "dispatch", "dialectic_reviewer"}
+        and not _lineage_rejected
     )
-    if _cached_uuid and not _declared_successor:
-        _skip("mint_uuid_mismatch_without_authoritative_lineage")
+    _inherited_mint = (
+        _existing.get("prior_process") is True
+        and not _resumed
+        and not _lineage_rejected
+    )
+    if _cached_uuid and not (_declared_successor or _inherited_mint):
+        _skip(
+            "mint_lineage_rejected_not_cached"
+            if _lineage_rejected
+            else "mint_uuid_mismatch_without_authoritative_lineage"
+        )
 
 # Identity ontology (, §S11): the
 # workspace cache is a lineage anchor, not a resume credential. We stamp
@@ -294,7 +365,6 @@ payload = {
 # onboard/start_session can also RESUME (is_new=false); that is no mint, so the
 # cached provenance stays (a resume's state_summary describes the call, not
 # the identity's birth).
-_resumed = resp.get("is_new") is False or canonical.get("is_new") is False
 if suffix in ("onboard", "start_session"):
     _summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
     _canon_summary = canonical.get("state_summary") if isinstance(canonical.get("state_summary"), dict) else {}

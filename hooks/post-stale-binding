@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
+#
+# Fires after governance MCP calls. When the server authoritatively rejects the
+# slot's cached client_session_id as dead (e.g. DB reset / secret rotation /
+# deleted agent / expired strict session), marks ~/.unitares/session-<slot>.json
+# prior_process=true so PreToolUse stops re-injecting the dead binding and
+# allows start_session(force_new=true) on the next call.
+#
+# Never blocks or produces output on failure (always exits 0).
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+HOOK_HOST="claude"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host)
+      [[ $# -ge 2 ]] || exit 0
+      HOOK_HOST="$2"
+      shift 2
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+done
+
+if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" && "${HOOK_HOST}" != "agy" ]]; then
+  exit 0
+fi
+
+# Fast path (<1ms): authoritative slot bindings live under $HOME/.unitares.
+# When absent or stdin is a TTY, there is nothing to evict.
+if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
+  if [[ "${HOOK_HOST}" == "agy" ]]; then
+    printf '{}\n'
+  fi
+  exit 0
+fi
+
+HELPER="${PLUGIN_ROOT}/scripts/stale_binding.py"
+if [[ ! -f "${HELPER}" ]]; then
+  if [[ "${HOOK_HOST}" == "agy" ]]; then
+    printf '{}\n'
+  fi
+  exit 0
+fi
+
+python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || {
+  if [[ "${HOOK_HOST}" == "agy" ]]; then
+    printf '{}\n'
+  fi
+}
+exit 0
