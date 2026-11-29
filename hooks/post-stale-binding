@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
 #
-# Fires after governance MCP calls. When the server authoritatively rejects the
-# slot's cached client_session_id as dead (e.g. DB reset / secret rotation /
-# deleted agent / expired strict session), marks ~/.unitares/session-<slot>.json
-# prior_process=true so PreToolUse stops re-injecting the dead binding and
-# allows start_session(force_new=true) on the next call.
+# Runs synchronously after governance MCP calls so eviction completes before
+# the model's next recovery tool call starts. Healthy calls exit in <1ms pure
+# bash without spawning Python; when a refusal token is present, stale_binding.py
+# verifies the envelope and marks ~/.unitares/session-<slot>.json
+# prior_process=true (prior_process_reason=server_rejected).
 #
 # Never blocks or produces output on failure (always exits 0).
 set -uo pipefail
@@ -31,16 +31,31 @@ if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
 fi
 
-# Fast path (<1ms): authoritative slot bindings live under $HOME/.unitares.
-# When absent or stdin is a TTY, there is nothing to evict.
+# Fast path (<1ms, zero forks): authoritative slot bindings live under
+# $HOME/.unitares. When absent or stdin is a TTY, there is nothing to evict.
 if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
   exit 0
 fi
+
+HOOK_INPUT=""
+IFS= read -r -d '' -n 1048577 HOOK_INPUT || true
+if [[ -z "${HOOK_INPUT}" || ${#HOOK_INPUT} -gt 1048576 ]]; then
+  exit 0
+fi
+
+# Fast path (<1ms, zero forks): skip Python completely on healthy responses.
+case "${HOOK_INPUT}" in
+  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*)
+    ;;
+  *)
+    exit 0
+    ;;
+esac
 
 HELPER="${PLUGIN_ROOT}/scripts/stale_binding.py"
 if [[ ! -f "${HELPER}" ]]; then
   exit 0
 fi
 
-python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
 exit 0

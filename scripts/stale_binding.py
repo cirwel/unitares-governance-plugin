@@ -17,13 +17,12 @@ explicitly echoing ``cached_csid``):
 - ``stable_session_id_rejected`` / ``STABLE_SESSION_ID_REJECTED`` with an
   explicit terminal reason (``tag_mismatch``, ``no_such_agent``,
   ``agent_deleted``, ``legacy_session_id``, ``ambiguous_prefix``); and
-- ``SESSION_ID_NAMES_NO_IDENTITY`` / ``session_resolve_miss`` with
-  ``caller_sent_session_id is True`` and no store-outage signal.
+- ``SESSION_ID_NAMES_NO_IDENTITY`` / ``session_resolve_miss`` on structured
+  identity-refusal envelopes with ``caller_sent_session_id is True`` and no
+  store-outage signal.
 
-Only the outer MCP transport wrapper is unwrapped (never nested ``data`` /
-``result`` / agent-authored content), and transient / store-outage responses
-(``TIMEOUT``, ``server_error``, ``PATH2_DB_FAIL`` / ``pg_lookup_exception``,
-``lookup_unavailable``, store-unavailable notes) leave the cache untouched.
+When matched, marks the slot cache ``prior_process: true`` with
+``prior_process_reason: "server_rejected"`` via ``update_session_cache``.
 """
 
 from __future__ import annotations
@@ -38,11 +37,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _session_cache_io import update_session_cache  # noqa: E402
-from _session_lookup import (  # noqa: E402
-    _extract_slot,
-    load_authoritative_session_for_hook,
-    resolve_proof_session_file,
-)
+from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
 from governance_tool_name import governance_tool_suffix  # noqa: E402
 from session_cache import _cache_path  # noqa: E402
 
@@ -56,6 +51,15 @@ DEAD_STABLE_SESSION_REASONS = frozenset({
     "ambiguous_prefix",
 })
 
+IDENTITY_REFUSAL_ERROR_CODES = frozenset({
+    "IDENTITY_REQUIRED",
+    "UNBOUND_CALL",
+    "SESSION_ID_NAMES_NO_IDENTITY",
+    "SESSION_RESOLVE_MISS",
+    "STABLE_SESSION_ID_REJECTED",
+    "RESUME_FAILED",
+})
+
 TRANSIENT_REASONS = frozenset({
     "pg_lookup_exception",
     "lookup_unavailable",
@@ -63,7 +67,7 @@ TRANSIENT_REASONS = frozenset({
     "timeout",
 })
 
-TRANSIENT_ERROR_CODES = frozenset({
+NON_EVICTABLE_ERROR_CODES = frozenset({
     "TIMEOUT",
     "SERVER_ERROR",
     "INTERNAL_ERROR",
@@ -73,7 +77,7 @@ TRANSIENT_ERROR_CODES = frozenset({
     "VALIDATION_ERROR",
 })
 
-TRANSIENT_ERRORS = frozenset({
+NON_EVICTABLE_ERRORS = frozenset({
     "timeout",
     "server_error",
     "internal_error",
@@ -135,31 +139,60 @@ def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]
     return None, False
 
 
+def _non_empty_value(mapping: dict[str, Any], key: str) -> tuple[bool, Any]:
+    """Return ``(present_non_empty, raw_value)`` for ``key`` in ``mapping``."""
+    if key not in mapping:
+        return False, None
+    val = mapping.get(key)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return False, None
+    return True, val
+
+
 def _effective_call_arguments(
     suffix: str,
     tool_input: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Merge outer arguments, ``kwargs``, and ``use_tool.arguments`` with server precedence."""
-    effective: dict[str, Any] = dict(tool_input)
+    """Merge outer arguments, ``kwargs``, and ``use_tool.arguments`` with server precedence.
+
+    For ``use_tool``, if both outer and inner layers supply a non-empty proof
+    field (e.g. ``client_session_id``) and they differ, returns ``None`` so an
+    outer middleware refusal on a stale outer ID cannot evict a healthy inner
+    cached ID.
+    """
+    outer_effective: dict[str, Any] = dict(tool_input)
 
     if "kwargs" in tool_input:
         outer_kwargs, ok = _parse_dict_or_json_object(tool_input.get("kwargs"))
         if not ok or outer_kwargs is None:
             return None
-        effective.update(outer_kwargs)
+        outer_effective.update(outer_kwargs)
 
-    if suffix == "use_tool" and "arguments" in effective:
-        inner_args, ok = _parse_dict_or_json_object(effective.get("arguments"))
+    if suffix == "use_tool" and "arguments" in outer_effective:
+        inner_args, ok = _parse_dict_or_json_object(outer_effective.get("arguments"))
         if not ok or inner_args is None:
             return None
-        effective.update(inner_args)
+        inner_effective = dict(inner_args)
         if "kwargs" in inner_args:
             inner_kwargs, ok = _parse_dict_or_json_object(inner_args.get("kwargs"))
             if not ok or inner_kwargs is None:
                 return None
-            effective.update(inner_kwargs)
+            inner_effective.update(inner_kwargs)
 
-    return effective
+        for proof_key in ("client_session_id", "agent_uuid", "continuity_token"):
+            has_outer, outer_val = _non_empty_value(outer_effective, proof_key)
+            has_inner, inner_val = _non_empty_value(inner_effective, proof_key)
+            if has_outer and has_inner:
+                if (
+                    not isinstance(outer_val, str)
+                    or not isinstance(inner_val, str)
+                    or outer_val.strip() != inner_val.strip()
+                ):
+                    return None
+
+        outer_effective.update(inner_effective)
+
+    return outer_effective
 
 
 def _verify_effective_args_against_slot(
@@ -169,34 +202,25 @@ def _verify_effective_args_against_slot(
     cached_csid: str,
     cached_token: str = "",
 ) -> tuple[bool, bool]:
-    """Return ``(allowed, input_matches_cached_csid)``.
+    """Return ``(allowed, input_matches_cached_csid)``."""
+    has_uuid, uuid_val = _non_empty_value(effective_args, "agent_uuid")
+    if has_uuid and (not isinstance(uuid_val, str) or uuid_val.strip() != cached_uuid):
+        return False, False
 
-    Rejects any call carrying a foreign ``client_session_id``, ``agent_uuid``,
-    or ``continuity_token`` so another identity's failure never evicts the slot.
-    """
-    if "agent_uuid" in effective_args:
-        uuid_val = effective_args.get("agent_uuid")
-        if uuid_val is not None and not (isinstance(uuid_val, str) and not uuid_val.strip()):
-            if not isinstance(uuid_val, str) or uuid_val.strip() != cached_uuid:
-                return False, False
-
-    if "continuity_token" in effective_args:
-        tok_val = effective_args.get("continuity_token")
-        if tok_val is not None and not (isinstance(tok_val, str) and not tok_val.strip()):
-            if not isinstance(tok_val, str) or tok_val.strip() != cached_token:
-                return False, False
+    has_tok, tok_val = _non_empty_value(effective_args, "continuity_token")
+    if has_tok and (not isinstance(tok_val, str) or tok_val.strip() != cached_token):
+        return False, False
 
     input_matches_cached_csid = False
-    if "client_session_id" in effective_args:
-        csid_val = effective_args.get("client_session_id")
-        if csid_val is not None and not (isinstance(csid_val, str) and not csid_val.strip()):
-            if not isinstance(csid_val, str) or csid_val.strip() != cached_csid:
-                return False, False
-            input_matches_cached_csid = True
+    has_csid, csid_val = _non_empty_value(effective_args, "client_session_id")
+    if has_csid:
+        if not isinstance(csid_val, str) or csid_val.strip() != cached_csid:
+            return False, False
+        input_matches_cached_csid = True
 
-    if not input_matches_cached_csid and "agent_id" in effective_args:
-        aid_val = effective_args.get("agent_id")
-        if aid_val is not None and not (isinstance(aid_val, str) and not aid_val.strip()):
+    if not input_matches_cached_csid:
+        has_aid, _ = _non_empty_value(effective_args, "agent_id")
+        if has_aid:
             return False, False
 
     return True, input_matches_cached_csid
@@ -255,14 +279,9 @@ def _is_failure_or_unbound_envelope(payload: dict[str, Any]) -> bool:
     if payload.get("success") is not True:
         if payload.get("resume_failed") is True:
             return True
-        if str(payload.get("error_code") or "").strip().upper() in {
-            "RESUME_FAILED",
-            "STABLE_SESSION_ID_REJECTED",
-            "SESSION_RESOLVE_MISS",
-        }:
+        if str(payload.get("error_code") or "").strip().upper() in IDENTITY_REFUSAL_ERROR_CODES:
             return True
 
-    # Unbound read payloads from get_governance_metrics / check_working_state
     status_val = payload.get("status")
     if status_val in {"⚪ unbound", "unbound"} and (
         isinstance(payload.get("unbound_reason"), dict)
@@ -315,9 +334,9 @@ def _has_transient_or_outage_signal(payload: dict[str, Any]) -> bool:
     err_code = str(payload.get("error_code") or "").strip().upper()
     err_cat = str(payload.get("error_category") or "").strip().lower()
 
-    if err_code in TRANSIENT_ERROR_CODES:
+    if err_code in NON_EVICTABLE_ERROR_CODES:
         return True
-    if err_str in TRANSIENT_ERRORS:
+    if err_str in NON_EVICTABLE_ERRORS:
         return True
     if err_cat in {"system_error", "validation_error"}:
         return True
@@ -389,6 +408,14 @@ def classify_dead_binding_response(
     if payload is None or not _is_failure_or_unbound_envelope(payload):
         return None
 
+    surface = payload.get("surface_context") if isinstance(payload.get("surface_context"), dict) else {}
+    if payload.get("handler_invoked") is True or surface.get("handler_invoked") is True:
+        return None
+
+    err_code = str(payload.get("error_code") or "").strip().upper()
+    if err_code and err_code not in IDENTITY_REFUSAL_ERROR_CODES:
+        return None
+
     csid_conflict, echoed_cached_csid = _response_csid_check(payload, cached_csid)
     if csid_conflict:
         return None
@@ -400,12 +427,10 @@ def classify_dead_binding_response(
 
     err_val = payload.get("error")
     err_str = err_val.strip().lower() if isinstance(err_val, str) else ""
-    err_code = str(payload.get("error_code") or "").strip().upper()
     reason_str = str(payload.get("reason") or "").strip().lower()
 
     details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
     recovery = payload.get("recovery") if isinstance(payload.get("recovery"), dict) else {}
-    surface = payload.get("surface_context") if isinstance(payload.get("surface_context"), dict) else {}
     unbound_reason = payload.get("unbound_reason") if isinstance(payload.get("unbound_reason"), dict) else {}
 
     rec_reason = str(recovery.get("reason") or "").strip().lower()
@@ -445,7 +470,32 @@ def classify_dead_binding_response(
         if inferred:
             return f"stable_session_id_rejected:{inferred}"
 
-    # 2. SESSION_ID_NAMES_NO_IDENTITY / session_resolve_miss with caller_sent_session_id=True
+    # 2. SESSION_ID_NAMES_NO_IDENTITY / session_resolve_miss on structured
+    # identity-refusal envelopes only (never arbitrary tool error strings).
+    is_structured_identity_refusal = (
+        err_code in IDENTITY_REFUSAL_ERROR_CODES
+        or isinstance(payload.get("unbound_reason"), dict)
+        or bool(surface_rej)
+        or (
+            payload.get("refused") is True
+            and payload.get("rollout_flag") == "STRICT_IDENTITY_REQUIRED"
+            and payload.get("status") == "identity_required"
+        )
+        or (
+            payload.get("resume_failed") is True
+            and err_str == "session_resolve_miss"
+            and not err_code
+        )
+        or (
+            payload.get("tool") in {"check_working_state", "get_governance_metrics"}
+            and isinstance(payload.get("state_summary"), dict)
+            and payload["state_summary"].get("status") in {"⚪ unbound", "unbound"}
+            and isinstance(payload.get("next_action"), dict)
+        )
+    )
+    if not is_structured_identity_refusal:
+        return None
+
     if (
         payload.get("caller_sent_session_id") is False
         or surface.get("caller_sent_session_id") is False
@@ -460,7 +510,20 @@ def classify_dead_binding_response(
     if any("you sent no client_session_id" in t for t in lowered_texts):
         return None
 
-    if any(SESSION_ID_NAMES_NO_IDENTITY_SNIPPET in t for t in lowered_texts):
+    next_action = payload.get("next_action")
+    structured_miss_texts = [
+        str(payload.get("hint") or "").lower(),
+        str(next_action.get("note") or "").lower() if isinstance(next_action, dict) else "",
+    ]
+    if err_code in {
+        "IDENTITY_REQUIRED",
+        "UNBOUND_CALL",
+        "SESSION_ID_NAMES_NO_IDENTITY",
+        "SESSION_RESOLVE_MISS",
+    }:
+        structured_miss_texts.append(str(payload.get("message") or "").lower())
+
+    if any(SESSION_ID_NAMES_NO_IDENTITY_SNIPPET in t for t in structured_miss_texts):
         return "session_resolve_miss"
 
     has_explicit_miss = (
@@ -501,18 +564,15 @@ def evict_if_stale(
     if not stdin_payload or len(stdin_payload) > MAX_STDIN_BYTES:
         return "none"
 
-    slot = _extract_slot(stdin_payload)
-    if not slot or resolve_proof_session_file(slot) is None:
-        return "none"
-
     session = load_authoritative_session_for_hook(workspace, stdin_payload)
     if not session or session.get("prior_process") is True:
         return "none"
 
+    slot = str(session.get("slot") or "").strip()
     cached_uuid = str(session.get("uuid") or "").strip()
     cached_csid = str(session.get("client_session_id") or "").strip()
     cached_token = str(session.get("continuity_token") or "").strip()
-    if not cached_uuid or not cached_csid:
+    if not slot or not cached_uuid or not cached_csid:
         return "none"
 
     try:
@@ -572,6 +632,7 @@ def evict_if_stale(
         if current.get("continuity_token"):
             current["continuity_token"] = ""
         current["prior_process"] = True
+        current["prior_process_reason"] = "server_rejected"
         return current
 
     try:

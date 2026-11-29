@@ -99,12 +99,13 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares(-governance)?|unitares(-governance)?|governance|claude_ai_unitares)__.*",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__.*",
         "hooks": [
           {
             "type": "command",
             "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" post-stale-binding --host claude",
-            "async": true
+            "async": false,
+            "timeout": 5
           }
         ]
       },
@@ -193,12 +194,13 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares(-governance)?|unitares(-governance)?|governance|claude_ai_unitares)__.*",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__.*",
         "hooks": [
           {
             "type": "command",
             "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" post-stale-binding --host claude",
-            "async": true
+            "async": false,
+            "timeout": 5
           }
         ]
       }

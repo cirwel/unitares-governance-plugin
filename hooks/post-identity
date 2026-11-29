@@ -130,6 +130,17 @@ if suffix not in _id_tools:
 # The explicit marker remains a fast-path rejection. The existing protected
 # slot owner below is the authority boundary: a missing or dishonest marker
 # still cannot replace a current driver binding.
+# Claude Code tags subagent PostToolUse events with top-level agent_id /
+# agent_type on the hook envelope (distinct from tool_input / tool_response).
+# Rejecting those at the boundary prevents subagents from seeding an empty slot
+# or claiming a server-rejected slot with an unmarked mint.
+_host_subagent_event = bool(
+    str(data.get("agent_id") or "").strip()
+    or str(data.get("agent_type") or "").strip()
+)
+if _host_subagent_event:
+    _skip("subagent_hook_event_not_cached")
+
 _tool_input = data.get("tool_input")
 if isinstance(_tool_input, dict):
     _effective_input = dict(_tool_input)
@@ -221,10 +232,15 @@ if not uuid_val:
 
 # Read the existing owner from the protected HOME primary, never the
 # workspace-controlled compatibility mirror. A different UUID may replace it
-# only when the slot is already marked prior_process (session-start / idle /
-# stale-binding eviction) and the call is either an unparented owner mint or an
-# explicit/compaction handoff from the cached UUID (never a child role or a
-# foreign parent claim).
+# only when the slot is already marked prior_process:
+# - For session-start / idle prior_process slots (prior_process_reason !=
+#   "server_rejected"), only an explicit/compaction handoff naming the cached
+#   UUID is accepted (strict S11 / master contract).
+# - For slots evicted due to an authoritative server dead-binding refusal
+#   (prior_process_reason == "server_rejected"), accept either that declared
+#   handoff or a main-thread fresh mint (no parent_agent_id, spawn_reason in
+#   {"", "new_session"}, and no host subagent event markers — matching Turn-1
+#   empty-slot driver authority documented in governance_call_inject.py).
 _existing = {}
 try:
     sys.path.insert(0, sys.argv[2])
@@ -233,14 +249,15 @@ try:
 except Exception:
     _existing = {}
 _cached_uuid = str(_existing.get("uuid") or "")
+_prior_reason = str(_existing.get("prior_process_reason") or "").strip()
 _resumed = resp.get("is_new") is False or canonical.get("is_new") is False
 
-
-def _is_truthy(val):
-    if isinstance(val, bool):
-        return val
-    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
-
+if suffix == "bind_session" and (
+    resp.get("bound") is False
+    or canonical.get("bound") is False
+    or bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+):
+    _skip("bind_session_refused")
 
 # Resume-shaped tools (identity, bind_session) don't carry spawn_reason, so
 # the subagent guard above can't see a subagent's identity() call — observed
@@ -273,21 +290,21 @@ if suffix in ("identity", "bind_session"):
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
-    _child_spawn_reasons = {"subagent", "dispatch", "dialectic_reviewer"}
-    _unparented_owner_mint = (
-        not _parent
-        and _spawn_reason not in _child_spawn_reasons
-    )
     _declared_successor = (
-        _parent == _cached_uuid
-        and _spawn_reason in {"explicit", "compaction"}
-    )
-    _allowed_inherited_replacement = (
         _existing.get("prior_process") is True
         and not _resumed
-        and (_unparented_owner_mint or _declared_successor)
+        and _parent == _cached_uuid
+        and _spawn_reason in {"explicit", "compaction"}
     )
-    if _cached_uuid and not _allowed_inherited_replacement:
+    _evicted_owner_fresh_mint = (
+        _existing.get("prior_process") is True
+        and _prior_reason == "server_rejected"
+        and not _resumed
+        and not _parent
+        and _spawn_reason in {"", "new_session"}
+        and not _host_subagent_event
+    )
+    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint):
         _skip("mint_uuid_mismatch_without_authoritative_lineage")
 
 # Identity ontology (, §S11): the
@@ -299,6 +316,15 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
 # prior onboard_helper path may have left in the cache. `schema_version: 2`
 # marks the post-S11 shape; v1 caches (no schema_version, token present)
 # are treated as read-only legacy — readers ignore their token field.
+_resolved_csid = str(_response_field("client_session_id") or "").strip()
+if (
+    not _resolved_csid
+    and suffix == "bind_session"
+    and (resp.get("bound") is True or canonical.get("bound") is True)
+    and (not _cached_uuid or str(uuid_val) == _cached_uuid)
+):
+    _resolved_csid = str(_effective_input.get("client_session_id") or "").strip()
+
 payload = {
     "uuid": uuid_val,
     "agent_id": (
@@ -306,7 +332,6 @@ payload = {
         or bound_identity.get("agent_id", "")
         or canonical_bound_identity.get("agent_id", "")
     ),
-    "client_session_id": _response_field("client_session_id"),
     "continuity_token": "",
     "display_name": (
         _response_field("display_name")
@@ -317,6 +342,68 @@ payload = {
     "slot": session_id,
     "schema_version": 2,
 }
+if _resolved_csid or not (
+    suffix == "bind_session"
+    and _cached_uuid
+    and str(uuid_val) == _cached_uuid
+    and _existing.get("client_session_id")
+):
+    payload["client_session_id"] = _resolved_csid
+
+# Server-reported ownership proof for restoring a server_rejected slot on a
+# same-UUID rebind (never caller input flags; archived/declined resumes stay
+# marked prior_process).
+_id_ctx = resp.get("identity_context") if isinstance(resp.get("identity_context"), dict) else {}
+_canon_id_ctx = canonical.get("identity_context") if isinstance(canonical.get("identity_context"), dict) else {}
+_assurance = (
+    resp.get("identity_assurance") if isinstance(resp.get("identity_assurance"), dict)
+    else canonical.get("identity_assurance") if isinstance(canonical.get("identity_assurance"), dict)
+    else _id_ctx.get("identity_assurance") if isinstance(_id_ctx.get("identity_assurance"), dict)
+    else _canon_id_ctx.get("identity_assurance") if isinstance(_canon_id_ctx.get("identity_assurance"), dict)
+    else {}
+)
+_res_source = str(
+    _response_field("session_resolution_source")
+    or _assurance.get("session_source")
+    or ""
+).strip().lower()
+_server_proven_identity = (
+    not bool(resp.get("archived") or canonical.get("archived"))
+    and _identity_status != "archived"
+    and resp.get("resumed") is not False
+    and canonical.get("resumed") is not False
+    and resp.get("success") is not False
+    and canonical.get("success") is not False
+    and (
+        _assurance.get("caller_proven") is True
+        or str(_assurance.get("tier") or "").strip().lower() == "strong"
+        or resp.get("rebound") is True
+        or canonical.get("rebound") is True
+        or _res_source in {
+            "continuity_token",
+            "explicit_client_session_id",
+            "explicit_client_session_id_scoped",
+        }
+    )
+)
+_was_server_rejected = (
+    _existing.get("prior_process") is True
+    and _prior_reason == "server_rejected"
+    and bool(_cached_uuid)
+    and str(uuid_val) == _cached_uuid
+    and bool(_resolved_csid)
+)
+_proven_rebind_after_rejection = False
+if _was_server_rejected:
+    if suffix == "bind_session":
+        _proven_rebind_after_rejection = (
+            (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
+    elif suffix in ("identity", "onboard", "start_session"):
+        _proven_rebind_after_rejection = _server_proven_identity
+
+_refresh_activity = False
 # A mint replaces the slot's identity, so it also replaces the record of who
 # minted it. Without this, --merge kept the previous identity's
 # onboard_origin: an agent-minted uuid read "harness_backstop" (seen live
@@ -324,18 +411,6 @@ payload = {
 # onboard/start_session can also RESUME (is_new=false); that is no mint, so the
 # cached provenance stays (a resume's state_summary describes the call, not
 # the identity's birth).
-_new_csid = str(payload.get("client_session_id") or "").strip()
-_cached_csid = str(_existing.get("client_session_id") or "").strip()
-_proven_same_uuid_rebind = (
-    bool(_cached_uuid)
-    and str(uuid_val) == _cached_uuid
-    and bool(_new_csid)
-    and (
-        _is_truthy(_effective_input.get("resume"))
-        or bool(str(_effective_input.get("continuity_token") or "").strip())
-        or (bool(_cached_csid) and _new_csid != _cached_csid)
-    )
-)
 if suffix in ("onboard", "start_session"):
     _summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
     _canon_summary = canonical.get("state_summary") if isinstance(canonical.get("state_summary"), dict) else {}
@@ -344,25 +419,29 @@ if suffix in ("onboard", "start_session"):
     if not _resumed:
         # A mint belongs to the process that made it, not to a predecessor.
         payload["prior_process"] = False
+        payload["prior_process_reason"] = ""
         payload["onboard_origin"] = str(_origin or "agent")
         payload["onboard_origin_basis"] = str(
             _summary.get("onboard_origin_basis") or _canon_summary.get("onboard_origin_basis")
             or _response_field("onboard_origin_basis") or ""
         )
-    elif _proven_same_uuid_rebind:
+    elif _proven_rebind_after_rejection:
         payload["prior_process"] = False
+        payload["prior_process_reason"] = ""
+        _refresh_activity = True
 elif suffix == "identity" and _identity_status == "created":
     # Positive server evidence that this process minted the returned UUID.
     # Consume the inherited-slot exemption so a second bare identity() is
     # denied by pre-governance-call instead of minting again.
     payload["prior_process"] = False
-elif suffix in ("identity", "bind_session") and _proven_same_uuid_rebind:
-    # Proven same-owner PATH 0 / resume=true rebind or refreshed session id
-    # restores automatic PreToolUse injection for an evicted/inherited slot.
+    payload["prior_process_reason"] = ""
+elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
     payload["prior_process"] = False
-# Emit session_id on stdout line 1, JSON payload on line 2 — the shell
-# splits them to pass --slot and --json separately.
+    payload["prior_process_reason"] = ""
+    _refresh_activity = True
+# Emit session_id on line 1, activity-refresh flag on line 2, JSON payload on line 3.
 print(session_id)
+print("1" if _refresh_activity else "0")
 print(json.dumps(payload))
 PY
 )
@@ -378,8 +457,9 @@ if [[ "${EXTRACTED}" == __SKIP__:* ]]; then
   exit 0
 fi
 
-SLOT=$(printf '%s' "${EXTRACTED}" | head -n 1)
-PAYLOAD=$(printf '%s' "${EXTRACTED}" | tail -n +2)
+SLOT=$(printf '%s\n' "${EXTRACTED}" | sed -n '1p')
+REFRESH_ACTIVITY=$(printf '%s\n' "${EXTRACTED}" | sed -n '2p')
+PAYLOAD=$(printf '%s\n' "${EXTRACTED}" | tail -n +3)
 
 if [[ -z "${PAYLOAD}" || "${PAYLOAD}" == "{}" ]]; then
   _breadcrumb empty_payload
@@ -399,13 +479,32 @@ if [[ -n "${SLOT}" ]]; then
   SLOT_ARG=(--slot "${SLOT}")
 fi
 
-python3 "${SESSION_CACHE_HELPER}" \
+if python3 "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   "${SLOT_ARG[@]}" \
   --merge \
   --stamp \
   --snapshot-id "${TOOL_USE_ID}" \
-  --json "${PAYLOAD}" >/dev/null 2>&1 || true
+  --json "${PAYLOAD}" >/dev/null 2>&1; then
+  if [[ "${REFRESH_ACTIVITY}" == "1" && -n "${SLOT}" ]]; then
+    python3 - "${PLUGIN_ROOT}/scripts" "${SLOT}" <<'PY' >/dev/null 2>&1 || true
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _session_lookup import resolve_proof_session_file
+from binding_activity import touch
+
+path = resolve_proof_session_file(sys.argv[2])
+if path is not None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    uuid_str = str(data.get("uuid") or "").strip()
+    csid_str = str(data.get("client_session_id") or "").strip()
+    if uuid_str and csid_str:
+        touch(sys.argv[2], uuid_str, csid_str)
+PY
+  fi
+fi
 
 exit 0
