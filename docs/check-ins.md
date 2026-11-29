@@ -225,6 +225,10 @@ codex mcp add unitares-governance \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
 
+Then add `tool_timeout_sec = 600` to that server's
+`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`; see
+[Tool-call time limits](configuration.md#tool-call-time-limits).
+
 For hosted governance, set the client variable to one token accepted by the
 server's `UNITARES_MCP_BEARER_TOKENS` allowlist; do not expose the full
 server-side allowlist to clients. Leaving the variable unset preserves the

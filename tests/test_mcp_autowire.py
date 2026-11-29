@@ -57,14 +57,14 @@ def test_override_base_url_still_gets_mcp_suffix():
 def test_claude_mcp_timeout_outlasts_the_slowest_governance_tool():
     # Claude Code aborts an HTTP MCP call after 300 s without a reply or a
     # progress notification, unless the server entry sets `timeout` (ms), which
-    # is then both the hard limit and the floor of that idle window. consult and
-    # delegate_inference may run 480 s on the server, plus 30 s of cleanup, so
-    # an Antigravity consult that took 5.5 min was abandoned 30 s before its
-    # answer. The server bounds every tool itself, so this cap never cuts a
-    # legitimate call short.
+    # is then both the hard limit and the floor of that idle window. With the
+    # server's default budgets, consult and delegate_inference may each run
+    # 480 s, so an Antigravity consult that took 5.5 min was abandoned 30 s
+    # before its answer. An operator who raises a server budget past ten
+    # minutes must raise this too (docs/configuration.md).
     timeout_ms = _load_mcp()["mcpServers"]["unitares-governance"]["timeout"]
     assert isinstance(timeout_ms, int)
-    assert timeout_ms >= (480 + 30) * 1000
+    assert timeout_ms > 480 * 1000
     assert timeout_ms == 600_000
 
 

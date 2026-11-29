@@ -82,20 +82,28 @@ boundary.
 
 ### Tool-call time limits
 
-Some governance tools run for minutes: `consult` and `delegate_inference` may
-take up to 480 seconds on the server, plus 30 seconds of cleanup. By default
-Claude Code abandons an HTTP MCP call after 300 seconds with no reply, and
-Codex after 60 seconds, which can discard an answer that was about to arrive.
-The bundled transports therefore set a 10-minute limit: `"timeout": 600000`
-(milliseconds) in `.mcp.json` and `tool_timeout_sec = 600` in
-`.codex-mcp.json`. The server enforces each tool's own limit, so these values
-only stop the client from giving up first.
+Some governance tools run for minutes: with the server's default budgets,
+`consult` and `delegate_inference` may each take up to 480 seconds. By
+default, Claude Code abandons an HTTP MCP call after 300 seconds without a
+reply or progress notification, and Codex abandons any call after 60 seconds.
+Either can discard an answer that was about to arrive. The bundled transports
+therefore set a 10-minute limit: `"timeout": 600000` (milliseconds) in
+`.mcp.json` and `tool_timeout_sec = 600` in `.codex-mcp.json`. For Claude
+Code this is a hard limit per call, and it also keeps the idle window at
+least that long.
 
-A server you register yourself replaces the bundled entry as a whole, so give
-it the same limit. For Claude Code, add `"timeout": 600000` to its entry in
-`~/.claude.json` or the project `.mcp.json`. For Codex, add
-`tool_timeout_sec = 600` under its `[mcp_servers.unitares-governance]` table in
-`~/.codex/config.toml`.
+Ten minutes covers the default server budgets. If you raise a server budget
+past it (for example `UNITARES_CALL_MODEL_TIMEOUT`), raise the client limit
+to match. Claude Code honours a per-server limit over five minutes on
+streamable HTTP from version 2.1.274.
+
+A server you register yourself under the `unitares-governance` name replaces
+the bundled entry as a whole and does not inherit its limit. For Claude Code,
+add `"timeout": 600000` to its entry in `~/.claude.json` or the project
+`.mcp.json`. For Codex, add `tool_timeout_sec = 600` to its
+`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`. When you
+point at a different endpoint, also disable the bundled transport as shown
+above, so the two are not both active.
 
 ## Environment variables
 
