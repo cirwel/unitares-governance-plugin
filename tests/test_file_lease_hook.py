@@ -7,6 +7,7 @@ import socketserver
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -923,25 +924,51 @@ class _SlowReplyPlane:
     """A lease plane whose acquire can land server-side while the reply is lost.
 
     ``lose_acquire_replies`` acquires are granted but answered with the
-    transport failure ``_http_json`` reports on a timeout. ``status_down``
-    makes status lookups fail the same way.
+    transport failure ``_http_json`` reports on a reply timeout. With
+    ``grant_late`` the grant itself is deferred until ``commit_late()``.
+    ``status_down`` (or a surface in ``status_down_for``) makes status lookups
+    fail the same way.
     """
 
-    def __init__(self, *, lose_acquire_replies: int = 1, status_down: bool = False):
+    TIMEOUT = {
+        "ok": False,
+        "error": "service_unavailable",
+        "reason": "TimeoutError",
+        "delivery_uncertain": True,
+    }
+
+    def __init__(
+        self,
+        *,
+        lose_acquire_replies: int = 1,
+        status_down: bool = False,
+        grant_late: bool = False,
+    ):
         self.lose_acquire_replies = lose_acquire_replies
         self.status_down = status_down
+        self.status_down_for: set[str] = set()
+        self.grant_late = grant_late
+        self.late: list[dict] = []
         self.held: dict[str, dict] = {}  # surface -> lease
         self.calls: list[tuple[str, str]] = []
         self.released: list[str] = []
         self.acquire_holders: list[str] = []
 
+    def commit_late(self) -> None:
+        for lease in self.late:
+            self.held[lease["surface_id"]] = lease
+        self.late = []
+
+    def status_calls(self) -> int:
+        return sum(1 for _method, path in self.calls if path.startswith("/v1/lease/status"))
+
     def __call__(self, method, path, *, token, body=None, timeout_s=None):
         self.calls.append((method, path))
         if path.startswith("/v1/lease/status"):
-            if self.status_down:
-                return {"ok": False, "error": "service_unavailable", "reason": "TimeoutError"}
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
             surface = query["surface_id"][0]
+            if self.status_down or surface in self.status_down_for:
+                return dict(self.TIMEOUT)
             return {"ok": True, "lease": self.held.get(surface)}
         if path.endswith("/release"):
             for surface, lease in list(self.held.items()):
@@ -963,17 +990,21 @@ class _SlowReplyPlane:
                 "held_by_uuid": prior["holder_agent_uuid"],
                 "expires_at": "2099-01-01T00:00:00Z",
             }
-        lease = {
+        idempotent = prior is not None  # the real plane returns the same lease
+        lease = prior or {
             "lease_id": f"lease-{len(self.acquire_holders)}",
             "surface_id": surface,
             "holder_agent_uuid": holder,
             "expires_at": "2099-01-01T00:00:00Z",
         }
-        self.held[surface] = lease
+        if self.grant_late and not idempotent:
+            self.late.append(lease)
+        else:
+            self.held[surface] = lease
         if self.lose_acquire_replies > 0:
             self.lose_acquire_replies -= 1
-            return {"ok": False, "error": "service_unavailable", "reason": "TimeoutError"}
-        return {"ok": True, "lease": lease, "idempotent": False}
+            return dict(self.TIMEOUT)
+        return {"ok": True, "lease": lease, "idempotent": idempotent}
 
 
 def _token_env(monkeypatch) -> None:
@@ -1010,16 +1041,110 @@ def test_timed_out_acquire_is_released_after_the_edit(tmp_path, monkeypatch):
     assert len(set(plane.acquire_holders)) == 2
 
 
-def test_rollback_releases_timed_out_acquire_when_lookup_answers(tmp_path, monkeypatch):
+def test_pre_edit_never_resolves_a_pending_acquire(tmp_path, monkeypatch):
+    """A release sent from pre-edit can commit after a retry of the same call
+    has reacquired the same lease, so only post-call paths resolve pending rows."""
     _token_env(monkeypatch)
     plane = _SlowReplyPlane()
     monkeypatch.setattr(file_lease_hook, "_http_json", plane)
 
     assert file_lease_hook.main(_PRE + [str(tmp_path)], stdin_text=_payload(tool_use_id="toolu_1")) == 0
-    # The edit fails open, so pre-edit itself releases the lease it was granted
-    # and leaves no state behind for the post-edit release.
+    assert plane.status_calls() == 0
+    assert plane.released == []
+    assert file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1").is_file()
+
+
+def test_retry_of_the_same_call_adopts_the_pending_lease(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    workspace = str(tmp_path)
+
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    # The retry gets the same lease back idempotently and now knows its id.
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "pending_acquires" not in state
+    assert [row["lease_id"] for row in state["leases"].values()] == ["lease-1"]
+
+    assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert plane.held == {}
-    assert plane.released == ["lease-1"]
+    assert plane.status_calls() == 0
+    assert not state_path.exists()
+
+
+def test_failure_before_send_records_no_pending_acquire(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    calls = []
+
+    def refused(method, path, *, token, body=None, timeout_s=None):
+        calls.append(path)
+        return {
+            "ok": False,
+            "error": "service_unavailable",
+            "reason": "URLError",
+            "delivery_uncertain": False,
+        }
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", refused)
+    assert file_lease_hook.main(_PRE + [str(tmp_path)], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert calls == ["/v1/lease/acquire"]
+    assert not file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1").exists()
+
+
+def test_http_json_marks_only_post_send_failures_uncertain(monkeypatch):
+    def raise_with(exc):
+        def opener(*_args, **_kwargs):
+            raise exc
+
+        return opener
+
+    monkeypatch.setenv("LEASE_PLANE_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(
+        file_lease_hook,
+        "authorization_safe_urlopen",
+        raise_with(urllib.error.URLError(ConnectionRefusedError())),
+    )
+    refused = file_lease_hook._http_json("POST", "/v1/lease/acquire", token="t", body={})
+    assert refused["error"] == "service_unavailable"
+    assert refused["delivery_uncertain"] is False
+
+    monkeypatch.setattr(
+        file_lease_hook, "authorization_safe_urlopen", raise_with(TimeoutError("timed out"))
+    )
+    timed_out = file_lease_hook._http_json("POST", "/v1/lease/acquire", token="t", body={})
+    assert timed_out["delivery_uncertain"] is True
+
+
+def test_late_grant_is_kept_until_the_final_pass(tmp_path, monkeypatch):
+    """A lookup that runs before a late grant commits must not drop the row."""
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane(grant_late=True)
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    workspace = str(tmp_path)
+
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1")
+    assert state_path.is_file()  # nothing held yet, but the grant may still land
+
+    plane.commit_late()
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert plane.held == {}
+    assert not state_path.exists()
+
+
+def test_final_pass_drops_a_pending_acquire_that_never_landed(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane(grant_late=True)
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    workspace = str(tmp_path)
+
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert not file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1").exists()
 
 
@@ -1041,33 +1166,60 @@ def test_pending_acquire_never_releases_another_holders_lease(tmp_path, monkeypa
     plane.status_down = False
 
     assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert plane.released == []
     assert plane.held[surface]["lease_id"] == "foreign-lease"
     assert not file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1").exists()
 
 
-def test_unresolved_pending_acquire_is_retried_at_session_end(tmp_path, monkeypatch):
+def test_partial_session_end_pass_re_signs_the_rewritten_state(tmp_path, monkeypatch):
     _token_env(monkeypatch)
-    plane = _SlowReplyPlane(status_down=True)
+    plane = _SlowReplyPlane(lose_acquire_replies=0)
     monkeypatch.setattr(file_lease_hook, "_http_json", plane)
-    workspace = str(tmp_path)
-    end = ["release-session", "--host", "claude", "--workspace", workspace]
-
-    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
-    assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    holder = "33333333-3333-4333-8333-333333333333"
+    surfaces = ["file:///tmp/one.py", "file:///tmp/two.py"]
+    for index, surface in enumerate(surfaces):
+        plane.held[surface] = {
+            "lease_id": f"orphan-{index}",
+            "surface_id": surface,
+            "holder_agent_uuid": holder,
+            "expires_at": "2099-01-01T00:00:00Z",
+        }
+    state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": "slot-1",
+        "workspace": str(tmp_path.resolve()),
+        "tool_use_id": "toolu_1",
+        "holder_uuid": holder,
+        "leases": {},
+        "pending_acquires": {
+            surface: {
+                "surface_id": surface,
+                "path": surface.removeprefix("file://"),
+                "holder_uuid": holder,
+                "tool_use_id": "toolu_1",
+                "requested_at": time.time(),
+            }
+            for surface in surfaces
+        },
+    }
+    file_lease_hook._save_state(tmp_path, "slot-1", state, "toolu_1", token="lease-token")
     state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1")
-    assert state_path.is_file()
+    end = ["release-session", "--host", "claude", "--workspace", str(tmp_path)]
 
-    # A session-end pass that still cannot look the lease up keeps the row and
-    # re-signs the state, so the next pass trusts it.
+    # One row resolves and the other cannot be looked up, so the state is
+    # rewritten with one row left. The rewrite must carry a valid MAC.
+    plane.status_down_for = {surfaces[1]}
     assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
-    assert state_path.is_file()
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert file_lease_hook._state_has_valid_mac(state, "lease-token")
+    rewritten = json.loads(state_path.read_text(encoding="utf-8"))
+    assert list(rewritten["pending_acquires"]) == [surfaces[1]]
+    assert file_lease_hook._state_has_valid_mac(rewritten, "lease-token")
 
-    plane.status_down = False
+    plane.status_down_for = set()
     assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert plane.held == {}
+    assert plane.released == ["orphan-0", "orphan-1"]
     assert not state_path.exists()
 
 

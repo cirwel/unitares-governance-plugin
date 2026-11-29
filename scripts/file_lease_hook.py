@@ -748,6 +748,18 @@ def _ttl_s() -> int:
         return DEFAULT_TTL_S
 
 
+# Failures that happen before the request reaches the plane, so nothing it asked
+# for can have happened. Anything else may have been applied before the reply
+# was lost.
+_PRE_SEND_FAILURES: tuple[type[BaseException], ...] = (
+    urllib.error.URLError,
+    UnixSocketValidationError,
+    FileNotFoundError,
+    ConnectionRefusedError,
+    socket.gaierror,
+)
+
+
 def _http_json(
     method: str,
     path: str,
@@ -796,7 +808,15 @@ def _http_json(
             except urllib.error.HTTPError as exc:
                 raw = read_limited_response(exc)
     except Exception as exc:
-        return {"ok": False, "error": "service_unavailable", "reason": type(exc).__name__}
+        return {
+            "ok": False,
+            "error": "service_unavailable",
+            "reason": type(exc).__name__,
+            # urllib wraps a failure to connect or send in URLError; a timeout
+            # waiting for the reply surfaces bare, after the plane has the
+            # request. Only the latter may have taken effect server-side.
+            "delivery_uncertain": not isinstance(exc, _PRE_SEND_FAILURES),
+        }
 
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else {}
@@ -1193,13 +1213,17 @@ def _release(
     )
 
 
-# An acquire that fails in transport may still have been granted: the request
-# reached the lease plane, which created the lease, but the reply did not arrive
-# before the hook's timeout. The hook then fails open without knowing it holds a
-# lease, and the orphan blocks this session's next edit of the same file until
-# the TTL reaps it (governance-plugin#500). Such acquires are recorded as pending
-# and resolved by every release path.
-_AMBIGUOUS_ACQUIRE_ERRORS = frozenset({"service_unavailable"})
+# An acquire whose reply times out may still have been granted: the plane has the
+# request and creates the lease, but the hook fails open without knowing it holds
+# one, and the orphan blocks this session's next edit of the same file until the
+# TTL reaps it (governance-plugin#500). Such acquires are recorded as pending and
+# resolved only once the tool call is over (post-edit, batch release, session
+# end). Pre-edit never resolves them: a release it sent could time out, commit
+# later, and take the lease from a retry of the same call that had reacquired it.
+#
+# A lookup that finds nothing may have run before a late grant committed, so the
+# row is kept for this long after the request, except on the session's final pass.
+_PENDING_LATE_GRANT_GRACE_S = 10.0
 
 
 def _resolve_pending_acquire(
@@ -1207,7 +1231,8 @@ def _resolve_pending_acquire(
     surface_id: str,
     row: dict[str, Any],
     *,
-    timeout_s: float | None,
+    deadline: float,
+    final: bool,
 ) -> bool:
     """Release the lease a timed-out acquire may hold. True when resolved.
 
@@ -1216,6 +1241,9 @@ def _resolve_pending_acquire(
     agent is never touched. A lookup or release that cannot complete leaves the
     row for a later release path; the TTL stays the final backstop.
     """
+    timeout_s = _remaining_timeout(deadline)
+    if timeout_s is None:
+        return False
     status = _http_json(
         "GET",
         "/v1/lease/status?surface_id=" + urllib.parse.quote(surface_id, safe=""),
@@ -1226,13 +1254,17 @@ def _resolve_pending_acquire(
         _debug(f"pending acquire lookup failed for {surface_id}: {status.get('error')}")
         return False
     lease = status.get("lease")
-    if not isinstance(lease, dict):
-        return True  # nothing is held: the acquire never landed or has expired
     holder = row.get("holder_uuid")
-    if not holder or lease.get("holder_agent_uuid") != holder:
-        return True  # held by someone else: not ours to release
+    if not isinstance(lease, dict) or not holder or lease.get("holder_agent_uuid") != holder:
+        # Nothing of ours is held. A late grant could still land shortly after
+        # the request, so the row is kept within the grace window.
+        requested_at = row.get("requested_at")
+        if final or not isinstance(requested_at, (int, float)):
+            return True
+        return time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
     lease_id = str(lease.get("lease_id") or "")
-    if not lease_id:
+    timeout_s = _remaining_timeout(deadline)
+    if not lease_id or timeout_s is None:
         return False
     result = _release(token, lease_id, timeout_s=timeout_s)
     if result.get("ok") is True or result.get("error") in {"not_found", "expired"}:
@@ -1247,18 +1279,18 @@ def _resolve_pending_acquires(
     state: dict[str, Any],
     *,
     deadline: float,
+    final: bool = False,
 ) -> bool:
     """Resolve every pending acquire in ``state``. True if the deadline ran out."""
     pending = state.get("pending_acquires")
     if not isinstance(pending, dict):
         return False
     for surface_id, row in list(pending.items()):
-        timeout_s = _remaining_timeout(deadline)
-        if timeout_s is None:
+        if _remaining_timeout(deadline) is None:
             _debug("pending acquire deadline reached; TTL cleanup remains")
             return True
         if isinstance(row, dict) and _resolve_pending_acquire(
-            token, surface_id, row, timeout_s=timeout_s
+            token, surface_id, row, deadline=deadline, final=final
         ):
             pending.pop(surface_id, None)
     if not pending:
@@ -1377,10 +1409,8 @@ def _rollback_batch_leases(
             leases.pop(key, None)
         else:
             _debug(f"rollback release failed for {key}: {result.get('error')}")
-    # The edit fails open or is blocked either way, so a lease a timed-out
-    # acquire may hold is released now if time remains, and otherwise left for
-    # the post-edit release.
-    _resolve_pending_acquires(token, state, deadline=deadline)
+    # Pending acquires are kept for the post-call release paths; see
+    # _PENDING_LATE_GRANT_GRACE_S for why rollback never resolves them.
     _persist_or_remove_state(
         workspace,
         slot,
@@ -1622,6 +1652,13 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             }
             if key not in rollback_keys:
                 rollback_keys.append(key)
+            # A retry that gets the lease back now knows its id, so it is
+            # tracked as held rather than pending.
+            pending = state.get("pending_acquires")
+            if isinstance(pending, dict):
+                pending.pop(surface_id, None)
+                if not pending:
+                    state.pop("pending_acquires", None)
             try:
                 _save_state(
                     workspace,
@@ -1637,10 +1674,13 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                 )
             continue
 
-        if result.get("error") in _AMBIGUOUS_ACQUIRE_ERRORS:
+        if (
+            result.get("error") == "service_unavailable"
+            and result.get("delivery_uncertain") is True
+        ):
             # The plane may have granted this lease without the reply arriving.
-            # Record it so rollback, the post-edit release and session end can
-            # find and release it instead of leaving it to block the next edit.
+            # Record it so the post-edit release and session end can find and
+            # release it instead of leaving it to block the next edit.
             state["holder_uuid"] = holder_uuid
             pending = state.setdefault("pending_acquires", {})
             pending[surface_id] = {
@@ -1712,11 +1752,13 @@ def _release_state_file(
     deadline: float,
     expected_slot: str | None = None,
     expected_tool_use_id: str | None = None,
+    final: bool = False,
 ) -> bool:
     """Release one state file under its stable lock.
 
     Returns whether the aggregate deadline was reached. Unsupported or
     ownership-mismatched state is preserved for a newer client or TTL cleanup.
+    ``final`` marks the session's last pass, which stops waiting for late grants.
     """
     if not state_path.is_file():
         return False
@@ -1759,7 +1801,7 @@ def _release_state_file(
                         _debug(f"release failed for {surface}: {result.get('error')}")
             if not deadline_reached:
                 deadline_reached = _resolve_pending_acquires(
-                    token, state, deadline=deadline
+                    token, state, deadline=deadline, final=final
                 )
             if _has_tracked_rows(state):
                 # Re-sign the state: it changed, and an unsigned rewrite would
@@ -1806,6 +1848,7 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
             token=token,
             deadline=deadline,
             expected_slot=session_id,
+            final=True,
         ):
             break
     return 0
