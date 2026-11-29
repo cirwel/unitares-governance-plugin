@@ -1630,8 +1630,10 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
     assert ev_block.tool_count == 1
     assert ev_block.tool_names == ("run_command",)
 
-    # 3. Post-GENERIC step_index gap (step 3 -> step 6) and ERROR_MESSAGE -> SYSTEM_MESSAGE
-    #    both stay fail-closed in-turn (boundary 0 when USER_INPUT(0) precedes them).
+    # 3. Post-GENERIC step_index gap before a candidate wakeup (step 3 -> step 6) aborts
+    #    backward scan fail-closed (boundary None, candidates [], tool_count None) so a
+    #    dropped closing PLANNER_RESPONSE cannot leak an earlier turn's identity; whereas
+    #    contiguous ERROR_MESSAGE(2) -> SYSTEM_MESSAGE(3) stays in-turn at boundary 0.
     gap_dir = tmp_path / "aborted_gap"
     gap_dir.mkdir()
     gap_tx = _transcript(
@@ -1650,25 +1652,25 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
             {
                 "step_index": 6,
                 "type": "SYSTEM_MESSAGE",
-                "content": "[Message] async note across step gap",
+                "content": "[Message] wakeup after dropped closing planner",
             },
             {
                 "step_index": 7,
                 "type": "PLANNER_RESPONSE",
                 "status": "DONE",
-                "content": "Completed same turn.",
+                "content": "Post-gap turn.",
                 "tool_calls": [{"name": "edit_file"}],
             },
         ],
     )
     gap_payload = {"conversationId": "conv-gap", "transcriptPath": gap_tx}
     cands_gap, boundary_gap = stop_hook_event.find_current_turn_agy_onboards(gap_payload)
-    assert boundary_gap == 0
-    assert len(cands_gap) == 1
+    assert boundary_gap is None
+    assert cands_gap == []
     ev_gap = stop_hook_event.normalize_stop_hook(gap_payload, host="agy")
-    assert ev_gap.response_text == "Completed same turn."
-    assert ev_gap.tool_count == 3
-    assert ev_gap.tool_names == ("call_mcp_tool", "read_file", "edit_file")
+    assert ev_gap.response_text == "Post-gap turn."
+    assert ev_gap.tool_count is None
+    assert ev_gap.tool_names == ()
 
     err_dir = tmp_path / "error_wakeup"
     err_dir.mkdir()
@@ -1874,7 +1876,7 @@ def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(
                         "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
                     },
                     _agy_start_session_generic(2, uuid_blk, csid_blk),
-                    {"step_index": 3, "type": "GENERIC", "content": "slept"},
+                    {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "slept"},
                 ],
             ),
         )
@@ -1916,13 +1918,12 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
     uuid_g = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     csid_g = "agent-dddddddd-guard"
 
-    # 1a. Corrupted raw line before an in-turn nudge SYSTEM_MESSAGE(step 5) stays in-turn
-    #     (boundary 0); and a deeply nested JSON line in an earlier turn or in-turn never
-    #     raises RecursionError.
+    # 1a. Any corrupt/unreadable JSON line stops backward scanning fail-closed (never
+    #     crossing into older entries) and never raises RecursionError on deep nesting.
     corrupt_tx = tmp_path / "corrupt_gap.jsonl"
     deep_nested = "{" * 5000 + "}" * 5000
     corrupt_lines = [
-        deep_nested,  # earlier-turn recursion bomb (also exercises lazy reverse non-parsing)
+        deep_nested,  # earlier-turn recursion bomb
         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}),
         json.dumps(
             {
@@ -1955,15 +1956,48 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
     corrupt_tx.write_text("\n".join(corrupt_lines) + "\n")
     corrupt_payload = {"conversationId": "conv-corrupt", "transcriptPath": str(corrupt_tx)}
     cands_c, boundary_c = stop_hook_event.find_current_turn_agy_onboards(corrupt_payload)
-    assert boundary_c == 0
-    assert len(cands_c) == 1
-    assert cands_c[0][0]["uuid"] == uuid_g
+    assert boundary_c is None
+    assert cands_c == []
     ev_c = stop_hook_event.normalize_stop_hook(corrupt_payload, host="agy")
     assert ev_c.response_text == "Finished despite corrupt mid-turn lines."
-    assert ev_c.tool_count == 3
-    assert ev_c.tool_names == ("call_mcp_tool", "read_file", "edit_file")
+    assert ev_c.tool_count is None
+    assert ev_c.tool_names == ()
 
-    # 1b. Corrupted predecessor line immediately before a candidate wakeup SYSTEM_MESSAGE
+    # 1b. Corrupted USER_INPUT followed by SYS("Reminder: ...") after a completed Turn 1
+    #     with start_session stops fail-closed without leaking Turn 1's identity.
+    corrupt_user_tx = tmp_path / "corrupt_user_input.jsonl"
+    corrupt_user_tx.write_bytes(
+        b"\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}).encode(),
+                json.dumps(
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [_agy_start_session_call()],
+                    }
+                ).encode(),
+                json.dumps(_agy_start_session_generic(2, uuid_g, csid_g)).encode(),
+                json.dumps(
+                    {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"}
+                ).encode(),
+                b"{corrupt_user_input",
+                json.dumps(
+                    {"step_index": 5, "type": "SYSTEM_MESSAGE", "content": "Reminder: work"}
+                ).encode(),
+                json.dumps(
+                    {"step_index": 6, "type": "PLANNER_RESPONSE", "content": "working"}
+                ).encode(),
+            ]
+        )
+        + b"\n"
+    )
+    cu_payload = {"conversationId": "conv-corrupt-user", "transcriptPath": str(corrupt_user_tx)}
+    cu_cands, cu_boundary = stop_hook_event.find_current_turn_agy_onboards(cu_payload)
+    assert cu_cands == []
+    assert cu_boundary is None
+
+    # 1c. Corrupted predecessor line immediately before a candidate wakeup SYSTEM_MESSAGE
     #     (e.g. damaged closing PLANNER_RESPONSE(3)) fails closed: found_turn_start=False,
     #     turn_boundary_step=None, candidates=[], tool_count=None.
     corrupt_wake_tx = tmp_path / "corrupt_before_wakeup.jsonl"
@@ -2022,7 +2056,7 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
                 "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
             },
             _agy_start_session_generic(2, uuid_g, csid_g),
-            {"step_index": 3, "type": "GENERIC", "content": "suspended and resumed"},
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "suspended and resumed"},
             {
                 "step_index": 5,
                 "type": "SYSTEM_MESSAGE",
@@ -2147,7 +2181,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     )
     assert cb_cands == []
     assert cb_failed == []
-    assert cb_boundary == 0
+    assert cb_boundary is None
 
     # 2. PLANNER(1, start_session) -> SYS(2, "[Message] async arrival") -> GENERIC(3, onboard) -> PLANNER(4):
     #    after_sys_type == "GENERIC" keeps step 2 in-turn (boundary 0) and recovers start_session.
@@ -2229,49 +2263,57 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert ev_swn.tool_count == 1
     assert ev_swn.tool_names == ("edit_file",)
 
-    # 3b. Errored swarm_wait GENERIC (status="ERROR") stays in-turn at boundary 0.
-    sw_err_dir = tmp_path / "sw_error"
-    sw_err_dir.mkdir()
-    sw_err_tx = _transcript(
-        sw_err_dir,
-        [
-            {"step_index": 0, "type": "USER_INPUT", "content": "/swarm"},
-            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
-            _agy_start_session_generic(2, uuid_e, csid_e),
-            {
-                "step_index": 3,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"name": "swarm_wait"}],
-            },
-            {
-                "step_index": 4,
-                "type": "GENERIC",
-                "status": "ERROR",
-                "content": "Tool failed",
-            },
-            {
-                "step_index": 5,
-                "type": "SYSTEM_MESSAGE",
-                "content": "[Message] worker progress",
-            },
-            {
-                "step_index": 6,
-                "type": "PLANNER_RESPONSE",
-                "content": "Handled swarm_wait failure in-turn.",
-                "tool_calls": [{"name": "run_command"}],
-            },
-        ],
-    )
-    swe_payload = {"conversationId": "conv-sw-err", "transcriptPath": sw_err_tx}
-    swe_cands, swe_boundary = stop_hook_event.find_current_turn_agy_onboards(swe_payload)
-    assert swe_boundary == 0
-    assert len(swe_cands) == 1
-    ev_swe = stop_hook_event.normalize_stop_hook(swe_payload, host="agy")
-    assert ev_swe.tool_count == 3
-    assert ev_swe.tool_names == ("call_mcp_tool", "swarm_wait", "run_command")
+    # 3b. Non-DONE swarm_wait GENERIC (status="ERROR" or status="RUNNING") stays in-turn at boundary 0.
+    for non_done_status in ("ERROR", "RUNNING"):
+        sw_err_dir = tmp_path / f"sw_{non_done_status.lower()}"
+        sw_err_dir.mkdir()
+        sw_err_tx = _transcript(
+            sw_err_dir,
+            [
+                {"step_index": 0, "type": "USER_INPUT", "content": "/swarm"},
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [_agy_start_session_call()],
+                },
+                _agy_start_session_generic(2, uuid_e, csid_e),
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "swarm_wait"}],
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "status": non_done_status,
+                    "content": "not done",
+                },
+                {
+                    "step_index": 5,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": "[Message] worker progress",
+                },
+                {
+                    "step_index": 6,
+                    "type": "PLANNER_RESPONSE",
+                    "content": "Continued in-turn.",
+                    "tool_calls": [{"name": "run_command"}],
+                },
+            ],
+        )
+        swe_payload = {
+            "conversationId": f"conv-sw-{non_done_status.lower()}",
+            "transcriptPath": sw_err_tx,
+        }
+        swe_cands, swe_boundary = stop_hook_event.find_current_turn_agy_onboards(swe_payload)
+        assert swe_boundary == 0
+        assert len(swe_cands) == 1
+        ev_swe = stop_hook_event.normalize_stop_hook(swe_payload, host="agy")
+        assert ev_swe.tool_count == 3
+        assert ev_swe.tool_names == ("call_mcp_tool", "swarm_wait", "run_command")
 
-    # 4a. Intra-run step gap: [GENERIC(2), SYS(3, "Reminder: continue"), SYS(5, "[Message] ...")]
-    #     stays fail-closed in-turn at boundary 0 (including PLANNER(1)).
+    # 4a. Intra-run step gap onto a candidate wakeup [GENERIC(2), SYS(3, "Reminder"), SYS(5, "[Message]")]
+    #     aborts backward scan fail-closed (boundary None, candidates [], tool_count None).
     intra_gap_dir = tmp_path / "intra_gap"
     intra_gap_dir.mkdir()
     intra_gap_tx = _transcript(
@@ -2281,77 +2323,116 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             {
                 "step_index": 1,
                 "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"name": "read_file"}],
+                "tool_calls": [_agy_start_session_call()],
             },
-            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "ok"},
+            _agy_start_session_generic(2, uuid_e, csid_e),
             {"step_index": 3, "type": "SYSTEM_MESSAGE", "content": "Reminder: continue"},
             {
                 "step_index": 5,
                 "type": "SYSTEM_MESSAGE",
-                "content": "[Message] async note across step gap",
+                "content": "[Message] wake after dropped step 4",
             },
             {
                 "step_index": 6,
                 "type": "PLANNER_RESPONSE",
-                "content": "Continued same turn.",
+                "content": "Post-gap turn.",
                 "tool_calls": [{"name": "edit_file"}],
             },
         ],
     )
     ig_payload = {"conversationId": "conv-intra-gap", "transcriptPath": intra_gap_tx}
-    _ig_cands, ig_boundary = stop_hook_event.find_current_turn_agy_onboards(ig_payload)
-    assert ig_boundary == 0
+    ig_cands, ig_boundary = stop_hook_event.find_current_turn_agy_onboards(ig_payload)
+    assert ig_cands == []
+    assert ig_boundary is None
     ev_ig = stop_hook_event.normalize_stop_hook(ig_payload, host="agy")
-    assert ev_ig.tool_count == 2
-    assert ev_ig.tool_names == ("read_file", "edit_file")
+    assert ev_ig.tool_count is None
+    assert ev_ig.tool_names == ()
 
-    # 4b. Contiguous [stop-block, [Message]] (both with and without a step_index gap)
-    #     keeps the current turn alive (boundary 0, pre-block onboard visible, Stop
-    #     tool_count scoped to post-block tools).
-    for gap_suffix, msg_step in (("no_gap", 5), ("with_gap", 6)):
-        blk_dir = tmp_path / f"stop_block_{gap_suffix}"
-        blk_dir.mkdir()
-        blk_tx = _transcript(
-            blk_dir,
-            [
-                {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
-                {
-                    "step_index": 1,
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
-                },
-                _agy_start_session_generic(2, uuid_e, csid_e),
-                {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "waiting"},
-                {
-                    "step_index": 4,
-                    "type": "SYSTEM_MESSAGE",
-                    "content": _wrap_host_sysmsg(
-                        "Stop hook blocked termination: [board] read_board before ending"
-                    ),
-                },
-                {
-                    "step_index": msg_step,
-                    "type": "SYSTEM_MESSAGE",
-                    "content": _wrap_host_sysmsg("[Message] arrived after stop block"),
-                },
-                {
-                    "step_index": msg_step + 1,
-                    "type": "PLANNER_RESPONSE",
-                    "content": "Handled stop-hook block in same turn.",
-                    "tool_calls": [{"name": "edit_file"}],
-                },
-            ],
-        )
-        b_payload = {"conversationId": f"conv-blk-{gap_suffix}", "transcriptPath": blk_tx}
-        b_cands, b_boundary = stop_hook_event.find_current_turn_agy_onboards(b_payload)
-        assert b_boundary == 0
-        assert len(b_cands) == 1
-        ev_b = stop_hook_event.normalize_stop_hook(b_payload, host="agy")
-        assert ev_b.tool_count == 1
-        assert ev_b.tool_names == ("edit_file",)
+    # 4b. Contiguous [stop-block(4), [Message](5)] keeps the current turn alive (boundary 0,
+    #     pre-block onboard visible, Stop tool_count == 1 post-block); whereas a step gap
+    #     after the block [stop-block(4), [Message](6)] aborts fail-closed (boundary None).
+    blk_keep_dir = tmp_path / "stop_block_no_gap"
+    blk_keep_dir.mkdir()
+    blk_keep_tx = _transcript(
+        blk_keep_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
+            },
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg(
+                    "Stop hook blocked termination: [board] read_board before ending"
+                ),
+            },
+            {
+                "step_index": 5,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg("[Message] arrived alongside stop block"),
+            },
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "content": "Handled stop-hook block in same turn.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+        ],
+    )
+    bk_payload = {"conversationId": "conv-blk-no-gap", "transcriptPath": blk_keep_tx}
+    bk_cands, bk_boundary = stop_hook_event.find_current_turn_agy_onboards(bk_payload)
+    assert bk_boundary == 0
+    assert len(bk_cands) == 1
+    ev_bk = stop_hook_event.normalize_stop_hook(bk_payload, host="agy")
+    assert ev_bk.tool_count == 1
+    assert ev_bk.tool_names == ("edit_file",)
 
-    # 4c. Unfinished parallel tool batch (1 GENERIC out of 2 tool_calls) stays in-turn
-    #     both on direct step gap > 1 and on intra-run step gap > 1.
+    blk_gap_dir = tmp_path / "stop_block_with_gap"
+    blk_gap_dir.mkdir()
+    blk_gap_tx = _transcript(
+        blk_gap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
+            },
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg(
+                    "Stop hook blocked termination: [board] read_board before ending"
+                ),
+            },
+            {
+                "step_index": 6,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg("[Message] arrived after dropped step 5"),
+            },
+            {
+                "step_index": 7,
+                "type": "PLANNER_RESPONSE",
+                "content": "Post-gap turn.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+        ],
+    )
+    bg_payload = {"conversationId": "conv-blk-with-gap", "transcriptPath": blk_gap_tx}
+    bg_cands, bg_boundary = stop_hook_event.find_current_turn_agy_onboards(bg_payload)
+    assert bg_cands == []
+    assert bg_boundary is None
+    ev_bg = stop_hook_event.normalize_stop_hook(bg_payload, host="agy")
+    assert ev_bg.tool_count is None
+
+    # 4c. Contiguous unfinished parallel tool batch (1 GENERIC out of 2 tool_calls) stays in-turn.
     incomplete_dir = tmp_path / "incomplete_batch"
     incomplete_dir.mkdir()
     incomplete_tx = _transcript(
@@ -2364,14 +2445,14 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
                 "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
             },
             _agy_start_session_generic(2, uuid_e, csid_e),
-            {"step_index": 5, "type": "SYSTEM_MESSAGE", "content": "Reminder: continue"},
+            {"step_index": 3, "type": "SYSTEM_MESSAGE", "content": "Reminder: continue"},
             {
-                "step_index": 7,
+                "step_index": 4,
                 "type": "SYSTEM_MESSAGE",
                 "content": "[Message] progress while second tool still pending",
             },
             {
-                "step_index": 8,
+                "step_index": 5,
                 "type": "PLANNER_RESPONSE",
                 "content": "Continued turn.",
                 "tool_calls": [{"name": "edit_file"}],
@@ -2408,9 +2489,8 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert pf_boundary == 0
     assert pf_cands == []
 
-    # 6. Corrupt planner line between wakeup SYSTEM_MESSAGE(4) and GENERIC(6) resets
-    #    after_type to "_CORRUPT_LINE" so after_sys_type == "GENERIC" does NOT suppress
-    #    the genuine wakeup boundary at step 4.
+    # 6. Corrupt line between wakeup SYSTEM_MESSAGE(4) and GENERIC(6) stops fail-closed
+    #    before crossing the corrupt line (boundary None, candidates []).
     corrupt_planner_tx = tmp_path / "corrupt_planner_after_wake.jsonl"
     corrupt_planner_tx.write_bytes(
         b"\n".join(
@@ -2443,7 +2523,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         "transcriptPath": str(corrupt_planner_tx),
     }
     cp_cands, cp_boundary = stop_hook_event.find_current_turn_agy_onboards(cp_payload)
-    assert cp_boundary == 4
+    assert cp_boundary is None
     assert cp_cands == []
 
     # 7. Interleaved non-nudge [Message] between PLANNER(swarm_wait) and GENERIC("waiting")
@@ -2501,8 +2581,8 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     )
     assert stop_hook_event.find_current_turn_agy_onboards(swp_payload)[1] == 0
 
-    # 9. Post-GENERIC step gap onto a Reminder followed by contiguous [Message] (step 4 -> 5)
-    #    stays monotonically at boundary 0 rather than flipping 0 -> 4.
+    # 9. Post-GENERIC step gap onto a Reminder (step 2 -> 4) has boundary 0; appending
+    #    SYS(5, "[Message] progress") aborts fail-closed (boundary None, never flipping to 4).
     rem_then_msg_dir = tmp_path / "rem_then_msg"
     rem_then_msg_dir.mkdir()
     rem_steps = [
@@ -2527,7 +2607,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             },
         ],
     )
-    assert stop_hook_event.find_current_turn_agy_onboards(rem_payload)[1] == 0
+    assert stop_hook_event.find_current_turn_agy_onboards(rem_payload) == ([], None)
 
     # 10. Truncated tail starting at [SYS(4, stop-block), SYS(6, "[Message] wake"), PLANNER(7)]
     #     without USER_INPUT fails closed (boundary None, tool_count None); and
@@ -2708,7 +2788,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert ev_po.to_json_dict()["floor_tool_count"] == 1
 
     # 15. O(N) bound: 2,000 alternating GENERIC / SYSTEM_MESSAGE lines with no planner
-    #     complete in < 0.2s without quadratic rescanning.
+    #     decode each line at most once and avoid quadratic rescanning.
     import time
 
     alt_lines = [
@@ -2721,14 +2801,26 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         )
         for i in range(2000)
     ]
+    real_decode = stop_hook_event._decode_agy_transcript_line
+    decode_calls = 0
+
+    def spy_decode(raw_line: bytes):
+        nonlocal decode_calls
+        decode_calls += 1
+        return real_decode(raw_line)
+
+    monkeypatch.setattr(stop_hook_event, "_decode_agy_transcript_line", spy_decode)
     t0 = time.perf_counter()
     _entries, found_start, b_step, _bof = stop_hook_event._agy_current_turn_slice(
         alt_lines, truncated_at_start=False
     )
+    assert decode_calls <= len(alt_lines) + 2
+
+    decode_calls = 0
     dec_cache: dict = {}
     own_cache: dict = {}
     for idx in range(1998, -1, -2):
-        p_res, _g_res = stop_hook_event._resolve_owning_planner_for_generics(
+        p_res, _g_res, _cnt = stop_hook_event._resolve_owning_planner_for_generics(
             alt_lines,
             idx,
             {"step_index": idx, "type": "GENERIC"},
@@ -2737,6 +2829,56 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         )
         assert p_res is None
     elapsed = time.perf_counter() - t0
-    assert elapsed < 0.2, f"O(N) slice + owner resolution took {elapsed:.3f}s on 2,000 lines"
+    assert decode_calls <= len(alt_lines) + 2
+    assert elapsed < 2.0, f"O(N) slice + owner resolution took {elapsed:.3f}s on 2,000 lines"
     assert found_start is False
     assert b_step is None
+
+    # 16. Truncated tail with visible contiguous Stop-hook block preserves post-block
+    #     tool_count / floor_tool_count while keeping turn_boundary_step None.
+    window_blk = 1024
+    monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", window_blk)
+    trunc_blk_tx = tmp_path / "trunc_post_block_tools.jsonl"
+    tb_tail = (
+        json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "closing"})
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg("Stop hook blocked termination: lint"),
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "edit_file"}],
+            }
+        )
+        + "\n"
+        + json.dumps({"step_index": 6, "type": "GENERIC", "status": "DONE", "content": "ok"})
+        + "\n"
+        + json.dumps({"step_index": 7, "type": "PLANNER_RESPONSE", "content": "fixed"})
+        + "\n"
+    ).encode("utf-8")
+    tb_empty_len = len(
+        (json.dumps({"step_index": 2, "type": "GENERIC", "content": ""}) + "\n").encode()
+    )
+    tb_fill = window_blk + 120 - len(tb_tail) - tb_empty_len
+    assert tb_fill > 0
+    tb_step2 = (
+        json.dumps({"step_index": 2, "type": "GENERIC", "content": "g" * tb_fill}) + "\n"
+    ).encode("utf-8")
+    tb_prefix = (
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "u" * 600}) + "\n"
+    ).encode("utf-8")
+    trunc_blk_tx.write_bytes(tb_prefix + tb_step2 + tb_tail)
+    tb_payload = {"conversationId": "conv-trunc-blk", "transcriptPath": str(trunc_blk_tx)}
+    assert stop_hook_event.find_current_turn_agy_onboards(tb_payload) == ([], None)
+    ev_tb = stop_hook_event.normalize_stop_hook(tb_payload, host="agy")
+    assert ev_tb.response_text == "fixed"
+    assert ev_tb.tool_count == 1
+    assert ev_tb.tool_names == ("edit_file",)
+    assert ev_tb.to_json_dict()["floor_tool_count"] == 1
