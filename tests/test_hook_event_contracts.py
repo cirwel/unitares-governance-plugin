@@ -1758,8 +1758,9 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
     trunc_payload = {"conversationId": "conv-trunc-sysmsg", "transcriptPath": str(trunc_tx)}
     tail_check = stop_hook_event._read_agy_transcript_tail(trunc_payload, "conv-trunc-sysmsg")
     assert tail_check is not None
-    raw_lines, is_truncated, _is_sub, _tx_path = tail_check
+    raw_lines, is_truncated, _is_sub, _tx_path, has_partial_eof = tail_check
     assert is_truncated is True
+    assert has_partial_eof is False
     assert json.loads(raw_lines[0])["step_index"] == 50
     assert json.loads(raw_lines[0])["type"] == "SYSTEM_MESSAGE"
 
@@ -2974,9 +2975,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
 
     monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
-    # 18. Unterminated in-progress EOF write (no trailing '\n') is stripped during
-    #     PreToolUse/Stop, whereas a newline-terminated corrupt line fails closed and a
-    #     complete valid JSON line without trailing '\n' is preserved.
+    # 18. Unterminated in-progress EOF write (no trailing '\n') is stripped so PreToolUse
+    #     still sees the current turn's candidates/boundary, while Stop treats it as
+    #     inconclusive (rc=3) with tool_count=None so half-flushed next-turn writes stay safe.
     eof_partial_tx = tmp_path / "eof_partial_write.jsonl"
     valid_turn_bytes = (
         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "go"})
@@ -3002,9 +3003,24 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert eof_boundary == 0
     assert len(eof_cands) == 1
     assert eof_cands[0][0]["uuid"] == uuid_e
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-eof-partial",
+            ],
+            stdin_text=json.dumps(eof_payload),
+        )
+        == 3
+    )
     ev_eof = stop_hook_event.normalize_stop_hook(eof_payload, host="agy")
-    assert ev_eof.response_text == "all set"
-    assert ev_eof.tool_count == 2
+    assert ev_eof.response_text == ""
+    assert ev_eof.tool_count is None
 
     # Valid JSON line at EOF without trailing '\n' is kept.
     eof_valid_no_nl_tx = tmp_path / "eof_valid_no_nl.jsonl"
@@ -3241,6 +3257,41 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         {"conversationId": "conv-ctg", "transcriptPath": closing_to_gen_tx}
     ) == ([], None)
 
+    over_cap_dir = tmp_path / "over_capacity_generic_gap"
+    over_cap_dir.mkdir()
+    over_cap_tx = _transcript(
+        over_cap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "t1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "f1"},
+            {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": "t2_tool"},
+            {"step_index": 8, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    oc_payload = {"conversationId": "conv-over-cap", "transcriptPath": over_cap_tx}
+    assert stop_hook_event.find_current_turn_agy_onboards(oc_payload) == ([], None)
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-over-cap",
+            ],
+            stdin_text=json.dumps(oc_payload),
+        )
+        == 3
+    )
+
     # 24. Non-terminal sibling GENERIC in a swarm_wait batch (e.g. RUNNING) keeps the turn
     #     alive at boundary 0, whereas terminal ERROR sibling completes the batch -> boundary 6.
     for sib_status, expected_b, expected_len in (("RUNNING", 0, 1), ("ERROR", 6, 0)):
@@ -3344,8 +3395,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         {"conversationId": "conv-sl-multi", "transcriptPath": stepless_multi_tx}
     ) == ([], [], None)
 
-    # 26. Stop-hook block requires <SYSTEM_MESSAGE> wrapper, and [Message] wakeup followed
-    #     by a host stop-block in the same sys_run still anchors Turn 2 at the wakeup step.
+    # 26. Stop-hook block requires <SYSTEM_MESSAGE> wrapper; [Reminder, Stop-hook-block]
+    #     stays in-turn at boundary 0, while [Wakeup, Stop-hook-block] with no intervening
+    #     PLANNER_RESPONSE aborts fail-closed (boundary None, preserving post-block tool_count).
     assert (
         stop_hook_event._is_agy_stop_hook_block(
             {"type": "SYSTEM_MESSAGE", "content": "Stop hook blocked termination: bare"}
@@ -3361,6 +3413,32 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         )
         is True
     )
+    rem_then_blk_dir = tmp_path / "rem_then_stop_block"
+    rem_then_blk_dir.mkdir()
+    rem_then_blk_tx = _transcript(
+        rem_then_blk_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "closing"},
+            {"step_index": 2, "type": "SYSTEM_MESSAGE", "content": "Reminder: check lint"},
+            {
+                "step_index": 3,
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>Stop hook blocked termination: lint</SYSTEM_MESSAGE>",
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+            {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "ok"},
+            {"step_index": 6, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    rtb_payload = {"conversationId": "conv-rtb", "transcriptPath": rem_then_blk_tx}
+    assert stop_hook_event.find_current_turn_agy_onboards(rtb_payload) == ([], 0)
+    assert stop_hook_event.normalize_stop_hook(rtb_payload, host="agy").tool_count == 1
+
     wake_then_blk_dir = tmp_path / "wake_then_stop_block"
     wake_then_blk_dir.mkdir()
     wake_then_blk_tx = _transcript(
@@ -3387,5 +3465,153 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         ],
     )
     wtb_payload = {"conversationId": "conv-wtb", "transcriptPath": wake_then_blk_tx}
-    assert stop_hook_event.find_current_turn_agy_onboards(wtb_payload) == ([], 4)
+    assert stop_hook_event.find_current_turn_agy_onboards(wtb_payload) == ([], None)
     assert stop_hook_event.normalize_stop_hook(wtb_payload, host="agy").tool_count == 1
+
+    # 27. Recovery fail-closed invariants:
+    #     (a) truncated batch generics [PLANNER(1, [start_session, read_file]), GENERIC(2)]
+    #         marks batch_discontinuity -> inconclusive (rc=3) without binding;
+    #     (b) inconclusive recovery preserves pending-mint marker and refuses to commit a
+    #         second-place candidate when corruption hid an earlier mint;
+    #     (c) unreadable supplied transcriptPath or cache-commit error returns rc=3,
+    #         whereas missing un-supplied transcript returns rc=1.
+    short_batch_dir = tmp_path / "short_onboard_batch"
+    short_batch_dir.mkdir()
+    short_batch_tx = _transcript(
+        short_batch_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    sb_payload = {"conversationId": "conv-short-batch", "transcriptPath": short_batch_tx}
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-short-batch",
+            ],
+            stdin_text=json.dumps(sb_payload),
+        )
+        == 3
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(sb_payload)) == {}
+
+    uuid_second = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    csid_second = "agent-ffffffff-second"
+    inconc_cand_tx = tmp_path / "inconclusive_second_cand.jsonl"
+    inconc_cand_tx.write_bytes(
+        b"\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "go"}).encode(),
+                b"{corrupt_first_mint",
+                json.dumps(
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [_agy_start_session_call()],
+                    }
+                ).encode(),
+                json.dumps(_agy_start_session_generic(3, uuid_second, csid_second)).encode(),
+                json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "done"}).encode(),
+            ]
+        )
+        + b"\n"
+    )
+    ic_slot = "conv-inconc-second"
+    ic_marker = stop_hook_event._agy_turn_mint_marker_path(ic_slot)
+    ic_marker.parent.mkdir(parents=True, exist_ok=True)
+    ic_marker.write_text('{"ts": 1.0, "turn_boundary_step": 0}')
+    ic_payload = {"conversationId": ic_slot, "transcriptPath": str(inconc_cand_tx)}
+    assert len(stop_hook_event.find_current_turn_agy_onboards(ic_payload)[0]) == 1
+    assert (
+        stop_hook_event.main(
+            ["--host", "agy", "--recover-agy-identity", "--workspace", str(ws), "--slot", ic_slot],
+            stdin_text=json.dumps(ic_payload),
+        )
+        == 3
+    )
+    assert ic_marker.exists(), "Inconclusive Stop recovery must not unlink pending-mint marker"
+    assert load_usable_session_for_hook(ws, json.dumps(ic_payload)) == {}
+
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-unreadable-supplied",
+            ],
+            stdin_text=json.dumps(
+                {
+                    "conversationId": "conv-unreadable-supplied",
+                    "transcriptPath": str(tmp_path / "does_not_exist.jsonl"),
+                }
+            ),
+        )
+        == 3
+    )
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-no-tx-yet",
+            ],
+            stdin_text=json.dumps({"conversationId": "conv-no-tx-yet"}),
+        )
+        == 1
+    )
+
+    clean_cand_dir = tmp_path / "clean_cand_err_commit"
+    clean_cand_dir.mkdir()
+    clean_cand_tx = _transcript(
+        clean_cand_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    # Blocking $HOME/.unitares as a regular file triggers OSError on the authority
+    # cache path inside _update_cache_transaction -> returns rc=3 (inconclusive).
+    blocked_home = tmp_path / "blocked_home"
+    blocked_home.mkdir()
+    (blocked_home / ".unitares").write_text("not a directory")
+    monkeypatch.setenv("HOME", str(blocked_home))
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-commit-err",
+            ],
+            stdin_text=json.dumps(
+                {"conversationId": "conv-commit-err", "transcriptPath": clean_cand_tx}
+            ),
+        )
+        == 3
+    )

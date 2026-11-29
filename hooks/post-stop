@@ -301,7 +301,7 @@ fi
 ANCHOR_REPORT="${PLUGIN_ROOT}/scripts/anchor_bind_report.py"
 ANCHOR_BIND_TRIED=0
 ANCHOR_UNBOUND_WHY="auto-onboarding is off"
-if [[ "${AGY_RECOVER_RC}" -eq 2 ]]; then
+if [[ "${AGY_RECOVER_RC}" -eq 3 ]]; then
   DISABLE_AUTO_ONBOARD="1"
   ANCHOR_UNBOUND_WHY="transcript turn scan was inconclusive"
 fi

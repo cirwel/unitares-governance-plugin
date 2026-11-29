@@ -1130,7 +1130,7 @@ def test_a_mark_helper_that_fails_withholds_the_evidence(tmp_path, host, status)
 def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(tmp_path):
     """When Antigravity's current-turn transcript scan aborts before finding the
     turn start (e.g. a corrupt JSON line or 2 MB tail truncation), --recover-agy-identity
-    exits 2 and hooks/post-stop suppresses fallback auto-onboarding so an earlier
+    exits 3 and hooks/post-stop suppresses fallback auto-onboarding so an earlier
     explicit start_session in the same turn cannot be shadowed by a second identity."""
     import stop_hook_event
 
@@ -1183,7 +1183,7 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(t
         {
             "conversationId": slot,
             "transcriptPath": str(corrupt_tx),
-            "workspaceRoots": [str(tmp_path)],
+            "workspacePaths": [str(tmp_path)],
         }
     )
 
@@ -1199,15 +1199,23 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(t
         ],
         stdin_text=payload_str,
     )
-    assert rc == 2
+    assert rc == 3
 
     # Clean unbound transcript without start_session still returns 1 (conclusive empty).
+    clean_slot = "agy-clean-slot"
     clean_tx = tmp_path / "clean_unbound.jsonl"
     clean_tx.write_text(
         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "hi"})
         + "\n"
         + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "hello"})
         + "\n"
+    )
+    clean_payload_str = json.dumps(
+        {
+            "conversationId": clean_slot,
+            "transcriptPath": str(clean_tx),
+            "workspacePaths": [str(tmp_path)],
+        }
     )
     rc_clean = stop_hook_event.main(
         [
@@ -1217,9 +1225,9 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(t
             "--workspace",
             str(tmp_path),
             "--slot",
-            "agy-clean-slot",
+            clean_slot,
         ],
-        stdin_text=json.dumps({"conversationId": "agy-clean-slot", "transcriptPath": str(clean_tx)}),
+        stdin_text=clean_payload_str,
     )
     assert rc_clean == 1
 
@@ -1239,6 +1247,25 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(t
             "PWD": str(tmp_path),
         }
         hook = PLUGIN_ROOT / "hooks" / "post-stop"
+
+        # Positive control: conclusive empty-onboard turn (rc=1) auto-onboards normally.
+        proc_clean = subprocess.run(
+            [str(hook), "--host", "agy"],
+            env=env,
+            cwd=str(tmp_path),
+            input=clean_payload_str,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc_clean.returncode == 0
+        assert proc_clean.stdout.strip() == "{}"
+        clean_onboard_calls = [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"]
+        assert len(clean_onboard_calls) == 1
+
+        # Inconclusive scan (rc=3): post-stop suppresses fallback auto-onboarding.
+        LazyOnboardHandler.calls = []
         proc = subprocess.run(
             [str(hook), "--host", "agy"],
             env=env,
@@ -1256,4 +1283,4 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(t
     assert proc.returncode == 0
     assert proc.stdout.strip() == "{}"
     onboard_calls = [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"]
-    assert onboard_calls == [], f"Expected post-stop to skip auto-onboard on rc=2, got {onboard_calls}"
+    assert onboard_calls == [], f"Expected post-stop to skip auto-onboard on rc=3, got {onboard_calls}"
