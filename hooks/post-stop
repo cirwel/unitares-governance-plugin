@@ -236,8 +236,10 @@ eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LO
 # so an explicit start_session/onboard call during the turn is recorded in the
 # conversation transcript before it reaches the slot cache. Recover or upgrade
 # it before deciding whether the slot is unbound.
+AGY_RECOVER_RAN=0
 AGY_RECOVER_RC=0
 if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_SLOT:-}" ]]; then
+  AGY_RECOVER_RAN=1
   printf '%s' "${PAYLOAD}" | python3 "${STOP_EVENT_HELPER}" \
       --host agy \
       --recover-agy-identity \
@@ -245,6 +247,9 @@ if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_
       --slot "${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
   if [[ "${AGY_RECOVER_RC}" -eq 0 ]]; then
     eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
+  elif [[ "${AGY_RECOVER_RC}" -ne 4 && "${ANCHOR_RESUME_ENABLED:-0}" != "1" ]]; then
+    CSID=""
+    UUID=""
   fi
 fi
 
@@ -301,7 +306,8 @@ fi
 ANCHOR_REPORT="${PLUGIN_ROOT}/scripts/anchor_bind_report.py"
 ANCHOR_BIND_TRIED=0
 ANCHOR_UNBOUND_WHY="auto-onboarding is off"
-if [[ "${AGY_RECOVER_RC}" -eq 3 ]]; then
+if [[ "${AGY_RECOVER_RAN}" -eq 1 && "${AGY_RECOVER_RC}" -ne 0 && "${AGY_RECOVER_RC}" -ne 4 \
+      && "${ANCHOR_RESUME_ENABLED:-0}" != "1" ]]; then
   DISABLE_AUTO_ONBOARD="1"
   ANCHOR_UNBOUND_WHY="transcript turn scan was inconclusive"
 fi

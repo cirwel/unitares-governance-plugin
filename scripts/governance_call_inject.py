@@ -447,16 +447,30 @@ def _agy_claim_turn_mint_guard(
     mints).
     """
     turn_boundary_step: int | None = None
+    last_transcript_step: int | None = None
+    corrupt_or_gapped = False
     failed_attempts: list[dict] = []
     try:
-        from stop_hook_event import (
-            _agy_turn_mint_marker_path,
-            inspect_current_turn_agy_onboards,
-        )
+        try:
+            from stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
 
-        candidates, failed_attempts, turn_boundary_step = inspect_current_turn_agy_onboards(
-            data
-        )
+        (
+            candidates,
+            failed_attempts,
+            turn_boundary_step,
+            corrupt_or_gapped,
+            _has_partial_eof,
+            _trunc_no_start,
+            last_transcript_step,
+        ) = _inspect_current_turn_agy_onboards_internal(data)
         if candidates:
             first_cand, _ = candidates[0]
             first_uuid = str(first_cand.get("uuid") or "").strip()
@@ -520,15 +534,31 @@ def _agy_claim_turn_mint_guard(
                 existing = None
             if isinstance(existing, dict):
                 prev_ts = existing.get("ts")
-                fresh = isinstance(prev_ts, (int, float)) and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 prev_boundary = existing.get("turn_boundary_step")
-                new_turn = (
-                    isinstance(turn_boundary_step, int)
-                    and not isinstance(turn_boundary_step, bool)
+                prev_last_step = existing.get("last_step")
+                curr_b_is_int = isinstance(turn_boundary_step, int) and not isinstance(
+                    turn_boundary_step, bool
+                )
+                if (
+                    curr_b_is_int
                     and isinstance(prev_boundary, int)
                     and not isinstance(prev_boundary, bool)
-                    and turn_boundary_step > prev_boundary
-                )
+                ):
+                    new_turn = turn_boundary_step > prev_boundary  # type: ignore[operator]
+                elif (
+                    prev_boundary is None
+                    and curr_b_is_int
+                    and isinstance(prev_last_step, int)
+                    and not isinstance(prev_last_step, bool)
+                ):
+                    new_turn = turn_boundary_step > prev_last_step  # type: ignore[operator]
+                else:
+                    new_turn = False
+                fresh = (
+                    isinstance(prev_ts, (int, float))
+                    and not isinstance(prev_ts, bool)
+                    and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
+                ) or (corrupt_or_gapped and not new_turn)
                 prev_call_id = str(existing.get("tool_call_id") or "").strip()
                 same_call = bool(call_id and prev_call_id and call_id == prev_call_id)
                 prev_baseline = existing.get("baseline_failed_count")
@@ -563,11 +593,21 @@ def _agy_claim_turn_mint_guard(
         mint_failed_count = sum(
             1 for item in failed_attempts if item.get("tool") in ANCHORED_MINT_SUFFIXES
         )
+        effective_last_step = (
+            last_transcript_step
+            if last_transcript_step is not None
+            else (
+                step_idx
+                if isinstance(step_idx, int) and not isinstance(step_idx, bool)
+                else None
+            )
+        )
         record = json.dumps(
             {
                 "tool_call_id": call_id,
                 "step_idx": step_idx,
                 "turn_boundary_step": turn_boundary_step,
+                "last_step": effective_last_step,
                 "baseline_failed_count": mint_failed_count,
                 "ts": now,
             },

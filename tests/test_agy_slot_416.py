@@ -2331,3 +2331,68 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # Wakeup stops at step 6 (> 5), unlocking the prior turn's marker.
     out_mono_allow = _run_inject_agy(mono_payload, home_dir=fake_home)
     assert out_mono_allow["decision"] == "allow"
+
+    # Marker written when prev_boundary is None (truncated >2 MB turn) records last_step
+    # and unlocks once the next turn's USER_INPUT has turn_boundary_step > last_step;
+    # and a corrupt turn holds an existing marker even past the 30m TTL.
+    slot_trunc_m = "conv-trunc-last-step"
+    tx_trunc_m = tmp_path / "trunc_last_step.jsonl"
+    marker_trunc_m = fake_home / ".unitares" / f".agy-turn-mint-{slot_trunc_m}.json"
+    marker_trunc_m.write_text(
+        json.dumps(
+            {
+                "ts": time.time(),
+                "turn_boundary_step": None,
+                "last_step": 40,
+                "tool_call_id": "toolu_t1",
+                "baseline_failed_count": 0,
+            }
+        )
+    )
+    marker_trunc_m.chmod(0o600)
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 41, "type": "USER_INPUT", "content": "next turn"}) + "\n"
+    )
+    trunc_m_payload = _agy_pre_tool_payload(
+        slot_trunc_m,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    trunc_m_payload["toolCall"]["id"] = "toolu_t2"
+    trunc_m_payload["transcriptPath"] = str(tx_trunc_m)
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
+
+    slot_expired_corrupt = "conv-expired-corrupt-hold"
+    tx_exp_corrupt = tmp_path / "expired_corrupt.jsonl"
+    tx_exp_corrupt.write_bytes(
+        b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
+        b"{corrupt_line\n"
+        b'{"step_index":2,"type":"PLANNER_RESPONSE","content":"still in turn 1"}\n'
+    )
+    marker_exp = fake_home / ".unitares" / f".agy-turn-mint-{slot_expired_corrupt}.json"
+    marker_exp.write_text(
+        json.dumps(
+            {
+                "ts": time.time() - 7200,
+                "turn_boundary_step": 0,
+                "last_step": 1,
+                "tool_call_id": "toolu_old",
+                "baseline_failed_count": 0,
+            }
+        )
+    )
+    marker_exp.chmod(0o600)
+    exp_payload = _agy_pre_tool_payload(
+        slot_expired_corrupt,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    exp_payload["toolCall"]["id"] = "toolu_dup_after_30m"
+    exp_payload["transcriptPath"] = str(tx_exp_corrupt)
+    assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "deny"

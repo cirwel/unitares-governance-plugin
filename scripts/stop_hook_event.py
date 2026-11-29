@@ -454,15 +454,13 @@ def _read_agy_transcript_tail(
 
 
 def _tail_missing_is_inconclusive(payload: Mapping[str, Any], session_id: str) -> bool:
-    """Return True when a transcript path was supplied or exists on disk yet could not be read."""
-    for key in ("transcriptPath", "transcript_path"):
-        raw = payload.get(key)
-        if raw is not None and (not isinstance(raw, str) or bool(raw.strip())):
-            return True
+    """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
     for cand in _agy_transcript_candidates(payload, session_id):
         try:
-            if os.path.lexists(cand):
-                return True
+            os.lstat(cand)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except OSError:
             return True
     return False
@@ -858,10 +856,10 @@ def _agy_system_run_boundary_entry(
     return None, False
 
 
-def _agy_current_turn_slice(
+def _agy_current_turn_slice_detailed(
     lines: list[bytes], *, truncated_at_start: bool
-) -> tuple[list[dict[str, Any]], bool, int | None, bool]:
-    """Return ``(turn_entries, found_turn_start, turn_boundary_step, reached_bof_cleanly)``."""
+) -> tuple[list[dict[str, Any]], bool, int | None, bool, bool]:
+    """Return ``(turn_entries, found_turn_start, turn_boundary_step, reached_bof_cleanly, corrupt_or_gapped)``."""
     decoded_cache: dict[int, tuple[dict[str, Any] | None, bool]] = {}
     owner_cache: dict[
         int, tuple[dict[str, Any] | None, list[dict[str, Any]], int]
@@ -875,6 +873,7 @@ def _agy_current_turn_slice(
     batch_last_generic_line_idx: int | None = None
     saw_corrupt = False
     scan_aborted = False
+    corrupt_or_gapped = False
 
     line_idx, entry, skipped_tail = _prev_valid_agy_entry(
         lines, len(lines) - 1, decoded_cache
@@ -882,6 +881,7 @@ def _agy_current_turn_slice(
     if skipped_tail:
         saw_corrupt = True
         scan_aborted = True
+        corrupt_or_gapped = True
         entry = None
     while entry is not None:
         if (
@@ -898,6 +898,7 @@ def _agy_current_turn_slice(
             )
         ):
             scan_aborted = True
+            corrupt_or_gapped = True
             break
         step_type = entry.get("type")
         if step_type == "USER_INPUT":
@@ -934,6 +935,7 @@ def _agy_current_turn_slice(
                 if last_block_idx is not None and after_type != "GENERIC":
                     turn_entries_reversed.extend(reversed(sys_run[last_block_idx:]))
                 scan_aborted = True
+                corrupt_or_gapped = True
                 break
 
             boundary_entry, abort_scan = _agy_system_run_boundary_entry(
@@ -963,6 +965,20 @@ def _agy_current_turn_slice(
                 if last_block_idx is not None and after_type != "GENERIC":
                     turn_entries_reversed.extend(reversed(sys_run[last_block_idx:]))
                 scan_aborted = True
+                clean_trunc_head = (
+                    prev_entry is None
+                    and truncated_at_start
+                    and after_type != "GENERIC"
+                    and (
+                        last_block_idx is None
+                        or all(
+                            _is_agy_in_turn_nudge(s) or _is_agy_stop_hook_block(s)
+                            for s in sys_run[:last_block_idx]
+                        )
+                    )
+                )
+                if not clean_trunc_head:
+                    corrupt_or_gapped = True
                 break
             turn_entries_reversed.extend(sys_run_reversed)
             if after_type != "GENERIC":
@@ -985,6 +1001,7 @@ def _agy_current_turn_slice(
         if skipped_step:
             saw_corrupt = True
             scan_aborted = True
+            corrupt_or_gapped = True
             break
 
     turn_entries_reversed.reverse()
@@ -994,7 +1011,23 @@ def _agy_current_turn_slice(
         and not scan_aborted
         and not saw_corrupt
     )
-    return turn_entries_reversed, found_turn_start, turn_boundary_step, reached_bof_cleanly
+    return (
+        turn_entries_reversed,
+        found_turn_start,
+        turn_boundary_step,
+        reached_bof_cleanly,
+        corrupt_or_gapped or saw_corrupt,
+    )
+
+
+def _agy_current_turn_slice(
+    lines: list[bytes], *, truncated_at_start: bool
+) -> tuple[list[dict[str, Any]], bool, int | None, bool]:
+    """Return ``(turn_entries, found_turn_start, turn_boundary_step, reached_bof_cleanly)``."""
+    entries, found_start, boundary_step, reached_bof, _corrupt = (
+        _agy_current_turn_slice_detailed(lines, truncated_at_start=truncated_at_start)
+    )
+    return entries, found_start, boundary_step, reached_bof
 
 
 def _agy_turn_from_transcript(
@@ -1288,9 +1321,23 @@ def clear_agy_turn_mint_marker(slot: str) -> None:
         pass
 
 
-_RECOVER_OK = "ok"
+_RECOVER_COMMITTED = "committed"
 _RECOVER_NONE = "none"
 _RECOVER_INCONCLUSIVE = "inconclusive"
+
+
+def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
+    """Return the newest integer ``step_index`` from ``lines`` scanning from EOF."""
+    for raw in reversed(lines):
+        if not raw.strip():
+            continue
+        parsed = _decode_agy_transcript_line(raw)
+        if parsed is None:
+            continue
+        step = _int_step_or_none(parsed)
+        if step is not None:
+            return step
+    return None
 
 
 def _inspect_current_turn_agy_onboards_internal(
@@ -1300,76 +1347,88 @@ def _inspect_current_turn_agy_onboards_internal(
     list[dict[str, Any]],
     int | None,
     bool,
+    bool,
+    bool,
+    int | None,
 ]:
-    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step, inconclusive_scan)``."""
+    """Return ``(candidates, failed_attempts, turn_boundary_step, scan_corrupt_or_gapped, has_partial_eof_write, truncated_without_start, last_step)``."""
     session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
     tail = _read_agy_transcript_tail(payload, session_id, check_subagent=False)
     if tail is None:
-        return [], [], None, _tail_missing_is_inconclusive(payload, session_id)
+        missing_inconc = _tail_missing_is_inconclusive(payload, session_id)
+        return [], [], None, missing_inconc, False, False, None
     lines, truncated_at_start, _is_subagent, transcript_path_used, has_partial_eof_write = tail
-    turn_entries, found_turn_start, turn_boundary_step, reached_bof = (
-        _agy_current_turn_slice(lines, truncated_at_start=truncated_at_start)
-    )
-    inconclusive = (not found_turn_start and not reached_bof) or has_partial_eof_write
+    (
+        turn_entries,
+        found_turn_start,
+        turn_boundary_step,
+        _reached_bof,
+        slice_corrupt_or_gapped,
+    ) = _agy_current_turn_slice_detailed(lines, truncated_at_start=truncated_at_start)
+    truncated_without_start = truncated_at_start and not found_turn_start
+    last_step: int | None = None
+    for entry in reversed(turn_entries):
+        cand_s = _int_step_or_none(entry)
+        if cand_s is not None:
+            last_step = cand_s
+            break
+    if last_step is None:
+        last_step = _newest_int_step_in_lines(lines)
+
     if not turn_entries:
-        return [], [], turn_boundary_step, inconclusive
+        return (
+            [],
+            [],
+            turn_boundary_step,
+            slice_corrupt_or_gapped,
+            has_partial_eof_write,
+            truncated_without_start,
+            last_step,
+        )
 
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
     prev_batch_step: int | None = None
     allow_stepless_single = False
-    had_onboard_in_batch = False
-    expected_batch_generics = 0
     generic_idx = 0
     batch_discontinuity = False
 
     for entry in turn_entries:
         step_type = entry.get("type")
         if step_type == "PLANNER_RESPONSE":
-            if had_onboard_in_batch and (
-                pending_meta or generic_idx != expected_batch_generics
-            ):
+            if pending_meta:
                 batch_discontinuity = True
             pending_meta = _agy_driver_onboard_call_meta(entry)
-            had_onboard_in_batch = bool(pending_meta)
-            raw_calls = entry.get("tool_calls")
-            expected_batch_generics = (
-                len(raw_calls)
-                if had_onboard_in_batch and isinstance(raw_calls, list)
-                else 0
-            )
             generic_idx = 0
             allow_stepless_single = False
-            prev_batch_step = _int_step_or_none(entry) if had_onboard_in_batch else None
-            if had_onboard_in_batch and prev_batch_step is None:
-                if expected_batch_generics == 1:
+            prev_batch_step = _int_step_or_none(entry) if pending_meta else None
+            if pending_meta and prev_batch_step is None:
+                raw_calls = entry.get("tool_calls")
+                if isinstance(raw_calls, list) and len(raw_calls) == 1:
                     allow_stepless_single = True
                 else:
                     pending_meta.clear()
                     batch_discontinuity = True
-                    had_onboard_in_batch = False
             continue
 
-        if had_onboard_in_batch and generic_idx < expected_batch_generics:
+        if pending_meta:
             curr_step = _int_step_or_none(entry)
             if allow_stepless_single:
                 allow_stepless_single = False
                 if step_type != "GENERIC" or curr_step is not None:
                     pending_meta.clear()
                     batch_discontinuity = True
-                    had_onboard_in_batch = False
             elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
                 or curr_step != prev_batch_step + 1
             ):
-                # Require contiguous +1 step_index progression across the full
-                # onboard batch so missing/out-of-order GENERIC results fail closed.
+                # Require contiguous +1 step_index progression up to the last
+                # pending onboard call in the batch.
                 pending_meta.clear()
                 prev_batch_step = None
                 batch_discontinuity = True
-                had_onboard_in_batch = False
             else:
                 prev_batch_step = curr_step
 
@@ -1381,6 +1440,8 @@ def _inspect_current_turn_agy_onboards_internal(
                 )
                 if candidate is not None:
                     candidates.append((candidate, call_meta))
+                elif entry.get("status") == "RUNNING":
+                    batch_discontinuity = True
                 else:
                     failed_attempts.append(
                         {
@@ -1389,16 +1450,22 @@ def _inspect_current_turn_agy_onboards_internal(
                             "step_index": entry.get("step_index"),
                         }
                     )
+                if not pending_meta:
+                    prev_batch_step = None
             generic_idx += 1
-            if had_onboard_in_batch and generic_idx >= expected_batch_generics:
-                prev_batch_step = None
 
-    if had_onboard_in_batch and (
-        pending_meta or generic_idx != expected_batch_generics
-    ):
+    if pending_meta:
         batch_discontinuity = True
 
-    return candidates, failed_attempts, turn_boundary_step, (inconclusive or batch_discontinuity)
+    return (
+        candidates,
+        failed_attempts,
+        turn_boundary_step,
+        slice_corrupt_or_gapped or batch_discontinuity,
+        has_partial_eof_write,
+        truncated_without_start,
+        last_step,
+    )
 
 
 def inspect_current_turn_agy_onboards(
@@ -1409,7 +1476,7 @@ def inspect_current_turn_agy_onboards(
     int | None,
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
-    candidates, failed_attempts, turn_boundary_step, _inconclusive = (
+    candidates, failed_attempts, turn_boundary_step, *_rest = (
         _inspect_current_turn_agy_onboards_internal(payload)
     )
     return candidates, failed_attempts, turn_boundary_step
@@ -1429,18 +1496,27 @@ def _recover_agy_identity_with_status(
     workspace: str | Path,
     slot: str,
 ) -> str:
-    """Return ``_RECOVER_OK``, ``_RECOVER_NONE``, or ``_RECOVER_INCONCLUSIVE`` for the agy turn."""
+    """Return ``_RECOVER_COMMITTED``, ``_RECOVER_NONE``, or ``_RECOVER_INCONCLUSIVE``."""
     slot_clean = (slot or "").strip()
     if not slot_clean:
         return _RECOVER_NONE
     payload = _decode_payload(raw)
-    candidates, _failed, _turn_boundary_step, inconclusive = (
-        _inspect_current_turn_agy_onboards_internal(payload)
-    )
-    if inconclusive:
+    (
+        candidates,
+        _failed,
+        _turn_boundary_step,
+        scan_corrupt_or_gapped,
+        has_partial_eof_write,
+        truncated_without_start,
+        _last_step,
+    ) = _inspect_current_turn_agy_onboards_internal(payload)
+    corrupt_or_gapped = scan_corrupt_or_gapped or has_partial_eof_write
+    if corrupt_or_gapped:
         return _RECOVER_INCONCLUSIVE
-    clear_agy_turn_mint_marker(slot_clean)
     if not candidates:
+        if truncated_without_start:
+            return _RECOVER_INCONCLUSIVE
+        clear_agy_turn_mint_marker(slot_clean)
         return _RECOVER_NONE
 
     try:
@@ -1558,9 +1634,11 @@ def _recover_agy_identity_with_status(
         except Exception:
             pass
     if committed or matched_existing:
-        return _RECOVER_OK
+        clear_agy_turn_mint_marker(slot_clean)
+        return _RECOVER_COMMITTED
     if chosen is not None:
         return _RECOVER_INCONCLUSIVE
+    clear_agy_turn_mint_marker(slot_clean)
     return _RECOVER_NONE
 
 
@@ -1574,7 +1652,7 @@ def recover_agy_identity_from_transcript(
     status = _recover_agy_identity_with_status(
         raw, workspace=workspace, slot=slot
     )
-    return status == _RECOVER_OK
+    return status == _RECOVER_COMMITTED
 
 
 def normalize_agy(payload: Mapping[str, Any]) -> StopHookEvent:
@@ -1947,12 +2025,12 @@ def main(argv: list[str] | None = None, stdin_text: str | None = None) -> int:
                 slot=args.slot,
             )
         except StopHookPayloadError:
-            return 1
+            return 3
         except Exception:
             return 3
-        if status == _RECOVER_OK:
+        if status == _RECOVER_COMMITTED:
             return 0
-        return 3 if status == _RECOVER_INCONCLUSIVE else 1
+        return 3 if status == _RECOVER_INCONCLUSIVE else 4
     try:
         event = normalize_stop_hook(
             raw,

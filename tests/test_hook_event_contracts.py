@@ -3468,13 +3468,50 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert stop_hook_event.find_current_turn_agy_onboards(wtb_payload) == ([], None)
     assert stop_hook_event.normalize_stop_hook(wtb_payload, host="agy").tool_count == 1
 
-    # 27. Recovery fail-closed invariants:
-    #     (a) truncated batch generics [PLANNER(1, [start_session, read_file]), GENERIC(2)]
-    #         marks batch_discontinuity -> inconclusive (rc=3) without binding;
-    #     (b) inconclusive recovery preserves pending-mint marker and refuses to commit a
-    #         second-place candidate when corruption hid an earlier mint;
-    #     (c) unreadable supplied transcriptPath or cache-commit error returns rc=3,
-    #         whereas missing un-supplied transcript returns rc=1.
+    # 27. Recovery & truncation invariants:
+    #     (a) [PLANNER(1, [start_session, read_file]), GENERIC(2, start_session DONE)]
+    #         recovers start_session (rc=0) even when trailing read_file GENERIC is absent,
+    #         whereas [PLANNER(1, [read_file, start_session]), GENERIC(2, "file")] leaves
+    #         pending_meta unmatched -> batch_discontinuity -> rc=3;
+    #     (b) GENERIC(status="RUNNING") on start_session is NOT recorded in failed_attempts
+    #         and marks batch_discontinuity -> rc=3;
+    #     (c) >window truncated clean tail with visible start_session recovers (rc=0);
+    #     (d) inconclusive recovery preserves pending-mint marker and refuses second-place
+    #         candidates when corruption hid an earlier step;
+    #     (e) existing unreadable transcript (os.lstat succeeds) or cache-commit error
+    #         returns rc=3, whereas ENOENT / malformed hint / missing path returns rc=4.
+    trailing_ok_dir = tmp_path / "trailing_missing_non_onboard"
+    trailing_ok_dir.mkdir()
+    trailing_ok_tx = _transcript(
+        trailing_ok_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(2, uuid_e, csid_e),
+        ],
+    )
+    tok_payload = {"conversationId": "conv-trailing-ok", "transcriptPath": trailing_ok_tx}
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-trailing-ok",
+            ],
+            stdin_text=json.dumps(tok_payload),
+        )
+        == 0
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(tok_payload))["uuid"] == uuid_e
+
     short_batch_dir = tmp_path / "short_onboard_batch"
     short_batch_dir.mkdir()
     short_batch_tx = _transcript(
@@ -3484,9 +3521,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             {
                 "step_index": 1,
                 "type": "PLANNER_RESPONSE",
-                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+                "tool_calls": [{"name": "read_file"}, _agy_start_session_call()],
             },
-            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "file out"},
             {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
         ],
     )
@@ -3507,6 +3544,70 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         == 3
     )
     assert load_usable_session_for_hook(ws, json.dumps(sb_payload)) == {}
+
+    running_dir = tmp_path / "running_onboard_generic"
+    running_dir.mkdir()
+    running_tx = _transcript(
+        running_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            {"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": ""},
+        ],
+    )
+    run_payload = {"conversationId": "conv-running", "transcriptPath": running_tx}
+    run_cands, run_failed, _ = stop_hook_event.inspect_current_turn_agy_onboards(run_payload)
+    assert run_cands == []
+    assert run_failed == []
+    assert (
+        stop_hook_event.main(
+            ["--host", "agy", "--recover-agy-identity", "--workspace", str(ws), "--slot", "conv-running"],
+            stdin_text=json.dumps(run_payload),
+        )
+        == 3
+    )
+
+    monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024)
+    trunc_recover_tx = tmp_path / "trunc_recover_valid.jsonl"
+    tr_tail = (
+        json.dumps(
+            {
+                "step_index": 50,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [_agy_start_session_call()],
+            }
+        )
+        + "\n"
+        + json.dumps(_agy_start_session_generic(51, uuid_e, csid_e))
+        + "\n"
+        + json.dumps({"step_index": 52, "type": "PLANNER_RESPONSE", "content": "done"})
+        + "\n"
+    ).encode("utf-8")
+    tr_pad = (
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "u" * 900})
+        + "\n"
+        + json.dumps({"step_index": 49, "type": "GENERIC", "content": "g" * 900})
+        + "\n"
+    ).encode("utf-8")
+    trunc_recover_tx.write_bytes(tr_pad + tr_tail)
+    tr_payload = {"conversationId": "conv-trunc-recover", "transcriptPath": str(trunc_recover_tx)}
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                "conv-trunc-recover",
+            ],
+            stdin_text=json.dumps(tr_payload),
+        )
+        == 0
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(tr_payload))["uuid"] == uuid_e
+    monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
     uuid_second = "ffffffff-ffff-4fff-8fff-ffffffffffff"
     csid_second = "agent-ffffffff-second"
@@ -3545,6 +3646,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert ic_marker.exists(), "Inconclusive Stop recovery must not unlink pending-mint marker"
     assert load_usable_session_for_hook(ws, json.dumps(ic_payload)) == {}
 
+    # Existing non-regular/symlink path at .jsonl: os.lstat succeeds yet tail open fails -> rc=3.
+    dir_as_jsonl = tmp_path / "unreadable_dir.jsonl"
+    dir_as_jsonl.mkdir()
     assert (
         stop_hook_event.main(
             [
@@ -3554,32 +3658,38 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
                 "--workspace",
                 str(ws),
                 "--slot",
-                "conv-unreadable-supplied",
+                "conv-unreadable-existing",
             ],
             stdin_text=json.dumps(
                 {
-                    "conversationId": "conv-unreadable-supplied",
-                    "transcriptPath": str(tmp_path / "does_not_exist.jsonl"),
+                    "conversationId": "conv-unreadable-existing",
+                    "transcriptPath": str(dir_as_jsonl),
                 }
             ),
         )
         == 3
     )
-    assert (
-        stop_hook_event.main(
-            [
-                "--host",
-                "agy",
-                "--recover-agy-identity",
-                "--workspace",
-                str(ws),
-                "--slot",
-                "conv-no-tx-yet",
-            ],
-            stdin_text=json.dumps({"conversationId": "conv-no-tx-yet"}),
+    # ENOENT, disallowed non-.jsonl hint, or omitted transcriptPath -> rc=4 (conclusive empty).
+    for empty_case_payload in (
+        {"conversationId": "conv-enoent", "transcriptPath": str(tmp_path / "does_not_exist.jsonl")},
+        {"conversationId": "conv-bad-hint", "transcriptPath": "/tmp/not-a-jsonl-file.txt"},
+        {"conversationId": "conv-no-tx-yet"},
+    ):
+        assert (
+            stop_hook_event.main(
+                [
+                    "--host",
+                    "agy",
+                    "--recover-agy-identity",
+                    "--workspace",
+                    str(ws),
+                    "--slot",
+                    empty_case_payload["conversationId"],
+                ],
+                stdin_text=json.dumps(empty_case_payload),
+            )
+            == 4
         )
-        == 1
-    )
 
     clean_cand_dir = tmp_path / "clean_cand_err_commit"
     clean_cand_dir.mkdir()
