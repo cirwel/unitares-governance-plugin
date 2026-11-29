@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import file_lease_hook  # noqa: E402
 import governance_call_inject  # noqa: E402
+import stop_hook_event  # noqa: E402
 from binding_activity import touch as touch_binding_activity  # noqa: E402
 
 
@@ -113,7 +114,7 @@ def _turn_start_session_entries(
     ]
 
 
-def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token(
+def test_foreign_csid_deny_names_uuid_and_recovery_without_leaking_proofs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -144,12 +145,13 @@ def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token
     reason = out["reason"]
     assert "protected current-slot identity" in reason
     assert UUID_A in reason
-    assert CSID_A in reason
     assert "omit client_session_id so the hook injects" in reason
     assert 'spawn_reason="subagent"' in reason
+    # Never disclose reusable proof values (csid or continuity_token) in denials.
+    assert CSID_A not in reason
     assert secret_tok not in reason
 
-    # Passing a foreign continuity_token must also never leak the cached token.
+    # Passing a foreign continuity_token must also omit both proof values.
     tok_data = {
         "conversationId": slot,
         "toolCall": {
@@ -164,8 +166,8 @@ def test_foreign_csid_deny_names_active_binding_and_never_leaks_continuity_token
     tok_out = governance_call_inject._decide_agy(tok_data, json.dumps(tok_data))
     assert tok_out["decision"] == "deny"
     assert UUID_A in tok_out["reason"]
-    assert CSID_A in tok_out["reason"]
     assert 'spawn_reason="subagent"' in tok_out["reason"]
+    assert CSID_A not in tok_out["reason"]
     assert secret_tok not in tok_out["reason"]
 
 
@@ -187,7 +189,8 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     )
     touch_binding_activity(slot, UUID_A, CSID_A, at=old_ts)
 
-    # Without a current-turn mint, foreign proof is denied without promising injection.
+    # Without a current-turn mint, foreign proof is denied without promising injection
+    # and without printing the idle csid or inviting identity reuse without lineage.
     foreign_data = {
         "conversationId": slot,
         "toolCall": {
@@ -206,6 +209,8 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     assert "will not be auto-injected" in reason
     assert "omit client_session_id so the hook injects" not in reason
     assert "start_session(force_new=true)" in reason
+    assert f'parent_agent_id="{UUID_A}"' in reason
+    assert CSID_A not in reason
     assert secret_tok not in reason
 
     # Omitting proof on an idle slot with no current-turn mint does NOT inject the idle csid.
@@ -274,7 +279,7 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
         resumed_explicit_b, json.dumps(resumed_explicit_b)
     ) == {"decision": "allow"}
 
-    # Stale old CSID_A is now denied in favor of active CSID_B.
+    # Stale old CSID_A is now denied in favor of active UUID_B (without leaking CSID_B).
     resumed_stale_a = {
         **resumed_omitted,
         "toolCall": {
@@ -291,10 +296,88 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     )
     assert out_stale["decision"] == "deny"
     assert UUID_B in out_stale["reason"]
-    assert CSID_B in out_stale["reason"]
+    assert CSID_B not in out_stale["reason"]
 
 
-def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
+def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    slot = "conv-agy-live-handoff"
+    _write_slot_session(tmp_path, slot, uuid=UUID_A, csid=CSID_A)
+    tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+
+    # (a) Live cache A + declared same-turn handoff A -> B: PreToolUse must inject B,
+    # allow explicit B, and deny stale A (matching what Stop will commit).
+    _write_transcript(
+        tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "handoff"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={
+                    "force_new": True,
+                    "parent_agent_id": UUID_A,
+                    "spawn_reason": "explicit",
+                },
+                resp_uuid=UUID_B,
+                resp_csid=CSID_B,
+            ),
+        ],
+    )
+
+    def _call(tool: str, args: dict) -> dict:
+        payload = {
+            "conversationId": slot,
+            "transcriptPath": str(tx),
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "unitares-governance",
+                    "ToolName": tool,
+                    "Arguments": args,
+                },
+            },
+        }
+        return governance_call_inject._decide_agy(payload, json.dumps(payload))
+
+    out_inject = _call("store_finding", {"summary": "post-handoff"})
+    assert out_inject["decision"] == "allow"
+    assert out_inject["overwrite"]["Arguments"]["client_session_id"] == CSID_B
+    assert _call("store_finding", {"summary": "post-handoff", "client_session_id": CSID_B}) == {
+        "decision": "allow"
+    }
+    deny_a = _call("store_finding", {"summary": "stale", "client_session_id": CSID_A})
+    assert deny_a["decision"] == "deny"
+    assert UUID_B in deny_a["reason"]
+
+    # Subsequent duplicate force_new must name active successor B, not predecessor A.
+    dup_mint = _call("start_session", {"force_new": True})
+    assert dup_mint["decision"] == "deny"
+    assert UUID_B in dup_mint["reason"]
+
+    # (b) Live cache A + same-UUID identity resume rotating csid to CSID_A2.
+    _write_transcript(
+        tx,
+        [
+            {"step_index": 10, "type": "USER_INPUT", "content": "rebind"},
+            *_turn_start_session_entries(
+                step_base=11,
+                tool="identity",
+                args={"resume": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A2,
+                is_new=False,
+            ),
+        ],
+    )
+    out_rebind = _call("store_finding", {"summary": "post-rebind"})
+    assert out_rebind["overwrite"]["Arguments"]["client_session_id"] == CSID_A2
+
+
+def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -306,25 +389,33 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
         tx_path: Path | str,
         *,
         conv_id: str | None = slot,
+        session_id: str | None = None,
+        tool: str = "store_finding",
         extra_args: dict | None = None,
     ) -> dict:
-        args = {"summary": "Turn-1 finding", **(extra_args or {})}
+        args = (
+            {"summary": "Turn-1 finding", **(extra_args or {})}
+            if tool == "store_finding"
+            else dict(extra_args or {})
+        )
         payload: dict = {
             "transcriptPath": str(tx_path),
             "toolCall": {
                 "name": "call_mcp_tool",
                 "args": {
                     "ServerName": "unitares-governance",
-                    "ToolName": "store_finding",
+                    "ToolName": tool,
                     "Arguments": args,
                 },
             },
         }
         if conv_id is not None:
             payload["conversationId"] = conv_id
+        if session_id is not None:
+            payload["session_id"] = session_id
         return governance_call_inject._decide_agy(payload, json.dumps(payload))
 
-    # (a) Unverified transcript outside brain/<slot> or slotless payload MUST NOT inject.
+    # (a) Unverified transcript outside brain/<slot> or other conversation MUST NOT inject.
     unbound_tx = tmp_path / "stray_transcript.jsonl"
     _write_transcript(
         unbound_tx,
@@ -340,7 +431,6 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
         ],
     )
     assert _call(unbound_tx) == {"decision": "allow"}
-    assert _call(bound_tx, conv_id=None) == {"decision": "allow"}
 
     other_conv_tx = (
         tmp_path / "brain" / "other-conv" / ".system_generated" / "logs" / "transcript.jsonl"
@@ -360,7 +450,14 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
     )
     assert _call(other_conv_tx) == {"decision": "allow"}
 
-    # (b) Subagent-only mint in Turn 1 MUST NOT inject into driver calls.
+    # (b) Symlink inside brain/<slot> pointing outside brain/<slot> MUST NOT inject.
+    escape_dir = tmp_path / "brain" / slot / ".system_generated" / "logs"
+    escape_dir.mkdir(parents=True, exist_ok=True)
+    symlink_tx = escape_dir / "escaped.jsonl"
+    symlink_tx.symlink_to(other_conv_tx)
+    assert _call(symlink_tx) == {"decision": "allow"}
+
+    # (c) Subagent-only mint in Turn 1 MUST NOT inject into driver calls.
     _write_transcript(
         bound_tx,
         [
@@ -376,7 +473,7 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
     )
     assert _call(bound_tx) == {"decision": "allow"}
 
-    # (c) Single driver mint A: injects A when omitted, denies foreign csid naming A.
+    # (d) Single driver mint A in bound_tx:
     _write_transcript(
         bound_tx,
         [
@@ -390,6 +487,29 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
             ),
         ],
     )
+    # Slotless payload against an EXISTING populated transcript MUST NOT inject.
+    assert _call(bound_tx, conv_id=None) == {"decision": "allow"}
+    # Disagreement between conversationId and session_id MUST NOT inject.
+    assert _call(bound_tx, conv_id=slot, session_id="different-slot") == {
+        "decision": "allow"
+    }
+
+    # Stop candidate priority: when stray transcriptPath AND slot-bound artifactDirectoryPath
+    # are both present, Stop and PreToolUse both pick ONLY the slot-bound transcript.
+    mixed_payload = {
+        "conversationId": slot,
+        "transcriptPath": str(unbound_tx),
+        "artifactDirectoryPath": str(tmp_path / "brain" / slot),
+    }
+    assert stop_hook_event._agy_transcript_candidates(
+        mixed_payload, slot, require_slot_bound=False
+    ) == [str(bound_tx)]
+    assert stop_hook_event._agy_transcript_candidates(
+        mixed_payload, slot, require_slot_bound=True
+    ) == [str(bound_tx)]
+
+    # Valid Turn-1 call injects A, denies foreign csid naming A (without leaking CSID_A),
+    # and denies bare identity() (direct and via use_tool).
     out_a = _call(bound_tx)
     assert out_a["decision"] == "allow"
     assert out_a["overwrite"]["Arguments"]["client_session_id"] == CSID_A
@@ -397,9 +517,21 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
     deny_foreign = _call(bound_tx, extra_args={"client_session_id": "agent-foreign-999"})
     assert deny_foreign["decision"] == "deny"
     assert UUID_A in deny_foreign["reason"]
-    assert CSID_A in deny_foreign["reason"]
+    assert CSID_A not in deny_foreign["reason"]
 
-    # (d) Same-turn unparented duplicate mint B after A keeps A (matches Stop).
+    deny_bare_id = _call(bound_tx, tool="identity", extra_args={})
+    assert deny_bare_id["decision"] == "deny"
+    assert UUID_A in deny_bare_id["reason"]
+
+    deny_gateway_bare_id = _call(
+        bound_tx,
+        tool="use_tool",
+        extra_args={"tool_name": "identity", "arguments": {}},
+    )
+    assert deny_gateway_bare_id["decision"] == "deny"
+    assert UUID_A in deny_gateway_bare_id["reason"]
+
+    # (e) Same-turn unparented duplicate mint B after A keeps A (matches Stop).
     _write_transcript(
         bound_tx,
         [
@@ -423,7 +555,7 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
     out_dup = _call(bound_tx)
     assert out_dup["overwrite"]["Arguments"]["client_session_id"] == CSID_A
 
-    # (e) Same-turn declared handoff A -> B switches to B (matches Stop).
+    # (f) Same-turn declared handoff A -> B switches to B (matches Stop).
     _write_transcript(
         bound_tx,
         [
@@ -454,32 +586,33 @@ def test_agy_turn1_transcript_selection_requires_slot_binding_and_matches_stop(
     deny_predecessor = _call(bound_tx, extra_args={"client_session_id": CSID_A})
     assert deny_predecessor["decision"] == "deny"
     assert UUID_B in deny_predecessor["reason"]
-    assert CSID_B in deny_predecessor["reason"]
+    assert CSID_B not in deny_predecessor["reason"]
 
-    # (f) Same-UUID identity resume updates csid to CSID_A2 (matches Stop).
-    _write_transcript(
-        bound_tx,
-        [
-            {"step_index": 0, "type": "USER_INPUT", "content": "rebind"},
-            *_turn_start_session_entries(
-                step_base=1,
-                tool="start_session",
-                args={"force_new": True},
-                resp_uuid=UUID_A,
-                resp_csid=CSID_A,
-            ),
-            *_turn_start_session_entries(
-                step_base=3,
-                tool="identity",
-                args={"resume": True},
-                resp_uuid=UUID_A,
-                resp_csid=CSID_A2,
-                is_new=False,
-            ),
-        ],
-    )
-    out_rebind = _call(bound_tx)
-    assert out_rebind["overwrite"]["Arguments"]["client_session_id"] == CSID_A2
+    # (g) Truncated turn exceeding tail window without USER_INPUT/SYSTEM_MESSAGE boundary
+    # MUST NOT mistake a later visible unparented duplicate B for the first mint.
+    with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 512):
+        _write_transcript(
+            bound_tx,
+            [
+                {"step_index": 0, "type": "USER_INPUT", "content": "start"},
+                *_turn_start_session_entries(
+                    step_base=1,
+                    tool="start_session",
+                    args={"force_new": True},
+                    resp_uuid=UUID_A,
+                    resp_csid=CSID_A,
+                ),
+                {"step_index": 2, "type": "GENERIC", "content": "x" * 1024},
+                *_turn_start_session_entries(
+                    step_base=3,
+                    tool="start_session",
+                    args={"force_new": True},
+                    resp_uuid=UUID_B,
+                    resp_csid=CSID_B,
+                ),
+            ],
+        )
+        assert _call(bound_tx) == {"decision": "allow"}
 
 
 def test_codex_duplicate_mint_reason_discloses_write_tool_explicit_csid_requirement(
@@ -563,7 +696,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
     assert found["tool_use_id"] == prior_tid
     assert found["lease_id"] == prior_lease_id
 
-    # End-to-end pre-edit block message must diagnose THIS session and include ETA.
+    # End-to-end pre-edit block message must diagnose this session and include ETA.
     retry_stdin = json.dumps(
         {
             "session_id": slot,
@@ -601,7 +734,7 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
 
     assert rc == 2
     err = capsys.readouterr().err
-    assert "THIS session (not another agent)" in err
+    assert "earlier uncompleted or concurrent edit in this session" in err
     assert prior_tid in err
     assert "(expiring now — should clear within a reaper cycle)" in err
 
@@ -617,44 +750,54 @@ def test_file_lease_self_block_identifies_same_session_prior_edit(
     assert foreign is None
 
 
-def test_file_lease_corrupt_integrity_and_expired_deadline_preserve_block_exit_2(
+def test_file_lease_corrupt_integrity_oversized_record_and_expired_deadline_preserve_exit_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     token = "test-lease-token-corrupt"
     slot = "codex-session-corrupt"
     prior_tid = "call-corrupt-1"
+    huge_tid = "call-huge-1"
     retry_tid = "call-retry-2"
     target = tmp_path / "broken.py"
     target.write_text("y = 2\n", encoding="utf-8")
     surface_id = file_lease_hook._surface_id(str(target), tmp_path)
 
-    # Write a 64-char non-ASCII integrity value that makes hmac.compare_digest raise TypeError.
+    # _state_has_valid_mac must return False cleanly (not TypeError) on non-ASCII integrity.
+    corrupt_state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": slot,
+        "workspace": str(tmp_path.resolve()),
+        "tool_use_id": prior_tid,
+        "holder_uuid": "holder-corrupt",
+        "integrity": "é" * 64,
+        "leases": {
+            surface_id: {
+                "lease_id": "lease-corrupt-001",
+                "path": str(target),
+                "surface_id": surface_id,
+                "holder_uuid": "holder-corrupt",
+                "tool_use_id": prior_tid,
+            }
+        },
+    }
+    assert file_lease_hook._state_has_valid_mac(corrupt_state, token) is False
+
     corrupt_path = file_lease_hook._state_path(tmp_path, slot, prior_tid)
     corrupt_path.parent.mkdir(parents=True, exist_ok=True)
-    corrupt_path.write_text(
-        json.dumps(
-            {
-                "version": file_lease_hook.STATE_VERSION,
-                "slot": slot,
-                "workspace": str(tmp_path.resolve()),
-                "tool_use_id": prior_tid,
-                "holder_uuid": "holder-corrupt",
-                "integrity": "é" * 64,
-                "leases": {
-                    surface_id: {
-                        "lease_id": "lease-corrupt-001",
-                        "path": str(target),
-                        "surface_id": surface_id,
-                        "holder_uuid": "holder-corrupt",
-                        "tool_use_id": prior_tid,
-                    }
-                },
-            }
-        ),
+    corrupt_path.write_text(json.dumps(corrupt_state), encoding="utf-8")
+    corrupt_path.chmod(0o600)
+
+    # Oversized record (> _MAX_DIAGNOSTIC_STATE_BYTES) is skipped before parsing.
+    huge_path = file_lease_hook._state_path(tmp_path, slot, huge_tid)
+    huge_path.write_text(
+        json.dumps({"slot": slot, "pad": "a" * (file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES + 1024)}),
         encoding="utf-8",
     )
-    corrupt_path.chmod(0o600)
+    huge_path.chmod(0o600)
+    assert huge_path not in file_lease_hook._state_paths(
+        tmp_path, slot, max_bytes=file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES
+    )
 
     # Expired deadline must immediately return None.
     assert (
@@ -670,7 +813,7 @@ def test_file_lease_corrupt_integrity_and_expired_deadline_preserve_block_exit_2
         is None
     )
 
-    # Corrupt integrity must NOT escape with TypeError or replace exit code 2.
+    # Corrupt + oversized prior records must NOT replace confirmed contention exit code 2.
     retry_event = file_lease_hook.EditHookEvent(
         host="codex",
         session_id=slot,

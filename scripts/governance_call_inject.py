@@ -43,18 +43,19 @@ Contract:
 - Preserves explicit identity fields only when they do not conflict with the
   protected current-slot binding. A foreign client_session_id or any cached-
   slot continuity_token is denied before the call can override attribution;
-  the denial names the protected agent_uuid and client_session_id (never
-  continuity_token), reflects whether omitting client_session_id will
-  auto-inject on retry, and warns separate subagents not to adopt the driver's
-  identity.
+  the denial names the protected agent_uuid and recovery action (omitting
+  reusable proof values like client_session_id and continuity_token so a
+  subagent sharing the driver's hook slot cannot extract the driver's proof),
+  reflects whether omitting client_session_id will auto-inject on retry, and
+  warns separate subagents not to adopt the driver's identity.
 - Reads ONLY the slot-scoped session cache (slot = Claude session_id via
   _session_lookup; no workspace-flat fallback). With the post-identity
   subagent guard, the slot cache holds the driver's identity. On Antigravity
-  (--host agy), when no live non-idle slot cache exists yet (Turn 1 before
-  Stop persists the cache, or a resumed turn after an idle/prior_process
-  binding), the hook falls back to a verified slot-bound transcript using
-  Stop's chronological selection rules so mismatch checks and injection agree
-  on the exact binding Stop will commit.
+  (--host agy), PreToolUse also evaluates verified slot-bound current-turn
+  transcripts (requiring a complete turn prefix) using Stop's chronological
+  selection rules so Turn-1 mints, idle-slot replacements, same-turn declared
+  handoffs, and same-UUID resumes match what Stop will commit across mismatch
+  checks, identity/mint guards, and injection.
 - Claude emits hookSpecificOutput.updatedInput without a permission decision,
   so its normal permission flow is unchanged. Codex requires
   permissionDecision="allow" whenever updatedInput is returned. Codex rewrites
@@ -290,7 +291,9 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
-def _proofless_identity_reason(tool_input: dict, raw: str) -> str:
+def _proofless_identity_reason(
+    tool_input: dict, raw: str, *, binding: dict | None = None
+) -> str:
     """Why bare identity() would silently replace this process's binding."""
     if _has_proof_field(tool_input):
         return ""
@@ -299,7 +302,7 @@ def _proofless_identity_reason(tool_input: dict, raw: str) -> str:
         return ""
     if _truthy(tool_input.get("force_new")):
         return ""
-    sess = _current_slot_binding(raw)
+    sess = binding if binding is not None else _current_slot_binding(raw)
     uuid = str(sess.get("uuid") or "").strip()
     csid = str(sess.get("client_session_id") or "").strip()
     if not uuid or not csid:
@@ -471,15 +474,17 @@ def _agy_claim_turn_mint_guard(
         from stop_hook_event import (
             _agy_turn_mint_marker_path,
             inspect_current_turn_agy_onboards,
+            resolve_agy_turn_candidates,
         )
 
         candidates, failed_attempts, turn_boundary_step = inspect_current_turn_agy_onboards(
             data
         )
         if candidates:
-            first_cand, _ = candidates[0]
-            first_uuid = str(first_cand.get("uuid") or "").strip()
-            first_csid = str(first_cand.get("client_session_id") or "").strip()
+            chosen, _ = resolve_agy_turn_candidates(candidates, inherited=True)
+            active_cand = chosen if chosen is not None else candidates[0][0]
+            first_uuid = str(active_cand.get("uuid") or "").strip()
+            first_csid = str(active_cand.get("client_session_id") or "").strip()
             if first_uuid and first_csid:
                 return (
                     f"This Antigravity turn already minted governance identity "
@@ -604,7 +609,13 @@ def _agy_claim_turn_mint_guard(
 
 
 def _agy_duplicate_mint_reason(
-    tool_input: dict, data: dict, raw: str, *, anchor: str
+    tool_input: dict,
+    data: dict,
+    raw: str,
+    *,
+    anchor: str,
+    binding: dict | None = None,
+    binding_idle: bool = False,
 ) -> str:
     """Why a start_session/onboard mint would split an agy slot."""
     reason = str(tool_input.get("spawn_reason") or "").strip().lower()
@@ -628,7 +639,10 @@ def _agy_duplicate_mint_reason(
         and "resume" not in tool_input
     )
     kind = "force_new" if is_force_new else "bare start_session/onboard"
-    sess = _current_slot_binding(raw, idle_is_inherited=True)
+    if binding is not None:
+        sess = {} if binding_idle else binding
+    else:
+        sess = _current_slot_binding(raw, idle_is_inherited=True)
     uuid = str(sess.get("uuid") or "").strip()
     csid = str(sess.get("client_session_id") or "").strip()
     if uuid and csid:
@@ -677,7 +691,14 @@ def _handle_agy_mint_call(
     if mismatch:
         return _deny_output(mismatch, host="agy"), None
     anchor = _env_anchor()
-    duplicate = _agy_duplicate_mint_reason(mint_args, data, raw, anchor=anchor)
+    duplicate = _agy_duplicate_mint_reason(
+        mint_args,
+        data,
+        raw,
+        anchor=anchor,
+        binding=binding,
+        binding_idle=binding_idle,
+    )
     if duplicate:
         return _deny_output(duplicate, host="agy"), None
     if (
@@ -756,19 +777,25 @@ def _agy_unreadable_identity_reason(data: dict) -> str | None:
 def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     """Resolve the effective binding for this Antigravity slot once.
 
+    Evaluates the slot cache together with any verified slot-bound current-turn
+    transcript using Stop's chronological selection rules so PreToolUse and
+    Stop agree on Turn-1 mints, idle-slot replacements, same-turn declared
+    handoffs, and same-UUID resumes.
+
     Returns ``(binding, state)`` where ``state`` is:
-    - ``"live"``: live (non-idle, non-prior_process) slot cache binding; used
-      for both mismatch checks and auto-injection without touching transcripts.
-    - ``"turn_transcript"``: no live cache yet (Turn 1 before Stop persists the
-      slot file, or a resumed turn after an idle/prior_process cache), recovered
-      from a verified slot-bound transcript using Stop's chronological selection
-      rules; used for both mismatch checks and auto-injection.
+    - ``"live"``: live (non-idle, non-prior_process) slot cache binding with no
+      in-turn replacement; used for validation, guards, and auto-injection.
+    - ``"turn_transcript"``: binding established or advanced in the current
+      turn (Turn 1 before Stop persists the slot file, resumed turn after an
+      idle/prior_process cache, or same-turn declared handoff / UUID resume);
+      used for validation, guards, and auto-injection.
     - ``"idle"``: slot cache exists and is not marked ``prior_process``, but is
       idle past the session TTL with no current-turn replacement; still guards
-      against foreign proof, but is NOT auto-injected.
+      against foreign proof and bare identity(), but is NOT auto-injected.
     - ``"none"``: no usable or idle binding found.
     """
     cached: dict = {}
+    is_live_cache = False
     is_idle_cache = False
     slot: str | None = None
     try:
@@ -792,11 +819,12 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             except Exception:
                 pass
             if not is_idle_cache:
-                return cached, "live"
+                is_live_cache = True
         else:
             cached = {}
     except Exception:
         cached = {}
+        is_live_cache = False
         is_idle_cache = False
         slot = None
 
@@ -808,13 +836,15 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             )
 
             candidates, _, _ = inspect_current_turn_agy_onboards(
-                data, require_slot_bound=True
+                data,
+                require_slot_bound=True,
+                require_complete_turn=True,
             )
             if candidates:
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
-                    current=cached if is_idle_cache else None,
-                    inherited=True,
+                    current=cached if (is_live_cache or is_idle_cache) else None,
+                    inherited=not is_live_cache,
                     slot=slot,
                 )
                 if (
@@ -826,6 +856,8 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
         except Exception:
             pass
 
+    if is_live_cache and cached:
+        return cached, "live"
     if is_idle_cache and cached:
         return cached, "idle"
     return {}, "none"
@@ -894,7 +926,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
-            duplicate = _proofless_identity_reason(inner_args, raw)
+            duplicate = _proofless_identity_reason(inner_args, raw, binding=binding)
             if duplicate:
                 return _deny_output(duplicate, host="agy")
             return allow
@@ -916,7 +948,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         )
         if mismatch:
             return _deny_output(mismatch, host="agy")
-        duplicate = _proofless_identity_reason(tool_input, raw)
+        duplicate = _proofless_identity_reason(tool_input, raw, binding=binding)
         if duplicate:
             return _deny_output(duplicate, host="agy")
         return allow
@@ -1032,20 +1064,22 @@ def _foreign_slot_proof_reason(
             or not isinstance(expected, str)
             or value.strip() != expected.strip()
         ):
-            # Surface the active agent_uuid and client_session_id (never
-            # continuity_token) so the driver can recover in one retry instead
-            # of guessing or triggering a duplicate-mint denial, while warning
-            # separate subagents not to adopt the driver's proof.
+            # Surface the protected agent_uuid and recovery guidance without
+            # disclosing reusable proof values (client_session_id or
+            # continuity_token), because on hosts where subagents share the
+            # driver's hook slot a subagent would otherwise receive the
+            # driver's proof in the denial text.
             if uuid and csid:
                 if binding_idle:
                     return (
                         f"Refusing {field} that conflicts with the idle slot "
                         f"binding (agent_uuid {uuid}). That binding is idle "
-                        "and will not be auto-injected; start a new governed "
-                        "session with start_session(force_new=true), or pass "
-                        f"client_session_id={csid} explicitly only if resuming "
-                        "the same live process. If you are a separate subagent, "
-                        "do not adopt the driver's identity — start a subagent "
+                        "past the session lifetime and will not be "
+                        "auto-injected; start a new governed session with "
+                        "start_session(force_new=true), or declare a real "
+                        "handoff with start_session(force_new=true, "
+                        f'parent_agent_id="{uuid}", spawn_reason="explicit"). '
+                        "If you are a separate subagent, start a subagent "
                         'session with spawn_reason="subagent".'
                     )
                 if auto_inject and field == "client_session_id":
@@ -1053,18 +1087,18 @@ def _foreign_slot_proof_reason(
                         f"Refusing {field} that conflicts with the protected "
                         f"current-slot identity (agent_uuid {uuid}). If you "
                         "are the driver session, omit client_session_id so the "
-                        f"hook injects the active binding ({csid}), or pass "
-                        f"client_session_id={csid} explicitly. If you are a "
-                        "separate subagent, do not adopt the driver's "
-                        "client_session_id — start a subagent session with "
+                        "hook injects the active slot binding automatically. "
+                        "If you are a separate subagent, do not adopt the "
+                        "driver's identity — start a subagent session with "
                         'spawn_reason="subagent".'
                     )
                 return (
                     f"Refusing {field} that conflicts with the protected "
                     f"current-slot identity (agent_uuid {uuid}). If you are "
-                    f"the driver session, pass client_session_id={csid} "
-                    "explicitly instead of a stale or foreign proof. If you "
-                    "are a separate subagent, do not adopt the driver's "
+                    "the driver session, pass your session's active "
+                    "client_session_id instead of a stale or foreign proof "
+                    "(from your start_session output or session start banner). "
+                    "If you are a separate subagent, do not adopt the driver's "
                     "identity — start a subagent session with "
                     'spawn_reason="subagent".'
                 )

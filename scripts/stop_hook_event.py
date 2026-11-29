@@ -347,7 +347,8 @@ def _agy_transcript_candidates(
                 f"{art_clean}/.system_generated/logs/transcript.jsonl"
             )
 
-    valid: list[str] = []
+    slot_bound: list[str] = []
+    other: list[str] = []
     for cand in candidates:
         if not cand.startswith("/") or not cand.endswith(".jsonl"):
             continue
@@ -356,20 +357,29 @@ def _agy_transcript_candidates(
         parts = Path(cand).parts
         if ".." in parts:
             continue
-        if require_slot_bound:
-            if not _brain_session_bound(parts, session_id):
-                continue
-        elif _brain_session_mismatch(parts, session_id):
-            continue
         real_parts = Path(os.path.realpath(cand)).parts
+        is_bound = bool(session_id) and _brain_session_bound(
+            parts, session_id
+        ) and _brain_session_bound(real_parts, session_id)
         if require_slot_bound:
-            if not _brain_session_bound(real_parts, session_id):
+            if not is_bound:
                 continue
-        elif _brain_session_mismatch(real_parts, session_id):
+            if cand not in slot_bound:
+                slot_bound.append(cand)
             continue
-        if cand not in valid:
-            valid.append(cand)
-    return valid
+        if _brain_session_mismatch(parts, session_id) or _brain_session_mismatch(
+            real_parts, session_id
+        ):
+            continue
+        if is_bound:
+            if cand not in slot_bound:
+                slot_bound.append(cand)
+        elif cand not in other:
+            other.append(cand)
+    # Whenever any candidate is explicitly bound to brain/<session_id>, prefer
+    # it exclusively so Stop and PreToolUse never disagree when a payload mixes
+    # an unrelated transcriptPath with a valid slot-bound artifactDirectoryPath.
+    return slot_bound if slot_bound else other
 
 
 def _open_regular_transcript_fd(path: str) -> int | None:
@@ -743,6 +753,7 @@ def inspect_current_turn_agy_onboards(
     payload: Mapping[str, Any],
     *,
     require_slot_bound: bool = False,
+    require_complete_turn: bool = False,
 ) -> tuple[
     list[tuple[dict[str, Any], dict[str, str]]],
     list[dict[str, Any]],
@@ -763,6 +774,7 @@ def inspect_current_turn_agy_onboards(
     turn_entries_reversed: list[dict[str, Any]] = []
     transcript_path_used = ""
     turn_boundary_step: int | None = None
+    truncated_turn_prefix = False
 
     for path in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
@@ -785,6 +797,7 @@ def inspect_current_turn_agy_onboards(
         lines = data.split(b"\n")
         if start > 0:
             lines = lines[1:]
+        saw_turn_boundary = False
         for raw_line in reversed(lines):
             if not raw_line.strip():
                 continue
@@ -795,13 +808,18 @@ def inspect_current_turn_agy_onboards(
             if not isinstance(item, dict):
                 continue
             if item.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE"):
+                saw_turn_boundary = True
                 raw_step = item.get("step_index")
                 if isinstance(raw_step, int) and not isinstance(raw_step, bool):
                     turn_boundary_step = raw_step
                 break
             turn_entries_reversed.append(item)
+        truncated_turn_prefix = start > 0 and not saw_turn_boundary
         transcript_path_used = path
         break
+
+    if require_complete_turn and truncated_turn_prefix:
+        return [], [], None
 
     if not turn_entries_reversed:
         return [], [], turn_boundary_step

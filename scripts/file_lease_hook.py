@@ -125,11 +125,15 @@ def _state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Path:
     )
 
 
+_MAX_DIAGNOSTIC_STATE_BYTES = 262_144
+
+
 def _state_paths(
     workspace: Path,
     slot: str,
     *,
     deadline: float | None = None,
+    max_bytes: int | None = None,
 ) -> list[Path]:
     directory = _state_path(workspace, slot).parent
     if not directory.is_dir():
@@ -142,6 +146,12 @@ def _state_paths(
             return False
         if path in paths or not path.is_file():
             return True
+        if max_bytes is not None:
+            try:
+                if os.lstat(path).st_size > max_bytes:
+                    return True
+            except OSError:
+                return True
         # Legacy sanitized names can collide. Trust only the exact raw slot
         # persisted inside the state, never the filename prefix alone.
         if _read_json(path).get("slot") == slot:
@@ -222,6 +232,7 @@ def _state_has_valid_mac(state: dict[str, Any], token: str) -> bool:
     return (
         isinstance(supplied, str)
         and len(supplied) == 64
+        and supplied.isascii()
         and bool(token)
         and hmac.compare_digest(supplied, _state_mac(state, token))
     )
@@ -1312,10 +1323,17 @@ def _find_own_session_blocking_lease(
         return None
     if deadline is not None and time.monotonic() >= deadline:
         return None
-    for path in _state_paths(workspace, slot, deadline=deadline):
+    for path in _state_paths(
+        workspace,
+        slot,
+        deadline=deadline,
+        max_bytes=_MAX_DIAGNOSTIC_STATE_BYTES,
+    ):
         if deadline is not None and time.monotonic() >= deadline:
             return None
         try:
+            if os.lstat(path).st_size > _MAX_DIAGNOSTIC_STATE_BYTES:
+                continue
             data = _read_protected_state(path)
             prior_tool_use_id = str(data.get("tool_use_id") or "")
             if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
@@ -1619,15 +1637,16 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             if own_prior is not None:
                 prior_tid = own_prior.get("tool_use_id") or "?"
                 return _block(
-                    "BLOCKED: file lease held by an earlier uncompleted edit in THIS session (not another agent)\n"
+                    "BLOCKED: file lease held by an earlier uncompleted or concurrent edit in this session\n"
                     f"  Path: {file_path}\n"
                     f"  Surface: {result.get('surface_id') or surface_id}\n"
                     f"  Blocking lease: {blocking_lease_id or '?'} (prior tool_use_id={prior_tid})\n"
                     f"  Expires: {expires_at}{eta}\n"
-                    "A prior edit attempt in this same session did not reach its release hook "
-                    "(for example, a failed patch on a host without PostToolUseFailure cleanup).\n"
-                    "Best action: wait for the short-lived lease above to expire, then retry this edit "
-                    "(or edit a different file in the meantime)."
+                    "An earlier or concurrent edit in this same session holds the lease "
+                    "(for example, a sibling subagent edit or a failed patch on a host "
+                    "without PostToolUseFailure cleanup).\n"
+                    "Best action: wait for the short-lived lease above to clear or expire, "
+                    "then retry this edit (or edit a different file in the meantime)."
                 )
             return _block(
                 "BLOCKED: file lease held by another agent\n"
