@@ -66,6 +66,16 @@ codex mcp add unitares-governance \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
 
+Then give that server the bundled transport's tool-call limit, so long tools
+such as `consult` are not abandoned at Codex's 60-second default (see
+[Tool-call time limits](docs/configuration.md#tool-call-time-limits)):
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.unitares-governance]
+tool_timeout_sec = 600
+```
+
 ## Goal
 
 Connect to a running UNITARES governance server, preserve continuity cleanly,
