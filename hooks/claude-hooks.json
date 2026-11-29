@@ -173,7 +173,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(onboard|start_session|identity|bind_session|use_tool)",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
         "hooks": [
           {
             "type": "command",

@@ -388,6 +388,30 @@ class TestPostIdentitySlotReplacementAndRebind:
         assert after["uuid"] == self.NEW_UUID
         assert after["prior_process"] is False
 
+        # 4. Claude L3: non-`server_rejected` same-UUID start_session omitting `is_new`
+        # preserves origin/master's `not _resumed` behavior and clears `prior_process`.
+        ws_l3 = tmp_path / "ws-l3"
+        ws_l3.mkdir()
+        home_l3 = self._seed_session_start_prior_process(ws_l3)
+        same_uuid_omitted_is_new = {
+            "session_id": self.SLOT,
+            "tool_use_id": f"toolu_s11_same_uuid_mint_{next(_EVENT_IDS)}",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": False},
+            "tool_response": _wrap_mcp(
+                {
+                    "success": True,
+                    "tool": "start_session",
+                    "agent_uuid": self.OLD_UUID,
+                    "client_session_id": self.OLD_CSID,
+                    "state_summary": {"onboard_origin": "agent"},
+                }
+            ),
+        }
+        assert _run_hook_cmd(PRE_HOOK, same_uuid_omitted_is_new, ws_l3, home=home_l3).returncode == 0
+        assert _run_hook_cmd(POST_IDENTITY, same_uuid_omitted_is_new, ws_l3, home=home_l3).returncode == 0
+        assert _read_cache(home_l3, self.SLOT)["prior_process"] is False
+
     @pytest.mark.parametrize(
         "blocked_input,extra_hook_fields",
         [
@@ -687,10 +711,12 @@ class TestPostIdentitySlotReplacementAndRebind:
                 p.terminate()
                 p.wait(timeout=5)
 
-        # (c) Dead / unverifiable PID returns "" and fails closed to strict S11
+        # (c) Unset or dead/unverifiable PID returns "" and fails closed to strict S11
         prev_pid = os.environ.get("UNITARES_HOOK_HOST_PID")
-        os.environ["UNITARES_HOOK_HOST_PID"] = "99999999"
         try:
+            os.environ.pop("UNITARES_HOOK_HOST_PID", None)
+            assert stale_binding.current_host_process_anchor() == ""
+            os.environ["UNITARES_HOOK_HOST_PID"] = "99999999"
             assert stale_binding.current_host_process_anchor() == ""
         finally:
             if prev_pid is None:
@@ -1267,6 +1293,210 @@ class TestPostIdentitySlotReplacementAndRebind:
         assert _read_cache(home, "tricky-substring-slot")["uuid"] == self.OLD_UUID
         assert list((home / ".unitares" / "session-snapshots").glob("*.json")) == []
 
+    @pytest.mark.parametrize(
+        "subagent_fields,subagent_env",
+        [
+            ({"agent_id": "subagent-inflight-1"}, None),
+            ({}, {"UNITARES_ORCHESTRATED_SUBAGENT": "1"}),
+        ],
+    )
+    def test_subagent_progressive_identity_calls_never_invalidate_inflight_driver_mint(
+        self,
+        tmp_path: Path,
+        subagent_fields: dict,
+        subagent_env: dict[str, str] | None,
+    ) -> None:
+        """Codex P1-#4 + Claude L2: while a driver `start_session` is in flight,
+        subagent `use_tool(bind_session)` / `start_session` calls must NOT reserve
+        driver snapshots, advance the driver's generation, or capture the slot."""
+        home = tmp_path / "home"
+        slot = "inflight-driver-vs-subagent"
+
+        driver_mint = {
+            "session_id": slot,
+            "tool_use_id": f"toolu_driver_mint_{next(_EVENT_IDS)}",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True},
+            "tool_response": _wrap_mcp(
+                {
+                    "success": True,
+                    "tool": "start_session",
+                    "agent_uuid": self.OLD_UUID,
+                    "client_session_id": self.OLD_CSID,
+                    "is_new": True,
+                }
+            ),
+        }
+        # 1. Driver starts `start_session` first (reserves snapshot at generation G0)
+        assert _run_hook_cmd(PRE_HOOK, driver_mint, tmp_path, home=home).returncode == 0
+
+        # 2. Subagent calls progressive `use_tool(bind_session)` AND `start_session` mid-flight
+        for sub_event in (
+            {
+                "session_id": slot,
+                "tool_use_id": f"toolu_sub_use_bind_{next(_EVENT_IDS)}",
+                "tool_name": "mcp__unitares-governance__use_tool",
+                "tool_input": {
+                    "tool_name": "bind_session",
+                    "arguments": json.dumps(
+                        {
+                            "agent_uuid": self.NEW_UUID,
+                            "client_session_id": self.NEW_CSID,
+                        }
+                    ),
+                },
+                "tool_response": _wrap_mcp(
+                    {
+                        "success": True,
+                        "bound": True,
+                        "agent_uuid": self.NEW_UUID,
+                        "client_session_id": self.NEW_CSID,
+                    }
+                ),
+                **subagent_fields,
+            },
+            {
+                "session_id": slot,
+                "tool_use_id": f"toolu_sub_use_start_{next(_EVENT_IDS)}",
+                "tool_name": "mcp__unitares-governance__use_tool",
+                "tool_input": {
+                    "tool_name": "start_session",
+                    "arguments": json.dumps({"force_new": True}),
+                },
+                "tool_response": _wrap_mcp(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": self.NEW_UUID,
+                        "client_session_id": self.NEW_CSID,
+                        "is_new": True,
+                    }
+                ),
+                **subagent_fields,
+            },
+        ):
+            assert (
+                _run_hook_cmd(
+                    PRE_HOOK, sub_event, tmp_path, home=home, extra_env=subagent_env
+                ).returncode
+                == 0
+            )
+            assert (
+                _run_hook_cmd(
+                    POST_IDENTITY, sub_event, tmp_path, home=home, extra_env=subagent_env
+                ).returncode
+                == 0
+            )
+        assert _read_cache(home, slot) == {}
+
+        # 3. Driver's `start_session` finishes -> succeeds cleanly without CAS failure!
+        assert _run_hook_cmd(POST_IDENTITY, driver_mint, tmp_path, home=home).returncode == 0
+        cached = _read_cache(home, slot)
+        assert cached["uuid"] == self.OLD_UUID
+        assert cached["client_session_id"] == self.OLD_CSID
+        assert cached["prior_process"] is False
+
+    def test_progressive_use_tool_start_session_json_string_denied_and_recovered(
+        self, tmp_path: Path
+    ) -> None:
+        """Codex P1-#4 + P2-#5: progressive `/mcp/` `use_tool(tool_name="start_session",
+        arguments='{"force_new": true}')` (JSON-encoded string!) is denied when
+        `rejected_host_proc` mismatches and recorded end-to-end when it matches."""
+        home = tmp_path / "home"
+        proc_a = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        proc_b = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            assert (
+                _mint_via_hooks(
+                    tmp_path,
+                    slot=self.SLOT,
+                    uuid=self.OLD_UUID,
+                    csid=self.OLD_CSID,
+                    home=home,
+                ).returncode
+                == 0
+            )
+            assert (
+                _run_observed_post_stale(
+                    {
+                        "session_id": self.SLOT,
+                        "tool_name": "mcp__unitares-governance__sync_state",
+                        "tool_input": {"client_session_id": self.OLD_CSID},
+                        "tool_response": _wrap_mcp(
+                            {
+                                "resume_failed": True,
+                                "error": "stable_session_id_rejected",
+                                "reason": "no_such_agent",
+                            }
+                        ),
+                    },
+                    tmp_path,
+                    home=home,
+                    extra_env={"UNITARES_HOOK_HOST_PID": str(proc_a.pid)},
+                ).returncode
+                == 0
+            )
+
+            progressive_mint = {
+                "session_id": self.SLOT,
+                "tool_use_id": f"toolu_prog_mint_{next(_EVENT_IDS)}",
+                "tool_name": "mcp__unitares-governance__use_tool",
+                "tool_input": {
+                    "tool_name": "start_session",
+                    "arguments": json.dumps({"force_new": True}),
+                },
+                "tool_response": _wrap_mcp(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": self.NEW_UUID,
+                        "client_session_id": self.NEW_CSID,
+                        "is_new": True,
+                    }
+                ),
+            }
+
+            # 1. Mismatched host PID proc_b -> DENIED by PreToolUse!
+            pre_denied = _run_hook_cmd(
+                PRE_HOOK,
+                progressive_mint,
+                tmp_path,
+                home=home,
+                extra_env={"UNITARES_HOOK_HOST_PID": str(proc_b.pid)},
+            )
+            assert pre_denied.returncode == 0
+            deny_out = json.loads(pre_denied.stdout)["hookSpecificOutput"]
+            assert deny_out["permissionDecision"] == "deny"
+            assert self.OLD_UUID in deny_out["permissionDecisionReason"]
+
+            # 2. Matching host PID proc_a -> allowed by PreToolUse AND cached by PostToolUse!
+            pre_ok = _run_hook_cmd(
+                PRE_HOOK,
+                progressive_mint,
+                tmp_path,
+                home=home,
+                extra_env={"UNITARES_HOOK_HOST_PID": str(proc_a.pid)},
+            )
+            assert pre_ok.returncode == 0
+            assert pre_ok.stdout.strip() == ""
+            post_ok = _run_hook_cmd(
+                POST_IDENTITY,
+                progressive_mint,
+                tmp_path,
+                home=home,
+                extra_env={"UNITARES_HOOK_HOST_PID": str(proc_a.pid)},
+            )
+            assert post_ok.returncode == 0
+            recovered = _read_cache(home, self.SLOT)
+            assert recovered["uuid"] == self.NEW_UUID
+            assert recovered["client_session_id"] == self.NEW_CSID
+            assert recovered["prior_process"] is False
+            assert recovered["prior_process_reason"] == ""
+        finally:
+            for p in (proc_a, proc_b):
+                p.terminate()
+                p.wait(timeout=5)
+
 
 # ---------------------------------------------------------------------------
 # 2. post-stale-binding / stale_binding.py: dead-binding self-eviction & guards
@@ -1792,6 +2022,40 @@ class TestStaleBindingSelfEviction:
                 "hint": "No identity resolved for this call: you sent no client_session_id.",
                 "caller_sent_session_id": False,
             },
+            # Codex P1-#3: application payload with `success: True` carrying nested
+            # `content`, `structuredContent`, or `result` quoting historical refusals
+            # must STOP envelope unwrapping at the application dict!
+            {
+                "success": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "resume_failed": True,
+                                "error": "stable_session_id_rejected",
+                                "reason": "no_such_agent",
+                            }
+                        ),
+                    }
+                ],
+            },
+            {
+                "success": True,
+                "structuredContent": {
+                    "resume_failed": True,
+                    "error": "stable_session_id_rejected",
+                    "reason": "no_such_agent",
+                },
+            },
+            {
+                "success": True,
+                "result": {
+                    "resume_failed": True,
+                    "error": "stable_session_id_rejected",
+                    "reason": "no_such_agent",
+                },
+            },
         ],
     )
     def test_nested_content_tool_errors_outages_and_transient_errors_never_evict(
@@ -1982,12 +2246,50 @@ class TestStaleBindingSelfEviction:
         self, tmp_path: Path
     ) -> None:
         home = self._seed_live(tmp_path)
+        # Direct unit checks for Codex P1-#2 (2-level cap + cross-layer proof conflict)
+        assert stale_binding.flatten_kwargs(
+            {"kwargs": {"kwargs": {"client_session_id": self.CSID}}}
+        ) == {"client_session_id": self.CSID}
+        for conflicted_or_too_deep in (
+            {"kwargs": {"kwargs": {"kwargs": {"client_session_id": self.CSID}}}},
+            {
+                "client_session_id": "agent-stale-outer",
+                "kwargs": {"client_session_id": self.CSID},
+            },
+            {
+                "kwargs": {
+                    "client_session_id": "agent-stale-l1",
+                    "kwargs": {"client_session_id": self.CSID},
+                }
+            },
+            {
+                "client_session_id": self.CSID,
+                "continuity_token": "v1.tok-outer",
+                "kwargs": {"continuity_token": "v1.tok-inner"},
+            },
+        ):
+            with pytest.raises(stale_binding.InvalidCallArgumentsError):
+                stale_binding.flatten_kwargs(conflicted_or_too_deep)
+
         for bad_input in (
             {"client_session_id": self.CSID, "kwargs": "not-json"},
             {"client_session_id": self.CSID, "kwargs": [1, 2, 3]},
+            # 3-level nested kwargs exceeds server's 2-level unwrap cap
+            {"kwargs": {"kwargs": {"kwargs": {"client_session_id": self.CSID}}}},
+            # Conflicting outer vs inner kwargs proof (both orders)
             {
                 "client_session_id": self.CSID,
                 "kwargs": {"kwargs": {"client_session_id": "agent-foreign-nested"}},
+            },
+            {
+                "client_session_id": "agent-stale-outer",
+                "kwargs": {"client_session_id": self.CSID},
+            },
+            {
+                "kwargs": {
+                    "client_session_id": "agent-stale-l1",
+                    "kwargs": {"client_session_id": self.CSID},
+                }
             },
         ):
             res = _run_observed_post_stale(
@@ -2645,6 +2947,127 @@ class TestStaleBindingSelfEviction:
         assert target == "bind_session"
         assert merged["client_session_id"] == "agent-win-1"
 
+    @pytest.mark.parametrize("identity_first", [True, False])
+    @pytest.mark.parametrize(
+        "tool_name,tool_input,refusal_body",
+        [
+            (
+                "mcp__unitares-governance__identity",
+                {"client_session_id": CSID, "resume": True},
+                {
+                    "success": False,
+                    "error_code": "SESSION_ERROR",
+                    "error_category": "auth_error",
+                    "error": "No active agent owns this client_session_id.",
+                    "recovery": {"reason": "resume_failed"},
+                },
+            ),
+            (
+                "mcp__unitares-governance__bind_session",
+                {"agent_uuid": UUID, "client_session_id": CSID},
+                {
+                    "resume_failed": True,
+                    "error": "stable_session_id_rejected",
+                    "reason": "no_such_agent",
+                    "message": "No active agent owns this client_session_id.",
+                },
+            ),
+        ],
+    )
+    def test_refused_identity_and_bind_session_preserve_observation_and_evict_in_both_orders(
+        self,
+        tmp_path: Path,
+        identity_first: bool,
+        tool_name: str,
+        tool_input: dict,
+        refusal_body: dict,
+    ) -> None:
+        """Claude M1 + Codex P1-#1: skipped/refused `identity` and `bind_session`
+        calls in `post-identity` must NEVER delete the pre-call observation, so
+        `post-stale-binding` evicts in BOTH hook execution orders."""
+        home = self._seed_live(tmp_path)
+        event = {
+            "session_id": self.SLOT,
+            "tool_use_id": f"toolu_refused_id_{next(_EVENT_IDS)}",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+            "tool_response": _wrap_mcp(refusal_body),
+        }
+        assert _run_hook_cmd(PRE_HOOK, event, tmp_path, home=home).returncode == 0
+        post_hooks = (POST_IDENTITY, POST_STALE) if identity_first else (POST_STALE, POST_IDENTITY)
+        for hk in post_hooks:
+            assert _run_hook_cmd(hk, event, tmp_path, home=home).returncode == 0
+
+        after = _read_cache(home, self.SLOT)
+        assert after["prior_process"] is True
+        assert after["prior_process_reason"] == "server_rejected"
+        assert after["rejected_binding"] == f"{self.UUID}:{self.CSID}"
+
+    def test_pre_injected_csid_evicts_when_post_receives_unrewritten_input_and_mixed_case_filter(
+        self, tmp_path: Path
+    ) -> None:
+        """Claude L4 + L5: when `PreToolUse` injects `cached_csid` via `updatedInput`
+        and the host delivers the original un-rewritten `{}` `tool_input` to
+        `PostToolUse` alongside an uppercase/mixed-case refusal (no `session_key`),
+        `used_cached_csid` + `shopt -s nocasematch` still evict cleanly."""
+        home = self._seed_live(tmp_path)
+        orig_input = {"response_text": "milestone without explicit csid"}
+        pre_ev = {
+            "session_id": self.SLOT,
+            "tool_use_id": "toolu_unrewritten_post",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": orig_input,
+        }
+        pre_res = _run_hook_cmd(PRE_HOOK, pre_ev, tmp_path, home=home)
+        assert pre_res.returncode == 0
+        assert (
+            json.loads(pre_res.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"]
+            == self.CSID
+        )
+
+        # PostToolUse receives the ORIGINAL un-rewritten `orig_input` (no client_session_id!)
+        # and an uppercase refusal string to exercise `shopt -s nocasematch` in bash.
+        post_ev = {
+            **pre_ev,
+            "tool_input": orig_input,
+            "tool_response": _wrap_mcp(
+                {
+                    "resume_failed": True,
+                    "error": "STABLE_SESSION_ID_REJECTED",
+                    "reason": "NO_SUCH_AGENT",
+                    "message": "NO ACTIVE AGENT OWNS THIS CLIENT_SESSION_ID.",
+                }
+            ),
+        }
+        assert _run_hook_cmd(POST_STALE, post_ev, tmp_path, home=home).returncode == 0
+        after = _read_cache(home, self.SLOT)
+        assert after["prior_process"] is True
+        assert after["prior_process_reason"] == "server_rejected"
+
+        # Contrast: an un-injected unknown governance tool with `{}` input and no
+        # echoed `session_key` has `used_cached_csid == False` and does NOT evict.
+        ws_uninj = tmp_path / "ws-uninjected"
+        ws_uninj.mkdir()
+        home_uninj = self._seed_live(ws_uninj)
+        uninj_ev = {
+            "session_id": self.SLOT,
+            "tool_use_id": "toolu_unknown_not_injected",
+            "tool_name": "mcp__unitares-governance__cleanup_stale_locks",
+            "tool_input": {},
+            "tool_response": _wrap_mcp(
+                {
+                    "resume_failed": True,
+                    "error": "stable_session_id_rejected",
+                    "reason": "no_such_agent",
+                }
+            ),
+        }
+        pre_uninj = _run_hook_cmd(PRE_HOOK, uninj_ev, ws_uninj, home=home_uninj)
+        assert pre_uninj.returncode == 0
+        assert pre_uninj.stdout.strip() == ""
+        assert _run_hook_cmd(POST_STALE, uninj_ev, ws_uninj, home=home_uninj).returncode == 0
+        assert _read_cache(home_uninj, self.SLOT)["prior_process"] is False
+
 
 # ---------------------------------------------------------------------------
 # 3. Synchronous manifest matchers & End-to-End recovery chains
@@ -2698,10 +3121,20 @@ def test_claude_and_codex_manifests_use_aligned_synchronous_matchers() -> None:
             for handler in group["hooks"]
             if f"post-identity --host {host}" in handler["command"]
         ]
-        assert any(
-            re.fullmatch(m, "mcp__unitares-governance__use_tool")
-            for m in post_id_matchers
-        ), f"{rel_path} post-identity matcher must include use_tool"
+        for alias in sorted(governance_server_aliases(host)):
+            assert any(
+                re.fullmatch(m, f"mcp__{alias}__use_tool")
+                for m in post_id_matchers
+            ), f"{rel_path} post-identity matcher must include {alias} use_tool"
+        for foreign_use_tool in (
+            "mcp__other-server__use_tool",
+            "mcp__evil-unitares-governance__use_tool",
+            "mcp__plugin_unitares-governance_unitares__use_tool",
+        ):
+            assert not any(
+                re.fullmatch(m, foreign_use_tool)
+                for m in post_id_matchers
+            ), f"{rel_path} post-identity must not match {foreign_use_tool}"
 
         # Every governance alias + full-surface tool matched by post-stale-binding
         # MUST also match pre-governance-call so fail-closed observations are recorded!

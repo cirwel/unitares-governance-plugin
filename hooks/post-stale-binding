@@ -3,10 +3,10 @@
 #
 # Runs synchronously after governance MCP calls so eviction completes before
 # the model's next recovery tool call starts. Healthy responses exit in bash
-# after a buffered `head -c` read and `LC_ALL=C` pattern check without starting
-# `stale_binding.py` (note: on Codex, `run-hook.cmd` still wraps hook entry in
-# `hook_invocations.py`). When a refusal or unbound token is present,
-# `stale_binding.py` verifies the envelope and marks
+# after a buffered `head -c` read and `LC_ALL=C` case-insensitive pattern check
+# without starting `stale_binding.py` (note: on Codex, `run-hook.cmd` still
+# wraps hook entry in `hook_invocations.py`). When a refusal or unbound token is
+# present, `stale_binding.py` verifies the envelope and marks
 # `~/.unitares/session-<slot>.json` `prior_process=true`
 # (`prior_process_reason=server_rejected`, scoped to binding + verified host proc).
 #
@@ -55,12 +55,15 @@ if [[ -z "${HOOK_INPUT}" || ${#HOOK_INPUT} -gt 1048576 ]]; then
   exit 0
 fi
 
-# Byte-wise ASCII match skips starting `stale_binding.py` on healthy responses
-# (avoids Bash 3.2 UTF-8 mbrtowc scans on large tool outputs).
+# Case-insensitive byte-wise ASCII match skips starting `stale_binding.py` on
+# healthy responses while avoiding Bash 3.2 UTF-8 mbrtowc scans.
+shopt -s nocasematch
 case "${HOOK_INPUT}" in
-  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"No active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
+  *stable_session_id_rejected*|*session_resolve_miss*|*session_id_names_no_identity*|*"names no identity on this server"*|*resume_failed*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"no active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
+    shopt -u nocasematch
     ;;
   *)
+    shopt -u nocasematch
     exit 0
     ;;
 esac

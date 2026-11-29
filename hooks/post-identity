@@ -2,7 +2,8 @@
 # UNITARES Governance Plugin — PostToolUse hook (onboard|identity|bind_session|use_tool)
 #
 # Fires when the agent calls a governance identity-creating/resuming tool
-# (including progressive `use_tool(tool_name="bind_session", ...)`).
+# (including progressive `use_tool` delegating to `onboard`, `start_session`,
+# `identity`, or `bind_session`).
 # Captures the UUID + token + label from the tool response and writes them
 # to the slot-scoped session cache.
 #
@@ -67,9 +68,22 @@ fi
 # PostToolUse may run asynchronously on Claude, so a response can arrive after
 # another identity writer or a session clear. PreToolUse records the slot's
 # generation under this exact tool ID; the cache helper consumes it as a CAS.
-# `EXTRACTED` always emits any armed `TOOL_USE_ID` on line 1 (even on `__SKIP__`)
-# so the `EXIT` trap never leaks a pre-tool snapshot.
-TOOL_USE_ID=""
+# Extract TOOL_USE_ID first via stdin (never argv) so the EXIT trap is armed
+# even if the main extraction step fails unexpectedly.
+TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+import json
+import sys
+
+try:
+    payload = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    payload = {}
+if not isinstance(payload, dict):
+    payload = {}
+print(str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip())
+PY
+)" 2>/dev/null || true)
+
 _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
   [[ -d "${HOME}/.unitares/session-snapshots" ]] || return 0
@@ -77,26 +91,24 @@ _discard_generation_snapshot() {
     --workspace "${PWD}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 }
-trap _discard_generation_snapshot EXIT
+if [[ -n "${TOOL_USE_ID}" ]]; then
+  trap _discard_generation_snapshot EXIT
+fi
 
-# Extract tool_use_id, session_id (slot), and the response payload that matters.
+# Extract session_id (slot), tool_name, and the response payload that matters
+# via stdin (never passing HOOK_INPUT on argv so tool responses never appear in ps).
 # MCP tool responses arrive wrapped as {"content": [{"type":"text","text":"<JSON>"}]}.
 # The inner JSON contains uuid, agent_id, client_session_id, continuity_token,
 # display_name. We only record for the four identity-creating/resuming tools
-# (plus progressive `use_tool` delegating to `bind_session`).
-# HOOK_INPUT goes via argv[1] rather than stdin because the heredoc below
-# redirects stdin from itself — piping into `python3 - <<'PY'` would be lost.
-EXTRACTED=$(python3 -I - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
+# (plus progressive `use_tool` delegating to those four tools).
+EXTRACTED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
 import secrets
 import sys
 
-sys.path.insert(0, os.path.realpath(sys.argv[2]))
-
-_discard_id = ""
-_obs_slot = ""
-_obs_event = ""
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+host = sys.argv[2]
 
 def _safe_int(val, default=0):
     if isinstance(val, bool) or val is None:
@@ -106,33 +118,24 @@ def _safe_int(val, default=0):
     except (TypeError, ValueError):
         return default
 
-def _cleanup_obs():
-    if _obs_slot and _obs_event:
-        try:
-            from stale_binding import discard_call_generation
-            discard_call_generation(_obs_slot, _obs_event)
-        except Exception:
-            pass
-
 def _skip(reason):
     # Emitted on stdout where bash captures EXTRACTED. The bash side
-    # extracts `_discard_id` for the EXIT trap and breadcrumbs `reason` when
+    # recognizes the __SKIP__ prefix and breadcrumbs the reason when
     # UNITARES_HOOK_DEBUG=1. Plain (non-debug) operation is unchanged
     # because empty/SKIP output both lead to silent exit downstream.
-    _cleanup_obs()
-    print(f"__SKIP__\t{_discard_id}\t{reason}")
+    # Never delete pre-call observations here: refused identity/bind_session
+    # calls still need their observation for `post-stale-binding`!
+    print(f"__SKIP__:{reason}")
     sys.exit(0)
 
+raw_stdin = sys.stdin.read()
 try:
-    data = json.loads(sys.argv[1] if len(sys.argv) > 1 else "{}")
+    data = json.loads(raw_stdin or "{}")
 except Exception:
     _skip("hook_input_not_json")
 if not isinstance(data, dict):
     _skip("hook_input_not_dict")
 
-tool_use_id = str(data.get("tool_use_id") or data.get("tool_call_id") or "").strip()
-_discard_id = tool_use_id
-_obs_event = tool_use_id
 tool_name = str(data.get("tool_name") or "")
 
 # Primary import block matches origin/master so identity caching never breaks
@@ -144,7 +147,7 @@ def _inline_flatten(arguments):
         raise ValueError("arguments must be a dict")
     flat = {k: v for k, v in arguments.items() if k != "kwargs"}
     layer = arguments
-    for _ in range(4):
+    for _ in range(2):
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
@@ -159,10 +162,17 @@ def _inline_flatten(arguments):
                     wrapped = None
         if not isinstance(wrapped, dict):
             raise ValueError("invalid kwargs")
+        for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+            va = flat.get(pk)
+            vb = wrapped.get(pk)
+            ha = va is not None and not (isinstance(va, str) and not va.strip())
+            hb = vb is not None and not (isinstance(vb, str) and not vb.strip())
+            if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
+                raise ValueError("conflicting kwargs proof")
         flat.update({k: v for k, v in wrapped.items() if k != "kwargs"})
         layer = wrapped
     if "kwargs" in layer:
-        raise ValueError("kwargs nested > 4")
+        raise ValueError("kwargs nested > 2")
     return flat
 
 def _inline_unwrap_use_tool(outer_flat):
@@ -221,51 +231,10 @@ except Exception:
 # start_session is the friendly-workflow alias for onboard — without it,
 # alias-onboarded sessions never write the slot cache and run dark.
 _id_tools = ("onboard", "start_session", "identity", "bind_session")
-raw_suffix = governance_tool_suffix(tool_name, host=sys.argv[3])
+raw_suffix = governance_tool_suffix(tool_name, host=host)
 if raw_suffix not in _id_tools and raw_suffix != "use_tool":
-    _discard_id = ""
-    _obs_event = ""
-    _skip(f"tool_name_mismatch:{tool_name or 'empty'}")
-
-raw_tool_input = data.get("tool_input")
-if raw_tool_input is None:
-    raw_tool_input = {}
-if not isinstance(raw_tool_input, dict):
-    if raw_suffix == "use_tool":
-        _discard_id = ""
-    _skip("invalid_tool_input")
-
-try:
-    _outer_input = _flatten_fn(raw_tool_input)
-except Exception:
-    if raw_suffix == "use_tool":
-        _discard_id = ""
-    _skip("invalid_tool_input_kwargs")
-
-if raw_suffix == "use_tool":
-    try:
-        _inner_target, _effective_input = _unwrap_use_tool_fn(_outer_input)
-    except Exception:
-        # Even if `arguments` failed validation after `PreToolUse` recognized
-        # `tool_name="bind_session"`, keep `_discard_id = tool_use_id` so the
-        # EXIT trap discards any armed pre-tool snapshot.
-        _obs_event = ""
-        _skip("invalid_use_tool_call")
-    if _inner_target != "bind_session":
-        _discard_id = ""
-        _obs_event = ""
-        _skip(f"use_tool_not_identity:{_inner_target}")
-    suffix = "bind_session"
-else:
-    suffix = raw_suffix
-    _effective_input = _outer_input
-
-try:
-    from _slot_from_stdin import slot_from_payload
-    session_id = slot_from_payload(sys.argv[1])
-except Exception:
-    session_id = ""
-_obs_slot = session_id
+    print(f"__SKIP_NO_SNAPSHOT__:{tool_name or 'empty'}")
+    sys.exit(0)
 
 # Client-side mirror of server PR #604 (subagent onboard pins write SET-NX):
 # subagent tool calls fire this hook under the DRIVER's session_id, so a
@@ -277,13 +246,56 @@ _obs_slot = session_id
 # slot owner below is the authority boundary: a missing or dishonest marker
 # still cannot replace a current driver binding.
 # Claude Code sets top-level `agent_id` ONLY inside subagent hook events
-# (`agent_type` can appear on main-thread `claude --agent <name>` sessions).
-_host_subagent_event = bool(str(data.get("agent_id") or "").strip())
+# (`agent_type` can appear on main-thread `claude --agent <name>` sessions);
+# orchestrated subagents set `UNITARES_ORCHESTRATED_SUBAGENT=1`.
+_host_subagent_event = (
+    bool(str(data.get("agent_id") or "").strip())
+    or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+)
 if _host_subagent_event:
-    _skip("subagent_hook_event_not_cached")
+    print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
+    sys.exit(0)
+
+raw_tool_input = data.get("tool_input")
+if raw_tool_input is None:
+    raw_tool_input = {}
+if not isinstance(raw_tool_input, dict):
+    if raw_suffix == "use_tool":
+        print("__SKIP_NO_SNAPSHOT__:invalid_tool_input")
+        sys.exit(0)
+    _skip("invalid_tool_input")
+
+try:
+    _outer_input = _flatten_fn(raw_tool_input)
+except Exception:
+    if raw_suffix == "use_tool":
+        print("__SKIP_NO_SNAPSHOT__:invalid_tool_input_kwargs")
+        sys.exit(0)
+    _skip("invalid_tool_input_kwargs")
+
+if raw_suffix == "use_tool":
+    try:
+        _inner_target, _effective_input = _unwrap_use_tool_fn(_outer_input)
+    except Exception:
+        print("__SKIP_NO_SNAPSHOT__:invalid_use_tool_call")
+        sys.exit(0)
+    if _inner_target not in _id_tools:
+        print(f"__SKIP_NO_SNAPSHOT__:use_tool_not_identity:{_inner_target}")
+        sys.exit(0)
+    suffix = _inner_target
+else:
+    suffix = raw_suffix
+    _effective_input = _outer_input
 
 if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
-    _skip("subagent_onboard_not_cached")
+    print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+    sys.exit(0)
+
+try:
+    from _slot_from_stdin import slot_from_payload
+    session_id = slot_from_payload(raw_stdin)
+except Exception:
+    session_id = ""
 
 resp = data.get("tool_response")
 # Claude Code delivers MCP tool responses in two observed shapes:
@@ -361,7 +373,7 @@ if not uuid_val:
 _existing = {}
 try:
     from _session_lookup import load_authoritative_session_for_hook
-    _existing = load_authoritative_session_for_hook(os.getcwd(), sys.argv[1]) or {}
+    _existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
 except Exception:
     _existing = {}
 _cached_uuid = str(_existing.get("uuid") or "").strip()
@@ -410,6 +422,7 @@ if suffix == "bind_session" and (
 # self-heals on the next onboard. Minting tools (onboard, start_session)
 # stay on the spawn_reason guard: a fresh mint by this session IS the
 # session's identity.
+_declared_successor = False
 if suffix in ("identity", "bind_session"):
     # A new process may inherit the predecessor's lineage anchor and make one
     # proofless identity() call to establish its own identity. The server marks
@@ -589,11 +602,15 @@ if _resolved_csid or not (
 # minted it. Without this, --merge kept the previous identity's
 # onboard_origin: an agent-minted uuid read "harness_backstop" (seen live
 # 2026-10-14). Resume-shaped tools keep the cached value; they do not mint.
-# onboard/start_session can also RESUME (is_new=false or same-UUID without
-# positive creation evidence); that is no mint, so the cached provenance stays
-# (a resume's state_summary describes the call, not the identity's birth).
-_is_same_uuid_existing = bool(_cached_uuid) and str(uuid_val) == _cached_uuid
-_treat_as_mint = _positive_mint if _is_same_uuid_existing else not _resumed
+# onboard/start_session can also RESUME (is_new=false); that is no mint, so the
+# cached provenance stays (a resume's state_summary describes the call, not
+# the identity's birth). Require `_positive_mint` on `server_rejected` slots
+# while preserving `origin/master`'s `not _resumed` behavior elsewhere.
+_treat_as_mint = (
+    _positive_mint
+    if (_slot_is_server_rejected and not _declared_successor)
+    else not _resumed
+)
 
 _refresh_binding = ""
 if suffix in ("onboard", "start_session"):
@@ -621,31 +638,33 @@ elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
     payload["prior_process"] = False
     _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
 
-_cleanup_obs()
-print(tool_use_id)
 print(session_id)
 print(_refresh_binding)
 print(json.dumps(payload))
 PY
-)
+)" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 
 if [[ -z "${EXTRACTED}" ]]; then
   _breadcrumb python_unknown_skip
   exit 0
 fi
 
-if [[ "${EXTRACTED}" == $'__SKIP__\t'* ]]; then
-  SKIP_REST="${EXTRACTED#$'__SKIP__\t'}"
-  TOOL_USE_ID="${SKIP_REST%%$'\t'*}"
-  SKIP_REASON="${SKIP_REST#*$'\t'}"
-  _breadcrumb "${SKIP_REASON}"
+# Non-identity / subagent calls never reserved a session snapshot in PreToolUse,
+# so disarm TOOL_USE_ID before exiting to avoid touching a driver's snapshot.
+if [[ "${EXTRACTED}" == __SKIP_NO_SNAPSHOT__:* ]]; then
+  _breadcrumb "${EXTRACTED#__SKIP_NO_SNAPSHOT__:}"
+  TOOL_USE_ID=""
   exit 0
 fi
 
-TOOL_USE_ID=$(printf '%s\n' "${EXTRACTED}" | sed -n '1p')
-SLOT=$(printf '%s\n' "${EXTRACTED}" | sed -n '2p')
-REFRESH_BINDING=$(printf '%s\n' "${EXTRACTED}" | sed -n '3p')
-PAYLOAD=$(printf '%s\n' "${EXTRACTED}" | tail -n +4)
+if [[ "${EXTRACTED}" == __SKIP__:* ]]; then
+  _breadcrumb "${EXTRACTED#__SKIP__:}"
+  exit 0
+fi
+
+SLOT=$(printf '%s\n' "${EXTRACTED}" | sed -n '1p')
+REFRESH_BINDING=$(printf '%s\n' "${EXTRACTED}" | sed -n '2p')
+PAYLOAD=$(printf '%s\n' "${EXTRACTED}" | tail -n +3)
 
 if [[ -z "${PAYLOAD}" || "${PAYLOAD}" == "{}" ]]; then
   _breadcrumb empty_payload
@@ -673,21 +692,33 @@ if python3 -I "${SESSION_CACHE_HELPER}" \
   --stamp \
   --snapshot-id "${TOOL_USE_ID}" \
   --json "${PAYLOAD}" >/dev/null 2>&1; then
-  if [[ -n "${REFRESH_BINDING}" && -n "${SLOT}" ]]; then
-    REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
-    REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
-    if [[ -n "${REFRESH_UUID}" && -n "${REFRESH_CSID}" ]]; then
-      python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${REFRESH_UUID}" "${REFRESH_CSID}" <<'PY' >/dev/null 2>&1 || true
+  REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
+  REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
+  if [[ -n "${SLOT}" ]]; then
+    python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${REFRESH_UUID}" "${REFRESH_CSID}" <<'PY' >/dev/null 2>&1 || true
 import os
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
+slot_val = sys.argv[2]
+event_val = sys.argv[3]
+r_uuid = sys.argv[4]
+r_csid = sys.argv[5]
 
-from binding_activity import touch
+if r_uuid and r_csid:
+    try:
+        from binding_activity import touch
+        touch(slot_val, r_uuid, r_csid)
+    except Exception:
+        pass
 
-touch(sys.argv[2], sys.argv[3], sys.argv[4])
+if event_val:
+    try:
+        from stale_binding import discard_call_generation
+        discard_call_generation(slot_val, event_val)
+    except Exception:
+        pass
 PY
-    fi
   fi
 fi
 

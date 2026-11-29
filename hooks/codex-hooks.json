@@ -143,7 +143,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(onboard|start_session|identity|bind_session|use_tool)",
+        "matcher": "mcp__(unitares-governance|unitares_governance)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
         "hooks": [
           {
             "type": "command",
