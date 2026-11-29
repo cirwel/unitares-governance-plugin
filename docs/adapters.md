@@ -202,7 +202,12 @@ older message. Model fields the caller put on the call are always removed,
 even when the lookup fails, so an agent cannot claim a harness-reported
 model. Transcripts are opened without following symlinks or blocking, and
 only the last 2 MiB is read. Nothing here touches identity or the slot cache.
-`scripts/write_model_stamp.py` holds the rules.
+The stamp is the harness's best report of the model, not proof: tool
+arguments are written by the agent, and an agent set on misreporting its own
+model can still reach the field by routes this hook does not rewrite (the
+identity sidecar, REST, or a call Claude replays without the hook's rewrite
+in auto mode). The field is display only; nothing reads it to decide
+anything. `scripts/write_model_stamp.py` holds the rules.
 
 ## Codex
 

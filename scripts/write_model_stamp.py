@@ -36,8 +36,12 @@ transcript. A subagent's row is attributed to the driver identity whose
 session it shares; the mark says so.
 
 Model fields the caller put on the call are always removed, whether or not
-the lookup succeeds, so a caller-supplied ``source=harness_reported`` cannot
-pass for this stamp.
+the lookup succeeds, so a caller-supplied ``source=harness_reported`` does not
+pass for this stamp on the routes the hook sees. This is a best-effort report,
+not proof: tool arguments are written by the agent, and an agent set on
+misreporting its own model can still reach the field by routes this hook does
+not rewrite (the identity sidecar, REST, a retried call Claude replays without
+its rewrite). The field is display only.
 
 Descriptive only: nothing here touches identity, the session binding, or any
 cache file.
@@ -122,19 +126,27 @@ def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
 
 
 def _target(suffix: str, call: dict) -> Optional[dict]:
-    """The dict a knowledge call's own arguments live in, or None."""
+    """The dict to edit for a knowledge call's own arguments, or None.
+
+    For ``use_tool`` it is a copy of the target's arguments (never the dict
+    the caller holds); ``_commit`` puts it back only if it was changed.
+    """
     if suffix in DIRECT_PROVENANCE_TOOLS:
         return call
     if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) in KNOWLEDGE_FAMILY:
         nested = call.get("arguments")
         if nested is None:
-            nested = {}
+            return {}
         if not isinstance(nested, dict):
             return None  # use_tool refuses non-object arguments
-        nested = dict(nested)
-        call["arguments"] = nested  # never edit a dict the caller holds
-        return nested
+        return dict(nested)
     return None
+
+
+def _commit(suffix: str, call: dict, target: dict, changed: bool) -> bool:
+    if changed and suffix == GATEWAY_SUFFIX:
+        call["arguments"] = target
+    return changed
 
 
 def _open_at(name: str, dir_fd: Optional[int], flags: int) -> Optional[int]:
@@ -155,6 +167,14 @@ def _is_regular(fd: int) -> bool:
 
 def _open_file(path: Path) -> Optional[int]:
     """A regular file opened without following a symlink or blocking on a FIFO."""
+    if not _O_NOFOLLOW:
+        # No O_NOFOLLOW (native Windows): refuse a symlink by name first. A
+        # swap between this check and the open is not guarded there.
+        try:
+            if stat.S_ISLNK(os.lstat(path).st_mode):
+                return None
+        except (OSError, ValueError):
+            return None
     fd = _open_at(str(path), None, os.O_RDONLY | _O_BINARY | _O_NONBLOCK | _O_NOFOLLOW)
     if fd is not None and not _is_regular(fd):
         os.close(fd)
@@ -286,7 +306,7 @@ def _strip(target: dict) -> bool:
 def strip_caller_model(suffix: str, call: dict) -> bool:
     """Remove caller-supplied model fields from a knowledge call in place."""
     target = _target(suffix, call)
-    return False if target is None else _strip(target)
+    return False if target is None else _commit(suffix, call, target, _strip(target))
 
 
 def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
@@ -303,13 +323,13 @@ def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
         return model, None
     if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
         return None, None
+    agent_type = _identifier(data.get("agent_type"), 64)  # before any fd is held
     fd = _subagent_fd(transcript, agent_id)
     if fd is None:
         # Not established to be a subagent (another in-process agent also
         # carries agent_id): no scope mark, and no model from the driver's file.
         return None, None
     scope = {"execution_scope": "subagent"}
-    agent_type = _identifier(data.get("agent_type"), 64)
     if agent_type:
         scope["subagent_type"] = agent_type
     if tool_use_id is None:
@@ -331,7 +351,7 @@ def stamp_write_model(data: dict, suffix: str, call: dict) -> bool:
     try:
         model, scope = _lookup(data)
     except Exception:
-        return changed
+        return _commit(suffix, call, target, changed)
     if scope:
         target.update(scope)
         changed = True
@@ -346,4 +366,4 @@ def stamp_write_model(data: dict, suffix: str, call: dict) -> bool:
             "harness": {"type": "claude-code", "source": "harness_reported"},
         }
         changed = True
-    return changed
+    return _commit(suffix, call, target, changed)

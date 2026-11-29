@@ -425,3 +425,11 @@ def test_without_the_stamp_module_the_injector_still_strips(tmp_path):
     assert json.loads(nested["details"]) == {"model": "kept-in-details"}
     assert other_changed is False
     assert other == {"tool_name": "start_session", "arguments": {"model_type": "claude-code"}}
+
+
+def test_use_tool_arguments_are_not_replaced_when_nothing_changes(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [])
+    nested = {"action": "search", "query": "q"}
+    call = {"tool_name": "knowledge", "arguments": nested}
+    assert not stamp_write_model(_data(transcript), "use_tool", call)
+    assert call["arguments"] is nested
