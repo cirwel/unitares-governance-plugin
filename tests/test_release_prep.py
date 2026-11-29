@@ -304,7 +304,9 @@ def test_reconcile_respects_a_hold_label(live):
 
 def test_reconcile_waits_for_a_healthy_mirror(live):
     master, pushed, install = live
-    install(mirrors=[pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)])
+    mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
+    mirror["created_at"] = datetime.now(timezone.utc).isoformat()
+    install(mirrors=[mirror])
     with pytest.raises(prep.Waiting, match="#5"):
         prep.reconcile(apply=True)
     assert not pushed
@@ -312,7 +314,7 @@ def test_reconcile_waits_for_a_healthy_mirror(live):
 
 def test_reconcile_ignores_a_red_mirror(live):
     master, _, install = live
-    install(mirrors=[pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)], ci={"a" * 40: ("completed", "failure")})
+    install(mirrors=[pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)], ci={"a" * 40: ("completed", "failure", 5)})
     assert prep.reconcile(apply=True).startswith("Opened")
 
 
@@ -354,17 +356,78 @@ def test_reconcile_stops_on_a_release_pr_to_another_base(live):
     assert not fake.writes
 
 
-def test_reconcile_never_overwrites_an_unowned_branch_head(live, monkeypatch):
+def _branch_at(repo, sha):
+    run("update-ref", f"refs/heads/{prep.BRANCH}", sha)
+
+
+def test_reconcile_never_overwrites_an_unowned_branch_head(live, repo, monkeypatch):
     master, pushed, install = live
-    monkeypatch.setattr(prep, "remote_branch", lambda: "d" * 40)
+    # A feature commit on the branch, owned by no closed release PR.
+    (repo / "skills/guide/SKILL.md").write_text("someone else's work\n")
+    run("add", "-A")
+    foreign = run("commit-tree", run("write-tree"), "-p", master, "-m", "foreign")
+    run("checkout", "-q", "--", ".")
+    run("reset", "-q", "--hard", master)
+    _branch_at(repo, foreign)
+    monkeypatch.setattr(prep, "remote_branch", lambda: foreign)
     install()
     with pytest.raises(prep.Stuck):
         prep.reconcile(apply=True)
     assert not pushed
-    owned = pr(3, "d" * 40, state="closed")
-    install(closed=[owned])
+    # A closed release PR to another base does not make it ownable.
+    other_base = pr(3, foreign, state="closed")
+    other_base["base"] = {"ref": "release-1", "repo": {"full_name": prep.REPO}}
+    install(closed=[other_base])
+    with pytest.raises(prep.Stuck):
+        prep.reconcile(apply=True)
+    assert not pushed
+    # A closed release PR to master that ended at that head does.
+    install(closed=[pr(3, foreign, state="closed")])
     assert prep.reconcile(apply=True).startswith("Opened")
-    assert pushed[0][1] == "d" * 40
+    assert pushed[0][1] == foreign
+
+
+def test_reconcile_retries_pr_creation_without_a_second_push(live, repo, monkeypatch):
+    master, pushed, install = live
+    head = release_head(master, 0)
+    _branch_at(repo, head)
+    monkeypatch.setattr(prep, "remote_branch", lambda: head)
+    fake = install()
+    assert prep.reconcile(apply=True).startswith("Opened")
+    assert not pushed and ("POST", "pulls") in [w[:2] for w in fake.writes]
+
+
+def test_reconcile_replaces_a_stale_bump_only_head(live, repo, monkeypatch):
+    master, pushed, install = live
+    older = run("rev-parse", "HEAD~1")
+    run("checkout", "-q", older)
+    write_version(repo, "0.1.1")
+    run("add", "-A")
+    stale = run("commit-tree", run("write-tree"), "-p", older, "-m", "old bump")
+    run("checkout", "-q", "-f", "master")
+    _branch_at(repo, stale)
+    monkeypatch.setattr(prep, "remote_branch", lambda: stale)
+    install()
+    assert prep.reconcile(apply=True).startswith("Opened")
+    assert pushed[0][1] == stale
+
+
+def test_mirror_edits_do_not_restart_the_wait(live):
+    _, _, install = live
+    mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
+    mirror["created_at"] = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
+    install(mirrors=[mirror])  # No CI run; just edited (updated_at is now).
+    assert prep.reconcile(apply=True).startswith("Opened")
+
+
+def test_mirror_health_ignores_another_prs_ci(live):
+    _, _, install = live
+    mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
+    mirror["created_at"] = datetime.now(timezone.utc).isoformat()
+    # A failed run on the same head, but for PR 99: the mirror is still healthy.
+    install(mirrors=[mirror], ci={"a" * 40: ("completed", "failure", 99)})
+    with pytest.raises(prep.Waiting, match="#5"):
+        prep.reconcile(apply=True)
 
 
 @pytest.mark.parametrize("flag", ["held", "draft"])
@@ -396,7 +459,7 @@ def test_a_future_dated_mirror_does_not_block_releases(live):
     _, _, install = live
     mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
     future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
-    mirror["updated_at"] = future
+    mirror["created_at"] = future
     install(mirrors=[mirror], ci={"a" * 40: ("in_progress", None, 5, future)})
     assert prep.reconcile(apply=True).startswith("Opened")
 
@@ -405,7 +468,7 @@ def test_an_old_mirror_does_not_block_releases(live):
     _, _, install = live
     old = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
     mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
-    mirror["updated_at"] = old
+    mirror["created_at"] = old
     install(mirrors=[mirror], ci={"a" * 40: ("in_progress", None, 5, old)})
     assert prep.reconcile(apply=True).startswith("Opened")
 

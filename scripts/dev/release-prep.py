@@ -258,11 +258,12 @@ def mirror_pending() -> int | None:
     for pr in branch_prs(MIRROR_BRANCH):
         if not same_repo(pr, MIRROR_BRANCH) or pr.get("draft") or held(pr):
             continue
-        run = latest_ci(pr["head"]["sha"])
+        run = latest_ci(pr["head"]["sha"], pr["number"])
         if run and run.get("status") == "completed" and run.get("conclusion") != "success":
             continue
-        # GitHub-assigned times only: a commit date can be set to the future.
-        stamp = (run or {}).get("created_at") or pr.get("updated_at")
+        # GitHub-assigned, fixed times only: a commit date can be set to the
+        # future, and updated_at restarts on every edit or label.
+        stamp = (run or {}).get("created_at") or pr.get("created_at")
         if not stamp:
             continue
         age = (datetime.now(timezone.utc) - parse_time(stamp)).total_seconds()
@@ -285,6 +286,31 @@ def body(current: str, target: str) -> str:
             "fields changed, after CI passes, under normal repository protections. A newer master "
             "replaces this branch; a hand bump on master closes this PR. Add `automerge-hold` to stop it.\n\n"
             "Classification: fix\n")
+
+
+def bump_only(commit: str, master: str) -> bool:
+    """True for a commit this lane could have written: one parent on master's
+    history, changing only the six version fields' files, modes kept."""
+    lines = git("cat-file", "-p", commit).decode("utf-8", "replace").split("\n")
+    header = lines[:lines.index("")] if "" in lines else lines
+    parents = [line.split()[1] for line in header if line.startswith("parent ")]
+    if len(parents) != 1:
+        return False
+    if subprocess.run(["git", "merge-base", "--is-ancestor", parents[0], master],
+                      capture_output=True).returncode != 0:
+        return False
+    sites = {path for path, _ in SITES}
+    tokens = git("diff-tree", "-r", "--no-commit-id", "--no-renames", "-z",
+                 parents[0], commit).split(b"\0")
+    if tokens and tokens[-1] == b"":
+        tokens.pop()
+    if not tokens or len(tokens) % 2:
+        return False
+    for meta, path in zip(tokens[0::2], tokens[1::2]):
+        old_mode, new_mode, _, _, status = meta.decode().lstrip(":").split()
+        if path.decode("utf-8", "surrogateescape") not in sites or status != "M" or old_mode != new_mode:
+            return False
+    return True
 
 
 def unchanged(pr: dict) -> None:
@@ -365,10 +391,21 @@ def reconcile(*, apply: bool) -> str:
     if not apply:
         return f"Would open a release-prep PR: {current} -> {target} on {master[:12]}"
     existing = remote_branch()
-    if existing and not any(p["head"]["sha"] == existing for p in branch_prs(BRANCH, "closed")):
-        # Only a head this lane already finished with may be replaced.
-        raise Stuck(f"{BRANCH} holds a commit no closed release-prep PR owns; inspect it")
-    push(write_commit(master, tree, current, target), existing)
+    if existing:
+        git("fetch", "--quiet", "--no-tags", "origin",
+            f"+refs/heads/{BRANCH}:refs/release-prep/branch")
+        if git("rev-parse", "refs/release-prep/branch").decode().strip() != existing:
+            raise Waiting(f"{BRANCH} moved while fetching; the next run re-checks")
+        owned = any(same_repo(p) and p["head"]["sha"] == existing
+                    for p in branch_prs(BRANCH, "closed"))
+        # Only a head this lane finished with, or a bump-only commit (a push
+        # whose PR creation failed), may be replaced.
+        if not (owned or bump_only(existing, master)):
+            raise Stuck(f"{BRANCH} holds a commit this lane did not write; inspect it")
+    if existing and is_release_commit(existing, master, tree):
+        pass  # The right commit is already pushed; only the PR is missing.
+    else:
+        push(write_commit(master, tree, current, target), existing)
     opened = api("pulls", "POST", {"title": f"chore(release): prepare v{target}", "head": BRANCH,
                                    "base": "master", "body": body(current, target), "draft": False})
     return f"Opened #{opened['number']}: {current} -> {target}"
