@@ -749,25 +749,25 @@ def clear_agy_turn_mint_marker(slot: str) -> None:
         pass
 
 
-def inspect_current_turn_agy_onboards(
+def _inspect_current_turn_agy_onboards_with_status(
     payload: Mapping[str, Any],
     *,
     require_slot_bound: bool = False,
-    require_complete_turn: bool = False,
 ) -> tuple[
     list[tuple[dict[str, Any], dict[str, str]]],
     list[dict[str, Any]],
     int | None,
+    bool,
 ]:
-    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
+    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step, truncated_turn_prefix)``."""
     conv_id = str(payload.get("conversationId") or "").strip()
     sess_id = str(payload.get("session_id") or "").strip()
     if require_slot_bound:
         if conv_id and sess_id and conv_id != sess_id:
-            return [], [], None
+            return [], [], None, False
         session_id = conv_id or sess_id
         if not session_id:
-            return [], [], None
+            return [], [], None, False
     else:
         session_id = conv_id or sess_id
     window = _AGY_TRANSCRIPT_TAIL_BYTES
@@ -818,11 +818,8 @@ def inspect_current_turn_agy_onboards(
         transcript_path_used = path
         break
 
-    if require_complete_turn and truncated_turn_prefix:
-        return [], [], None
-
     if not turn_entries_reversed:
-        return [], [], turn_boundary_step
+        return [], [], turn_boundary_step, truncated_turn_prefix
 
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
@@ -851,6 +848,27 @@ def inspect_current_turn_agy_onboards(
                     )
             generic_idx += 1
 
+    return candidates, failed_attempts, turn_boundary_step, truncated_turn_prefix
+
+
+def inspect_current_turn_agy_onboards(
+    payload: Mapping[str, Any],
+    *,
+    require_slot_bound: bool = False,
+    require_complete_turn: bool = False,
+) -> tuple[
+    list[tuple[dict[str, Any], dict[str, str]]],
+    list[dict[str, Any]],
+    int | None,
+]:
+    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
+    candidates, failed_attempts, turn_boundary_step, truncated = (
+        _inspect_current_turn_agy_onboards_with_status(
+            payload, require_slot_bound=require_slot_bound
+        )
+    )
+    if require_complete_turn and truncated:
+        return [], [], None
     return candidates, failed_attempts, turn_boundary_step
 
 
@@ -858,7 +876,9 @@ def find_current_turn_agy_onboards(
     payload: Mapping[str, Any],
 ) -> tuple[list[tuple[dict[str, Any], dict[str, str]]], int | None]:
     """Return chronological ``(candidates, turn_boundary_step)`` for the current agy turn."""
-    candidates, _failed, turn_boundary_step = inspect_current_turn_agy_onboards(payload)
+    candidates, _failed, turn_boundary_step = inspect_current_turn_agy_onboards(
+        payload, require_complete_turn=True
+    )
     return candidates, turn_boundary_step
 
 

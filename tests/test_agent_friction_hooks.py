@@ -151,7 +151,9 @@ def test_foreign_csid_deny_names_uuid_and_recovery_without_leaking_proofs(
     assert CSID_A not in reason
     assert secret_tok not in reason
 
-    # Passing a foreign continuity_token must also omit both proof values.
+    # Passing a continuity_token against a binding with empty stored token explains
+    # honestly that continuity_token is not stored for hook verification (and never
+    # leaks either proof value).
     tok_data = {
         "conversationId": slot,
         "toolCall": {
@@ -376,6 +378,31 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
     out_rebind = _call("store_finding", {"summary": "post-rebind"})
     assert out_rebind["overwrite"]["Arguments"]["client_session_id"] == CSID_A2
 
+    # (c) Live cache A + truncated >2 MiB turn (handoff pushed out of window):
+    # PreToolUse must withhold auto-injection rather than reverting to stale A.
+    with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 512):
+        _write_transcript(
+            tx,
+            [
+                {"step_index": 20, "type": "USER_INPUT", "content": "long handoff"},
+                *_turn_start_session_entries(
+                    step_base=21,
+                    tool="start_session",
+                    args={
+                        "force_new": True,
+                        "parent_agent_id": UUID_A,
+                        "spawn_reason": "explicit",
+                    },
+                    resp_uuid=UUID_B,
+                    resp_csid=CSID_B,
+                ),
+                {"step_index": 23, "type": "GENERIC", "content": "y" * 1024},
+            ],
+        )
+        assert _call("store_finding", {"summary": "after long output"}) == {
+            "decision": "allow"
+        }
+
 
 def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -519,6 +546,15 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     assert UUID_A in deny_foreign["reason"]
     assert CSID_A not in deny_foreign["reason"]
 
+    # Turn-1 continuity_token refusal must explain that hook bindings do not store
+    # continuity_token rather than calling a genuine token stale or foreign.
+    deny_tok = _call(bound_tx, extra_args={"continuity_token": "tok-genuine-turn1"})
+    assert deny_tok["decision"] == "deny"
+    assert UUID_A in deny_tok["reason"]
+    assert "does not store continuity_token for hook verification" in deny_tok["reason"]
+    assert "stale or foreign" not in deny_tok["reason"]
+    assert CSID_A not in deny_tok["reason"]
+
     deny_bare_id = _call(bound_tx, tool="identity", extra_args={})
     assert deny_bare_id["decision"] == "deny"
     assert UUID_A in deny_bare_id["reason"]
@@ -613,6 +649,14 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
             ],
         )
         assert _call(bound_tx) == {"decision": "allow"}
+        assert (
+            stop_hook_event.recover_agy_identity_from_transcript(
+                {"conversationId": slot, "transcriptPath": str(bound_tx)},
+                workspace=tmp_path,
+                slot=slot,
+            )
+            is False
+        )
 
 
 def test_codex_duplicate_mint_reason_discloses_write_tool_explicit_csid_requirement(
@@ -788,16 +832,20 @@ def test_file_lease_corrupt_integrity_oversized_record_and_expired_deadline_pres
     corrupt_path.write_text(json.dumps(corrupt_state), encoding="utf-8")
     corrupt_path.chmod(0o600)
 
-    # Oversized record (> _MAX_DIAGNOSTIC_STATE_BYTES) is skipped before parsing.
+    # Oversized record (> _MAX_DIAGNOSTIC_STATE_BYTES) AND symlink to one are skipped before parsing.
     huge_path = file_lease_hook._state_path(tmp_path, slot, huge_tid)
     huge_path.write_text(
         json.dumps({"slot": slot, "pad": "a" * (file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES + 1024)}),
         encoding="utf-8",
     )
     huge_path.chmod(0o600)
-    assert huge_path not in file_lease_hook._state_paths(
+    symlink_path = file_lease_hook._state_path(tmp_path, slot, "call-symlink-1")
+    symlink_path.symlink_to(huge_path)
+    discovered = file_lease_hook._state_paths(
         tmp_path, slot, max_bytes=file_lease_hook._MAX_DIAGNOSTIC_STATE_BYTES
     )
+    assert huge_path not in discovered
+    assert symlink_path not in discovered
 
     # Expired deadline must immediately return None.
     assert (

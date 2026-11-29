@@ -478,7 +478,7 @@ def _agy_claim_turn_mint_guard(
         )
 
         candidates, failed_attempts, turn_boundary_step = inspect_current_turn_agy_onboards(
-            data
+            data, require_complete_turn=True
         )
         if candidates:
             chosen, _ = resolve_agy_turn_candidates(candidates, inherited=True)
@@ -831,15 +831,20 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     if slot:
         try:
             from stop_hook_event import (
-                inspect_current_turn_agy_onboards,
+                _inspect_current_turn_agy_onboards_with_status,
                 resolve_agy_turn_candidates,
             )
 
-            candidates, _, _ = inspect_current_turn_agy_onboards(
+            candidates, _, _, truncated = _inspect_current_turn_agy_onboards_with_status(
                 data,
                 require_slot_bound=True,
-                require_complete_turn=True,
             )
+            if truncated:
+                # The turn exceeded the 2 MiB scan window without reaching its
+                # turn boundary, so an earlier handoff or first mint may have
+                # scrolled off. Fail safe: never inject a potentially superseded
+                # live cache binding or bind a visible unparented duplicate.
+                return {}, "truncated"
             if candidates:
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
@@ -1081,6 +1086,31 @@ def _foreign_slot_proof_reason(
                         f'parent_agent_id="{uuid}", spawn_reason="explicit"). '
                         "If you are a separate subagent, start a subagent "
                         'session with spawn_reason="subagent".'
+                    )
+                if field == "continuity_token" and not (
+                    isinstance(expected, str) and expected.strip()
+                ):
+                    if auto_inject:
+                        return (
+                            f"Refusing {field} because the protected slot "
+                            f"binding (agent_uuid {uuid}) does not store "
+                            "continuity_token for hook verification. If you "
+                            "are the driver session, omit continuity_token so "
+                            "the hook injects client_session_id automatically, "
+                            "or pass your active client_session_id. If you "
+                            "are a separate subagent, do not adopt the "
+                            "driver's identity — start a subagent session "
+                            'with spawn_reason="subagent".'
+                        )
+                    return (
+                        f"Refusing {field} because the protected slot binding "
+                        f"(agent_uuid {uuid}) does not store continuity_token "
+                        "for hook verification. If you are the driver session, "
+                        "pass your session's active client_session_id instead "
+                        "(from your start_session output or session start "
+                        "banner). If you are a separate subagent, do not adopt "
+                        "the driver's identity — start a subagent session with "
+                        'spawn_reason="subagent".'
                     )
                 if auto_inject and field == "client_session_id":
                     return (

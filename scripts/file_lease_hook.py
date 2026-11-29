@@ -144,14 +144,17 @@ def _state_paths(
     def add_if_owned(path: Path) -> bool:
         if deadline is not None and time.monotonic() >= deadline:
             return False
-        if path in paths or not path.is_file():
+        if path in paths:
             return True
         if max_bytes is not None:
             try:
-                if os.lstat(path).st_size > max_bytes:
+                st = os.lstat(path)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
                     return True
             except OSError:
                 return True
+        elif not path.is_file():
+            return True
         # Legacy sanitized names can collide. Trust only the exact raw slot
         # persisted inside the state, never the filename prefix alone.
         if _read_json(path).get("slot") == slot:
@@ -1332,7 +1335,8 @@ def _find_own_session_blocking_lease(
         if deadline is not None and time.monotonic() >= deadline:
             return None
         try:
-            if os.lstat(path).st_size > _MAX_DIAGNOSTIC_STATE_BYTES:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_DIAGNOSTIC_STATE_BYTES:
                 continue
             data = _read_protected_state(path)
             prior_tool_use_id = str(data.get("tool_use_id") or "")
