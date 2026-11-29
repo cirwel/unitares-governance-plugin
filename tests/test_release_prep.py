@@ -1,4 +1,5 @@
 """Release-prep planning and proofs against real Git objects; no network."""
+from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -170,21 +171,22 @@ def test_workflow_runs_release_prep_after_mirror_delivery():
     prep_step = steps[names.index("Open, refresh or deliver the release bump")]
     assert names.index("Verify mirror and finish delivery") < names.index(prep_step["name"])
     assert prep_step["run"] == "python3 scripts/dev/release-prep.py --apply"
-    assert "always()" in prep_step["if"]
+    assert prep_step["if"].startswith("!cancelled()") and "always()" not in prep_step["if"]
     checkout = steps[0]["with"]
     assert checkout["ref"] == "master" and checkout["fetch-depth"] == 0
     assert checkout["persist-credentials"] is False
     condition = flow["jobs"]["deliver"]["if"]
     assert "auto/plugin-release-prep" in condition
     assert "workflow_run.event == 'push'" in condition
+    assert "head_repository.full_name == github.repository" in condition
 
 
 class FakeGitHub:
     """Just enough of the REST API for reconcile(); records every write."""
 
-    def __init__(self, master, prs=(), mirrors=(), ci=None):
+    def __init__(self, master, prs=(), mirrors=(), ci=None, closed=(), fresh=None):
         self.master, self.prs, self.mirrors = master, list(prs), list(mirrors)
-        self.ci = ci or {}
+        self.ci, self.closed, self.fresh = ci or {}, list(closed), fresh
         self.writes = []
 
     def __call__(self, path, method="GET", body=None):
@@ -194,31 +196,34 @@ class FakeGitHub:
             return {"commit": {"sha": self.master}}
         if path.startswith("pulls?"):
             branch = path.split("head=cirwel:")[1].split("&")[0]
+            if "state=closed" in path:
+                return self.closed
             return self.mirrors if branch == prep.MIRROR_BRANCH else self.prs
         if path.startswith("actions/runs?"):
             head = path.split("head_sha=")[1].split("&")[0]
             state = self.ci.get(head)
             if state is None:
                 return {"workflow_runs": []}
-            status, conclusion = state
+            status, conclusion, *rest = state
+            number = rest[0] if rest else 7
+            created = rest[1] if len(rest) > 1 else datetime.now(timezone.utc).isoformat()
             return {"workflow_runs": [{"id": 1, "path": ".github/workflows/ci.yml", "head_sha": head,
-                                       "status": status, "conclusion": conclusion,
+                                       "status": status, "conclusion": conclusion, "created_at": created,
+                                       "pull_requests": [{"number": number, "base": {"ref": "master"}}],
                                        "head_repository": {"full_name": prep.REPO}}]}
-        if path.startswith("commits/"):
-            from datetime import datetime, timezone
-            return {"commit": {"committer": {"date": datetime.now(timezone.utc).isoformat()}}}
         if method == "PUT" and path.endswith("/merge"):
             return {"merged": True, "sha": "m" * 40}
         if method == "POST" and path == "pulls":
             return {"number": 900}
         if method == "GET" and path.startswith("pulls/"):
-            return self.prs[0]
+            return self.fresh or self.prs[0]
         return {}
 
 
 def pr(number, head, branch=prep.BRANCH, **extra):
     repo = {"full_name": prep.REPO}
     return {"number": number, "state": "open", "draft": False, "labels": [],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
             "head": {"ref": branch, "sha": head, "repo": repo},
             "base": {"ref": "master", "repo": repo}, **extra}
 
@@ -326,3 +331,101 @@ def test_reconcile_dry_run_writes_nothing(live):
     fake = install()
     assert prep.reconcile(apply=False).startswith("Would open")
     assert not fake.writes and not pushed
+
+
+def test_reconcile_refuses_a_pr_retargeted_before_merge(live):
+    master, _, install = live
+    head = release_head(master, 7)
+    moved = pr(7, head)
+    moved["base"] = {"ref": "release-1", "repo": {"full_name": prep.REPO}}
+    fake = install(prs=[pr(7, head)], ci={head: ("completed", "success")}, fresh=moved)
+    with pytest.raises(prep.Waiting):
+        prep.reconcile(apply=True)
+    assert not [w for w in fake.writes if w[1].endswith("/merge")]
+
+
+def test_reconcile_stops_on_a_release_pr_to_another_base(live):
+    master, _, install = live
+    other = pr(8, "c" * 40)
+    other["base"] = {"ref": "release-1", "repo": {"full_name": prep.REPO}}
+    fake = install(prs=[other])
+    with pytest.raises(prep.Stuck):
+        prep.reconcile(apply=True)
+    assert not fake.writes
+
+
+def test_reconcile_never_overwrites_an_unowned_branch_head(live, monkeypatch):
+    master, pushed, install = live
+    monkeypatch.setattr(prep, "remote_branch", lambda: "d" * 40)
+    install()
+    with pytest.raises(prep.Stuck):
+        prep.reconcile(apply=True)
+    assert not pushed
+    owned = pr(3, "d" * 40, state="closed")
+    install(closed=[owned])
+    assert prep.reconcile(apply=True).startswith("Opened")
+    assert pushed[0][1] == "d" * 40
+
+
+@pytest.mark.parametrize("flag", ["held", "draft"])
+def test_reconcile_writes_nothing_to_a_held_or_draft_pr(live, repo, flag):
+    _, pushed, install = live
+    stale = run("rev-parse", "HEAD~1")
+    run("update-ref", "refs/pull/7/head", stale)
+    extra = {"labels": [{"name": "do-not-merge"}]} if flag == "held" else {"draft": True}
+    fake = install(prs=[pr(7, stale, **extra)])
+    with pytest.raises(prep.Waiting):
+        prep.reconcile(apply=True)  # Would otherwise refresh the stale head.
+    write_version(repo, "0.1.1")
+    fake.master = commit("hand bump")
+    with pytest.raises(prep.Waiting):
+        prep.reconcile(apply=True)  # Would otherwise close it.
+    assert not fake.writes and not pushed
+
+
+def test_reconcile_ignores_ci_from_another_pr_on_the_same_head(live):
+    master, _, install = live
+    head = release_head(master, 7)
+    fake = install(prs=[pr(7, head)], ci={head: ("completed", "success", 99)})
+    with pytest.raises(prep.Waiting, match="has not finished"):
+        prep.reconcile(apply=True)
+    assert not fake.writes
+
+
+def test_a_future_dated_mirror_does_not_block_releases(live):
+    _, _, install = live
+    mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
+    future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    mirror["updated_at"] = future
+    install(mirrors=[mirror], ci={"a" * 40: ("in_progress", None, 5, future)})
+    assert prep.reconcile(apply=True).startswith("Opened")
+
+
+def test_an_old_mirror_does_not_block_releases(live):
+    _, _, install = live
+    old = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    mirror = pr(5, "a" * 40, branch=prep.MIRROR_BRANCH)
+    mirror["updated_at"] = old
+    install(mirrors=[mirror], ci={"a" * 40: ("in_progress", None, 5, old)})
+    assert prep.reconcile(apply=True).startswith("Opened")
+
+
+def test_receipt_on_top_of_a_revert_still_holds(repo):
+    write_version(repo, "0.1.5")
+    commit("release 0.1.5")
+    write_version(repo, "0.1.0")
+    commit("revert to 0.1.0")
+    (repo / "skills/.attestations").mkdir()
+    (repo / "skills/.attestations/r.json").write_text("{}\n")
+    commit("receipt only")
+    with pytest.raises(prep.Stuck):
+        prep.plan("HEAD")
+
+
+def test_removing_a_symlink_after_a_release_plans_a_bump(repo):
+    (repo / "link").symlink_to("README.md")
+    write_version(repo, "0.1.1")
+    commit("release 0.1.1 with a symlink")
+    (repo / "link").unlink()
+    commit("remove the symlink")
+    assert prep.plan("HEAD") == ("0.1.1", "0.1.2")

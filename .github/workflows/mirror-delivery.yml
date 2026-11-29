@@ -25,6 +25,7 @@ jobs:
       github.ref == 'refs/heads/master' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
        (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.head_branch == 'auto/plugin-skill-sync' ||
          github.event.workflow_run.head_branch == 'auto/plugin-release-prep')) ||
        (github.event.workflow_run.event == 'push' &&
@@ -60,7 +61,8 @@ jobs:
       # closes or merges the one bump PR, after any mirror delivery above, and
       # merges only a head that is master plus exactly the six version fields.
       - name: Open, refresh or deliver the release bump
-        if: always() && steps.app.outcome == 'success'
+        # Runs after a held mirror (exit 1), never after a cancel.
+        if: "!cancelled() && steps.app.outcome == 'success'"
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: python3 scripts/dev/release-prep.py --apply

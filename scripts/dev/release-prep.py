@@ -115,7 +115,7 @@ def site_versions(ref: str) -> dict[str, str]:
     return found
 
 
-def loadable_tree(ref: str) -> dict[str, tuple[str, str]]:
+def loadable_tree(ref: str, *, strict: bool = True) -> dict[str, tuple[str, str]]:
     entries = {}
     for record in git("ls-tree", "-r", "-z", ref).split(b"\0"):
         if not record:
@@ -125,8 +125,10 @@ def loadable_tree(ref: str) -> dict[str, tuple[str, str]]:
         path = raw.decode("utf-8", "surrogateescape")
         if path.startswith(EXCLUDED_PREFIXES):
             continue
-        if kind != "blob" or mode not in ("100644", "100755"):
+        if strict and (kind != "blob" or mode not in ("100644", "100755")):
             # The deploy refuses these too; a bump cannot make them deployable.
+            # Only master is held to this: an old release that had one must not
+            # block the bump that follows its removal.
             raise Stuck("Master has a symlink or non-file entry the deploy cannot cache")
         entries[path] = (mode, oid)
     return entries
@@ -157,13 +159,14 @@ def plan(master: str) -> tuple[str, str] | None:
     if introduced is None:
         raise Stuck("Could not find the commit that set the current version")
     reused = version in earlier
-    changed = loadable_tree(master) != loadable_tree(introduced)
-    if not (changed or reused):
-        return None
-    if reused and introduced == master:
-        # A revert back to an old version just landed. A bot bump here could
-        # chase a human's deliberate change; let someone look first.
+    changed = loadable_tree(master) != loadable_tree(introduced, strict=False)
+    if reused and not changed:
+        # A revert back to an old version, with nothing loadable since (a
+        # receipt-only commit does not count). A bot bump could chase a human's
+        # deliberate change; let someone look first.
         raise Stuck(f"Master reuses version {version}; bump it by hand past the highest seen")
+    if not changed:
+        return None
     target = bump(max([version, *earlier], key=key))
     return version, target
 
@@ -214,23 +217,31 @@ def push(commit: str, expected_remote: str) -> None:
         f"https://github.com/{REPO}.git", f"{commit}:refs/heads/{BRANCH}")
 
 
-def same_repo(pr: dict) -> bool:
+def same_repo(pr: dict, branch: str = BRANCH) -> bool:
     head, base = pr.get("head") or {}, pr.get("base") or {}
     return ((head.get("repo") or {}).get("full_name") == REPO
+            and head.get("ref") == branch
             and (base.get("repo") or {}).get("full_name") == REPO
             and base.get("ref") == "master")
 
 
-def open_prs(branch: str) -> list[dict]:
-    prs = api(f"pulls?state=open&head=cirwel:{branch}&base=master&per_page=100")
-    return [p for p in prs if same_repo(p) and (p.get("head") or {}).get("ref") == branch]
+def branch_prs(branch: str, state: str = "open") -> list[dict]:
+    """Every PR from this repo's `branch`, whatever its base."""
+    prs = api(f"pulls?state={state}&head=cirwel:{branch}&per_page=100")
+    return [p for p in prs if ((p.get("head") or {}).get("repo") or {}).get("full_name") == REPO
+            and (p.get("head") or {}).get("ref") == branch]
 
 
-def latest_ci(head: str) -> dict | None:
+def latest_ci(head: str, number: int | None = None) -> dict | None:
     runs = api(f"actions/runs?event=pull_request&head_sha={head}&per_page=100")["workflow_runs"]
     eligible = [r for r in runs if r.get("path") == ".github/workflows/ci.yml"
                 and r.get("head_sha") == head
                 and (r.get("head_repository") or {}).get("full_name") == REPO]
+    if number is not None:
+        # Another PR can share this head and test a different merge result.
+        eligible = [r for r in eligible if any(
+            p.get("number") == number and ((p.get("base") or {}).get("ref") == "master")
+            for p in r.get("pull_requests") or [])]
     return max(eligible, key=lambda r: r["id"], default=None)
 
 
@@ -238,18 +249,24 @@ def held(pr: dict) -> bool:
     return any(label["name"] in HOLD_LABELS for label in pr.get("labels", []))
 
 
+def parse_time(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
 def mirror_pending() -> int | None:
     """A healthy mirror PR that should land first, or None."""
-    for pr in open_prs(MIRROR_BRANCH):
-        if pr.get("draft") or held(pr):
+    for pr in branch_prs(MIRROR_BRANCH):
+        if not same_repo(pr, MIRROR_BRANCH) or pr.get("draft") or held(pr):
             continue
         run = latest_ci(pr["head"]["sha"])
         if run and run.get("status") == "completed" and run.get("conclusion") != "success":
             continue
-        stamp = api(f"commits/{pr['head']['sha']}")["commit"]["committer"]["date"]
-        age = (datetime.now(timezone.utc)
-               - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds()
-        if age < MIRROR_WAIT_SECONDS:
+        # GitHub-assigned times only: a commit date can be set to the future.
+        stamp = (run or {}).get("created_at") or pr.get("updated_at")
+        if not stamp:
+            continue
+        age = (datetime.now(timezone.utc) - parse_time(stamp)).total_seconds()
+        if 0 <= age < MIRROR_WAIT_SECONDS:
             return pr["number"]
     return None
 
@@ -266,8 +283,18 @@ def body(current: str, target: str) -> str:
             "Opened by `scripts/dev/release-prep.py` from the Verified mirror delivery workflow. It merges "
             "only a head whose parent is current master and whose tree is exactly master with these six "
             "fields changed, after CI passes, under normal repository protections. A newer master "
-            "replaces this branch; a hand bump on master closes this PR.\n\n"
+            "replaces this branch; a hand bump on master closes this PR. Add `automerge-hold` to stop it.\n\n"
             "Classification: fix\n")
+
+
+def unchanged(pr: dict) -> None:
+    """Re-read the PR right before a write; refuse if anything a gate read moved."""
+    fresh = api(f"pulls/{pr['number']}")
+    if (fresh.get("state") != "open" or not same_repo(fresh)
+            or fresh["head"]["sha"] != pr["head"]["sha"]
+            or fresh.get("draft") != pr.get("draft")
+            or held(fresh) or fresh.get("labels") != pr.get("labels")):
+        raise Waiting(f"#{pr['number']} changed during verification")
 
 
 def reconcile(*, apply: bool) -> str:
@@ -276,16 +303,24 @@ def reconcile(*, apply: bool) -> str:
         "+refs/heads/master:refs/release-prep/base")
     if git("rev-parse", "refs/release-prep/base").decode().strip() != master:
         raise Waiting("Master moved while fetching; the next run re-plans")
-    prs = open_prs(BRANCH)
+    prs = branch_prs(BRANCH)
+    if any(not same_repo(p) for p in prs):
+        raise Stuck("A release-prep PR targets a branch other than master")
     if len(prs) > 1:
         raise Stuck("Multiple release-prep PRs require reconciliation")
     pr = prs[0] if prs else None
+    # A maintainer's hold or draft stops every write, closing included.
+    if pr is not None and held(pr):
+        raise Waiting(f"#{pr['number']} carries a maintainer hold label")
+    if pr is not None and pr.get("draft"):
+        raise Waiting(f"#{pr['number']} is a draft; a maintainer turned it back")
     needed = plan(master)
     if needed is None:
         if pr is None:
             return "Master needs no version bump"
         if not apply:
             return f"Would close #{pr['number']}: master needs no version bump"
+        unchanged(pr)
         api(f"issues/{pr['number']}/comments", "POST",
             {"body": "Master no longer needs this bump (its version already covers its files). Closing."})
         api(f"pulls/{pr['number']}", "PATCH", {"state": "closed"})
@@ -296,8 +331,6 @@ def reconcile(*, apply: bool) -> str:
         raise Waiting(f"Mirror PR #{waiting} lands first, so one bump covers both")
     tree = expected_tree(master, current, target)
     if pr is not None:
-        if held(pr):
-            raise Waiting(f"#{pr['number']} carries a maintainer hold label")
         head = pr["head"]["sha"]
         git("fetch", "--quiet", "--no-tags", "origin",
             f"+refs/pull/{pr['number']}/head:refs/release-prep/head")
@@ -306,24 +339,21 @@ def reconcile(*, apply: bool) -> str:
         if not is_release_commit(head, master, tree):
             if not apply:
                 return f"Would refresh #{pr['number']} to {target} on {master[:12]}"
+            unchanged(pr)
             push(write_commit(master, tree, current, target), head)
             api(f"pulls/{pr['number']}", "PATCH",
                 {"title": f"chore(release): prepare v{target}", "body": body(current, target)})
             return f"Refreshed #{pr['number']}: {current} -> {target} on {master[:12]}"
-        if pr.get("draft"):
-            raise Waiting(f"#{pr['number']} is a draft; a maintainer turned it back")
-        run = latest_ci(head)
+        run = latest_ci(head, pr["number"])
         if not run or run.get("status") != "completed":
             raise Waiting(f"CI for #{pr['number']} has not finished")
         if run.get("conclusion") != "success":
             raise Stuck(f"CI failed on #{pr['number']}; read that run, then fix master or re-run it")
         if not apply:
             return f"Verified #{pr['number']} at {head}; would merge {current} -> {target}"
-        fresh = api(f"pulls/{pr['number']}")
-        if (fresh["head"]["sha"] != head or held(fresh) or fresh.get("draft")
-                or fresh.get("state") != "open"
-                or api("branches/master")["commit"]["sha"] != master):
-            raise Waiting("PR or master changed during verification")
+        unchanged(pr)
+        if api("branches/master")["commit"]["sha"] != master:
+            raise Waiting("Master moved during verification")
         result = api(f"pulls/{pr['number']}/merge", "PUT", {
             "sha": head, "merge_method": "squash",
             "commit_title": f"chore(release): prepare v{target} (#{pr['number']})",
@@ -334,7 +364,11 @@ def reconcile(*, apply: bool) -> str:
         return f"Merged #{pr['number']}: {current} -> {target}, merge {result['sha']}"
     if not apply:
         return f"Would open a release-prep PR: {current} -> {target} on {master[:12]}"
-    push(write_commit(master, tree, current, target), remote_branch())
+    existing = remote_branch()
+    if existing and not any(p["head"]["sha"] == existing for p in branch_prs(BRANCH, "closed")):
+        # Only a head this lane already finished with may be replaced.
+        raise Stuck(f"{BRANCH} holds a commit no closed release-prep PR owns; inspect it")
+    push(write_commit(master, tree, current, target), existing)
     opened = api("pulls", "POST", {"title": f"chore(release): prepare v{target}", "head": BRANCH,
                                    "base": "master", "body": body(current, target), "draft": False})
     return f"Opened #{opened['number']}: {current} -> {target}"
