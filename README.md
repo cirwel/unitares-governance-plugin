@@ -27,14 +27,16 @@ server owns storage, review, coordination, and policy.
 - **Shared findings across tools:** search earlier work and record findings,
   corrections, and supersessions outside any single chat history so another
   harness picks up the current conclusion.
-- **Hook-maintained session continuity:** once a fresh process binds via
-  `start_session(force_new=true)` (or conditional opt-in
-  `UNITARES_AUTO_ONBOARD=on`—see [Configuration](#configuration)), host hooks
-  retain slot-scoped context locally and inject `client_session_id` on
-  supported calls once cached (see the [adapter reference](docs/adapters.md)
-  and [Codex quickstart](CODEX_START.md) for host-specific injection scope,
-  async/Stop cache timing, and anchored startup rules; ChatGPT uses the
-  hook-free portable skill package and explicit lifecycle calls).
+- **Hook-maintained session continuity:** once a fresh process binds (or uses
+  conditional opt-in `UNITARES_AUTO_ONBOARD=on`—see
+  [Configuration](#configuration)), host hooks retain slot-scoped context locally
+  and inject `client_session_id` on supported calls once cached (in Antigravity,
+  explicit binds are cached at `Stop`, so pass the returned `client_session_id`
+  explicitly on same-turn follow-up calls; see the
+  [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
+  for host-specific binding, injection scope, async cache timing, and anchored
+  startup rules; ChatGPT uses the hook-free portable skill package and explicit
+  lifecycle calls).
 - **Structured review and outcomes:** request review and record observed test
   or task results so unresolved objections and outcomes survive restarts.
 
