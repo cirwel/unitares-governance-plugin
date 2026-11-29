@@ -955,8 +955,9 @@ class _SlowReplyPlane:
         self.acquire_holders: list[str] = []
 
     def commit_late(self) -> None:
+        # A late grant commits only if nothing else took the surface meanwhile.
         for lease in self.late:
-            self.held[lease["surface_id"]] = lease
+            self.held.setdefault(lease["surface_id"], lease)
         self.late = []
 
     def status_calls(self) -> int:
@@ -998,9 +999,11 @@ class _SlowReplyPlane:
             "expires_at": "2099-01-01T00:00:00Z",
         }
         if self.grant_late and not idempotent:
+            # Not committed yet, so it cannot be acknowledged either.
             self.late.append(lease)
-        else:
-            self.held[surface] = lease
+            self.lose_acquire_replies = max(0, self.lose_acquire_replies - 1)
+            return dict(self.TIMEOUT)
+        self.held[surface] = lease
         if self.lose_acquire_replies > 0:
             self.lose_acquire_replies -= 1
             return dict(self.TIMEOUT)
@@ -1034,11 +1037,17 @@ def test_timed_out_acquire_is_released_after_the_edit(tmp_path, monkeypatch):
     assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert plane.held == {}
     assert plane.released == ["lease-1"]
-    assert not state_path.exists()
 
     # The next edit of the same file is not blocked by its own session's orphan.
     assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_2")) == 0
     assert len(set(plane.acquire_holders)) == 2
+
+    # The row is kept through the grace window in case a retry is still
+    # queued; the session's final pass clears it.
+    assert state_path.is_file()
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert not state_path.exists()
 
 
 def test_pre_edit_never_resolves_a_pending_acquire(tmp_path, monkeypatch):
@@ -1115,6 +1124,48 @@ def test_http_json_marks_only_post_send_failures_uncertain(monkeypatch):
     )
     timed_out = file_lease_hook._http_json("POST", "/v1/lease/acquire", token="t", body={})
     assert timed_out["delivery_uncertain"] is True
+
+    # Local transport validation fails before anything is sent; an oversized
+    # reply means the plane answered, so the request did reach it.
+    from scripts._http_auth import InsecureBearerTransportError, ResponseTooLargeError
+
+    monkeypatch.setattr(
+        file_lease_hook,
+        "authorization_safe_urlopen",
+        raise_with(InsecureBearerTransportError("governance request URL is malformed")),
+    )
+    invalid = file_lease_hook._http_json("POST", "/v1/lease/acquire", token="t", body={})
+    assert invalid["delivery_uncertain"] is False
+    monkeypatch.setattr(
+        file_lease_hook, "authorization_safe_urlopen", raise_with(ResponseTooLargeError("big"))
+    )
+    oversized = file_lease_hook._http_json("POST", "/v1/lease/acquire", token="t", body={})
+    assert oversized["delivery_uncertain"] is True
+
+
+def test_fresh_grant_on_retry_keeps_the_queued_acquire_pending(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane(grant_late=True)
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    workspace = str(tmp_path)
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+
+    # The first request is still queued when the retry gets a fresh lease.
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    plane.grant_late = False
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1")
+    assert json.loads(state_path.read_text(encoding="utf-8"))["pending_acquires"]
+
+    # The edit's own lease is released after the call; the queued grant then
+    # commits, and the kept row lets session end release it too.
+    assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert plane.held == {}
+    plane.commit_late()
+    assert len(plane.held) == 1
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert plane.held == {}
+    assert not state_path.exists()
 
 
 def test_late_grant_is_kept_until_the_final_pass(tmp_path, monkeypatch):

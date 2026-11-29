@@ -36,9 +36,17 @@ except ImportError:  # Executed directly from an installed plugin.
     from edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
 
 try:
-    from ._http_auth import authorization_safe_urlopen, read_limited_response
+    from ._http_auth import (
+        ResponseTooLargeError,
+        authorization_safe_urlopen,
+        read_limited_response,
+    )
 except ImportError:  # Executed directly from an installed plugin.
-    from _http_auth import authorization_safe_urlopen, read_limited_response
+    from _http_auth import (
+        ResponseTooLargeError,
+        authorization_safe_urlopen,
+        read_limited_response,
+    )
 
 try:
     from ._session_cache_io import session_cache_lock
@@ -760,6 +768,14 @@ _PRE_SEND_FAILURES: tuple[type[BaseException], ...] = (
 )
 
 
+def _failed_before_send(exc: BaseException) -> bool:
+    # A ValueError here is local validation (a malformed URL or port, or an
+    # InsecureBearerTransportError), except an oversized reply, which arrived.
+    if isinstance(exc, ValueError):
+        return not isinstance(exc, ResponseTooLargeError)
+    return isinstance(exc, _PRE_SEND_FAILURES)
+
+
 def _http_json(
     method: str,
     path: str,
@@ -815,7 +831,7 @@ def _http_json(
             # urllib wraps a failure to connect or send in URLError; a timeout
             # waiting for the reply surfaces bare, after the plane has the
             # request. Only the latter may have taken effect server-side.
-            "delivery_uncertain": not isinstance(exc, _PRE_SEND_FAILURES),
+            "delivery_uncertain": not _failed_before_send(exc),
         }
 
     try:
@@ -1253,15 +1269,18 @@ def _resolve_pending_acquire(
     if status.get("ok") is not True:
         _debug(f"pending acquire lookup failed for {surface_id}: {status.get('error')}")
         return False
+    # Another request of this edit (a retry) may still be queued and grant later,
+    # so even after a release the row is kept within the grace window.
+    requested_at = row.get("requested_at")
+    settled = (
+        final
+        or not isinstance(requested_at, (int, float))
+        or time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
+    )
     lease = status.get("lease")
     holder = row.get("holder_uuid")
     if not isinstance(lease, dict) or not holder or lease.get("holder_agent_uuid") != holder:
-        # Nothing of ours is held. A late grant could still land shortly after
-        # the request, so the row is kept within the grace window.
-        requested_at = row.get("requested_at")
-        if final or not isinstance(requested_at, (int, float)):
-            return True
-        return time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
+        return settled  # nothing of ours is held now
     lease_id = str(lease.get("lease_id") or "")
     timeout_s = _remaining_timeout(deadline)
     if not lease_id or timeout_s is None:
@@ -1269,7 +1288,7 @@ def _resolve_pending_acquire(
     result = _release(token, lease_id, timeout_s=timeout_s)
     if result.get("ok") is True or result.get("error") in {"not_found", "expired"}:
         _debug(f"released orphaned lease {lease_id} from a timed-out acquire")
-        return True
+        return settled
     _debug(f"pending acquire release failed for {surface_id}: {result.get('error')}")
     return False
 
@@ -1652,10 +1671,12 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             }
             if key not in rollback_keys:
                 rollback_keys.append(key)
-            # A retry that gets the lease back now knows its id, so it is
-            # tracked as held rather than pending.
+            # A retry that gets the earlier grant back (idempotent) now knows
+            # its id, so it is tracked as held rather than pending. A fresh
+            # grant means the earlier request may still be queued, so its row
+            # stays for the post-call release to resolve.
             pending = state.get("pending_acquires")
-            if isinstance(pending, dict):
+            if idempotent and isinstance(pending, dict):
                 pending.pop(surface_id, None)
                 if not pending:
                     state.pop("pending_acquires", None)
