@@ -17,7 +17,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 try:
     from _redact import redact_secrets
@@ -822,6 +822,20 @@ def _agy_system_run_boundary_entry(
             prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls")
         ):
             return None, True
+        if prev_type == "GENERIC":
+            owning_planner, batch_generics, prefix_count = (
+                _resolve_owning_planner_for_generics(
+                    lines,
+                    prev_line_idx,
+                    prev_entry,
+                    decoded_cache=decoded_cache,
+                    owner_cache=owner_cache,
+                )
+            )
+            if owning_planner is not None and _completed_swarm_wait(
+                owning_planner, batch_generics, prefix_count
+            ):
+                return None, True
         return None, False
 
     if last_block_idx is not None:
@@ -1038,8 +1052,6 @@ def _agy_turn_from_transcript(
     if tail is None:
         return "", None, (), False
     lines, truncated_at_start, is_subagent, _transcript_path, has_partial_eof_write = tail
-    if has_partial_eof_write:
-        return "", None, (), is_subagent
     turn_entries, found_turn_start, _turn_boundary_step, reached_bof_cleanly = (
         _agy_current_turn_slice(lines, truncated_at_start=truncated_at_start)
     )
@@ -1074,7 +1086,7 @@ def _agy_turn_from_transcript(
                 ):
                     ordered_names.append(call["name"].strip())
 
-    if not (
+    if has_partial_eof_write or not (
         found_turn_start
         or (last_stop_block_pos is not None and saw_active_planner)
         or (reached_bof_cleanly and saw_active_planner)
@@ -1326,6 +1338,16 @@ _RECOVER_NONE = "none"
 _RECOVER_INCONCLUSIVE = "inconclusive"
 
 
+class _AgyTurnOnboardInspection(NamedTuple):
+    candidates: list[tuple[dict[str, Any], dict[str, str]]]
+    failed_attempts: list[dict[str, Any]]
+    turn_boundary_step: int | None
+    corrupt_or_gapped: bool
+    has_partial_eof_write: bool
+    truncated_without_start: bool
+    last_step: int | None
+
+
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
     """Return the newest integer ``step_index`` from ``lines`` scanning from EOF."""
     for raw in reversed(lines):
@@ -1342,21 +1364,21 @@ def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
 
 def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
-) -> tuple[
-    list[tuple[dict[str, Any], dict[str, str]]],
-    list[dict[str, Any]],
-    int | None,
-    bool,
-    bool,
-    bool,
-    int | None,
-]:
-    """Return ``(candidates, failed_attempts, turn_boundary_step, scan_corrupt_or_gapped, has_partial_eof_write, truncated_without_start, last_step)``."""
+) -> _AgyTurnOnboardInspection:
+    """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
     tail = _read_agy_transcript_tail(payload, session_id, check_subagent=False)
     if tail is None:
         missing_inconc = _tail_missing_is_inconclusive(payload, session_id)
-        return [], [], None, missing_inconc, False, False, None
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=None,
+            corrupt_or_gapped=missing_inconc,
+            has_partial_eof_write=False,
+            truncated_without_start=False,
+            last_step=None,
+        )
     lines, truncated_at_start, _is_subagent, transcript_path_used, has_partial_eof_write = tail
     (
         turn_entries,
@@ -1376,14 +1398,14 @@ def _inspect_current_turn_agy_onboards_internal(
         last_step = _newest_int_step_in_lines(lines)
 
     if not turn_entries:
-        return (
-            [],
-            [],
-            turn_boundary_step,
-            slice_corrupt_or_gapped,
-            has_partial_eof_write,
-            truncated_without_start,
-            last_step,
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=turn_boundary_step,
+            corrupt_or_gapped=slice_corrupt_or_gapped,
+            has_partial_eof_write=has_partial_eof_write,
+            truncated_without_start=truncated_without_start,
+            last_step=last_step,
         )
 
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
@@ -1435,21 +1457,22 @@ def _inspect_current_turn_agy_onboards_internal(
         if step_type == "GENERIC":
             call_meta = pending_meta.pop(generic_idx, None)
             if call_meta is not None:
-                candidate = _extract_onboard_response_from_generic(
-                    entry, transcript_path_used
-                )
-                if candidate is not None:
-                    candidates.append((candidate, call_meta))
-                elif entry.get("status") == "RUNNING":
+                if entry.get("status") == "RUNNING":
                     batch_discontinuity = True
                 else:
-                    failed_attempts.append(
-                        {
-                            "call_id": call_meta.get("call_id", ""),
-                            "tool": call_meta.get("tool", ""),
-                            "step_index": entry.get("step_index"),
-                        }
+                    candidate = _extract_onboard_response_from_generic(
+                        entry, transcript_path_used
                     )
+                    if candidate is not None:
+                        candidates.append((candidate, call_meta))
+                    else:
+                        failed_attempts.append(
+                            {
+                                "call_id": call_meta.get("call_id", ""),
+                                "tool": call_meta.get("tool", ""),
+                                "step_index": entry.get("step_index"),
+                            }
+                        )
                 if not pending_meta:
                     prev_batch_step = None
             generic_idx += 1
@@ -1457,14 +1480,14 @@ def _inspect_current_turn_agy_onboards_internal(
     if pending_meta:
         batch_discontinuity = True
 
-    return (
-        candidates,
-        failed_attempts,
-        turn_boundary_step,
-        slice_corrupt_or_gapped or batch_discontinuity,
-        has_partial_eof_write,
-        truncated_without_start,
-        last_step,
+    return _AgyTurnOnboardInspection(
+        candidates=candidates,
+        failed_attempts=failed_attempts,
+        turn_boundary_step=turn_boundary_step,
+        corrupt_or_gapped=slice_corrupt_or_gapped or batch_discontinuity,
+        has_partial_eof_write=has_partial_eof_write,
+        truncated_without_start=truncated_without_start,
+        last_step=last_step,
     )
 
 
@@ -1476,10 +1499,8 @@ def inspect_current_turn_agy_onboards(
     int | None,
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
-    candidates, failed_attempts, turn_boundary_step, *_rest = (
-        _inspect_current_turn_agy_onboards_internal(payload)
-    )
-    return candidates, failed_attempts, turn_boundary_step
+    info = _inspect_current_turn_agy_onboards_internal(payload)
+    return info.candidates, info.failed_attempts, info.turn_boundary_step
 
 
 def find_current_turn_agy_onboards(
@@ -1501,16 +1522,10 @@ def _recover_agy_identity_with_status(
     if not slot_clean:
         return _RECOVER_NONE
     payload = _decode_payload(raw)
-    (
-        candidates,
-        _failed,
-        _turn_boundary_step,
-        scan_corrupt_or_gapped,
-        has_partial_eof_write,
-        truncated_without_start,
-        _last_step,
-    ) = _inspect_current_turn_agy_onboards_internal(payload)
-    corrupt_or_gapped = scan_corrupt_or_gapped or has_partial_eof_write
+    info = _inspect_current_turn_agy_onboards_internal(payload)
+    candidates = info.candidates
+    truncated_without_start = info.truncated_without_start
+    corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write
     if corrupt_or_gapped:
         return _RECOVER_INCONCLUSIVE
     if not candidates:
@@ -1531,6 +1546,7 @@ def _recover_agy_identity_with_status(
 
     chosen: dict[str, Any] | None = None
     matched_existing = False
+    blocked_by_truncation = False
 
     def _is_live_binding_idle(cur_uuid: str, cur_csid: str) -> bool:
         try:
@@ -1548,7 +1564,7 @@ def _recover_agy_identity_with_status(
         return False
 
     def _commit_if_eligible(current: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal chosen, matched_existing
+        nonlocal chosen, matched_existing, blocked_by_truncation
         state = dict(current)
         state_uuid = str(state.get("uuid") or "").strip()
         state_csid = str(state.get("client_session_id") or "").strip()
@@ -1575,6 +1591,11 @@ def _recover_agy_identity_with_status(
                 "slot": slot_clean,
             }
             if not state_uuid or not state_csid or state_inherited:
+                if truncated_without_start:
+                    # First-mint-wins on an unbound/idle slot requires seeing
+                    # from the turn start; stay inconclusive on >2 MB tails.
+                    blocked_by_truncation = True
+                    return None
                 state = {**state, **entry_cache}
                 state_uuid = cand_uuid
                 state_csid = cand_csid
@@ -1622,6 +1643,8 @@ def _recover_agy_identity_with_status(
         )
     except Exception:
         return _RECOVER_INCONCLUSIVE
+    if blocked_by_truncation:
+        return _RECOVER_INCONCLUSIVE
     if committed and chosen is not None:
         try:
             try:
@@ -1636,7 +1659,7 @@ def _recover_agy_identity_with_status(
     if committed or matched_existing:
         clear_agy_turn_mint_marker(slot_clean)
         return _RECOVER_COMMITTED
-    if chosen is not None:
+    if chosen is not None or truncated_without_start:
         return _RECOVER_INCONCLUSIVE
     clear_agy_turn_mint_marker(slot_clean)
     return _RECOVER_NONE

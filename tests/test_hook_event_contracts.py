@@ -3019,7 +3019,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         == 3
     )
     ev_eof = stop_hook_event.normalize_stop_hook(eof_payload, host="agy")
-    assert ev_eof.response_text == ""
+    assert ev_eof.response_text == "all set"
     assert ev_eof.tool_count is None
 
     # Valid JSON line at EOF without trailing '\n' is kept.
@@ -3076,6 +3076,23 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     )
     assert stop_hook_event.find_current_turn_agy_onboards(
         {"conversationId": "conv-dpw-stepless", "transcriptPath": stepless_dpw_tx}
+    ) == ([], None)
+
+    stepless_sw_dpw_dir = tmp_path / "stepless_sw_dropped_post_wake"
+    stepless_sw_dpw_dir.mkdir()
+    stepless_sw_dpw_tx = _transcript(
+        stepless_sw_dpw_dir,
+        [
+            {"type": "USER_INPUT", "content": "/swarm"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}]},
+            {k: v for k, v in _agy_start_session_generic(2, uuid_e, csid_e).items() if k != "step_index"},
+            {"type": "GENERIC", "status": "DONE", "content": "waiting"},
+            {"type": "SYSTEM_MESSAGE", "content": "[Message] wake"},
+            {"type": "GENERIC", "content": "tool out"},
+        ],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(
+        {"conversationId": "conv-sw-dpw-stepless", "transcriptPath": stepless_sw_dpw_tx}
     ) == ([], None)
 
     # 20. Step gap inside parallel swarm_wait batch [PLANNER(3, [read_file, swarm_wait]),
@@ -3567,6 +3584,10 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         == 3
     )
 
+    # >window truncated tail:
+    # - unbound slot refuses unparented mint (rc=3) because first-mint-wins requires
+    #   seeing from turn start;
+    # - already-bound live slot commits an explicit lineage-authorized switch (rc=0).
     monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024)
     trunc_recover_tx = tmp_path / "trunc_recover_valid.jsonl"
     tr_tail = (
@@ -3604,9 +3625,77 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             ],
             stdin_text=json.dumps(tr_payload),
         )
+        == 3
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(tr_payload)) == {}
+
+    from scripts.onboard_helper import _update_cache_transaction
+
+    uuid_prior = "12121212-3434-4567-8989-abababababab"
+    csid_prior = "agent-12121212-prior"
+    bound_trunc_slot = "conv-trunc-lineage-switch"
+    _update_cache_transaction(
+        ws,
+        lambda _cur: {
+            "uuid": uuid_prior,
+            "client_session_id": csid_prior,
+            "prior_process": False,
+            "schema_version": 2,
+            "slot": bound_trunc_slot,
+        },
+        bound_trunc_slot,
+    )
+    trunc_switch_tx = tmp_path / "trunc_lineage_switch.jsonl"
+    tr_switch_tail = (
+        json.dumps(
+            {
+                "step_index": 50,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": '"unitares-governance"',
+                            "ToolName": '"start_session"',
+                            "Arguments": json.dumps(
+                                {
+                                    "force_new": True,
+                                    "parent_agent_id": uuid_prior,
+                                    "spawn_reason": "explicit",
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+        + "\n"
+        + json.dumps(_agy_start_session_generic(51, uuid_e, csid_e))
+        + "\n"
+        + json.dumps({"step_index": 52, "type": "PLANNER_RESPONSE", "content": "switched"})
+        + "\n"
+    ).encode("utf-8")
+    trunc_switch_tx.write_bytes(tr_pad + tr_switch_tail)
+    tr_sw_payload = {
+        "conversationId": bound_trunc_slot,
+        "transcriptPath": str(trunc_switch_tx),
+    }
+    assert (
+        stop_hook_event.main(
+            [
+                "--host",
+                "agy",
+                "--recover-agy-identity",
+                "--workspace",
+                str(ws),
+                "--slot",
+                bound_trunc_slot,
+            ],
+            stdin_text=json.dumps(tr_sw_payload),
+        )
         == 0
     )
-    assert load_usable_session_for_hook(ws, json.dumps(tr_payload))["uuid"] == uuid_e
+    assert load_usable_session_for_hook(ws, json.dumps(tr_sw_payload))["uuid"] == uuid_e
     monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
     uuid_second = "ffffffff-ffff-4fff-8fff-ffffffffffff"

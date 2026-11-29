@@ -1285,18 +1285,18 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(
         onboard_calls = [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"]
         assert onboard_calls == [], f"Expected post-stop to skip auto-onboard on rc=3, got {onboard_calls}"
 
-        # Inconclusive scan (rc=3) on an already-bound non-anchor slot: clears stale
-        # CSID/UUID for this Stop check-in so unverified turn goes to substrate floor.
+        # Inconclusive scan (rc=3) on an already-bound slot: preserves cached identity
+        # (never dropping session continuity on >2 MB turns) without calling onboard.
         bound_inconc_slot = "agy-bound-inconclusive-slot"
         session_dir = tmp_path / ".unitares"
         session_dir.mkdir(exist_ok=True)
-        stale_csid = "agent-stale-cached-owner"
+        bound_csid = "agent-bound-cached-owner"
         cache_file = session_dir / _slot_filename(bound_inconc_slot)
         cache_file.write_text(
             json.dumps(
                 {
                     "uuid": "99999999-8888-4777-8666-555555555555",
-                    "client_session_id": stale_csid,
+                    "client_session_id": bound_csid,
                     "schema_version": 2,
                     "slot": bound_inconc_slot,
                 }
@@ -1321,9 +1321,14 @@ def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(
             check=False,
         )
         assert proc_bound.returncode == 0
-        for call in LazyOnboardHandler.calls:
-            args = call.get("arguments") or {}
-            assert args.get("client_session_id") != stale_csid
+        assert [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"] == []
+        bound_checkins = [
+            c
+            for c in LazyOnboardHandler.calls
+            if c.get("name") == "process_agent_update"
+        ]
+        assert len(bound_checkins) == 1
+        assert bound_checkins[0]["arguments"]["client_session_id"] == bound_csid
     finally:
         srv.shutdown()
         thread.join(timeout=2)

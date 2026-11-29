@@ -2332,26 +2332,14 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     out_mono_allow = _run_inject_agy(mono_payload, home_dir=fake_home)
     assert out_mono_allow["decision"] == "allow"
 
-    # Marker written when prev_boundary is None (truncated >2 MB turn) records last_step
-    # and unlocks once the next turn's USER_INPUT has turn_boundary_step > last_step;
-    # and a corrupt turn holds an existing marker even past the 30m TTL.
+    # Marker written when prev_boundary is None (truncated >2 MB turn) records
+    # max(step_idx, last_transcript_step) and unlocks once the next turn's USER_INPUT
+    # has turn_boundary_step > last_step; >30m markers expire normally even on corrupt
+    # turns; and unverified candidate denials omit recommending a potentially second-place UUID.
     slot_trunc_m = "conv-trunc-last-step"
     tx_trunc_m = tmp_path / "trunc_last_step.jsonl"
-    marker_trunc_m = fake_home / ".unitares" / f".agy-turn-mint-{slot_trunc_m}.json"
-    marker_trunc_m.write_text(
-        json.dumps(
-            {
-                "ts": time.time(),
-                "turn_boundary_step": None,
-                "last_step": 40,
-                "tool_call_id": "toolu_t1",
-                "baseline_failed_count": 0,
-            }
-        )
-    )
-    marker_trunc_m.chmod(0o600)
     tx_trunc_m.write_text(
-        json.dumps({"step_index": 41, "type": "USER_INPUT", "content": "next turn"}) + "\n"
+        json.dumps({"step_index": 40, "type": "GENERIC", "content": "tail"}) + "\n"
     )
     trunc_m_payload = _agy_pre_tool_payload(
         slot_trunc_m,
@@ -2361,16 +2349,33 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
             "Arguments": {"force_new": True},
         },
     )
-    trunc_m_payload["toolCall"]["id"] = "toolu_t2"
+    trunc_m_payload["toolCall"]["id"] = "toolu_t1"
+    trunc_m_payload["stepIdx"] = 42
     trunc_m_payload["transcriptPath"] = str(tx_trunc_m)
     assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
+    marker_trunc_m = fake_home / ".unitares" / f".agy-turn-mint-{slot_trunc_m}.json"
+    saved_marker = json.loads(marker_trunc_m.read_text())
+    assert saved_marker["last_step"] == 42
 
-    slot_expired_corrupt = "conv-expired-corrupt-hold"
+    # Simulate truncated turn 1 marker (turn_boundary_step=None, last_step=42):
+    # USER_INPUT(42) is not > 42 -> denied; USER_INPUT(43) is > 42 -> allowed.
+    marker_trunc_m.write_text(json.dumps({**saved_marker, "turn_boundary_step": None}))
+    trunc_m_payload["toolCall"]["id"] = "toolu_t2"
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 42, "type": "USER_INPUT", "content": "same"}) + "\n"
+    )
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "deny"
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 43, "type": "USER_INPUT", "content": "next turn"}) + "\n"
+    )
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
+
+    slot_expired_corrupt = "conv-expired-corrupt-ttl"
     tx_exp_corrupt = tmp_path / "expired_corrupt.jsonl"
     tx_exp_corrupt.write_bytes(
         b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
         b"{corrupt_line\n"
-        b'{"step_index":2,"type":"PLANNER_RESPONSE","content":"still in turn 1"}\n'
+        b'{"step_index":2,"type":"PLANNER_RESPONSE","content":"turn 1"}\n'
     )
     marker_exp = fake_home / ".unitares" / f".agy-turn-mint-{slot_expired_corrupt}.json"
     marker_exp.write_text(
@@ -2393,6 +2398,62 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
             "Arguments": {"force_new": True},
         },
     )
-    exp_payload["toolCall"]["id"] = "toolu_dup_after_30m"
+    exp_payload["toolCall"]["id"] = "toolu_retry_after_30m"
     exp_payload["transcriptPath"] = str(tx_exp_corrupt)
-    assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "deny"
+    assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "allow"
+
+    slot_unverified_cand = "conv-unverified-cand-deny"
+    tx_unv_cand = tmp_path / "unverified_cand.jsonl"
+    tx_unv_cand.write_bytes(
+        b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
+        b"{corrupt_first_mint\n"
+        + (
+            json.dumps(
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "call_mcp_tool",
+                            "args": {
+                                "ServerName": '"unitares-governance"',
+                                "ToolName": '"start_session"',
+                                "Arguments": '{"force_new":true}',
+                            },
+                        }
+                    ],
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": json.dumps(
+                        {
+                            "success": True,
+                            "tool": "start_session",
+                            "agent_uuid": UUID_B,
+                            "client_session_id": CSID_B,
+                        }
+                    ),
+                }
+            )
+            + "\n"
+        ).encode("utf-8")
+    )
+    unv_payload = _agy_pre_tool_payload(
+        slot_unverified_cand,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    unv_payload["toolCall"]["id"] = "toolu_third"
+    unv_payload["transcriptPath"] = str(tx_unv_cand)
+    out_unv = _run_inject_agy(unv_payload, home_dir=fake_home)
+    assert out_unv["decision"] == "deny"
+    assert UUID_B not in out_unv["reason"]
+    assert CSID_B not in out_unv["reason"]
