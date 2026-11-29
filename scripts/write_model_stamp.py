@@ -134,8 +134,11 @@ def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
 #   - a use_tool target is dispatched with its `kwargs` merged first, so its
 #     action is trusted only when its arguments carry no `kwargs`; an alias
 #     then runs the action it names, else its own (KNOWLEDGE_ALIAS_ACTIONS).
-# A blank action is not a read.
-_KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
+# Reads are an allowlist of the knowledge router's pure read actions; any
+# other action, a blank one, or one added later is stripped and stamped.
+_KNOWLEDGE_READ_ACTIONS = frozenset(
+    {"search", "get", "list", "details", "stats", "audit", "notices"}
+)
 KNOWLEDGE_ALIAS_ACTIONS = {
     "store_finding": "store",
     "update_finding": "update",
@@ -144,9 +147,7 @@ KNOWLEDGE_ALIAS_ACTIONS = {
 
 
 def _is_read_action(action: Any) -> bool:
-    if not isinstance(action, str) or not action.strip():
-        return False
-    return action.strip().casefold() not in _KNOWLEDGE_CREATE_ACTIONS
+    return isinstance(action, str) and action.strip().casefold() in _KNOWLEDGE_READ_ACTIONS
 
 
 def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
@@ -156,10 +157,8 @@ def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
     if suffix != GATEWAY_SUFFIX:
         return False
     target = _tool(call.get("tool_name"))
-    arguments = call.get("arguments")
-    if arguments is None:
-        arguments = {}
-    if not isinstance(arguments, dict) or "kwargs" in arguments:
+    arguments = _object_arguments(call.get("arguments"))
+    if arguments is None or "kwargs" in arguments:
         return False
     if target == "knowledge":
         return _is_read_action(arguments.get("action"))
@@ -167,6 +166,20 @@ def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
         action = arguments["action"] if "action" in arguments else KNOWLEDGE_ALIAS_ACTIONS[target]
         return _is_read_action(action)
     return False
+
+
+def _object_arguments(value: Any) -> Optional[dict]:
+    """A use_tool ``arguments`` value as the dict the server will dispatch:
+    the MCP wire accepts a JSON-object string and converts it, so the hook
+    does the same. None for anything that is not an object."""
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return dict(value) if isinstance(value, dict) else None
 
 
 def _target(suffix: str, call: dict) -> Optional[dict]:
@@ -180,12 +193,7 @@ def _target(suffix: str, call: dict) -> Optional[dict]:
     if suffix in DIRECT_PROVENANCE_TOOLS:
         return call
     if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) in KNOWLEDGE_FAMILY:
-        nested = call.get("arguments")
-        if nested is None:
-            return {}
-        if not isinstance(nested, dict):
-            return None  # use_tool refuses non-object arguments
-        return dict(nested)
+        return _object_arguments(call.get("arguments"))  # None: use_tool refuses it
     return None
 
 

@@ -166,10 +166,22 @@ def test_use_tool_stamps_a_copy_of_the_target_arguments(tmp_path):
     assert nested == {"action": "store", "summary": "x", "model": "forged"}  # caller's dict untouched
 
 
-def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path):
+def test_use_tool_json_string_arguments_are_read_as_the_object_they_encode(tmp_path):
+    """The MCP wire converts a JSON-object string to the dict use_tool
+    dispatches, so the hook strips and stamps that object."""
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    call = {"tool_name": "knowledge", "arguments": '{"action": "store"}'}
+    call = {"tool_name": "knowledge", "arguments": '{"action": "store", "model": "forged"}'}
+    assert stamp_write_model(_data(transcript), "use_tool", call)
+    assert call["arguments"]["action"] == "store" and "model" not in call["arguments"]
+    assert call["arguments"]["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("arguments", ["not json", "[1, 2]", 5])
+def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path, arguments):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    call = {"tool_name": "knowledge", "arguments": arguments}
     assert not stamp_write_model(_data(transcript), "use_tool", call)
+    assert call["arguments"] == arguments
 
 
 @pytest.mark.parametrize("suffix,call", [
@@ -181,6 +193,9 @@ def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path):
     ("use_tool", {"tool_name": "knowledge", "arguments": {
         "action": "search", "kwargs": {"action": "store"}}}),
     ("knowledge", {"action": "  ", "summary": "x"}),
+    ("knowledge", {"action": "synthesize"}),
+    ("knowledge", {"action": "a-future-action"}),
+    ("use_tool", {"tool_name": "store_finding", "arguments": {"action": "supersede"}}),
 ])
 def test_every_provenance_carrying_call_is_stripped_and_stamped_whatever_its_action(
     tmp_path, suffix, call,
@@ -299,6 +314,7 @@ def test_a_transcript_path_that_is_already_the_subagents_file_is_used(tmp_path):
     assert call["runtime_provenance"]["model"]["identifier"] == "claude-haiku-5-5"
 
 
+@needs_dir_fd
 @pytest.mark.parametrize("link", ["session", "subagents"])
 def test_symlinked_session_or_subagents_directory_is_refused(tmp_path, link):
     main = _write_transcript(tmp_path / "sess.jsonl", [])
@@ -306,10 +322,10 @@ def test_symlinked_session_or_subagents_directory_is_refused(tmp_path, link):
     _write_transcript(elsewhere / "subagents" / "agent-abc123.jsonl",
                       [_assistant("toolu_now", "claude-haiku-5-5")])
     if link == "session":
-        (tmp_path / "sess").symlink_to(elsewhere)
+        (tmp_path / "sess").symlink_to(elsewhere, target_is_directory=True)
     else:
         (tmp_path / "sess").mkdir()
-        (tmp_path / "sess" / "subagents").symlink_to(elsewhere / "subagents")
+        (tmp_path / "sess" / "subagents").symlink_to(elsewhere / "subagents", target_is_directory=True)
     changed, call = _stamp(_data(main, agent_id="abc123"), "store_finding", {"summary": "x"})
     assert not changed and "execution_scope" not in call and "runtime_provenance" not in call
 
@@ -503,7 +519,7 @@ def test_a_knowledge_read_through_use_tool_is_left_untouched(tmp_path):
 
 @pytest.mark.parametrize("call", [
     {"tool_name": "search_shared_memory", "arguments": {"query": "q"}},
-    {"tool_name": "update_finding", "arguments": {"discovery_id": "d"}},
+    {"tool_name": "update_finding", "arguments": {"action": "details", "discovery_id": "d"}},
     {"tool_name": "knowledge", "arguments": {"action": "details", "discovery_id": "d"}},
 ])
 def test_a_use_tool_read_nothing_can_override_is_left_untouched(tmp_path, call):
