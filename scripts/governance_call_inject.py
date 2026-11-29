@@ -163,11 +163,6 @@ except Exception:  # pragma: no cover - exercised by a test that hides the modul
         name = call.get("tool_name")
         name = name.strip().casefold() if isinstance(name, str) else None
         args = call.get("arguments") or {}
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except (ValueError, RecursionError):
-                return False
         if not isinstance(args, dict) or "kwargs" in args:
             return False
         defaults = {"store_finding": "store", "update_finding": "update",
@@ -185,11 +180,6 @@ except Exception:  # pragma: no cover - exercised by a test that hides the modul
         if suffix == "use_tool":
             name = updated.get("tool_name")
             nested = updated.get("arguments")
-            if isinstance(nested, str):
-                try:
-                    nested = json.loads(nested)
-                except (ValueError, RecursionError):
-                    nested = None
             if (
                 isinstance(name, str)
                 and name.strip().casefold() in _FALLBACK_FAMILY

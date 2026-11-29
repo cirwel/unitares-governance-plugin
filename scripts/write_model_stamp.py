@@ -169,16 +169,13 @@ def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
 
 
 def _object_arguments(value: Any) -> Optional[dict]:
-    """A use_tool ``arguments`` value as the dict the server will dispatch:
-    the MCP wire accepts a JSON-object string and converts it, so the hook
-    does the same. None for anything that is not an object."""
+    """A copy of use_tool ``arguments`` when it is an object, else None.
+
+    A JSON-object string is left exactly as sent: decoding it here would
+    forward an object whose nested fields never passed the injector's slot
+    checks. Such a call keeps any model claim it carries (best effort)."""
     if value is None:
         return {}
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, RecursionError):
-            return None
     return dict(value) if isinstance(value, dict) else None
 
 

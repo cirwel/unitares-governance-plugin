@@ -200,8 +200,9 @@ directories opened as descriptors) is looked up there and marked
 `execution_scope="subagent"` with its `subagent_type`, because the row is
 attributed to the driver identity whose session it shares. Without that file
 it is not taken for a subagent (other in-process agents carry `agent_id`
-too) and gets no model; on native Windows, which has no descriptor-relative
-opens, no call is taken for a subagent. When the entry is not in the transcript yet (it is
+too) and gets no model. The hook does not run on native Windows at all (the
+injector needs `fcntl`), so neither the stamp nor the removal of caller
+claims applies there. When the entry is not in the transcript yet (it is
 written asynchronously), no model is sent rather than one taken from an
 older message. Model fields the caller put on the call are always removed,
 even when the lookup fails, so an agent cannot claim a harness-reported

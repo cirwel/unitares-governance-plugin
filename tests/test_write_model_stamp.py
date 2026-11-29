@@ -166,18 +166,10 @@ def test_use_tool_stamps_a_copy_of_the_target_arguments(tmp_path):
     assert nested == {"action": "store", "summary": "x", "model": "forged"}  # caller's dict untouched
 
 
-def test_use_tool_json_string_arguments_are_read_as_the_object_they_encode(tmp_path):
-    """The MCP wire converts a JSON-object string to the dict use_tool
-    dispatches, so the hook strips and stamps that object."""
-    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    call = {"tool_name": "knowledge", "arguments": '{"action": "store", "model": "forged"}'}
-    assert stamp_write_model(_data(transcript), "use_tool", call)
-    assert call["arguments"]["action"] == "store" and "model" not in call["arguments"]
-    assert call["arguments"]["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
-
-
-@pytest.mark.parametrize("arguments", ["not json", "[1, 2]", 5])
+@pytest.mark.parametrize("arguments", ['{"action": "store", "model": "forged"}', "not json", "[1, 2]", 5])
 def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path, arguments):
+    """A JSON string is not decoded: the forwarded object would carry nested
+    fields the injector's slot checks never saw (review on #499)."""
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
     call = {"tool_name": "knowledge", "arguments": arguments}
     assert not stamp_write_model(_data(transcript), "use_tool", call)
