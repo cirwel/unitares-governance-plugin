@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool)",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool)",
         "hooks": [
           {
             "type": "command",
@@ -173,17 +173,18 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
         "hooks": [
           {
             "type": "command",
             "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" post-identity --host claude",
-            "async": true
+            "async": false,
+            "timeout": 5
           }
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares)__.*",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*",
         "hooks": [
           {
             "type": "command",

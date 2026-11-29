@@ -557,9 +557,21 @@ def test_claude_separates_sync_lease_release_from_async_post_hooks():
         if event in {"PostToolUse", "Stop"}
         and not _invokes(handler, "post-edit-release", host="claude")
         and not _invokes(handler, "post-stale-binding", host="claude")
+        and not _invokes(handler, "post-identity", host="claude")
     ]
     assert claude_async_post_handlers
     assert all(handler.get("async") is True for handler in claude_async_post_handlers)
+    identity_handlers = [
+        handler
+        for event, _group, handler in _handlers(claude)
+        if event == "PostToolUse"
+        and _invokes(handler, "post-identity", host="claude")
+    ]
+    assert len(identity_handlers) == 1
+    assert all(
+        handler.get("async") is False and handler["timeout"] <= 5
+        for handler in identity_handlers
+    )
     stale_binding_handlers = [
         handler
         for event, _group, handler in _handlers(claude)

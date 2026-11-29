@@ -176,9 +176,8 @@ def _inline_unwrap_use_tool(outer_flat):
         if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
             return "", None
     merged = dict(inner_flat)
-    has_inner_csid, _ = _non_empty(merged, "client_session_id")
     has_outer_csid, outer_csid = _non_empty(outer_flat, "client_session_id")
-    if not has_inner_csid and has_outer_csid:
+    if "client_session_id" not in merged and has_outer_csid:
         merged["client_session_id"] = outer_csid
     return target, merged
 
@@ -308,6 +307,32 @@ existing_usable = (
 )
 
 if (
+    suffix == "use_tool"
+    and effective_suffix == "identity"
+    and isinstance(effective_args, dict)
+    and not is_subagent
+    and existing_usable
+    and not _has_proof_field(effective_args)
+    and not (isinstance(effective_args.get("name"), str) and effective_args.get("name").strip())
+    and not _truthy(effective_args.get("force_new"))
+):
+    slot_idle = False
+    if proof_path is not None:
+        try:
+            from binding_activity import is_idle
+            slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
+        except Exception:
+            slot_idle = False
+    if not slot_idle:
+        _emit_deny(
+            f"This process is already bound to governance as agent_uuid {cached_uuid}. "
+            "Bare identity() has no read-only meaning: the server treats it as "
+            "force_new=true and would replace this process's working identity. "
+            f"Inspect the binding with identity(client_session_id=...) using {cached_csid}, "
+            "or call check_working_state directly."
+        )
+
+if (
     effective_suffix in ("onboard", "start_session")
     and isinstance(effective_args, dict)
     and not is_subagent
@@ -390,6 +415,8 @@ def _args_match_slot(mapping):
     if ht and (not isinstance(tv, str) or tv.strip() != cached_token):
         return False, False
     hc, cv = _non_empty(mapping, "client_session_id")
+    if "client_session_id" in mapping and not hc:
+        return False, False
     if hc:
         if not isinstance(cv, str) or cv.strip() != cached_csid:
             return False, False
@@ -431,7 +458,7 @@ if existing_usable and isinstance(effective_args, dict):
     if outer_ok and eff_ok:
         used_cached_csid = eff_has_csid or _will_auto_inject()
 
-if suffix is not None and tool_use_id and slot and _record_fn is not None:
+if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
         _record_fn(
             os.getcwd(),

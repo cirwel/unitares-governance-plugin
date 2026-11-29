@@ -208,10 +208,8 @@ def _inline_unwrap_use_tool(outer_flat):
             raise ValueError("conflicting proof")
     merged = dict(inner_flat)
     ov_csid = outer_flat.get("client_session_id")
-    iv_csid = merged.get("client_session_id")
-    has_iv_csid = iv_csid is not None and not (isinstance(iv_csid, str) and not iv_csid.strip())
     has_ov_csid = ov_csid is not None and not (isinstance(ov_csid, str) and not ov_csid.strip())
-    if not has_iv_csid and has_ov_csid:
+    if "client_session_id" not in merged and has_ov_csid:
         merged["client_session_id"] = ov_csid
     return target, merged
 
@@ -303,16 +301,18 @@ except Exception:
     session_id = ""
 
 resp = data.get("tool_response")
+if isinstance(resp, dict) and "result" in resp and "success" not in resp and isinstance(resp.get("result"), (dict, list)):
+    resp = resp.get("result")
 # Claude Code delivers MCP tool responses in two observed shapes:
 #   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
 #   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
-# Accept either. Empirically (2026-04-19) Claude Code sends shape 2 for MCP
-# tools; the previous dict-only check bailed silently on every onboard and
-# never wrote the session cache.
+# Accept either (plus `tool_response.result` wrappers). Empirically (2026-04-19)
+# Claude Code sends shape 2 for MCP tools; the previous dict-only check bailed
+# silently on every onboard and never wrote the session cache.
 parts = None
 if isinstance(resp, list):
     parts = resp
-elif isinstance(resp, dict) and "content" in resp:
+elif isinstance(resp, dict) and "content" in resp and "success" not in resp:
     parts = resp.get("content") or []
 if parts and isinstance(parts[0], dict):
     text = parts[0].get("text") or ""
@@ -384,7 +384,7 @@ except Exception:
 _cached_uuid = str(_existing.get("uuid") or "").strip()
 _cached_csid = str(_existing.get("client_session_id") or "").strip()
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
-_current_host_proc = _host_anchor_fn()
+_current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
 _slot_is_server_rejected = (
     _existing.get("prior_process") is True
     and _prior_reason == "server_rejected"
@@ -470,6 +470,7 @@ if (
     and (resp.get("bound") is True or canonical.get("bound") is True)
     and bool(_cached_uuid)
     and str(uuid_val) == _cached_uuid
+    and (_slot_is_server_rejected or not _cached_csid)
 ):
     _resolved_csid = str(_effective_input.get("client_session_id") or "").strip()
 
@@ -704,15 +705,15 @@ if python3 -I "${SESSION_CACHE_HELPER}" \
   REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
   REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
   if [[ -n "${SLOT}" ]]; then
-    python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${REFRESH_UUID}" "${REFRESH_CSID}" <<'PY' >/dev/null 2>&1 || true
+    printf '%s' "${REFRESH_BINDING}" | python3 -I -c "$(cat <<'PY'
 import os
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
 slot_val = sys.argv[2]
 event_val = sys.argv[3]
-r_uuid = sys.argv[4]
-r_csid = sys.argv[5]
+raw_refresh = sys.stdin.read()
+r_uuid, _, r_csid = raw_refresh.partition("\t")
 
 if r_uuid and r_csid:
     try:
@@ -728,6 +729,7 @@ if event_val:
     except Exception:
         pass
 PY
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
   fi
 fi
 

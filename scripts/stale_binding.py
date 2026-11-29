@@ -313,9 +313,8 @@ def unwrap_use_tool_arguments(
     _check_layer_proof_conflicts(outer_flat, inner_flat)
 
     merged = dict(inner_flat)
-    has_inner_csid, _ = _non_empty_value(merged, "client_session_id")
     has_outer_csid, outer_csid = _non_empty_value(outer_flat, "client_session_id")
-    if not has_inner_csid and has_outer_csid:
+    if "client_session_id" not in merged and has_outer_csid:
         merged["client_session_id"] = outer_csid
     return target, merged
 

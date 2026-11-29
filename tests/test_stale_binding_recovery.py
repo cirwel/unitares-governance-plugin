@@ -3594,3 +3594,100 @@ def test_end_to_end_stale_binding_eviction_and_remint_chain(
     )
     injected_recovered = json.loads(pre_sync_recovered.stdout)["hookSpecificOutput"]["updatedInput"]
     assert injected_recovered["client_session_id"] == live_csid
+
+
+def test_gateway_key_presence_proofless_identity_result_envelope_and_uppercase_alias(
+    tmp_path: Path,
+) -> None:
+    # 1. `claude_ai_UNITARES` uppercase alias matches Claude manifest entries and post-identity is synchronous.
+    claude_manifest = json.loads((PLUGIN_ROOT / "hooks" / "claude-hooks.json").read_text(encoding="utf-8"))
+    for event_key, expected_cmd in (
+        ("PreToolUse", "pre-governance-call --host claude"),
+        ("PostToolUse", "post-identity --host claude"),
+        ("PostToolUse", "post-stale-binding --host claude"),
+    ):
+        matched = [
+            (grp["matcher"], h)
+            for grp in claude_manifest["hooks"][event_key]
+            for h in grp["hooks"]
+            if expected_cmd in h["command"]
+        ]
+        assert matched
+        assert any(re.fullmatch(m, "mcp__claude_ai_UNITARES__use_tool") for m, _ in matched)
+        if expected_cmd == "post-identity --host claude":
+            assert all(h.get("async") is False and h.get("timeout") == 5 for _, h in matched)
+
+    # 2. Explicit empty nested `client_session_id: ""` is NOT overwritten by outer `client_session_id`.
+    target, merged = stale_binding.unwrap_use_tool_arguments(
+        {
+            "tool_name": "sync_state",
+            "client_session_id": "agent-outer-000",
+            "arguments": {"client_session_id": "", "response_text": "hi"},
+        }
+    )
+    assert target == "sync_state"
+    assert merged["client_session_id"] == ""
+
+    # 3. Unbound slot skips writing call-generations files; bound live slot denies proofless `use_tool(identity)`.
+    home = tmp_path / "home"
+    slot = "slot-final-checks"
+    unbound_pre = _run_hook_cmd(
+        PRE_HOOK,
+        {
+            "session_id": slot,
+            "tool_use_id": "toolu_unbound_no_obs",
+            "tool_name": "mcp__unitares-governance__check_working_state",
+            "tool_input": {},
+        },
+        tmp_path,
+        home=home,
+    )
+    assert unbound_pre.returncode == 0
+    assert not (home / ".unitares" / "call-generations").exists()
+
+    live_uuid = "99999999-9999-4999-8999-999999999999"
+    live_csid = "agent-99999999-999-zzzzzzzzzzzzzzzzzzzz"
+    # Mint via `tool_response.result.content` wrapper to verify `post-identity` unwraps `result.content`!
+    mint_ev = {
+        "session_id": slot,
+        "tool_use_id": "toolu_result_mint",
+        "tool_name": "mcp__claude_ai_UNITARES__start_session",
+        "tool_input": {"force_new": True},
+        "tool_response": {
+            "result": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "success": True,
+                                "agent_uuid": live_uuid,
+                                "client_session_id": live_csid,
+                                "is_new": True,
+                            }
+                        ),
+                    }
+                ]
+            }
+        },
+    }
+    assert _run_hook_cmd(PRE_HOOK, mint_ev, tmp_path, home=home).returncode == 0
+    assert _run_hook_cmd(POST_IDENTITY, mint_ev, tmp_path, home=home).returncode == 0
+    assert _read_cache(home, slot)["client_session_id"] == live_csid
+
+    proofless_id = _run_hook_cmd(
+        PRE_HOOK,
+        {
+            "session_id": slot,
+            "tool_use_id": "toolu_proofless_use_id",
+            "tool_name": "mcp__unitares-governance__use_tool",
+            "tool_input": {"tool_name": "identity", "arguments": {}},
+        },
+        tmp_path,
+        home=home,
+    )
+    assert proofless_id.returncode == 0
+    deny_payload = json.loads(proofless_id.stdout)["hookSpecificOutput"]
+    assert deny_payload["permissionDecision"] == "deny"
+    assert "Bare identity() has no read-only meaning" in deny_payload["permissionDecisionReason"]
+
