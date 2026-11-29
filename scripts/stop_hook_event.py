@@ -495,16 +495,27 @@ def _is_agy_in_turn_nudge(entry: Mapping[str, Any]) -> bool:
     return inner.startswith(_AGY_IN_TURN_NUDGE_PREFIXES)
 
 
-def _planner_called_swarm_wait(entry: Mapping[str, Any]) -> bool:
-    raw_calls = entry.get("tool_calls")
+def _completed_swarm_wait(
+    owning_planner: Mapping[str, Any],
+    batch_generics: list[dict[str, Any]],
+) -> bool:
+    """Return True when ``owning_planner`` invoked ``swarm_wait`` and its positional GENERIC succeeded."""
+    raw_calls = owning_planner.get("tool_calls")
     if not isinstance(raw_calls, list):
         return False
-    return any(
-        isinstance(call, dict)
-        and isinstance(call.get("name"), str)
-        and call["name"].strip() == "swarm_wait"
-        for call in raw_calls
-    )
+    for call_idx, call in enumerate(raw_calls):
+        if not (
+            isinstance(call, dict)
+            and isinstance(call.get("name"), str)
+            and call["name"].strip() == "swarm_wait"
+        ):
+            continue
+        if call_idx >= len(batch_generics):
+            continue
+        status = str(batch_generics[call_idx].get("status") or "").strip().upper()
+        if status != "ERROR":
+            return True
+    return False
 
 
 def _decode_agy_transcript_line(raw_line: bytes) -> dict[str, Any] | None:
@@ -537,78 +548,143 @@ def _prev_valid_agy_entry(
     return -1, None, skipped_invalid
 
 
-def _agy_system_run_is_turn_boundary(
+def _resolve_owning_planner_for_generics(
+    lines: list[bytes],
+    last_generic_line_idx: int,
+    last_generic_entry: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Locate the owning ``PLANNER_RESPONSE`` and chronological ``GENERIC`` list for a tool batch.
+
+    Skips confirmed in-turn ``SYSTEM_MESSAGE`` nudges interleaved between the
+    ``PLANNER_RESPONSE`` and its ``GENERIC`` outputs, and aborts ``(None, [])`` if
+    any unreadable/corrupt line interrupted the batch.
+    """
+    generics_reversed: list[dict[str, Any]] = [last_generic_entry]
+    scan_idx = last_generic_line_idx - 1
+    while scan_idx >= 0:
+        scan_idx, cand, scan_skipped = _prev_valid_agy_entry(lines, scan_idx)
+        if cand is None or scan_skipped:
+            return None, []
+        cand_type = cand.get("type")
+        if cand_type == "GENERIC":
+            generics_reversed.append(cand)
+            scan_idx -= 1
+            continue
+        if cand_type == "SYSTEM_MESSAGE" and _is_agy_in_turn_nudge(cand):
+            scan_idx -= 1
+            continue
+        if cand_type == "PLANNER_RESPONSE":
+            generics_reversed.reverse()
+            return cand, generics_reversed
+        return None, []
+    return None, []
+
+
+def _agy_system_run_boundary_entry(
     lines: list[bytes],
     sys_run: list[dict[str, Any]],
     prev_line_idx: int,
     prev_entry: dict[str, Any] | None,
     *,
+    after_sys_type: str | None,
     skipped_invalid: bool,
     truncated_at_start: bool,
-) -> bool:
-    """Return True when a contiguous ``SYSTEM_MESSAGE`` run ``sys_run`` starts a turn.
+) -> dict[str, Any] | None:
+    """Return the boundary entry within ``sys_run`` if it starts a turn, else ``None``.
 
     Verified Antigravity transcript invariants:
     - Subagent initial prompts start at ``step_index == 0`` with no prior entry.
+    - A ``SYSTEM_MESSAGE`` run followed directly by ``GENERIC`` is always mid-turn
+      because ``GENERIC`` records tool output for an earlier ``PLANNER_RESPONSE``.
     - Host Stop-hook blocks wrap ``Stop hook blocked termination: ...`` at the root
       of ``<SYSTEM_MESSAGE>`` (whereas subagent/worker messages wrap ``[Message] ...``)
-      and keep the turn alive regardless of whether ``prev_entry`` is ``PLANNER_RESPONSE``
-      or ``GENERIC``.
+      and keep the turn alive unless a later entry in ``sys_run`` is itself a genuine
+      non-nudge wakeup message.
     - ``invoke_subagent`` returns its ``GENERIC`` creation ack synchronously in-turn
       and the parent always emits a closing ``PLANNER_RESPONSE`` before ``Stop`` fires;
-      thus ``GENERIC -> SYSTEM_MESSAGE`` without an intervening ``PLANNER_RESPONSE`` is
-      mid-turn unless either an aborted planner step left a contiguous ``step_index``
-      gap > 1 or the owning ``PLANNER_RESPONSE`` called ``swarm_wait`` (which suspends
-      the turn inside the tool call) and the wakeup carries a real non-nudge message.
+      by contrast, ``swarm_wait`` suspends the turn inside the tool call and fires
+      ``Stop`` (verified in ``checkins.log``) when its matched positional ``GENERIC``
+      result did not error.
     """
+    if after_sys_type == "GENERIC":
+        return None
+
+    last_block_idx: int | None = None
+    for idx, sys_entry in enumerate(sys_run):
+        if _is_agy_stop_hook_block(sys_entry):
+            last_block_idx = idx
+
+    min_wakeup_idx = 0 if last_block_idx is None else last_block_idx + 1
+    for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
+        prev_s_step = _int_step_or_none(sys_run[k - 1])
+        curr_s_step = _int_step_or_none(sys_run[k])
+        if (
+            prev_s_step is not None
+            and curr_s_step is not None
+            and curr_s_step - prev_s_step > 1
+            and not _is_agy_in_turn_nudge(sys_run[k])
+            and not _is_agy_stop_hook_block(sys_run[k])
+        ):
+            return sys_run[k]
+
     first_step = _int_step_or_none(sys_run[0])
-    if first_step == 0 or (
-        prev_entry is None and not truncated_at_start and not skipped_invalid
+    if last_block_idx is None and (
+        first_step == 0
+        or (prev_entry is None and not truncated_at_start and not skipped_invalid)
     ):
-        return True
+        return sys_run[0]
     if prev_entry is None:
-        return False
-    if any(_is_agy_stop_hook_block(sys_entry) for sys_entry in sys_run):
-        return False
-    if all(_is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run):
-        return False
+        return None
+
+    candidate_slice = sys_run[min_wakeup_idx:]
+    if not candidate_slice or all(
+        _is_agy_in_turn_nudge(sys_entry) for sys_entry in candidate_slice
+    ):
+        return None
+
+    boundary_target = (
+        sys_run[0]
+        if min_wakeup_idx == 0
+        else next(
+            sys_entry
+            for sys_entry in candidate_slice
+            if not _is_agy_in_turn_nudge(sys_entry)
+        )
+    )
+
     prev_type = prev_entry.get("type")
     if prev_type in ("PLANNER_RESPONSE", "ERROR_MESSAGE"):
         if (
             skipped_invalid
             and prev_type == "PLANNER_RESPONSE"
             and bool(prev_entry.get("tool_calls"))
-            and not _planner_called_swarm_wait(prev_entry)
         ):
-            return False
-        return True
+            return None
+        return boundary_target
     if prev_type != "GENERIC":
-        return False
+        return None
+
+    owning_planner, batch_generics = _resolve_owning_planner_for_generics(
+        lines, prev_line_idx, prev_entry
+    )
+    if owning_planner is None:
+        return None
+
     prev_step = _int_step_or_none(prev_entry)
+    raw_calls = owning_planner.get("tool_calls")
+    expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
     if (
         not skipped_invalid
         and first_step is not None
         and prev_step is not None
         and first_step - prev_step > 1
+        and len(batch_generics) >= expected_calls
     ):
-        return True
-    scan_line_idx = prev_line_idx - 1
-    scan_entry: dict[str, Any] | None = None
-    while scan_line_idx >= 0:
-        scan_line_idx, cand, scan_skipped = _prev_valid_agy_entry(lines, scan_line_idx)
-        if cand is None or scan_skipped:
-            scan_entry = None
-            break
-        if cand.get("type") == "GENERIC":
-            scan_line_idx -= 1
-            continue
-        scan_entry = cand
-        break
-    return (
-        scan_entry is not None
-        and scan_entry.get("type") == "PLANNER_RESPONSE"
-        and _planner_called_swarm_wait(scan_entry)
-    )
+        return boundary_target
+
+    if _completed_swarm_wait(owning_planner, batch_generics):
+        return boundary_target
+    return None
 
 
 def _agy_current_turn_slice(
@@ -618,8 +694,11 @@ def _agy_current_turn_slice(
     turn_entries_reversed: list[dict[str, Any]] = []
     found_turn_start = False
     turn_boundary_step: int | None = None
+    after_type: str | None = None
 
-    line_idx, entry, _ = _prev_valid_agy_entry(lines, len(lines) - 1)
+    line_idx, entry, skipped_tail = _prev_valid_agy_entry(lines, len(lines) - 1)
+    if skipped_tail:
+        turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
     while entry is not None:
         step_type = entry.get("type")
         if step_type == "USER_INPUT":
@@ -644,19 +723,23 @@ def _agy_current_turn_slice(
                 break
             sys_run = list(reversed(sys_run_reversed))
             first_step = _int_step_or_none(sys_run[0])
-            if _agy_system_run_is_turn_boundary(
+            boundary_entry = _agy_system_run_boundary_entry(
                 lines,
                 sys_run,
                 prev_line_idx,
                 prev_entry,
+                after_sys_type=after_type,
                 skipped_invalid=skipped_invalid,
                 truncated_at_start=truncated_at_start,
-            ):
+            )
+            if boundary_entry is not None:
                 found_turn_start = True
-                if first_step is not None:
-                    turn_boundary_step = first_step
+                boundary_step = _int_step_or_none(boundary_entry)
+                if boundary_step is not None:
+                    turn_boundary_step = boundary_step
                 else:
-                    for sys_entry in sys_run:
+                    start_pos = sys_run.index(boundary_entry)
+                    for sys_entry in sys_run[start_pos:]:
                         cand_step = _int_step_or_none(sys_entry)
                         if cand_step is not None:
                             turn_boundary_step = cand_step
@@ -670,10 +753,15 @@ def _agy_current_turn_slice(
                 # Either the tail window or a corrupted leading line hid the
                 # predecessor step; keep found_turn_start=False.
                 break
+            if skipped_invalid:
+                turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
             line_idx, entry = prev_line_idx, prev_entry
             continue
         turn_entries_reversed.append(entry)
-        line_idx, entry, _ = _prev_valid_agy_entry(lines, line_idx - 1)
+        after_type = str(step_type or "")
+        line_idx, entry, skipped_step = _prev_valid_agy_entry(lines, line_idx - 1)
+        if skipped_step:
+            turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
 
     turn_entries_reversed.reverse()
     return turn_entries_reversed, found_turn_start, turn_boundary_step
@@ -982,6 +1070,10 @@ def inspect_current_turn_agy_onboards(
         if step_type == "PLANNER_RESPONSE":
             pending_meta = _agy_driver_onboard_call_meta(entry)
             generic_idx = 0
+        elif step_type == "_CORRUPT_LINE":
+            # A dropped/unparseable line invalidates remaining positional GENERIC
+            # offsets for the active batch without manufacturing a failed_attempts entry.
+            pending_meta.clear()
         elif step_type == "GENERIC":
             call_meta = pending_meta.pop(generic_idx, None)
             if call_meta is not None:
