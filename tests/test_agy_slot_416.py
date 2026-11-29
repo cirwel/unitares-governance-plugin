@@ -2067,3 +2067,393 @@ def test_agy_json_null_arguments_behave_like_absent_arguments(tmp_path):
         home_dir=home_dir,
     )
     assert bound["decision"] == "deny", bound
+
+
+def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
+    tmp_path, monkeypatch
+):
+    """Mid-turn Antigravity SYSTEM_MESSAGE entries (reminders, async [Message], preambles)
+    must neither hide a completed earlier start_session nor advance turn_boundary_step to
+    unlock a pending in-turn mint marker."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    # (a) First start_session already flushed in transcript, followed by mid-turn SYSTEM_MESSAGEs.
+    slot_flushed = "slot-midturn-sysmsg-flushed"
+    tx_flushed = tmp_path / "midturn_flushed.jsonl"
+    _write_transcript(
+        tx_flushed,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {
+                        "id": "toolu_mint_1",
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": '"unitares-governance"',
+                            "ToolName": '"start_session"',
+                            "Arguments": json.dumps({"force_new": True}),
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": UUID_A,
+                        "client_session_id": CSID_A,
+                        "is_new": True,
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Reminder: work efficiently...",
+            },
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": "[Message] async subagent update",
+            },
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "read_file", "args": {"Path": '"a.py"'}}],
+            },
+            {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": "contents"},
+        ],
+    )
+    dup_after_flushed = _agy_pre_tool_payload(
+        slot_flushed,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    dup_after_flushed["toolCall"]["id"] = "toolu_mint_2"
+    dup_after_flushed["transcriptPath"] = str(tx_flushed)
+    out_flushed = _run_inject_agy(dup_after_flushed, home_dir=fake_home)
+    assert out_flushed["decision"] == "deny"
+    assert UUID_A in out_flushed["reason"]
+    assert CSID_A in out_flushed["reason"]
+
+    # (b) Pending in-turn mint marker written before a mid-turn SYSTEM_MESSAGE arrives:
+    # turn_boundary_step stays anchored to USER_INPUT (step 0), so Call 2 is still denied.
+    slot_pending = "slot-midturn-sysmsg-pending"
+    tx_pending = tmp_path / "midturn_pending.jsonl"
+    _write_transcript(
+        tx_pending,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "read_file", "args": {"Path": '"schema.json"'}}],
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "{}"},
+        ],
+    )
+    call1 = _agy_pre_tool_payload(
+        slot_pending,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    call1["toolCall"]["id"] = "toolu_pending_1"
+    call1["transcriptPath"] = str(tx_pending)
+    assert _run_inject_agy(call1, home_dir=fake_home) == {"decision": "allow"}
+
+    # Before call1's GENERIC result flushes, a mid-turn SYSTEM_MESSAGE lands in transcript.jsonl.
+    _write_transcript(
+        tx_pending,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "read_file", "args": {"Path": '"schema.json"'}}],
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "{}"},
+            {
+                "step_index": 3,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Reminder: work efficiently...",
+            },
+        ],
+    )
+    call2 = _agy_pre_tool_payload(
+        slot_pending,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    call2["toolCall"]["id"] = "toolu_pending_2"
+    call2["transcriptPath"] = str(tx_pending)
+    out_pending = _run_inject_agy(call2, home_dir=fake_home)
+    assert out_pending["decision"] == "deny"
+    assert "already in progress" in out_pending["reason"]
+
+    # (c) PLANNER_RESPONSE(no tool_calls) -> host Stop-hook block SYSTEM_MESSAGE -> retry mint:
+    # the blocked Stop did NOT end the turn, so a second unparented start_session is denied.
+    slot_stop_blk = "slot-midturn-stop-hook-blocked"
+    tx_stop_blk = tmp_path / "midturn_stop_blocked.jsonl"
+    _write_transcript(
+        tx_stop_blk,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {
+                        "id": "toolu_blk_1",
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": '"unitares-governance"',
+                            "ToolName": '"start_session"',
+                            "Arguments": json.dumps({"force_new": True}),
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": UUID_A,
+                        "client_session_id": CSID_A,
+                        "is_new": True,
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Trying to finish turn before reading board.",
+            },
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": (
+                    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                    "It is provided by the system as important information to pay attention to.\n\n"
+                    "<SYSTEM_MESSAGE>\n"
+                    "Stop hook blocked termination: [board] new messages call on you; read_board before ending your turn\n"
+                    "</SYSTEM_MESSAGE>"
+                ),
+            },
+        ],
+    )
+    dup_after_blk = _agy_pre_tool_payload(
+        slot_stop_blk,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    dup_after_blk["toolCall"]["id"] = "toolu_blk_2"
+    dup_after_blk["transcriptPath"] = str(tx_stop_blk)
+    out_blk = _run_inject_agy(dup_after_blk, home_dir=fake_home)
+    assert out_blk["decision"] == "deny"
+    assert UUID_A in out_blk["reason"]
+    assert CSID_A in out_blk["reason"]
+
+    # Monotonic '>' guard on pending-mint marker: a lower or equal turn_boundary_step
+    # (e.g. marker has turn_boundary_step=5, transcript has boundary=0) must NOT unlock
+    # a second concurrent mint, whereas strictly advancing boundary (6 > 5) unlocks.
+    slot_mono = "conv-monotonic-marker"
+    tx_mono = tmp_path / "mono_marker.jsonl"
+    tx_mono.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}) + "\n"
+    )
+    marker_file = fake_home / ".unitares" / f".agy-turn-mint-{slot_mono}.json"
+    marker_file.parent.mkdir(parents=True, exist_ok=True)
+    marker_file.write_text(
+        json.dumps(
+            {
+                "ts": time.time(),
+                "turn_boundary_step": 5,
+                "tool_call_id": "toolu_first",
+                "baseline_failed_count": 0,
+            }
+        )
+    )
+    marker_file.chmod(0o600)
+    mono_payload = _agy_pre_tool_payload(
+        slot_mono,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    mono_payload["toolCall"]["id"] = "toolu_second"
+    mono_payload["transcriptPath"] = str(tx_mono)
+    out_mono_deny = _run_inject_agy(mono_payload, home_dir=fake_home)
+    assert out_mono_deny["decision"] == "deny"
+
+    tx_mono.write_text(
+        "\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}),
+                json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": "done"}),
+                json.dumps({"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}),
+            ]
+        )
+        + "\n"
+    )
+    # Wakeup stops at step 6 (> 5), unlocking the prior turn's marker.
+    out_mono_allow = _run_inject_agy(mono_payload, home_dir=fake_home)
+    assert out_mono_allow["decision"] == "allow"
+
+    # Marker written when prev_boundary is None (truncated >2 MB turn) records
+    # max(step_idx, last_transcript_step) and unlocks once the next turn's USER_INPUT
+    # has turn_boundary_step > last_step; >30m markers expire normally even on corrupt
+    # turns; and unverified candidate denials omit recommending a potentially second-place UUID.
+    slot_trunc_m = "conv-trunc-last-step"
+    tx_trunc_m = tmp_path / "trunc_last_step.jsonl"
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 40, "type": "GENERIC", "content": "tail"}) + "\n"
+    )
+    trunc_m_payload = _agy_pre_tool_payload(
+        slot_trunc_m,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    trunc_m_payload["toolCall"]["id"] = "toolu_t1"
+    trunc_m_payload["stepIdx"] = 42
+    trunc_m_payload["transcriptPath"] = str(tx_trunc_m)
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
+    marker_trunc_m = fake_home / ".unitares" / f".agy-turn-mint-{slot_trunc_m}.json"
+    saved_marker = json.loads(marker_trunc_m.read_text())
+    assert saved_marker["last_step"] == 42
+
+    # Simulate truncated turn 1 marker (turn_boundary_step=None, last_step=42):
+    # USER_INPUT(42) is not > 42 -> denied; USER_INPUT(43) is > 42 -> allowed.
+    marker_trunc_m.write_text(json.dumps({**saved_marker, "turn_boundary_step": None}))
+    trunc_m_payload["toolCall"]["id"] = "toolu_t2"
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 42, "type": "USER_INPUT", "content": "same"}) + "\n"
+    )
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "deny"
+    tx_trunc_m.write_text(
+        json.dumps({"step_index": 43, "type": "USER_INPUT", "content": "next turn"}) + "\n"
+    )
+    assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
+
+    slot_expired_corrupt = "conv-expired-corrupt-ttl"
+    tx_exp_corrupt = tmp_path / "expired_corrupt.jsonl"
+    tx_exp_corrupt.write_bytes(
+        b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
+        b"{corrupt_line\n"
+        b'{"step_index":2,"type":"PLANNER_RESPONSE","content":"turn 1"}\n'
+    )
+    marker_exp = fake_home / ".unitares" / f".agy-turn-mint-{slot_expired_corrupt}.json"
+    marker_exp.write_text(
+        json.dumps(
+            {
+                "ts": time.time() - 7200,
+                "turn_boundary_step": 0,
+                "last_step": 1,
+                "tool_call_id": "toolu_old",
+                "baseline_failed_count": 0,
+            }
+        )
+    )
+    marker_exp.chmod(0o600)
+    exp_payload = _agy_pre_tool_payload(
+        slot_expired_corrupt,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    exp_payload["toolCall"]["id"] = "toolu_retry_after_30m"
+    exp_payload["transcriptPath"] = str(tx_exp_corrupt)
+    assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "allow"
+
+    slot_unverified_cand = "conv-unverified-cand-deny"
+    tx_unv_cand = tmp_path / "unverified_cand.jsonl"
+    tx_unv_cand.write_bytes(
+        b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
+        b"{corrupt_first_mint\n"
+        + (
+            json.dumps(
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "call_mcp_tool",
+                            "args": {
+                                "ServerName": '"unitares-governance"',
+                                "ToolName": '"start_session"',
+                                "Arguments": '{"force_new":true}',
+                            },
+                        }
+                    ],
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": json.dumps(
+                        {
+                            "success": True,
+                            "tool": "start_session",
+                            "agent_uuid": UUID_B,
+                            "client_session_id": CSID_B,
+                        }
+                    ),
+                }
+            )
+            + "\n"
+        ).encode("utf-8")
+    )
+    unv_payload = _agy_pre_tool_payload(
+        slot_unverified_cand,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    unv_payload["toolCall"]["id"] = "toolu_third"
+    unv_payload["transcriptPath"] = str(tx_unv_cand)
+    out_unv = _run_inject_agy(unv_payload, home_dir=fake_home)
+    assert out_unv["decision"] == "deny"
+    assert UUID_B not in out_unv["reason"]
+    assert CSID_B not in out_unv["reason"]
