@@ -287,7 +287,7 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
         f"(onboard_origin={origin}). force_new would mint a second identity for "
         f"the same process. Keep using the bound one: {injection_note} "
         "If you deliberately need a new identity here (a real spawn or handoff), "
-        'call again with parent_agent_id or spawn_reason="explicit".'
+        "call again with parent_agent_id or spawn_reason=\"explicit\"."
     )
 
 
