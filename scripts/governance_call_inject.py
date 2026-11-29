@@ -523,9 +523,11 @@ def _agy_claim_turn_mint_guard(
                 fresh = isinstance(prev_ts, (int, float)) and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 prev_boundary = existing.get("turn_boundary_step")
                 new_turn = (
-                    turn_boundary_step is not None
-                    and prev_boundary is not None
-                    and turn_boundary_step != prev_boundary
+                    isinstance(turn_boundary_step, int)
+                    and not isinstance(turn_boundary_step, bool)
+                    and isinstance(prev_boundary, int)
+                    and not isinstance(prev_boundary, bool)
+                    and turn_boundary_step > prev_boundary
                 )
                 prev_call_id = str(existing.get("tool_call_id") or "").strip()
                 same_call = bool(call_id and prev_call_id and call_id == prev_call_id)

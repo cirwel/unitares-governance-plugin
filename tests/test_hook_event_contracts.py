@@ -1604,7 +1604,9 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
             {
                 "step_index": 4,
                 "type": "SYSTEM_MESSAGE",
-                "content": "Stop hook blocked termination: active workers still need review.",
+                "content": _wrap_host_sysmsg(
+                    "Stop hook blocked termination: active workers still need review."
+                ),
             },
             {
                 "step_index": 5,
@@ -3133,3 +3135,257 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     assert stop_hook_event.find_current_turn_agy_onboards(
         {"conversationId": "conv-empty-sys", "transcriptPath": empty_sys_wake_tx}
     ) == ([], 4)
+
+    # 22. Step gap or backward step_index immediately before a proven boundary
+    #     (PLANNER(12, closing) -> SYS(9, wake) or GENERIC(swarm_wait, 4) -> SYS(6, wake))
+    #     aborts fail-closed instead of declaring a boundary.
+    backward_wake_dir = tmp_path / "backward_wake_step"
+    backward_wake_dir.mkdir()
+    backward_wake_tx = _transcript(
+        backward_wake_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "t1"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 12, "type": "PLANNER_RESPONSE", "content": "closing"},
+            {"step_index": 9, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"},
+            {"step_index": 10, "type": "PLANNER_RESPONSE", "content": "turn 2"},
+        ],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(
+        {"conversationId": "conv-bwd-wake", "transcriptPath": backward_wake_tx}
+    ) == ([], None)
+
+    sw_wake_gap_dir = tmp_path / "sw_wake_gap"
+    sw_wake_gap_dir.mkdir()
+    sw_wake_gap_tx = _transcript(
+        sw_wake_gap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "/swarm"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "swarm_wait"}]},
+            {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+            {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"},
+            {"step_index": 7, "type": "PLANNER_RESPONSE", "content": "post-wait"},
+        ],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(
+        {"conversationId": "conv-sw-wake-gap", "transcriptPath": sw_wake_gap_tx}
+    ) == ([], None)
+
+    # 23. Intra-batch PLANNER(tool_calls) -> GENERIC and GENERIC -> GENERIC step gaps
+    #     preserve earlier-in-turn start_session recovery while tool-free PLANNER -> GENERIC aborts.
+    intra_batch_gap_dir = tmp_path / "intra_batch_generic_gap"
+    intra_batch_gap_dir.mkdir()
+    intra_batch_gap_tx = _transcript(
+        intra_batch_gap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "read_file"}, {"name": "read_file"}],
+            },
+            {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "file b"},
+            {"step_index": 6, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    ibg_payload = {"conversationId": "conv-ibg", "transcriptPath": intra_batch_gap_tx}
+    ibg_cands, ibg_boundary = stop_hook_event.find_current_turn_agy_onboards(ibg_payload)
+    assert ibg_boundary == 0
+    assert len(ibg_cands) == 1
+    assert ibg_cands[0][0]["uuid"] == uuid_e
+    assert stop_hook_event.normalize_stop_hook(ibg_payload, host="agy").tool_count == 3
+
+    gen_to_gen_gap_dir = tmp_path / "gen_to_gen_gap"
+    gen_to_gen_gap_dir.mkdir()
+    gen_to_gen_gap_tx = _transcript(
+        gen_to_gen_gap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "read_file"}, {"name": "read_file"}, {"name": "read_file"}],
+            },
+            {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "f1"},
+            {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": "f3"},
+            {"step_index": 7, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    ggg_cands, ggg_b = stop_hook_event.find_current_turn_agy_onboards(
+        {"conversationId": "conv-ggg", "transcriptPath": gen_to_gen_gap_tx}
+    )
+    assert ggg_b == 0
+    assert len(ggg_cands) == 1
+
+    closing_to_gen_dir = tmp_path / "closing_to_gen_gap"
+    closing_to_gen_dir.mkdir()
+    closing_to_gen_tx = _transcript(
+        closing_to_gen_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "t1"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "closing"},
+            {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "orphan"},
+            {"step_index": 6, "type": "PLANNER_RESPONSE", "content": "t2"},
+        ],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(
+        {"conversationId": "conv-ctg", "transcriptPath": closing_to_gen_tx}
+    ) == ([], None)
+
+    # 24. Non-terminal sibling GENERIC in a swarm_wait batch (e.g. RUNNING) keeps the turn
+    #     alive at boundary 0, whereas terminal ERROR sibling completes the batch -> boundary 6.
+    for sib_status, expected_b, expected_len in (("RUNNING", 0, 1), ("ERROR", 6, 0)):
+        sw_sib_dir = tmp_path / f"sw_sibling_{sib_status.lower()}"
+        sw_sib_dir.mkdir()
+        sw_sib_tx = _transcript(
+            sw_sib_dir,
+            [
+                {"step_index": 0, "type": "USER_INPUT", "content": "/swarm"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+                _agy_start_session_generic(2, uuid_e, csid_e),
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "swarm_wait"}, {"name": "read_file"}],
+                },
+                {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+                {"step_index": 5, "type": "GENERIC", "status": sib_status, "content": "sib"},
+                {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] ping"},
+                {"step_index": 7, "type": "PLANNER_RESPONSE", "content": "resumed"},
+            ],
+        )
+        sib_cands, sib_b = stop_hook_event.find_current_turn_agy_onboards(
+            {"conversationId": f"conv-sib-{sib_status}", "transcriptPath": sw_sib_tx}
+        )
+        assert sib_b == expected_b
+        assert len(sib_cands) == expected_len
+
+    # 25. Unambiguous single-call step-less synthetic transcripts recover candidates and
+    #     failed_attempts, while interleaved SYSTEM_MESSAGE or multi-call step-less clears.
+    stepless_ok_dir = tmp_path / "stepless_single_ok"
+    stepless_ok_dir.mkdir()
+    stepless_ok_tx = _transcript(
+        stepless_ok_dir,
+        [
+            {"type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            {
+                k: v
+                for k, v in _agy_start_session_generic(1, uuid_e, csid_e).items()
+                if k != "step_index"
+            },
+        ],
+    )
+    sl_ok_c, sl_ok_f, _ = stop_hook_event.inspect_current_turn_agy_onboards(
+        {"conversationId": "conv-sl-ok", "transcriptPath": stepless_ok_tx}
+    )
+    assert len(sl_ok_c) == 1 and sl_ok_c[0][0]["uuid"] == uuid_e
+    assert sl_ok_f == []
+
+    stepless_err_dir = tmp_path / "stepless_single_err"
+    stepless_err_dir.mkdir()
+    stepless_err_tx = _transcript(
+        stepless_err_dir,
+        [
+            {"type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            {"type": "GENERIC", "status": "ERROR", "content": "connection refused"},
+        ],
+    )
+    sl_err_c, sl_err_f, _ = stop_hook_event.inspect_current_turn_agy_onboards(
+        {"conversationId": "conv-sl-err", "transcriptPath": stepless_err_tx}
+    )
+    assert sl_err_c == []
+    assert len(sl_err_f) == 1
+
+    stepless_sys_dir = tmp_path / "stepless_interleaved_sys"
+    stepless_sys_dir.mkdir()
+    stepless_sys_tx = _transcript(
+        stepless_sys_dir,
+        [
+            {"type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            {"type": "SYSTEM_MESSAGE", "content": "Reminder: wait"},
+            {
+                k: v
+                for k, v in _agy_start_session_generic(1, uuid_e, csid_e).items()
+                if k != "step_index"
+            },
+        ],
+    )
+    assert stop_hook_event.inspect_current_turn_agy_onboards(
+        {"conversationId": "conv-sl-sys", "transcriptPath": stepless_sys_tx}
+    ) == ([], [], None)
+
+    stepless_multi_dir = tmp_path / "stepless_multi_call"
+    stepless_multi_dir.mkdir()
+    stepless_multi_tx = _transcript(
+        stepless_multi_dir,
+        [
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "read_file"}, _agy_start_session_call()],
+            },
+            {"type": "GENERIC", "content": "file out"},
+            {
+                k: v
+                for k, v in _agy_start_session_generic(2, uuid_e, csid_e).items()
+                if k != "step_index"
+            },
+        ],
+    )
+    assert stop_hook_event.inspect_current_turn_agy_onboards(
+        {"conversationId": "conv-sl-multi", "transcriptPath": stepless_multi_tx}
+    ) == ([], [], None)
+
+    # 26. Stop-hook block requires <SYSTEM_MESSAGE> wrapper, and [Message] wakeup followed
+    #     by a host stop-block in the same sys_run still anchors Turn 2 at the wakeup step.
+    assert (
+        stop_hook_event._is_agy_stop_hook_block(
+            {"type": "SYSTEM_MESSAGE", "content": "Stop hook blocked termination: bare"}
+        )
+        is False
+    )
+    assert (
+        stop_hook_event._is_agy_stop_hook_block(
+            {
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>Stop hook blocked termination: wrapped</SYSTEM_MESSAGE>",
+            }
+        )
+        is True
+    )
+    wake_then_blk_dir = tmp_path / "wake_then_stop_block"
+    wake_then_blk_dir.mkdir()
+    wake_then_blk_tx = _transcript(
+        wake_then_blk_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "t1"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+            _agy_start_session_generic(2, uuid_e, csid_e),
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "closing"},
+            {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"},
+            {
+                "step_index": 5,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg("Stop hook blocked termination: lint"),
+            },
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "content": "post-block",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+            {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": "ok"},
+            {"step_index": 8, "type": "PLANNER_RESPONSE", "content": "done"},
+        ],
+    )
+    wtb_payload = {"conversationId": "conv-wtb", "transcriptPath": wake_then_blk_tx}
+    assert stop_hook_event.find_current_turn_agy_onboards(wtb_payload) == ([], 4)
+    assert stop_hook_event.normalize_stop_hook(wtb_payload, host="agy").tool_count == 1

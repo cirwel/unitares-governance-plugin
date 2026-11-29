@@ -2283,3 +2283,51 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert out_blk["decision"] == "deny"
     assert UUID_A in out_blk["reason"]
     assert CSID_A in out_blk["reason"]
+
+    # Monotonic '>' guard on pending-mint marker: a lower or equal turn_boundary_step
+    # (e.g. marker has turn_boundary_step=5, transcript has boundary=0) must NOT unlock
+    # a second concurrent mint, whereas strictly advancing boundary (6 > 5) unlocks.
+    slot_mono = "conv-monotonic-marker"
+    tx_mono = tmp_path / "mono_marker.jsonl"
+    tx_mono.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}) + "\n"
+    )
+    marker_file = fake_home / ".unitares" / f".agy-turn-mint-{slot_mono}.json"
+    marker_file.parent.mkdir(parents=True, exist_ok=True)
+    marker_file.write_text(
+        json.dumps(
+            {
+                "ts": time.time(),
+                "turn_boundary_step": 5,
+                "tool_call_id": "toolu_first",
+                "baseline_failed_count": 0,
+            }
+        )
+    )
+    marker_file.chmod(0o600)
+    mono_payload = _agy_pre_tool_payload(
+        slot_mono,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    mono_payload["toolCall"]["id"] = "toolu_second"
+    mono_payload["transcriptPath"] = str(tx_mono)
+    out_mono_deny = _run_inject_agy(mono_payload, home_dir=fake_home)
+    assert out_mono_deny["decision"] == "deny"
+
+    tx_mono.write_text(
+        "\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}),
+                json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": "done"}),
+                json.dumps({"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}),
+            ]
+        )
+        + "\n"
+    )
+    # Wakeup stops at step 6 (> 5), unlocking the prior turn's marker.
+    out_mono_allow = _run_inject_agy(mono_payload, home_dir=fake_home)
+    assert out_mono_allow["decision"] == "allow"

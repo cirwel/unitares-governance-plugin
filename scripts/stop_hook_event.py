@@ -226,7 +226,7 @@ def _model_from_transcript(payload: Mapping[str, Any], maximum: int = 160) -> st
     for line in reversed(lines):
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(entry, dict) or entry.get("type") != "assistant":
             continue
@@ -484,8 +484,22 @@ def _has_step_gap(earlier: Mapping[str, Any], later: Mapping[str, Any]) -> bool:
     return l_step != e_step + 1
 
 
-def _unwrap_agy_system_message(content: str) -> str:
-    """Strip Antigravity's outer ``<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>`` host wrapper if present."""
+def _is_intra_batch_generic_gap(
+    earlier: Mapping[str, Any], later: Mapping[str, Any]
+) -> bool:
+    """Return True when a step_index gap sits strictly inside a tool-output batch."""
+    if later.get("type") != "GENERIC":
+        return False
+    earlier_type = earlier.get("type")
+    if earlier_type == "GENERIC":
+        return True
+    if earlier_type == "PLANNER_RESPONSE" and bool(earlier.get("tool_calls")):
+        return True
+    return False
+
+
+def _unwrap_agy_system_message_strict(content: str) -> str | None:
+    """Return unwrapped body only when ``content`` carries Antigravity's ``<SYSTEM_MESSAGE>`` wrapper."""
     stripped = content.strip()
     if stripped.startswith(_AGY_SYSMSG_PREAMBLE_PREFIX):
         open_idx = stripped.find(_AGY_SYSMSG_OPEN_TAG, len(_AGY_SYSMSG_PREAMBLE_PREFIX))
@@ -494,22 +508,30 @@ def _unwrap_agy_system_message(content: str) -> str:
             if inner.endswith(_AGY_SYSMSG_CLOSE_TAG):
                 inner = inner[: -len(_AGY_SYSMSG_CLOSE_TAG)]
             return inner
+        return None
     if stripped.startswith(_AGY_SYSMSG_OPEN_TAG):
         inner = stripped[len(_AGY_SYSMSG_OPEN_TAG) :]
         if inner.endswith(_AGY_SYSMSG_CLOSE_TAG):
             inner = inner[: -len(_AGY_SYSMSG_CLOSE_TAG)]
         return inner
-    return content
+    return None
+
+
+def _unwrap_agy_system_message(content: str) -> str:
+    """Strip Antigravity's outer ``<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>`` host wrapper if present."""
+    unwrapped = _unwrap_agy_system_message_strict(content)
+    return unwrapped if unwrapped is not None else content
 
 
 def _is_agy_stop_hook_block(entry: Mapping[str, Any]) -> bool:
-    """Return True only when the host's root SYSTEM_MESSAGE body is a Stop-hook block."""
+    """Return True only when a host-wrapped ``<SYSTEM_MESSAGE>`` body is a Stop-hook block."""
     content = entry.get("content")
     if not isinstance(content, str):
         return False
-    return _unwrap_agy_system_message(content).lstrip().startswith(
-        _AGY_STOP_HOOK_BLOCK_PREFIX
-    )
+    inner = _unwrap_agy_system_message_strict(content)
+    if inner is None:
+        return False
+    return inner.lstrip().startswith(_AGY_STOP_HOOK_BLOCK_PREFIX)
 
 
 def _is_agy_in_turn_nudge(entry: Mapping[str, Any]) -> bool:
@@ -528,13 +550,21 @@ def _completed_swarm_wait(
     batch_generics: list[dict[str, Any]],
     prefix_count: int,
 ) -> bool:
-    """Return True when ``owning_planner`` invoked ``swarm_wait`` and its positional GENERIC finished.
+    """Return True when ``owning_planner`` invoked ``swarm_wait`` and all batch calls finished.
 
     ``swarm_wait`` is the only verified turn-suspending tool in current Antigravity
     transcripts; extend this check if future host tools suspend a turn mid-call.
     """
     raw_calls = owning_planner.get("tool_calls")
-    if not isinstance(raw_calls, list):
+    if not isinstance(raw_calls, list) or not raw_calls:
+        return False
+    expected_calls = len(raw_calls)
+    if prefix_count < expected_calls or len(batch_generics) < expected_calls:
+        return False
+    if any(
+        g.get("status") not in ("DONE", "ERROR")
+        for g in batch_generics[:expected_calls]
+    ):
         return False
     for call_idx, call in enumerate(raw_calls):
         if not (
@@ -542,8 +572,6 @@ def _completed_swarm_wait(
             and isinstance(call.get("name"), str)
             and call["name"].strip() == "swarm_wait"
         ):
-            continue
-        if call_idx >= prefix_count:
             continue
         matched = batch_generics[call_idx]
         if matched.get("status") == "DONE" and not matched.get("error"):
@@ -670,7 +698,6 @@ def _agy_system_run_boundary_entry(
     prev_entry: dict[str, Any] | None,
     *,
     after_sys_type: str | None,
-    skipped_invalid: bool,
     truncated_at_start: bool,
     decoded_cache: dict[int, tuple[dict[str, Any] | None, bool]] | None = None,
     owner_cache: dict[int, tuple[dict[str, Any] | None, list[dict[str, Any]], int]]
@@ -692,8 +719,10 @@ def _agy_system_run_boundary_entry(
       with no ``tool_calls`` before ``Stop`` fires (2,447/2,447 wakeups verified).
     - Parallel tool batches increment ``step_index`` by ``+1`` on 37,279/37,287
       (99.98%) transitions on disk; all 8 exceptions are genuinely omitted or
-      out-of-order ``GENERIC`` lines. Every non-boundary backward transition enforces
-      ``+1`` ``step_index`` continuity and aborts fail-closed on any gap.
+      out-of-order ``GENERIC`` lines. Every backward transition enforces ``+1``
+      ``step_index`` continuity (allowing intra-batch ``PLANNER(tool_calls) -> GENERIC``
+      and ``GENERIC -> GENERIC`` gaps during turn slicing while rejecting positional
+      ambiguous matches).
     - ``ERROR_MESSAGE`` and ``CHECKPOINT`` stay in-turn when contiguous: ``ERROR_MESSAGE``
       precedes an in-turn retry ``PLANNER_RESPONSE``, compaction ``CHECKPOINT`` precedes
       ``PLANNER_RESPONSE``, and ``# Browser Session Checkpoint`` precedes a mid-turn
@@ -704,32 +733,32 @@ def _agy_system_run_boundary_entry(
     - ``invoke_subagent`` returns its ``GENERIC`` creation ack synchronously in-turn;
       ``swarm_wait`` is the only verified turn-suspending tool (fires ``Stop`` per
       ``checkins.log`` when its positional ``GENERIC`` has ``status == "DONE"`` with
-      no error and the batch completed).
+      no error and every sibling in the batch reached ``DONE``/``ERROR``).
     """
-    has_stop_block = any(_is_agy_stop_hook_block(sys_entry) for sys_entry in sys_run)
+    starts_with_stop_block = _is_agy_stop_hook_block(sys_run[0])
     first_step = _int_step_or_none(sys_run[0])
 
     if (
         prev_entry is None
         and not truncated_at_start
-        and not skipped_invalid
         and first_step == 0
-        and not has_stop_block
+        and not starts_with_stop_block
     ):
         return sys_run[0], False
 
-    if skipped_invalid or prev_entry is None:
+    if prev_entry is None:
+        return None, True
+
+    if _has_step_gap(prev_entry, sys_run[0]):
         return None, True
 
     prev_type = prev_entry.get("type")
     if after_sys_type == "GENERIC":
         if prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls"):
             return None, True
-        if _has_step_gap(prev_entry, sys_run[0]):
-            return None, True
         return None, False
 
-    if not has_stop_block and not all(
+    if not starts_with_stop_block and not all(
         _is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run
     ):
         if prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls"):
@@ -746,15 +775,10 @@ def _agy_system_run_boundary_entry(
             )
             if owning_planner is None:
                 return None, True
-            raw_calls = owning_planner.get("tool_calls")
-            expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
-            if prefix_count >= expected_calls and _completed_swarm_wait(
+            if _completed_swarm_wait(
                 owning_planner, batch_generics, prefix_count
             ):
                 return sys_run[0], False
-
-    if _has_step_gap(prev_entry, sys_run[0]):
-        return None, True
 
     return None, False
 
@@ -783,7 +807,11 @@ def _agy_current_turn_slice(
         scan_aborted = True
         entry = None
     while entry is not None:
-        if after_entry is not None and _has_step_gap(entry, after_entry):
+        if (
+            after_entry is not None
+            and _has_step_gap(entry, after_entry)
+            and not _is_intra_batch_generic_gap(entry, after_entry)
+        ):
             scan_aborted = True
             break
         step_type = entry.get("type")
@@ -829,12 +857,13 @@ def _agy_current_turn_slice(
                 prev_line_idx,
                 prev_entry,
                 after_sys_type=after_type,
-                skipped_invalid=skipped_invalid,
                 truncated_at_start=truncated_at_start,
                 decoded_cache=decoded_cache,
                 owner_cache=owner_cache,
             )
             if boundary_entry is not None:
+                if last_block_idx is not None and after_type != "GENERIC":
+                    turn_entries_reversed.extend(reversed(sys_run[last_block_idx:]))
                 found_turn_start = True
                 boundary_step = _int_step_or_none(boundary_entry)
                 if boundary_step is not None:
@@ -1165,42 +1194,54 @@ def clear_agy_turn_mint_marker(slot: str) -> None:
         pass
 
 
-def inspect_current_turn_agy_onboards(
+def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
 ) -> tuple[
     list[tuple[dict[str, Any], dict[str, str]]],
     list[dict[str, Any]],
     int | None,
+    bool,
 ]:
-    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
+    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step, inconclusive_scan)``."""
     session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
     tail = _read_agy_transcript_tail(payload, session_id, check_subagent=False)
     if tail is None:
-        return [], [], None
+        return [], [], None, False
     lines, truncated_at_start, _is_subagent, transcript_path_used = tail
-    turn_entries, _found_turn_start, turn_boundary_step, _reached_bof = (
+    turn_entries, found_turn_start, turn_boundary_step, reached_bof = (
         _agy_current_turn_slice(lines, truncated_at_start=truncated_at_start)
     )
+    inconclusive = not found_turn_start and not reached_bof
     if not turn_entries:
-        return [], [], turn_boundary_step
+        return [], [], turn_boundary_step, inconclusive
 
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
     prev_batch_step: int | None = None
+    allow_stepless_single = False
     generic_idx = 0
     for entry in turn_entries:
         step_type = entry.get("type")
         if step_type == "PLANNER_RESPONSE":
             pending_meta = _agy_driver_onboard_call_meta(entry)
             generic_idx = 0
+            allow_stepless_single = False
             prev_batch_step = _int_step_or_none(entry) if pending_meta else None
             if pending_meta and prev_batch_step is None:
-                pending_meta.clear()
+                raw_calls = entry.get("tool_calls")
+                if isinstance(raw_calls, list) and len(raw_calls) == 1:
+                    allow_stepless_single = True
+                else:
+                    pending_meta.clear()
             continue
         if pending_meta:
             curr_step = _int_step_or_none(entry)
-            if (
+            if allow_stepless_single:
+                allow_stepless_single = False
+                if step_type != "GENERIC" or curr_step is not None:
+                    pending_meta.clear()
+            elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
                 or curr_step != prev_batch_step + 1
@@ -1231,6 +1272,20 @@ def inspect_current_turn_agy_onboards(
                     prev_batch_step = None
             generic_idx += 1
 
+    return candidates, failed_attempts, turn_boundary_step, inconclusive
+
+
+def inspect_current_turn_agy_onboards(
+    payload: Mapping[str, Any],
+) -> tuple[
+    list[tuple[dict[str, Any], dict[str, str]]],
+    list[dict[str, Any]],
+    int | None,
+]:
+    """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
+    candidates, failed_attempts, turn_boundary_step, _inconclusive = (
+        _inspect_current_turn_agy_onboards_internal(payload)
+    )
     return candidates, failed_attempts, turn_boundary_step
 
 
@@ -1242,21 +1297,23 @@ def find_current_turn_agy_onboards(
     return candidates, turn_boundary_step
 
 
-def recover_agy_identity_from_transcript(
+def _recover_agy_identity_with_status(
     raw: str | Mapping[str, Any],
     *,
     workspace: str | Path,
     slot: str,
-) -> bool:
-    """Recover an agent-minted start_session/onboard binding from the current agy turn."""
+) -> tuple[bool, bool]:
+    """Return ``(recovered, inconclusive_unbound_scan)`` for the current agy turn."""
     slot_clean = (slot or "").strip()
     if not slot_clean:
-        return False
+        return False, False
     clear_agy_turn_mint_marker(slot_clean)
     payload = _decode_payload(raw)
-    candidates, _turn_boundary_step = find_current_turn_agy_onboards(payload)
+    candidates, _failed, _turn_boundary_step, inconclusive = (
+        _inspect_current_turn_agy_onboards_internal(payload)
+    )
     if not candidates:
-        return False
+        return False, inconclusive
 
     try:
         from onboard_helper import _update_cache_transaction
@@ -1361,7 +1418,20 @@ def recover_agy_identity_from_transcript(
         _touch_binding_activity(
             slot_clean, chosen["uuid"], chosen["client_session_id"]
         )
-    return bool(committed or matched_existing)
+    return bool(committed or matched_existing), False
+
+
+def recover_agy_identity_from_transcript(
+    raw: str | Mapping[str, Any],
+    *,
+    workspace: str | Path,
+    slot: str,
+) -> bool:
+    """Recover an agent-minted start_session/onboard binding from the current agy turn."""
+    recovered, _inconclusive = _recover_agy_identity_with_status(
+        raw, workspace=workspace, slot=slot
+    )
+    return recovered
 
 
 def normalize_agy(payload: Mapping[str, Any]) -> StopHookEvent:
@@ -1728,14 +1798,16 @@ def main(argv: list[str] | None = None, stdin_text: str | None = None) -> int:
         if args.host != "agy":
             return 2
         try:
-            ok = recover_agy_identity_from_transcript(
+            ok, inconclusive = _recover_agy_identity_with_status(
                 raw,
                 workspace=args.workspace or os.getcwd(),
                 slot=args.slot,
             )
         except Exception:
             return 1
-        return 0 if ok else 1
+        if ok:
+            return 0
+        return 2 if inconclusive else 1
     try:
         event = normalize_stop_hook(
             raw,
