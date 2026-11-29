@@ -1916,9 +1916,9 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
     uuid_g = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     csid_g = "agent-dddddddd-guard"
 
-    # 1. Corrupted raw line between GENERIC(step 3) and SYSTEM_MESSAGE(step 5) must NOT
-    #    manufacture a fake step_index gap > 1 boundary; and a deeply nested JSON line in
-    #    an earlier turn or in-turn must never raise RecursionError.
+    # 1a. Corrupted raw line before an in-turn nudge SYSTEM_MESSAGE(step 5) stays in-turn
+    #     (boundary 0); and a deeply nested JSON line in an earlier turn or in-turn never
+    #     raises RecursionError.
     corrupt_tx = tmp_path / "corrupt_gap.jsonl"
     deep_nested = "{" * 5000 + "}" * 5000
     corrupt_lines = [
@@ -1939,7 +1939,7 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
             {
                 "step_index": 5,
                 "type": "SYSTEM_MESSAGE",
-                "content": _wrap_host_sysmsg("[Message] async subagent progress"),
+                "content": _wrap_host_sysmsg("Reminder: work efficiently..."),
             }
         ),
         "[" * 5000 + "]" * 5000,  # in-turn recursion bomb
@@ -1963,6 +1963,50 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
     assert ev_c.tool_count == 3
     assert ev_c.tool_names == ("call_mcp_tool", "read_file", "edit_file")
 
+    # 1b. Corrupted predecessor line immediately before a candidate wakeup SYSTEM_MESSAGE
+    #     (e.g. damaged closing PLANNER_RESPONSE(3)) fails closed: found_turn_start=False,
+    #     turn_boundary_step=None, candidates=[], tool_count=None.
+    corrupt_wake_tx = tmp_path / "corrupt_before_wakeup.jsonl"
+    corrupt_wake_tx.write_bytes(
+        b"\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}).encode(),
+                json.dumps(
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [_agy_start_session_call()],
+                    }
+                ).encode(),
+                json.dumps(_agy_start_session_generic(2, uuid_g, csid_g)).encode(),
+                b"{malformed",
+                json.dumps(
+                    {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}
+                ).encode(),
+                json.dumps(
+                    {
+                        "step_index": 5,
+                        "type": "PLANNER_RESPONSE",
+                        "content": "Turn 2 after malformed Turn 1 close.",
+                        "tool_calls": [{"name": "edit_file"}],
+                    }
+                ).encode(),
+            ]
+        )
+        + b"\n"
+    )
+    cw_payload = {
+        "conversationId": "conv-corrupt-wake",
+        "transcriptPath": str(corrupt_wake_tx),
+    }
+    cw_cands, cw_boundary = stop_hook_event.find_current_turn_agy_onboards(cw_payload)
+    assert cw_cands == []
+    assert cw_boundary is None
+    ev_cw = stop_hook_event.normalize_stop_hook(cw_payload, host="agy")
+    assert ev_cw.response_text == "Turn 2 after malformed Turn 1 close."
+    assert ev_cw.tool_count is None
+    assert ev_cw.tool_names == ()
+
     # 2. Nudge-only SYSTEM_MESSAGE run ("Reminder:" / "Plan mode is ") after swarm_wait
     #    GENERIC or step gap stays in-turn, while invoke_subagent -> GENERIC(ack) ->
     #    SYSTEM_MESSAGE("[Message] ...") -> PLANNER_RESPONSE stays in-turn until Stop.
@@ -1978,7 +2022,7 @@ def test_agy_corrupt_line_nudge_only_invoke_subagent_and_recursion_guards(
                 "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
             },
             _agy_start_session_generic(2, uuid_g, csid_g),
-            {"step_index": 3, "type": "GENERIC", "content": "returned immediately"},
+            {"step_index": 3, "type": "GENERIC", "content": "suspended and resumed"},
             {
                 "step_index": 5,
                 "type": "SYSTEM_MESSAGE",
@@ -2473,3 +2517,113 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     deep_obj = "{" + '"a":' * 4000 + "1" + "}" * 4000
     assert stop_hook_event._unwrap_agy_arg_string(deep_obj) == deep_obj
     assert stop_hook_event._parse_onboard_json_lines(deep_obj) is None
+
+    # 8. Incomplete swarm_wait parallel batch [PLANNER(swarm_wait, read_file), GENERIC(waiting),
+    #    SYS("[Message]")] stays at boundary 0 before and after GENERIC(read_file) lands.
+    sw_partial_dir = tmp_path / "sw_partial_batch"
+    sw_partial_dir.mkdir()
+    sw_partial_steps = [
+        {"step_index": 0, "type": "USER_INPUT", "content": "/swarm"},
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "swarm_wait"}, {"name": "read_file"}],
+        },
+        {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+        {"step_index": 3, "type": "SYSTEM_MESSAGE", "content": "[Message] early ping"},
+    ]
+    sw_partial_tx = _transcript(sw_partial_dir, sw_partial_steps)
+    swp_payload = {"conversationId": "conv-sw-partial", "transcriptPath": sw_partial_tx}
+    assert stop_hook_event.find_current_turn_agy_onboards(swp_payload)[1] == 0
+    _transcript(
+        sw_partial_dir,
+        sw_partial_steps + [{"step_index": 4, "type": "GENERIC", "content": "file data"}],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(swp_payload)[1] == 0
+
+    # 9. Post-GENERIC step gap onto a Reminder followed by contiguous [Message] (step 4 -> 5)
+    #    stays monotonically at boundary 0 rather than flipping 0 -> 4.
+    rem_then_msg_dir = tmp_path / "rem_then_msg"
+    rem_then_msg_dir.mkdir()
+    rem_steps = [
+        {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]},
+        {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "ok"},
+        {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "Reminder: continue"},
+    ]
+    rem_tx = _transcript(rem_then_msg_dir, rem_steps)
+    rem_payload = {"conversationId": "conv-rem-msg", "transcriptPath": rem_tx}
+    assert stop_hook_event.find_current_turn_agy_onboards(rem_payload)[1] == 0
+    _transcript(
+        rem_then_msg_dir,
+        rem_steps
+        + [
+            {"step_index": 5, "type": "SYSTEM_MESSAGE", "content": "[Message] progress"},
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "content": "Done.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+        ],
+    )
+    assert stop_hook_event.find_current_turn_agy_onboards(rem_payload)[1] == 0
+
+    # 10. Truncated tail starting at [SYS(4, stop-block), SYS(6, "[Message] wake"), PLANNER(7)]
+    #     uses the visible intra-run step gap (6 - 4 > 1) -> boundary 6, tool_count == 1;
+    #     and _is_agy_stop_hook_block tolerates missing trailing </SYSTEM_MESSAGE>.
+    assert stop_hook_event._is_agy_stop_hook_block(
+        {
+            "type": "SYSTEM_MESSAGE",
+            "content": (
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                "<SYSTEM_MESSAGE>\nStop hook blocked termination: check board"
+            ),
+        }
+    )
+    window_gap = 1024
+    monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", window_gap)
+    trunc_gap_tx = tmp_path / "trunc_visible_gap.jsonl"
+    tg_tail = (
+        json.dumps(
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": _wrap_host_sysmsg("Stop hook blocked termination: wait"),
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 7,
+                "type": "PLANNER_RESPONSE",
+                "content": "Post-gap turn.",
+                "tool_calls": [{"name": "edit_file"}],
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    tg_empty_len = len(
+        (json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": ""}) + "\n").encode()
+    )
+    tg_fill = window_gap + 120 - len(tg_tail) - tg_empty_len
+    assert tg_fill > 0
+    tg_step3 = (
+        json.dumps(
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "p" * tg_fill}
+        )
+        + "\n"
+    ).encode("utf-8")
+    tg_prefix = (
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "x" * 600}) + "\n"
+    ).encode("utf-8")
+    trunc_gap_tx.write_bytes(tg_prefix + tg_step3 + tg_tail)
+    tg_payload = {"conversationId": "conv-trunc-gap", "transcriptPath": str(trunc_gap_tx)}
+    assert stop_hook_event.find_current_turn_agy_onboards(tg_payload) == ([], 6)
+    ev_tg = stop_hook_event.normalize_stop_hook(tg_payload, host="agy")
+    assert ev_tg.tool_count == 1
+    assert ev_tg.tool_names == ("edit_file",)

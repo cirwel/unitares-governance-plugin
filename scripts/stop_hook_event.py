@@ -459,18 +459,18 @@ def _int_step_or_none(entry: Mapping[str, Any]) -> int | None:
 def _unwrap_agy_system_message(content: str) -> str:
     """Strip Antigravity's outer ``<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>`` host wrapper if present."""
     stripped = content.strip()
-    if stripped.startswith(_AGY_SYSMSG_PREAMBLE_PREFIX) and stripped.endswith(
-        _AGY_SYSMSG_CLOSE_TAG
-    ):
+    if stripped.startswith(_AGY_SYSMSG_PREAMBLE_PREFIX):
         open_idx = stripped.find(_AGY_SYSMSG_OPEN_TAG, len(_AGY_SYSMSG_PREAMBLE_PREFIX))
         if open_idx != -1:
-            return stripped[
-                open_idx + len(_AGY_SYSMSG_OPEN_TAG) : -len(_AGY_SYSMSG_CLOSE_TAG)
-            ]
-    if stripped.startswith(_AGY_SYSMSG_OPEN_TAG) and stripped.endswith(
-        _AGY_SYSMSG_CLOSE_TAG
-    ):
-        return stripped[len(_AGY_SYSMSG_OPEN_TAG) : -len(_AGY_SYSMSG_CLOSE_TAG)]
+            inner = stripped[open_idx + len(_AGY_SYSMSG_OPEN_TAG) :]
+            if inner.endswith(_AGY_SYSMSG_CLOSE_TAG):
+                inner = inner[: -len(_AGY_SYSMSG_CLOSE_TAG)]
+            return inner
+    if stripped.startswith(_AGY_SYSMSG_OPEN_TAG):
+        inner = stripped[len(_AGY_SYSMSG_OPEN_TAG) :]
+        if inner.endswith(_AGY_SYSMSG_CLOSE_TAG):
+            inner = inner[: -len(_AGY_SYSMSG_CLOSE_TAG)]
+        return inner
     return content
 
 
@@ -487,6 +487,7 @@ def _is_agy_stop_hook_block(entry: Mapping[str, Any]) -> bool:
 def _is_agy_in_turn_nudge(entry: Mapping[str, Any]) -> bool:
     """Return True when a SYSTEM_MESSAGE carries only an in-turn reminder or mode nudge."""
     content = entry.get("content")
+    # Non-string or empty SYSTEM_MESSAGE content intentionally fails safe as non-boundary.
     if not isinstance(content, str):
         return True
     inner = _unwrap_agy_system_message(content).lstrip()
@@ -580,6 +581,28 @@ def _resolve_owning_planner_for_generics(
     return None, []
 
 
+def _newest_intra_run_gap_entry(
+    sys_run: list[dict[str, Any]], *, min_wakeup_idx: int = 1
+) -> dict[str, Any] | None:
+    """Return the newest non-nudge, non-stop-block entry in ``sys_run`` after a step gap > 1.
+
+    ``sys_run`` is coalesced only across adjacent lines with ``not skipped_invalid``,
+    so every ``sys_run[k - 1]`` and ``sys_run[k]`` pair is uncorrupted.
+    """
+    for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
+        prev_s_step = _int_step_or_none(sys_run[k - 1])
+        curr_s_step = _int_step_or_none(sys_run[k])
+        if (
+            prev_s_step is not None
+            and curr_s_step is not None
+            and curr_s_step - prev_s_step > 1
+            and not _is_agy_in_turn_nudge(sys_run[k])
+            and not _is_agy_stop_hook_block(sys_run[k])
+        ):
+            return sys_run[k]
+    return None
+
+
 def _agy_system_run_boundary_entry(
     lines: list[bytes],
     sys_run: list[dict[str, Any]],
@@ -620,20 +643,18 @@ def _agy_system_run_boundary_entry(
     min_wakeup_idx = 0 if last_block_idx is None else last_block_idx + 1
     first_step = _int_step_or_none(sys_run[0])
     if prev_entry is None:
+        if not skipped_invalid:
+            gap_entry = _newest_intra_run_gap_entry(
+                sys_run, min_wakeup_idx=min_wakeup_idx
+            )
+            if gap_entry is not None:
+                return gap_entry
         if first_step != 0 and (truncated_at_start or skipped_invalid):
             return None
-        for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
-            prev_s_step = _int_step_or_none(sys_run[k - 1])
-            curr_s_step = _int_step_or_none(sys_run[k])
-            if (
-                prev_s_step is not None
-                and curr_s_step is not None
-                and curr_s_step - prev_s_step > 1
-                and not _is_agy_in_turn_nudge(sys_run[k])
-                and not _is_agy_stop_hook_block(sys_run[k])
-            ):
-                return sys_run[k]
         return sys_run[0] if last_block_idx is None else None
+
+    if skipped_invalid:
+        return None
 
     prev_type = prev_entry.get("type")
     owning_planner: dict[str, Any] | None = None
@@ -653,17 +674,9 @@ def _agy_system_run_boundary_entry(
         batch_complete = len(batch_generics) >= expected_calls
 
     if batch_complete:
-        for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
-            prev_s_step = _int_step_or_none(sys_run[k - 1])
-            curr_s_step = _int_step_or_none(sys_run[k])
-            if (
-                prev_s_step is not None
-                and curr_s_step is not None
-                and curr_s_step - prev_s_step > 1
-                and not _is_agy_in_turn_nudge(sys_run[k])
-                and not _is_agy_stop_hook_block(sys_run[k])
-            ):
-                return sys_run[k]
+        gap_entry = _newest_intra_run_gap_entry(sys_run, min_wakeup_idx=min_wakeup_idx)
+        if gap_entry is not None:
+            return gap_entry
 
     if last_block_idx is not None:
         return None
@@ -678,16 +691,19 @@ def _agy_system_run_boundary_entry(
 
     prev_step = _int_step_or_none(prev_entry)
     if (
-        not skipped_invalid
-        and batch_complete
+        batch_complete
         and first_step is not None
         and prev_step is not None
         and first_step - prev_step > 1
+        and not _is_agy_in_turn_nudge(sys_run[0])
+        and not _is_agy_stop_hook_block(sys_run[0])
     ):
         return sys_run[0]
 
-    if owning_planner is not None and _completed_swarm_wait(
-        owning_planner, batch_generics
+    if (
+        batch_complete
+        and owning_planner is not None
+        and _completed_swarm_wait(owning_planner, batch_generics)
     ):
         return sys_run[0]
     return None
@@ -753,12 +769,21 @@ def _agy_current_turn_slice(
                             break
                 break
             if (
-                prev_entry is None
-                and (truncated_at_start or skipped_invalid)
+                skipped_invalid
                 and first_step != 0
+                and (
+                    prev_entry is None
+                    or (
+                        after_type != "GENERIC"
+                        and not any(_is_agy_stop_hook_block(s) for s in sys_run)
+                        and not all(_is_agy_in_turn_nudge(s) for s in sys_run)
+                    )
+                )
             ):
-                # Either the tail window or a corrupted leading line hid the
-                # predecessor step; keep found_turn_start=False.
+                # An unreadable predecessor before a candidate wakeup run makes the
+                # turn boundary unknowable; stop fail-closed (found_turn_start=False).
+                break
+            if prev_entry is None and truncated_at_start and first_step != 0:
                 break
             if skipped_invalid:
                 turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
@@ -789,12 +814,10 @@ def _agy_turn_from_transcript(
     )
     response_text = ""
     ordered_names: list[str] = []
-    saw_planner = False
 
     for entry in turn_entries:
         if entry.get("type") != "PLANNER_RESPONSE":
             continue
-        saw_planner = True
         content = entry.get("content")
         if isinstance(content, str) and content.strip():
             response_text = content
@@ -808,7 +831,7 @@ def _agy_turn_from_transcript(
                 ):
                     ordered_names.append(call["name"].strip())
 
-    if not found_turn_start and (truncated_at_start or not saw_planner):
+    if not found_turn_start:
         return response_text, None, (), is_subagent
 
     return response_text, len(ordered_names), tuple(ordered_names), is_subagent
