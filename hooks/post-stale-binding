@@ -2,13 +2,16 @@
 # UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
 #
 # Runs synchronously after governance MCP calls so eviction completes before
-# the model's next recovery tool call starts. Healthy calls exit in <1ms pure
-# bash without spawning Python; when a refusal token is present, stale_binding.py
-# verifies the envelope and marks ~/.unitares/session-<slot>.json
-# prior_process=true (prior_process_reason=server_rejected).
+# the model's next recovery tool call starts. Healthy calls exit in <1ms/byte
+# buffered read + LC_ALL=C pattern match without spawning Python; when a
+# refusal token is present, stale_binding.py verifies the envelope and marks
+# ~/.unitares/session-<slot>.json prior_process=true
+# (prior_process_reason=server_rejected, scoped to binding + host process).
 #
 # Never blocks or produces output on failure (always exits 0).
 set -uo pipefail
+
+export UNITARES_HOOK_HOST_PPID="${UNITARES_HOOK_HOST_PPID:-${UNITARES_HOOK_HOST_PID:-$PPID}}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -37,13 +40,20 @@ if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
   exit 0
 fi
 
-HOOK_INPUT=""
-IFS= read -r -d '' -n 1048577 HOOK_INPUT || true
+_SAVED_LC_ALL="${LC_ALL:-}"
+_HAD_LC_ALL="${LC_ALL+1}"
+LC_ALL=C
+
+if [[ -x /usr/bin/head ]]; then
+  HOOK_INPUT="$(/usr/bin/head -c 1048577 2>/dev/null)" || true
+else
+  HOOK_INPUT="$(head -c 1048577 2>/dev/null)" || true
+fi
 if [[ -z "${HOOK_INPUT}" || ${#HOOK_INPUT} -gt 1048576 ]]; then
   exit 0
 fi
 
-# Fast path (<1ms, zero forks): skip Python completely on healthy responses.
+# Fast path: byte-wise ASCII match (avoids Bash 3.2 UTF-8 mbrtowc scan).
 case "${HOOK_INPUT}" in
   *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*)
     ;;
@@ -51,6 +61,12 @@ case "${HOOK_INPUT}" in
     exit 0
     ;;
 esac
+
+if [[ -n "${_HAD_LC_ALL}" ]]; then
+  export LC_ALL="${_SAVED_LC_ALL}"
+else
+  unset LC_ALL
+fi
 
 HELPER="${PLUGIN_ROOT}/scripts/stale_binding.py"
 if [[ ! -f "${HELPER}" ]]; then
