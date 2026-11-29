@@ -396,6 +396,15 @@ def _is_subagent_first_line(first_line: bytes) -> bool:
         return bool(_SUBAGENT_STEP0_RE.search(first_line[:512]))
 
 
+def _decode_agy_transcript_line(raw_line: bytes) -> dict[str, Any] | None:
+    """Parse one JSON object line, returning None on malformed or deeply nested input."""
+    try:
+        item = json.loads(raw_line)
+    except (ValueError, RecursionError):
+        return None
+    return item if isinstance(item, dict) else None
+
+
 def _read_agy_transcript_tail(
     payload: Mapping[str, Any],
     session_id: str,
@@ -430,6 +439,14 @@ def _read_agy_transcript_tail(
             first_line = lines[0] if lines else b""
         if start > 0:
             lines = lines[1:]
+        if (
+            not data.endswith(b"\n")
+            and lines
+            and _decode_agy_transcript_line(lines[-1]) is None
+        ):
+            # Strip an in-progress unterminated write at EOF (e.g. during PreToolUse);
+            # newline-terminated corrupt lines remain in ``lines`` and fail closed.
+            lines = lines[:-1]
         is_subagent = _is_subagent_first_line(first_line) if check_subagent else False
         return lines, start > 0, is_subagent, path
     return None
@@ -454,6 +471,17 @@ def _int_step_or_none(entry: Mapping[str, Any]) -> int | None:
     if isinstance(raw_step, int) and not isinstance(raw_step, bool):
         return raw_step
     return None
+
+
+def _has_step_gap(earlier: Mapping[str, Any], later: Mapping[str, Any]) -> bool:
+    """Return True when ``later`` does not immediately follow ``earlier`` by +1 step_index."""
+    e_step = _int_step_or_none(earlier)
+    l_step = _int_step_or_none(later)
+    if e_step is None and l_step is None:
+        return False
+    if e_step is None or l_step is None:
+        return True
+    return l_step != e_step + 1
 
 
 def _unwrap_agy_system_message(content: str) -> str:
@@ -485,14 +513,13 @@ def _is_agy_stop_hook_block(entry: Mapping[str, Any]) -> bool:
 
 
 def _is_agy_in_turn_nudge(entry: Mapping[str, Any]) -> bool:
-    """Return True when a SYSTEM_MESSAGE carries only an in-turn reminder or mode nudge."""
+    """Return True when a SYSTEM_MESSAGE carries an explicit in-turn reminder or mode nudge."""
     content = entry.get("content")
-    # Non-string or empty SYSTEM_MESSAGE content intentionally fails safe as non-boundary.
-    if not isinstance(content, str):
-        return True
+    if not isinstance(content, str) or not content.strip():
+        return False
     inner = _unwrap_agy_system_message(content).lstrip()
     if not inner:
-        return True
+        return False
     return inner.startswith(_AGY_IN_TURN_NUDGE_PREFIXES)
 
 
@@ -522,15 +549,6 @@ def _completed_swarm_wait(
         if matched.get("status") == "DONE" and not matched.get("error"):
             return True
     return False
-
-
-def _decode_agy_transcript_line(raw_line: bytes) -> dict[str, Any] | None:
-    """Parse one JSON object line, returning None on malformed or deeply nested input."""
-    try:
-        item = json.loads(raw_line)
-    except (ValueError, RecursionError):
-        return None
-    return item if isinstance(item, dict) else None
 
 
 def _prev_valid_agy_entry(
@@ -578,9 +596,9 @@ def _resolve_owning_planner_for_generics(
 
     Skips any mid-turn ``SYSTEM_MESSAGE`` entries interleaved between the
     ``PLANNER_RESPONSE`` and its ``GENERIC`` outputs, aborts ``(None, [], 0)`` if any
-    unreadable/corrupt line interrupted the batch, and memoizes every visited
-    ``GENERIC`` line index onto one shared chronological list + 1-based prefix count
-    (zero slice-copying, including negative ``None`` entries).
+    unreadable/corrupt line or ``step_index`` gap interrupted the batch, and memoizes
+    every visited ``GENERIC`` line index onto one shared chronological list + 1-based
+    prefix count (zero slice-copying, including negative ``None`` entries).
     """
     if owner_cache is not None and last_generic_line_idx in owner_cache:
         return owner_cache[last_generic_line_idx]
@@ -588,6 +606,7 @@ def _resolve_owning_planner_for_generics(
     visited_reversed: list[tuple[int, dict[str, Any]]] = [
         (last_generic_line_idx, last_generic_entry)
     ]
+    later_entry: Mapping[str, Any] = last_generic_entry
     scan_idx = last_generic_line_idx - 1
     resolved_planner: dict[str, Any] | None = None
     shared_batch: list[dict[str, Any]] | None = None
@@ -597,9 +616,10 @@ def _resolve_owning_planner_for_generics(
         scan_idx, cand, scan_skipped = _prev_valid_agy_entry(
             lines, scan_idx, decoded_cache
         )
-        if cand is None or scan_skipped:
+        if cand is None or scan_skipped or _has_step_gap(cand, later_entry):
             resolved_planner = None
             break
+        later_entry = cand
         cand_type = cand.get("type")
         if cand_type == "GENERIC":
             if owner_cache is not None and scan_idx in owner_cache:
@@ -656,7 +676,7 @@ def _agy_system_run_boundary_entry(
     owner_cache: dict[int, tuple[dict[str, Any] | None, list[dict[str, Any]], int]]
     | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Classify ``sys_run`` into 3 states via ``(boundary_entry, abort_scan)``:
+    """Classify a contiguous ``sys_run`` into 3 states via ``(boundary_entry, abort_scan)``:
     ``(entry, False)`` = proven turn boundary; ``(None, False)`` = proven in-turn;
     ``(None, True)`` = unprovable predecessor/gap, abort backward scan fail-closed.
 
@@ -664,16 +684,16 @@ def _agy_system_run_boundary_entry(
     - Subagent initial prompts start at ``step_index == 0`` with no prior entry
       (checked before ``after_sys_type == "GENERIC"`` so synthetic
       ``[SYS(0), GENERIC(1), PLANNER(2)]`` fixtures still anchor at step 0).
-    - A ``SYSTEM_MESSAGE`` run followed directly by ``GENERIC`` is otherwise always
-      mid-turn because ``GENERIC`` records tool output for an earlier ``PLANNER_RESPONSE``.
+    - A ``SYSTEM_MESSAGE`` run followed directly by ``GENERIC`` is otherwise mid-turn
+      when contiguous because ``GENERIC`` records tool output for an earlier
+      ``PLANNER_RESPONSE`` (aborting if preceded by a tool-free closing ``PLANNER_RESPONSE``).
     - A ``PLANNER_RESPONSE`` with non-empty ``tool_calls`` never ends a turn directly;
       Antigravity emits ``GENERIC`` tool results and a closing ``PLANNER_RESPONSE``
       with no ``tool_calls`` before ``Stop`` fires (2,447/2,447 wakeups verified).
     - Parallel tool batches increment ``step_index`` by ``+1`` on 37,279/37,287
       (99.98%) transitions on disk; all 8 exceptions are genuinely omitted or
-      out-of-order ``GENERIC`` lines. Any non-``+1`` step gap right before or inside
-      a candidate wakeup ``SYSTEM_MESSAGE`` run could hide a dropped closing
-      ``PLANNER_RESPONSE`` and therefore aborts the scan fail-closed.
+      out-of-order ``GENERIC`` lines. Every non-boundary backward transition enforces
+      ``+1`` ``step_index`` continuity and aborts fail-closed on any gap.
     - ``ERROR_MESSAGE`` and ``CHECKPOINT`` stay in-turn when contiguous: ``ERROR_MESSAGE``
       precedes an in-turn retry ``PLANNER_RESPONSE``, compaction ``CHECKPOINT`` precedes
       ``PLANNER_RESPONSE``, and ``# Browser Session Checkpoint`` precedes a mid-turn
@@ -686,11 +706,7 @@ def _agy_system_run_boundary_entry(
       ``checkins.log`` when its positional ``GENERIC`` has ``status == "DONE"`` with
       no error and the batch completed).
     """
-    last_block_idx: int | None = None
-    for idx, sys_entry in enumerate(sys_run):
-        if _is_agy_stop_hook_block(sys_entry):
-            last_block_idx = idx
-    has_stop_block = last_block_idx is not None
+    has_stop_block = any(_is_agy_stop_hook_block(sys_entry) for sys_entry in sys_run)
     first_step = _int_step_or_none(sys_run[0])
 
     if (
@@ -702,62 +718,42 @@ def _agy_system_run_boundary_entry(
     ):
         return sys_run[0], False
 
-    if after_sys_type == "GENERIC":
-        abort_bof = prev_entry is None and (
-            truncated_at_start or skipped_invalid or first_step != 0
-        )
-        return None, abort_bof
-
-    # Inside sys_run: if any non-nudge, non-stop-block entry after last_block_idx has
-    # a non-+1 step gap from its predecessor, a closing PLANNER_RESPONSE may have been
-    # dropped between them -> abort scan fail-closed.
-    min_wakeup_idx = 0 if last_block_idx is None else last_block_idx + 1
-    for k in range(max(1, min_wakeup_idx), len(sys_run)):
-        curr_s = sys_run[k]
-        if _is_agy_in_turn_nudge(curr_s) or _is_agy_stop_hook_block(curr_s):
-            continue
-        prev_s_step = _int_step_or_none(sys_run[k - 1])
-        curr_s_step = _int_step_or_none(curr_s)
-        if prev_s_step is None or curr_s_step is None or curr_s_step != prev_s_step + 1:
-            return None, True
-
-    if has_stop_block or all(_is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run):
-        abort_bof = prev_entry is None and (
-            truncated_at_start or skipped_invalid or first_step != 0
-        )
-        return None, abort_bof
-
     if skipped_invalid or prev_entry is None:
         return None, True
 
     prev_type = prev_entry.get("type")
-    if prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls"):
-        return sys_run[0], False
-
-    if prev_type == "GENERIC":
-        owning_planner, batch_generics, prefix_count = (
-            _resolve_owning_planner_for_generics(
-                lines,
-                prev_line_idx,
-                prev_entry,
-                decoded_cache=decoded_cache,
-                owner_cache=owner_cache,
-            )
-        )
-        if owning_planner is None:
+    if after_sys_type == "GENERIC":
+        if prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls"):
             return None, True
-        raw_calls = owning_planner.get("tool_calls")
-        expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
-        if prefix_count >= expected_calls and _completed_swarm_wait(
-            owning_planner, batch_generics, prefix_count
-        ):
-            return sys_run[0], False
+        if _has_step_gap(prev_entry, sys_run[0]):
+            return None, True
+        return None, False
 
-    # Candidate wakeup did not qualify as a proven boundary: require contiguous +1
-    # step_index from prev_entry so a dropped closing PLANNER_RESPONSE cannot leak
-    # a prior turn's identity across the gap.
-    prev_step = _int_step_or_none(prev_entry)
-    if first_step is None or prev_step is None or first_step != prev_step + 1:
+    if not has_stop_block and not all(
+        _is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run
+    ):
+        if prev_type == "PLANNER_RESPONSE" and not prev_entry.get("tool_calls"):
+            return sys_run[0], False
+        if prev_type == "GENERIC":
+            owning_planner, batch_generics, prefix_count = (
+                _resolve_owning_planner_for_generics(
+                    lines,
+                    prev_line_idx,
+                    prev_entry,
+                    decoded_cache=decoded_cache,
+                    owner_cache=owner_cache,
+                )
+            )
+            if owning_planner is None:
+                return None, True
+            raw_calls = owning_planner.get("tool_calls")
+            expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
+            if prefix_count >= expected_calls and _completed_swarm_wait(
+                owning_planner, batch_generics, prefix_count
+            ):
+                return sys_run[0], False
+
+    if _has_step_gap(prev_entry, sys_run[0]):
         return None, True
 
     return None, False
@@ -774,6 +770,7 @@ def _agy_current_turn_slice(
     turn_entries_reversed: list[dict[str, Any]] = []
     found_turn_start = False
     turn_boundary_step: int | None = None
+    after_entry: dict[str, Any] | None = None
     after_type: str | None = None
     saw_corrupt = False
     scan_aborted = False
@@ -786,6 +783,9 @@ def _agy_current_turn_slice(
         scan_aborted = True
         entry = None
     while entry is not None:
+        if after_entry is not None and _has_step_gap(entry, after_entry):
+            scan_aborted = True
+            break
         step_type = entry.get("type")
         if step_type == "USER_INPUT":
             found_turn_start = True
@@ -794,20 +794,35 @@ def _agy_current_turn_slice(
         if step_type == "SYSTEM_MESSAGE":
             sys_run_reversed: list[dict[str, Any]] = [entry]
             first_sys_line_idx = line_idx
+            coalesce_aborted = False
             while True:
                 prev_line_idx, prev_entry, skipped_invalid = _prev_valid_agy_entry(
                     lines, first_sys_line_idx - 1, decoded_cache
                 )
-                if (
-                    not skipped_invalid
-                    and prev_entry is not None
-                    and prev_entry.get("type") == "SYSTEM_MESSAGE"
-                ):
+                if skipped_invalid:
+                    saw_corrupt = True
+                    coalesce_aborted = True
+                    break
+                if prev_entry is not None and prev_entry.get("type") == "SYSTEM_MESSAGE":
+                    if _has_step_gap(prev_entry, sys_run_reversed[-1]):
+                        coalesce_aborted = True
+                        break
                     sys_run_reversed.append(prev_entry)
                     first_sys_line_idx = prev_line_idx
                     continue
                 break
             sys_run = list(reversed(sys_run_reversed))
+            last_block_idx: int | None = None
+            for idx, sys_entry in enumerate(sys_run):
+                if _is_agy_stop_hook_block(sys_entry):
+                    last_block_idx = idx
+
+            if coalesce_aborted:
+                if last_block_idx is not None and after_type != "GENERIC":
+                    turn_entries_reversed.extend(reversed(sys_run[last_block_idx:]))
+                scan_aborted = True
+                break
+
             boundary_entry, abort_scan = _agy_system_run_boundary_entry(
                 lines,
                 sys_run,
@@ -832,16 +847,16 @@ def _agy_current_turn_slice(
                             break
                 break
             if abort_scan:
+                if last_block_idx is not None and after_type != "GENERIC":
+                    turn_entries_reversed.extend(reversed(sys_run[last_block_idx:]))
                 scan_aborted = True
                 break
             turn_entries_reversed.extend(sys_run_reversed)
-            if skipped_invalid:
-                saw_corrupt = True
-                scan_aborted = True
-                break
+            after_entry = sys_run[0]
             line_idx, entry = prev_line_idx, prev_entry
             continue
         turn_entries_reversed.append(entry)
+        after_entry = entry
         after_type = str(step_type or "")
         line_idx, entry, skipped_step = _prev_valid_agy_entry(
             lines, line_idx - 1, decoded_cache
@@ -872,9 +887,6 @@ def _agy_turn_from_transcript(
     turn_entries, found_turn_start, _turn_boundary_step, reached_bof_cleanly = (
         _agy_current_turn_slice(lines, truncated_at_start=truncated_at_start)
     )
-    saw_planner = any(
-        entry.get("type") == "PLANNER_RESPONSE" for entry in turn_entries
-    )
     last_stop_block_pos: int | None = None
     for pos, entry in enumerate(turn_entries):
         if entry.get("type") == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(entry):
@@ -883,6 +895,9 @@ def _agy_turn_from_transcript(
         turn_entries[last_stop_block_pos + 1 :]
         if last_stop_block_pos is not None
         else turn_entries
+    )
+    saw_active_planner = any(
+        entry.get("type") == "PLANNER_RESPONSE" for entry in active_entries
     )
 
     response_text = ""
@@ -905,8 +920,8 @@ def _agy_turn_from_transcript(
 
     if not (
         found_turn_start
-        or last_stop_block_pos is not None
-        or (reached_bof_cleanly and saw_planner)
+        or (last_stop_block_pos is not None and saw_active_planner)
+        or (reached_bof_cleanly and saw_active_planner)
     ):
         return response_text, None, (), is_subagent
 
