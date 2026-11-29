@@ -127,7 +127,7 @@ FUNDAMENTALS_SKILL_MD="${PLUGIN_ROOT}/skills/governance-fundamentals/SKILL.md"
 LIFECYCLE_SKILL_MD="${PLUGIN_ROOT}/skills/governance-lifecycle/SKILL.md"
 if [[ "${FUNDAMENTALS_EXCERPT_MODE}" != "on" && -f "${FUNDAMENTALS_SKILL_MD}" && -f "${LIFECYCLE_SKILL_MD}" ]]; then
   if [[ "${HOOK_HOST}" == "claude" ]]; then
-    SKILL_POINTER="Before interpreting metrics or declaring lineage, invoke \`unitares-governance:governance-fundamentals\` or \`unitares-governance:governance-lifecycle\`."
+    SKILL_POINTER="Before interpreting metrics, invoke \`unitares-governance:governance-fundamentals\`; before declaring lineage, \`unitares-governance:governance-lifecycle\`."
   else
     SKILL_POINTER="Before interpreting metrics or declaring lineage, read ${FUNDAMENTALS_SKILL_MD} (\`unitares-governance:governance-fundamentals\`, metric semantics) or ${LIFECYCLE_SKILL_MD} (\`unitares-governance:governance-lifecycle\`, identity ontology and lineage)."
   fi

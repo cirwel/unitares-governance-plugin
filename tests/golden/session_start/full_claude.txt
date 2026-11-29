@@ -6,4 +6,4 @@ Declare `parent_agent_id` only for a real spawn or a handoff from an exited
 predecessor, never for co-location. Use `sync_state(...)` only when there is
 meaningful state to report.
 Recovery: run /diagnose.
-Governance Fundamentals: Before interpreting metrics or declaring lineage, invoke `unitares-governance:governance-fundamentals` or `unitares-governance:governance-lifecycle`.
+Governance Fundamentals: Before interpreting metrics, invoke `unitares-governance:governance-fundamentals`; before declaring lineage, `unitares-governance:governance-lifecycle`.

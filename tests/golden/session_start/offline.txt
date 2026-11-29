@@ -1,4 +1,4 @@
 UNITARES Governance: OFFLINE (http://127.0.0.1:1 unreachable). No governance identity is currently bound for this session. Governance tools may be unavailable.
 
 --- Governance Fundamentals (via skill) ---
-Before interpreting metrics or declaring lineage, invoke `unitares-governance:governance-fundamentals` or `unitares-governance:governance-lifecycle`.
+Before interpreting metrics, invoke `unitares-governance:governance-fundamentals`; before declaring lineage, `unitares-governance:governance-lifecycle`.
