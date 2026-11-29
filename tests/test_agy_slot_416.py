@@ -2211,3 +2211,75 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     out_pending = _run_inject_agy(call2, home_dir=fake_home)
     assert out_pending["decision"] == "deny"
     assert "already in progress" in out_pending["reason"]
+
+    # (c) PLANNER_RESPONSE(no tool_calls) -> host Stop-hook block SYSTEM_MESSAGE -> retry mint:
+    # the blocked Stop did NOT end the turn, so a second unparented start_session is denied.
+    slot_stop_blk = "slot-midturn-stop-hook-blocked"
+    tx_stop_blk = tmp_path / "midturn_stop_blocked.jsonl"
+    _write_transcript(
+        tx_stop_blk,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {
+                        "id": "toolu_blk_1",
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": '"unitares-governance"',
+                            "ToolName": '"start_session"',
+                            "Arguments": json.dumps({"force_new": True}),
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": UUID_A,
+                        "client_session_id": CSID_A,
+                        "is_new": True,
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Trying to finish turn before reading board.",
+            },
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": (
+                    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. "
+                    "It is provided by the system as important information to pay attention to.\n\n"
+                    "<SYSTEM_MESSAGE>\n"
+                    "Stop hook blocked termination: [board] new messages call on you; read_board before ending your turn\n"
+                    "</SYSTEM_MESSAGE>"
+                ),
+            },
+        ],
+    )
+    dup_after_blk = _agy_pre_tool_payload(
+        slot_stop_blk,
+        args={
+            "ServerName": "unitares-governance",
+            "ToolName": "start_session",
+            "Arguments": {"force_new": True},
+        },
+    )
+    dup_after_blk["toolCall"]["id"] = "toolu_blk_2"
+    dup_after_blk["transcriptPath"] = str(tx_stop_blk)
+    out_blk = _run_inject_agy(dup_after_blk, home_dir=fake_home)
+    assert out_blk["decision"] == "deny"
+    assert UUID_A in out_blk["reason"]
+    assert CSID_A in out_blk["reason"]

@@ -392,12 +392,15 @@ def _is_subagent_first_line(first_line: bytes) -> bool:
             and entry.get("step_index") == 0
             and entry.get("type") == "SYSTEM_MESSAGE"
         )
-    except ValueError:
+    except (ValueError, RecursionError):
         return bool(_SUBAGENT_STEP0_RE.search(first_line[:512]))
 
 
 def _read_agy_transcript_tail(
-    payload: Mapping[str, Any], session_id: str
+    payload: Mapping[str, Any],
+    session_id: str,
+    *,
+    check_subagent: bool = True,
 ) -> tuple[list[bytes], bool, bool, str] | None:
     """Return ``(lines, truncated_at_start, is_subagent, transcript_path)`` for the first readable agy transcript."""
     window = _AGY_TRANSCRIPT_TAIL_BYTES
@@ -407,10 +410,12 @@ def _read_agy_transcript_tail(
             continue
         try:
             size = os.lseek(fd, 0, os.SEEK_END)
-            os.lseek(fd, 0, os.SEEK_SET)
-            head_peek = os.read(fd, 65536)
-            first_line = head_peek.split(b"\n", 1)[0]
             start = max(0, size - window)
+            first_line = b""
+            if check_subagent and start > 0:
+                os.lseek(fd, 0, os.SEEK_SET)
+                head_peek = os.read(fd, 65536)
+                first_line = head_peek.split(b"\n", 1)[0]
             os.lseek(fd, start, os.SEEK_SET)
             data = os.read(fd, window)
         except OSError:
@@ -421,10 +426,27 @@ def _read_agy_transcript_tail(
             except OSError:
                 pass
         lines = data.split(b"\n")
+        if check_subagent and start == 0:
+            first_line = lines[0] if lines else b""
         if start > 0:
             lines = lines[1:]
-        return lines, start > 0, _is_subagent_first_line(first_line), path
+        is_subagent = _is_subagent_first_line(first_line) if check_subagent else False
+        return lines, start > 0, is_subagent, path
     return None
+
+
+_AGY_SYSMSG_PREAMBLE_PREFIX = "The following is a <SYSTEM_MESSAGE>"
+_AGY_SYSMSG_OPEN_TAG = "<SYSTEM_MESSAGE>"
+_AGY_SYSMSG_CLOSE_TAG = "</SYSTEM_MESSAGE>"
+_AGY_STOP_HOOK_BLOCK_PREFIX = "Stop hook blocked termination:"
+_AGY_IN_TURN_NUDGE_PREFIXES = (
+    "Reminder:",
+    "Plan mode is ",
+    "[plan review]",
+    "[plan review due]",
+    "<latest_browser_step_result",
+    "[Browser Step ",
+)
 
 
 def _int_step_or_none(entry: Mapping[str, Any]) -> int | None:
@@ -432,6 +454,45 @@ def _int_step_or_none(entry: Mapping[str, Any]) -> int | None:
     if isinstance(raw_step, int) and not isinstance(raw_step, bool):
         return raw_step
     return None
+
+
+def _unwrap_agy_system_message(content: str) -> str:
+    """Strip Antigravity's outer ``<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>`` host wrapper if present."""
+    stripped = content.strip()
+    if stripped.startswith(_AGY_SYSMSG_PREAMBLE_PREFIX) and stripped.endswith(
+        _AGY_SYSMSG_CLOSE_TAG
+    ):
+        open_idx = stripped.find(_AGY_SYSMSG_OPEN_TAG, len(_AGY_SYSMSG_PREAMBLE_PREFIX))
+        if open_idx != -1:
+            return stripped[
+                open_idx + len(_AGY_SYSMSG_OPEN_TAG) : -len(_AGY_SYSMSG_CLOSE_TAG)
+            ]
+    if stripped.startswith(_AGY_SYSMSG_OPEN_TAG) and stripped.endswith(
+        _AGY_SYSMSG_CLOSE_TAG
+    ):
+        return stripped[len(_AGY_SYSMSG_OPEN_TAG) : -len(_AGY_SYSMSG_CLOSE_TAG)]
+    return content
+
+
+def _is_agy_stop_hook_block(entry: Mapping[str, Any]) -> bool:
+    """Return True only when the host's root SYSTEM_MESSAGE body is a Stop-hook block."""
+    content = entry.get("content")
+    if not isinstance(content, str):
+        return False
+    return _unwrap_agy_system_message(content).lstrip().startswith(
+        _AGY_STOP_HOOK_BLOCK_PREFIX
+    )
+
+
+def _is_agy_in_turn_nudge(entry: Mapping[str, Any]) -> bool:
+    """Return True when a SYSTEM_MESSAGE carries only an in-turn reminder or mode nudge."""
+    content = entry.get("content")
+    if not isinstance(content, str):
+        return True
+    inner = _unwrap_agy_system_message(content).lstrip()
+    if not inner:
+        return True
+    return inner.startswith(_AGY_IN_TURN_NUDGE_PREFIXES)
 
 
 def _planner_called_swarm_wait(entry: Mapping[str, Any]) -> bool:
@@ -446,101 +507,173 @@ def _planner_called_swarm_wait(entry: Mapping[str, Any]) -> bool:
     )
 
 
+def _decode_agy_transcript_line(raw_line: bytes) -> dict[str, Any] | None:
+    """Parse one JSON object line, returning None on malformed or deeply nested input."""
+    try:
+        item = json.loads(raw_line)
+    except (ValueError, RecursionError):
+        return None
+    return item if isinstance(item, dict) else None
+
+
+def _prev_valid_agy_entry(
+    lines: list[bytes], start_line_idx: int
+) -> tuple[int, dict[str, Any] | None, bool]:
+    """Scan backwards from ``start_line_idx`` for the newest valid JSON dict entry.
+
+    Returns ``(line_idx, entry, skipped_invalid)``, where ``skipped_invalid`` is True
+    when at least one non-blank line failed to parse as a JSON object before ``entry``.
+    """
+    skipped_invalid = False
+    for idx in range(start_line_idx, -1, -1):
+        raw = lines[idx]
+        if not raw.strip():
+            continue
+        parsed = _decode_agy_transcript_line(raw)
+        if parsed is None:
+            skipped_invalid = True
+            continue
+        return idx, parsed, skipped_invalid
+    return -1, None, skipped_invalid
+
+
 def _agy_system_run_is_turn_boundary(
-    entries: list[dict[str, Any]],
-    first_sys_idx: int,
-    last_sys_idx: int,
+    lines: list[bytes],
+    sys_run: list[dict[str, Any]],
+    prev_line_idx: int,
+    prev_entry: dict[str, Any] | None,
     *,
+    skipped_invalid: bool,
     truncated_at_start: bool,
 ) -> bool:
-    """Return True when a contiguous SYSTEM_MESSAGE run ``[first_sys_idx .. last_sys_idx]`` starts a turn."""
-    first_step = _int_step_or_none(entries[first_sys_idx])
-    if first_step == 0 or (first_sys_idx == 0 and not truncated_at_start):
+    """Return True when a contiguous ``SYSTEM_MESSAGE`` run ``sys_run`` starts a turn.
+
+    Verified Antigravity transcript invariants:
+    - Subagent initial prompts start at ``step_index == 0`` with no prior entry.
+    - Host Stop-hook blocks wrap ``Stop hook blocked termination: ...`` at the root
+      of ``<SYSTEM_MESSAGE>`` (whereas subagent/worker messages wrap ``[Message] ...``)
+      and keep the turn alive regardless of whether ``prev_entry`` is ``PLANNER_RESPONSE``
+      or ``GENERIC``.
+    - ``invoke_subagent`` returns its ``GENERIC`` creation ack synchronously in-turn
+      and the parent always emits a closing ``PLANNER_RESPONSE`` before ``Stop`` fires;
+      thus ``GENERIC -> SYSTEM_MESSAGE`` without an intervening ``PLANNER_RESPONSE`` is
+      mid-turn unless either an aborted planner step left a contiguous ``step_index``
+      gap > 1 or the owning ``PLANNER_RESPONSE`` called ``swarm_wait`` (which suspends
+      the turn inside the tool call) and the wakeup carries a real non-nudge message.
+    """
+    first_step = _int_step_or_none(sys_run[0])
+    if first_step == 0 or (
+        prev_entry is None and not truncated_at_start and not skipped_invalid
+    ):
         return True
-    if first_sys_idx == 0:
+    if prev_entry is None:
         return False
-    prev_entry = entries[first_sys_idx - 1]
+    if any(_is_agy_stop_hook_block(sys_entry) for sys_entry in sys_run):
+        return False
+    if all(_is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run):
+        return False
     prev_type = prev_entry.get("type")
     if prev_type in ("PLANNER_RESPONSE", "ERROR_MESSAGE"):
+        if (
+            skipped_invalid
+            and prev_type == "PLANNER_RESPONSE"
+            and bool(prev_entry.get("tool_calls"))
+            and not _planner_called_swarm_wait(prev_entry)
+        ):
+            return False
         return True
     if prev_type != "GENERIC":
         return False
-    for sys_entry in entries[first_sys_idx : last_sys_idx + 1]:
-        content = sys_entry.get("content")
-        if isinstance(content, str) and "Stop hook blocked termination:" in content:
-            return False
     prev_step = _int_step_or_none(prev_entry)
-    if first_step is not None and prev_step is not None and first_step - prev_step > 1:
+    if (
+        not skipped_invalid
+        and first_step is not None
+        and prev_step is not None
+        and first_step - prev_step > 1
+    ):
         return True
-    scan_idx = first_sys_idx - 1
-    while scan_idx >= 0 and entries[scan_idx].get("type") == "GENERIC":
-        scan_idx -= 1
+    scan_line_idx = prev_line_idx - 1
+    scan_entry: dict[str, Any] | None = None
+    while scan_line_idx >= 0:
+        scan_line_idx, cand, scan_skipped = _prev_valid_agy_entry(lines, scan_line_idx)
+        if cand is None or scan_skipped:
+            scan_entry = None
+            break
+        if cand.get("type") == "GENERIC":
+            scan_line_idx -= 1
+            continue
+        scan_entry = cand
+        break
     return (
-        scan_idx >= 0
-        and entries[scan_idx].get("type") == "PLANNER_RESPONSE"
-        and _planner_called_swarm_wait(entries[scan_idx])
+        scan_entry is not None
+        and scan_entry.get("type") == "PLANNER_RESPONSE"
+        and _planner_called_swarm_wait(scan_entry)
     )
 
 
 def _agy_current_turn_slice(
     lines: list[bytes], *, truncated_at_start: bool
 ) -> tuple[list[dict[str, Any]], bool, int | None]:
-    """Return ``(turn_entries_chronological, found_turn_start, turn_boundary_step)`` for an agy tail."""
-    entries: list[dict[str, Any]] = []
-    for raw_line in lines:
-        if not raw_line.strip():
-            continue
-        try:
-            item = json.loads(raw_line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            entries.append(item)
-
+    """Return ``(turn_entries_chronological, found_turn_start, turn_boundary_step)`` lazily from ``lines``."""
     turn_entries_reversed: list[dict[str, Any]] = []
     found_turn_start = False
     turn_boundary_step: int | None = None
 
-    idx = len(entries) - 1
-    while idx >= 0:
-        entry = entries[idx]
+    line_idx, entry, _ = _prev_valid_agy_entry(lines, len(lines) - 1)
+    while entry is not None:
         step_type = entry.get("type")
         if step_type == "USER_INPUT":
             found_turn_start = True
             turn_boundary_step = _int_step_or_none(entry)
             break
         if step_type == "SYSTEM_MESSAGE":
-            first_sys_idx = idx
-            while (
-                first_sys_idx > 0
-                and entries[first_sys_idx - 1].get("type") == "SYSTEM_MESSAGE"
-            ):
-                first_sys_idx -= 1
-            first_step = _int_step_or_none(entries[first_sys_idx])
+            sys_run_reversed: list[dict[str, Any]] = [entry]
+            first_sys_line_idx = line_idx
+            while True:
+                prev_line_idx, prev_entry, skipped_invalid = _prev_valid_agy_entry(
+                    lines, first_sys_line_idx - 1
+                )
+                if (
+                    not skipped_invalid
+                    and prev_entry is not None
+                    and prev_entry.get("type") == "SYSTEM_MESSAGE"
+                ):
+                    sys_run_reversed.append(prev_entry)
+                    first_sys_line_idx = prev_line_idx
+                    continue
+                break
+            sys_run = list(reversed(sys_run_reversed))
+            first_step = _int_step_or_none(sys_run[0])
             if _agy_system_run_is_turn_boundary(
-                entries,
-                first_sys_idx,
-                idx,
+                lines,
+                sys_run,
+                prev_line_idx,
+                prev_entry,
+                skipped_invalid=skipped_invalid,
                 truncated_at_start=truncated_at_start,
             ):
                 found_turn_start = True
                 if first_step is not None:
                     turn_boundary_step = first_step
                 else:
-                    for sys_entry in entries[first_sys_idx : idx + 1]:
+                    for sys_entry in sys_run:
                         cand_step = _int_step_or_none(sys_entry)
                         if cand_step is not None:
                             turn_boundary_step = cand_step
                             break
                 break
-            if first_sys_idx == 0 and truncated_at_start and first_step != 0:
-                # The tail window cut immediately before this SYSTEM_MESSAGE run,
-                # so its predecessor step is unknown; keep found_turn_start=False.
+            if (
+                prev_entry is None
+                and (truncated_at_start or skipped_invalid)
+                and first_step != 0
+            ):
+                # Either the tail window or a corrupted leading line hid the
+                # predecessor step; keep found_turn_start=False.
                 break
-            idx = first_sys_idx - 1
+            line_idx, entry = prev_line_idx, prev_entry
             continue
         turn_entries_reversed.append(entry)
-        idx -= 1
+        line_idx, entry, _ = _prev_valid_agy_entry(lines, line_idx - 1)
 
     turn_entries_reversed.reverse()
     return turn_entries_reversed, found_turn_start, turn_boundary_step
@@ -830,7 +963,7 @@ def inspect_current_turn_agy_onboards(
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
     session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
-    tail = _read_agy_transcript_tail(payload, session_id)
+    tail = _read_agy_transcript_tail(payload, session_id, check_subagent=False)
     if tail is None:
         return [], [], None
     lines, truncated_at_start, _is_subagent, transcript_path_used = tail
