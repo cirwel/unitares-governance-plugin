@@ -834,11 +834,20 @@ def _http_json(
             "delivery_uncertain": not _failed_before_send(exc),
         }
 
+    # A reply that cannot be decoded (for example one cut off mid-body) still
+    # means the plane had the request, so what it asked for may have happened.
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else {}
     except Exception:
-        return {"ok": False, "error": "schema_invalid", "detail": "response was not JSON"}
-    return payload if isinstance(payload, dict) else {"ok": False, "error": "schema_invalid"}
+        return {
+            "ok": False,
+            "error": "schema_invalid",
+            "detail": "response was not JSON",
+            "delivery_uncertain": True,
+        }
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "schema_invalid", "delivery_uncertain": True}
+    return payload
 
 
 def _deadline_timeout(deadline: float | None, cap: float) -> float | None:
@@ -1671,15 +1680,10 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             }
             if key not in rollback_keys:
                 rollback_keys.append(key)
-            # A retry that gets the earlier grant back (idempotent) now knows
-            # its id, so it is tracked as held rather than pending. A fresh
-            # grant means the earlier request may still be queued, so its row
-            # stays for the post-call release to resolve.
-            pending = state.get("pending_acquires")
-            if idempotent and isinstance(pending, dict):
-                pending.pop(surface_id, None)
-                if not pending:
-                    state.pop("pending_acquires", None)
+            # A pending row for this surface is kept even when this reply is
+            # idempotent: one grant does not account for every earlier request
+            # of this edit, and any still queued can commit later. The
+            # post-call release settles it.
             try:
                 _save_state(
                     workspace,
@@ -1695,10 +1699,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                 )
             continue
 
-        if (
-            result.get("error") == "service_unavailable"
-            and result.get("delivery_uncertain") is True
-        ):
+        if result.get("delivery_uncertain") is True:
             # The plane may have granted this lease without the reply arriving.
             # Record it so the post-edit release and session end can find and
             # release it instead of leaving it to block the next edit.
@@ -1774,12 +1775,14 @@ def _release_state_file(
     expected_slot: str | None = None,
     expected_tool_use_id: str | None = None,
     final: bool = False,
+    resolve_pending: bool = True,
 ) -> bool:
     """Release one state file under its stable lock.
 
     Returns whether the aggregate deadline was reached. Unsupported or
     ownership-mismatched state is preserved for a newer client or TTL cleanup.
     ``final`` marks the session's last pass, which stops waiting for late grants.
+    ``resolve_pending=False`` releases only leases with a known id.
     """
     if not state_path.is_file():
         return False
@@ -1820,7 +1823,7 @@ def _release_state_file(
                         leases.pop(surface, None)
                     else:
                         _debug(f"release failed for {surface}: {result.get('error')}")
-            if not deadline_reached:
+            if resolve_pending and not deadline_reached:
                 deadline_reached = _resolve_pending_acquires(
                     token, state, deadline=deadline, final=final
                 )
@@ -1859,19 +1862,23 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
         )
     deadline = time.monotonic() + release_budget
     state_paths = _state_paths(workspace, session_id, deadline=deadline)
-    for state_path in state_paths:
-        if time.monotonic() >= deadline:
-            _debug("release-session deadline reached; TTL cleanup remains")
-            break
-        if _release_state_file(
-            state_path,
-            workspace=workspace,
-            token=token,
-            deadline=deadline,
-            expected_slot=session_id,
-            final=True,
-        ):
-            break
+    # Leases with a known id go first across every file, so the budget is not
+    # spent looking up pending acquires that may have nothing left to release.
+    for resolve_pending in (False, True):
+        for state_path in state_paths:
+            if time.monotonic() >= deadline:
+                _debug("release-session deadline reached; TTL cleanup remains")
+                return 0
+            if _release_state_file(
+                state_path,
+                workspace=workspace,
+                token=token,
+                deadline=deadline,
+                expected_slot=session_id,
+                final=True,
+                resolve_pending=resolve_pending,
+            ):
+                return 0
     return 0
 
 

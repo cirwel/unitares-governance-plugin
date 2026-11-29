@@ -1070,17 +1070,94 @@ def test_retry_of_the_same_call_adopts_the_pending_lease(tmp_path, monkeypatch):
     workspace = str(tmp_path)
 
     assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
-    # The retry gets the same lease back idempotently and now knows its id.
+    # The retry gets the same lease back idempotently and now knows its id. The
+    # pending row stays: other requests of this edit could still be queued.
     assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
     state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1")
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert "pending_acquires" not in state
+    assert list(state["pending_acquires"]) == list(state["leases"])
     assert [row["lease_id"] for row in state["leases"].values()] == ["lease-1"]
 
     assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert plane.held == {}
-    assert plane.status_calls() == 0
+    assert plane.released == ["lease-1"]
+    end = ["release-session", "--host", "claude", "--workspace", workspace]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_1")) == 0
     assert not state_path.exists()
+
+
+def test_truncated_acquire_reply_records_a_pending_acquire(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane(lose_acquire_replies=0)
+
+    def truncated(method, path, *, token, body=None, timeout_s=None):
+        result = plane(method, path, token=token, body=body, timeout_s=timeout_s)
+        if path == "/v1/lease/acquire":
+            return {
+                "ok": False,
+                "error": "schema_invalid",
+                "detail": "response was not JSON",
+                "delivery_uncertain": True,
+            }
+        return result
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", truncated)
+    workspace = str(tmp_path)
+    assert file_lease_hook.main(_PRE + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert file_lease_hook._state_path(tmp_path, "slot-1", "toolu_1").is_file()
+    assert file_lease_hook.main(_POST + [workspace], stdin_text=_payload(tool_use_id="toolu_1")) == 0
+    assert plane.held == {}
+
+
+def test_session_end_releases_known_leases_before_resolving_pending_rows(tmp_path, monkeypatch):
+    _token_env(monkeypatch)
+    plane = _SlowReplyPlane(lose_acquire_replies=0)
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    holder = "33333333-3333-4333-8333-333333333333"
+    pending_surface = "file:///tmp/pending.py"
+    held_surface = "file:///tmp/held.py"
+    plane.held[held_surface] = {
+        "lease_id": "known-lease",
+        "surface_id": held_surface,
+        "holder_agent_uuid": holder,
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    # Edit "toolu_a" holds only a pending row; "toolu_b" holds a known lease.
+    for tool_use_id, leases, pending in (
+        ("toolu_a", {}, {pending_surface: {"path": "/tmp/pending.py"}}),
+        ("toolu_b", {held_surface: {"lease_id": "known-lease", "path": "/tmp/held.py"}}, {}),
+    ):
+        state = {
+            "version": file_lease_hook.STATE_VERSION,
+            "slot": "slot-1",
+            "workspace": str(tmp_path.resolve()),
+            "tool_use_id": tool_use_id,
+            "holder_uuid": holder,
+            "leases": {
+                surface: {**row, "surface_id": surface, "holder_uuid": holder, "tool_use_id": tool_use_id}
+                for surface, row in leases.items()
+            },
+            "pending_acquires": {
+                surface: {
+                    **row,
+                    "surface_id": surface,
+                    "holder_uuid": holder,
+                    "tool_use_id": tool_use_id,
+                    "requested_at": time.time(),
+                }
+                for surface, row in pending.items()
+            },
+        }
+        file_lease_hook._save_state(tmp_path, "slot-1", state, tool_use_id, token="lease-token")
+
+    end = ["release-session", "--host", "claude", "--workspace", str(tmp_path)]
+    assert file_lease_hook.main(end, stdin_text=_payload(tool_use_id="toolu_a")) == 0
+    first_release = plane.calls.index(("POST", "/v1/lease/release"))
+    first_status = next(
+        i for i, (_m, path) in enumerate(plane.calls) if path.startswith("/v1/lease/status")
+    )
+    assert first_release < first_status
+    assert plane.held == {}
 
 
 def test_failure_before_send_records_no_pending_acquire(tmp_path, monkeypatch):
