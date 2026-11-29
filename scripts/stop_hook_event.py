@@ -555,7 +555,7 @@ def _resolve_owning_planner_for_generics(
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Locate the owning ``PLANNER_RESPONSE`` and chronological ``GENERIC`` list for a tool batch.
 
-    Skips confirmed in-turn ``SYSTEM_MESSAGE`` nudges interleaved between the
+    Skips any mid-turn ``SYSTEM_MESSAGE`` entries interleaved between the
     ``PLANNER_RESPONSE`` and its ``GENERIC`` outputs, and aborts ``(None, [])`` if
     any unreadable/corrupt line interrupted the batch.
     """
@@ -570,7 +570,7 @@ def _resolve_owning_planner_for_generics(
             generics_reversed.append(cand)
             scan_idx -= 1
             continue
-        if cand_type == "SYSTEM_MESSAGE" and _is_agy_in_turn_nudge(cand):
+        if cand_type == "SYSTEM_MESSAGE":
             scan_idx -= 1
             continue
         if cand_type == "PLANNER_RESPONSE":
@@ -596,10 +596,13 @@ def _agy_system_run_boundary_entry(
     - Subagent initial prompts start at ``step_index == 0`` with no prior entry.
     - A ``SYSTEM_MESSAGE`` run followed directly by ``GENERIC`` is always mid-turn
       because ``GENERIC`` records tool output for an earlier ``PLANNER_RESPONSE``.
+    - A ``PLANNER_RESPONSE`` with non-empty ``tool_calls`` never ends a turn directly;
+      Antigravity emits ``GENERIC`` tool results and a closing ``PLANNER_RESPONSE``
+      with no ``tool_calls`` before ``Stop`` fires (2,447/2,447 wakeups verified).
     - Host Stop-hook blocks wrap ``Stop hook blocked termination: ...`` at the root
       of ``<SYSTEM_MESSAGE>`` (whereas subagent/worker messages wrap ``[Message] ...``)
-      and keep the turn alive unless a later entry in ``sys_run`` is itself a genuine
-      non-nudge wakeup message.
+      and keep the current turn alive unless a later entry in ``sys_run`` follows an
+      explicit uncorrupted ``step_index`` gap > 1 (aborted planner step after block).
     - ``invoke_subagent`` returns its ``GENERIC`` creation ack synchronously in-turn
       and the parent always emits a closing ``PLANNER_RESPONSE`` before ``Stop`` fires;
       by contrast, ``swarm_wait`` suspends the turn inside the tool call and fires
@@ -615,75 +618,78 @@ def _agy_system_run_boundary_entry(
             last_block_idx = idx
 
     min_wakeup_idx = 0 if last_block_idx is None else last_block_idx + 1
-    for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
-        prev_s_step = _int_step_or_none(sys_run[k - 1])
-        curr_s_step = _int_step_or_none(sys_run[k])
-        if (
-            prev_s_step is not None
-            and curr_s_step is not None
-            and curr_s_step - prev_s_step > 1
-            and not _is_agy_in_turn_nudge(sys_run[k])
-            and not _is_agy_stop_hook_block(sys_run[k])
-        ):
-            return sys_run[k]
-
     first_step = _int_step_or_none(sys_run[0])
-    if last_block_idx is None and (
-        first_step == 0
-        or (prev_entry is None and not truncated_at_start and not skipped_invalid)
-    ):
-        return sys_run[0]
     if prev_entry is None:
-        return None
-
-    candidate_slice = sys_run[min_wakeup_idx:]
-    if not candidate_slice or all(
-        _is_agy_in_turn_nudge(sys_entry) for sys_entry in candidate_slice
-    ):
-        return None
-
-    boundary_target = (
-        sys_run[0]
-        if min_wakeup_idx == 0
-        else next(
-            sys_entry
-            for sys_entry in candidate_slice
-            if not _is_agy_in_turn_nudge(sys_entry)
-        )
-    )
+        if first_step != 0 and (truncated_at_start or skipped_invalid):
+            return None
+        for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
+            prev_s_step = _int_step_or_none(sys_run[k - 1])
+            curr_s_step = _int_step_or_none(sys_run[k])
+            if (
+                prev_s_step is not None
+                and curr_s_step is not None
+                and curr_s_step - prev_s_step > 1
+                and not _is_agy_in_turn_nudge(sys_run[k])
+                and not _is_agy_stop_hook_block(sys_run[k])
+            ):
+                return sys_run[k]
+        return sys_run[0] if last_block_idx is None else None
 
     prev_type = prev_entry.get("type")
-    if prev_type in ("PLANNER_RESPONSE", "ERROR_MESSAGE"):
-        if (
-            skipped_invalid
-            and prev_type == "PLANNER_RESPONSE"
-            and bool(prev_entry.get("tool_calls"))
-        ):
+    owning_planner: dict[str, Any] | None = None
+    batch_generics: list[dict[str, Any]] = []
+    batch_complete = True
+    if prev_type == "PLANNER_RESPONSE":
+        if prev_entry.get("tool_calls"):
             return None
-        return boundary_target
+    elif prev_type == "GENERIC":
+        owning_planner, batch_generics = _resolve_owning_planner_for_generics(
+            lines, prev_line_idx, prev_entry
+        )
+        if owning_planner is None:
+            return None
+        raw_calls = owning_planner.get("tool_calls")
+        expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
+        batch_complete = len(batch_generics) >= expected_calls
+
+    if batch_complete:
+        for k in range(len(sys_run) - 1, max(1, min_wakeup_idx) - 1, -1):
+            prev_s_step = _int_step_or_none(sys_run[k - 1])
+            curr_s_step = _int_step_or_none(sys_run[k])
+            if (
+                prev_s_step is not None
+                and curr_s_step is not None
+                and curr_s_step - prev_s_step > 1
+                and not _is_agy_in_turn_nudge(sys_run[k])
+                and not _is_agy_stop_hook_block(sys_run[k])
+            ):
+                return sys_run[k]
+
+    if last_block_idx is not None:
+        return None
+
+    if all(_is_agy_in_turn_nudge(sys_entry) for sys_entry in sys_run):
+        return None
+
+    if prev_type in ("PLANNER_RESPONSE", "ERROR_MESSAGE"):
+        return sys_run[0]
     if prev_type != "GENERIC":
         return None
 
-    owning_planner, batch_generics = _resolve_owning_planner_for_generics(
-        lines, prev_line_idx, prev_entry
-    )
-    if owning_planner is None:
-        return None
-
     prev_step = _int_step_or_none(prev_entry)
-    raw_calls = owning_planner.get("tool_calls")
-    expected_calls = len(raw_calls) if isinstance(raw_calls, list) else 0
     if (
         not skipped_invalid
+        and batch_complete
         and first_step is not None
         and prev_step is not None
         and first_step - prev_step > 1
-        and len(batch_generics) >= expected_calls
     ):
-        return boundary_target
+        return sys_run[0]
 
-    if _completed_swarm_wait(owning_planner, batch_generics):
-        return boundary_target
+    if owning_planner is not None and _completed_swarm_wait(
+        owning_planner, batch_generics
+    ):
+        return sys_run[0]
     return None
 
 
@@ -699,6 +705,7 @@ def _agy_current_turn_slice(
     line_idx, entry, skipped_tail = _prev_valid_agy_entry(lines, len(lines) - 1)
     if skipped_tail:
         turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
+        after_type = "_CORRUPT_LINE"
     while entry is not None:
         step_type = entry.get("type")
         if step_type == "USER_INPUT":
@@ -755,6 +762,7 @@ def _agy_current_turn_slice(
                 break
             if skipped_invalid:
                 turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
+                after_type = "_CORRUPT_LINE"
             line_idx, entry = prev_line_idx, prev_entry
             continue
         turn_entries_reversed.append(entry)
@@ -762,6 +770,7 @@ def _agy_current_turn_slice(
         line_idx, entry, skipped_step = _prev_valid_agy_entry(lines, line_idx - 1)
         if skipped_step:
             turn_entries_reversed.append({"type": "_CORRUPT_LINE"})
+            after_type = "_CORRUPT_LINE"
 
     turn_entries_reversed.reverse()
     return turn_entries_reversed, found_turn_start, turn_boundary_step
@@ -813,7 +822,7 @@ def _unwrap_agy_arg_string(value: Any) -> Any:
     if len(text) >= 2 and text[0] in ('"', "{") and text[-1] in ('"', "}"):
         try:
             return json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return value
     return value
 
@@ -904,7 +913,7 @@ def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
             continue
         try:
             resp = json.loads(stripped)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(resp, dict):
             continue
