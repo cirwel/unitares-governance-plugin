@@ -4,7 +4,7 @@
 [![Version](https://img.shields.io/badge/version-0.4.44-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Shared memory, structured review, and session integration for Claude Code, Codex, Antigravity, and ChatGPT—with advisory per-file edit leases in Claude Code and Codex.**
+**Shared memory, structured review, and session integration for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
 
 Connect your existing coding agents to a self-hosted, single-operator
 [UNITARES](https://github.com/cirwel/unitares) server (accountability
@@ -14,21 +14,26 @@ storage, review, coordination, and policy.
 
 ## What changes after install
 
-- **Coordinate concurrent file edits (Claude Code & Codex):** cooperating
-  Claude Code and Codex sessions acquire short-lived advisory per-file edit
-  leases through the lease plane before an `Edit`/`Write`/`MultiEdit` (Claude
-  Code) or `apply_patch` (Codex) tool call modifies a file, helping concurrent
-  sessions avoid stepping on each other's edits (shell commands are not
-  intercepted).
+- **Coordinate concurrent file edits (Claude Code & Codex):** before an
+  `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
+  modifies a file, hooks attempt to acquire a short-lived per-file edit lease
+  through the lease plane: a lease held by another cooperating session blocks
+  the edit, shell commands are not intercepted, and an unreachable lease plane
+  (or missing `tool_use_id`) fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings across tools:** search earlier work and record findings,
   corrections, and supersessions outside any single chat history so another
   harness picks up the current conclusion.
-- **Session continuity without manual plumbing:** once a session is bound (via
-  `start_session(force_new=true)`, or opt-in `UNITARES_AUTO_ONBOARD=on` on
-  Stop), hooks for Claude Code, Codex, and Antigravity retain slot-scoped
-  context locally and inject the active `client_session_id` on governance calls;
-  ChatGPT uses the hook-free portable skill package and explicit lifecycle
-  calls.
+- **Session continuity without manual plumbing:** once a session is bound (for
+  example via `start_session(force_new=true)`, `onboard`, `identity`,
+  `bind_session`, or opt-in `UNITARES_AUTO_ONBOARD=on`—which binds at
+  `SessionStart` in Claude Code and Codex while `UNITARES_EAGER_BIND` defaults
+  to `on`, with `Stop` as fallback), hooks retain slot-scoped context locally
+  and inject `client_session_id` on supported calls. In Antigravity, explicit
+  binds are cached on `Stop`, so later calls in that same turn pass the
+  returned `client_session_id` explicitly; in Codex, `store_finding`,
+  `request_review`, and `record_result` always take `client_session_id`
+  explicitly; ChatGPT uses the hook-free portable skill package and explicit
+  lifecycle calls.
 - **Structured review and outcomes:** request review and record observed test
   or task results so unresolved objections and outcomes survive restarts.
 
@@ -37,10 +42,10 @@ storage, review, coordination, and policy.
 You need a running UNITARES server (see the
 [verified-release Docker quickstart](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#21-docker-quickstart),
 which exposes MCP at `http://localhost:8767/mcp/` and the dashboard at
-`http://localhost:8767/dashboard`) and a system `python3` in `/usr/bin/python3`
-(see [Host prerequisites](#host-prerequisites) for macOS Command Line Tools,
-Windows Git Bash, and tested host versions). Installing this plugin does not
-start a server.
+`http://localhost:8767/dashboard`) and a `python3` on the hooks' reset `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
+for macOS Command Line Tools, Windows Git Bash, and tested host versions).
+Installing this plugin does not start a server.
 
 ### Claude Code
 
@@ -150,7 +155,8 @@ Windows installer is outside it, so hooks find no `python3` unless one is
 reachable from Git Bash's `/usr/bin`.
 
 The host contracts in this repository were tested with Claude Code 2.1.220
-and Codex CLI 0.146.0. See the [adapter reference](docs/adapters.md#host-hook-contract)
+and Codex CLI 0.146.0 (Antigravity hook contracts are not pinned to a specific
+host build). See the [adapter reference](docs/adapters.md#host-hook-contract)
 for the tested payloads and host-specific behavior.
 
 ## Core workflow
