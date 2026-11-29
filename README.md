@@ -4,13 +4,14 @@
 [![Version](https://img.shields.io/badge/version-0.4.44-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Shared memory, structured review, and session integration for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
+**Shared memory, structured review, and host integrations for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
 
 Connect your existing coding agents to a self-hosted, single-operator
 [UNITARES](https://github.com/cirwel/unitares) server (accountability
-infrastructure for long-running AI agents). This plugin supplies the MCP
-connection, lifecycle hooks, skills, and client helpers; the server owns
-storage, review, coordination, and policy.
+infrastructure for long-running AI agents). This plugin supplies lifecycle
+hooks, skills, and client helpers, plus bundled MCP configs for Claude Code and
+Codex (Antigravity and ChatGPT configure the UNITARES MCP endpoint separately);
+the server owns storage, review, coordination, and policy.
 
 ## What changes after install
 
@@ -18,22 +19,25 @@ storage, review, coordination, and policy.
   `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
   modifies a file, hooks attempt to acquire a short-lived per-file edit lease
   through the lease plane: a lease held by another cooperating session blocks
-  the edit, shell commands are not intercepted, and an unreachable lease plane
-  (or missing `tool_use_id`) fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`.
+  the edit, shell commands are not intercepted, and missing or unreachable lease
+  infrastructure (or an edit event carrying neither `tool_use_id` nor
+  `tool_call_id`) fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings across tools:** search earlier work and record findings,
   corrections, and supersessions outside any single chat history so another
   harness picks up the current conclusion.
-- **Session continuity without manual plumbing:** once a session is bound (for
-  example via `start_session(force_new=true)`, `onboard`, `identity`,
-  `bind_session`, or opt-in `UNITARES_AUTO_ONBOARD=on`—which binds at
-  `SessionStart` in Claude Code and Codex while `UNITARES_EAGER_BIND` defaults
-  to `on`, with `Stop` as fallback), hooks retain slot-scoped context locally
-  and inject `client_session_id` on supported calls. In Antigravity, explicit
-  binds are cached on `Stop`, so later calls in that same turn pass the
-  returned `client_session_id` explicitly; in Codex, `store_finding`,
-  `request_review`, and `record_result` always take `client_session_id`
-  explicitly; ChatGPT uses the hook-free portable skill package and explicit
-  lifecycle calls.
+- **Session continuity without manual plumbing:** once a fresh process binds
+  (via `start_session(force_new=true)` / `onboard`, `bind_session`, or opt-in
+  `UNITARES_AUTO_ONBOARD=on`—which binds at `SessionStart` for a new Claude
+  Code or Codex session while `UNITARES_EAGER_BIND` defaults to `on`, with
+  `Stop` as fallback), hooks retain slot-scoped context locally and inject
+  `client_session_id` on supported calls once cached. Because Claude Code writes
+  its post-identity cache asynchronously and Antigravity caches explicit binds
+  at `Stop`, pass the returned `client_session_id` explicitly on immediate
+  same-turn follow-up calls; in Codex, hooks inject only into check-in and
+  read-only diagnostic calls, so all other calls (including shared-memory
+  writes, review, and outcome calls) pass `client_session_id` explicitly;
+  ChatGPT uses the hook-free portable skill package and explicit lifecycle
+  calls.
 - **Structured review and outcomes:** request review and record observed test
   or task results so unresolved objections and outcomes survive restarts.
 
@@ -209,8 +213,10 @@ kill switch.
 ## Configuration
 
 Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` if
-you want the Stop hook to create a slot-scoped identity when none is bound.
-Otherwise an unbound session can produce identity-free observations.
+you want the hooks to create a slot-scoped identity when none is bound (at
+`SessionStart` for a new Claude Code or Codex session while
+`UNITARES_EAGER_BIND` is on, with `Stop` as fallback). Otherwise an unbound
+session can produce identity-free observations.
 
 Edit leases default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
