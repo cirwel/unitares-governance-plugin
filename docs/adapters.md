@@ -178,8 +178,8 @@ For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md
 The `pre-governance-call` hook stamps `knowledge`, `store_finding` and
 `leave_note` calls (the knowledge tools whose MCP schema keeps runtime
 provenance) and any knowledge-family target of `use_tool`, with the model
-that made it. A direct `knowledge` call naming a non-creating action (a
-search, say) is left untouched: the server runs exactly that action and would
+that made it. A `knowledge` call naming a non-creating action (a search,
+say), directly or as a `use_tool` target, is left untouched: the server runs exactly that action and would
 discard the stamp, and a rewrite can cost an auto-mode retry. The server records the stamp where the call
 creates a row and ignores it on a read or an edit, so the hook needs no copy
 of the server's action routing. Only the arguments the call itself carries
@@ -198,7 +198,8 @@ directories opened as descriptors) is looked up there and marked
 `execution_scope="subagent"` with its `subagent_type`, because the row is
 attributed to the driver identity whose session it shares. Without that file
 it is not taken for a subagent (other in-process agents carry `agent_id`
-too) and gets no model. When the entry is not in the transcript yet (it is
+too) and gets no model; on native Windows, which has no descriptor-relative
+opens, no call is taken for a subagent. When the entry is not in the transcript yet (it is
 written asynchronously), no model is sent rather than one taken from an
 older message. Model fields the caller put on the call are always removed,
 even when the lookup fails, so an agent cannot claim a harness-reported

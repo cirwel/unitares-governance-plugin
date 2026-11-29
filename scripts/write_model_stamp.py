@@ -129,16 +129,27 @@ def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
 # server runs exactly that action, so a call naming any other action creates
 # no row: it is left untouched rather than rewritten for a stamp the server
 # would discard (a rewrite can cost an auto-mode retry). store_finding and
-# leave_note always create (their wire drops `action`); a use_tool target's
-# action is resolved by alias rules the hook does not copy, so it is stamped.
+# leave_note always create (their wire drops `action`); an alias reached
+# through use_tool resolves its action by alias rules the hook does not copy,
+# so it is stamped, while the use_tool target `knowledge` itself is exempt
+# like a direct call.
 _KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
 
 
-def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
-    if suffix != "knowledge":
-        return False
-    action = call.get("action")
+def _names_read_action(arguments: Any) -> bool:
+    action = arguments.get("action") if isinstance(arguments, dict) else None
     return isinstance(action, str) and action.strip().casefold() not in _KNOWLEDGE_CREATE_ACTIONS
+
+
+def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
+    """A `knowledge` call (direct, or the use_tool target `knowledge`, which is
+    no alias) that names a non-creating action: the server runs exactly that
+    action, so the call creates no row."""
+    if suffix == "knowledge":
+        return _names_read_action(call)
+    if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) == "knowledge":
+        return _names_read_action(call.get("arguments"))
+    return False
 
 
 def _target(suffix: str, call: dict) -> Optional[dict]:
@@ -206,7 +217,9 @@ def _open_subagent_file(session_dir: Path, name: str) -> Optional[int]:
     pinned ``subagents`` directory. Read from the returned descriptor, so a
     directory swapped after the check cannot redirect the read."""
     if os.open not in getattr(os, "supports_dir_fd", set()) or not _O_DIRECTORY:
-        return None  # no descriptor-relative opens on this platform
+        # No descriptor-relative opens (native Windows): a subagent cannot be
+        # established safely, so its call gets no scope mark and no model.
+        return None
     dir_flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
     session_fd = _open_at(str(session_dir), None, dir_flags)
     if session_fd is None:

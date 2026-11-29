@@ -96,6 +96,7 @@ def test_unsafe_or_credential_shaped_model_text_is_not_stamped(tmp_path, model):
     assert model_for_tool_use(transcript, "toolu_now") is None
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
 def test_symlinked_and_non_regular_transcripts_are_refused(tmp_path):
     real = _write_transcript(tmp_path / "real.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
     link = tmp_path / "link.jsonl"
@@ -478,3 +479,11 @@ def test_hook_stamps_use_tool_and_injects_the_cached_session_together(tmp_path):
     nested = updated["arguments"]
     assert nested["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
     assert "model" not in nested
+
+
+
+def test_a_knowledge_read_through_use_tool_is_left_untouched(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    call = {"tool_name": "knowledge", "arguments": {"action": "search", "query": "q"}}
+    assert not stamp_write_model(_data(transcript), "use_tool", call)
+    assert call == {"tool_name": "knowledge", "arguments": {"action": "search", "query": "q"}}
