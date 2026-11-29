@@ -9,8 +9,10 @@ self-eviction, ``PreToolUse`` keeps re-injecting the dead ``client_session_id``
 on every governance call while simultaneously denying ``start_session(force_new=true)``
 as a duplicate mint — wedging the session until manual cache surgery.
 
-This helper is pure-stdlib + cross-platform (no ``fcntl`` or ``identity_sidecar``
-dependency) and inspects ``PostToolUse`` payloads for authoritative dead-binding
+This helper avoids ``identity_sidecar`` (and its ``governance_call_inject``
+import chain), relying only on the Python standard library plus
+``_session_cache_io`` (which locks via ``fcntl`` on POSIX and ``msvcrt`` on
+Windows). It inspects ``PostToolUse`` payloads for authoritative dead-binding
 rejections on calls that:
 1. carry a valid, unexpired slot-scoped pre-call observation record from
    ``hooks/pre-governance-call`` for ``(slot, tool_use_id)`` (fail-closed when
@@ -30,29 +32,18 @@ When matched, marks the slot cache ``prior_process: true`` with
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import os
+import subprocess
 import sys
-
-# Strip untrusted cwd entries before any disk-backed import.
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
-import argparse  # noqa: E402
-import hashlib  # noqa: E402
-import json  # noqa: E402
-import os  # noqa: E402
-import subprocess  # noqa: E402
-import time  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
-from pathlib import Path  # noqa: E402
-from typing import Any  # noqa: E402
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-_REAL_SCRIPTS_DIR = os.path.realpath(_SCRIPTS_DIR)
-_REAL_CWD = os.path.realpath(os.getcwd())
-sys.path[:] = [
-    p
-    for p in sys.path
-    if p and (os.path.realpath(p) != _REAL_CWD or _REAL_CWD == _REAL_SCRIPTS_DIR)
-]
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
@@ -291,11 +282,13 @@ def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]
 def unwrap_use_tool_arguments(
     outer_flat: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
-    """Validate and merge ``use_tool(tool_name=..., arguments=...)`` arguments.
+    """Validate and extract inner ``use_tool(tool_name=..., arguments=...)`` arguments.
 
-    Accepts ``arguments`` as ``None``, ``dict``, or JSON-object ``str``, unwraps
-    up to 2 ``kwargs`` levels, and raises ``InvalidCallArgumentsError`` on
-    malformed shapes or conflicting outer vs inner proof fields.
+    Matches ``unitares/src/tool_registration.py:621``: accepts ``arguments`` as
+    ``None``, ``dict``, or JSON-object ``str``, unwraps up to 2 ``kwargs``
+    levels, rejects cross-layer proof conflicts, and forwards ONLY outer
+    ``client_session_id`` when absent in inner ``arguments`` (never outer
+    ``parent_agent_id``, ``spawn_reason``, or ``force_new``).
     """
     target = canonical_inner_tool_name(outer_flat.get("tool_name"))
     if target == "use_tool":
@@ -319,8 +312,11 @@ def unwrap_use_tool_arguments(
     inner_flat = flatten_kwargs(inner_raw, "tool_input.arguments")
     _check_layer_proof_conflicts(outer_flat, inner_flat)
 
-    merged = dict(outer_flat)
-    merged.update(inner_flat)
+    merged = dict(inner_flat)
+    has_inner_csid, _ = _non_empty_value(merged, "client_session_id")
+    has_outer_csid, outer_csid = _non_empty_value(outer_flat, "client_session_id")
+    if not has_inner_csid and has_outer_csid:
+        merged["client_session_id"] = outer_csid
     return target, merged
 
 
@@ -428,6 +424,7 @@ def record_call_generation(
     event_id: str,
     *,
     used_cached_csid: bool = False,
+    session_record: dict[str, Any] | None = None,
 ) -> bool:
     """Record a lock-free pre-call identity-binding observation for ``(slot, event_id)``."""
     raw_slot = str(slot or "").strip()
@@ -440,10 +437,13 @@ def record_call_generation(
     if not home_unitares.is_dir():
         return False
 
-    current = load_authoritative_session_for_hook(
-        workspace,
-        json.dumps({"session_id": raw_slot}),
-    ) or {}
+    if session_record is not None:
+        current = session_record
+    else:
+        current = load_authoritative_session_for_hook(
+            workspace,
+            json.dumps({"session_id": raw_slot}),
+        ) or {}
 
     digest = _call_generation_digest(safe_slot, clean_event)
     if digest[0] == "0":
@@ -774,7 +774,25 @@ def classify_dead_binding_response(
         return None
 
     surface = payload.get("surface_context") if isinstance(payload.get("surface_context"), dict) else {}
+    unbound_reason = payload.get("unbound_reason") if isinstance(payload.get("unbound_reason"), dict) else {}
     if payload.get("handler_invoked") is True or surface.get("handler_invoked") is True:
+        return None
+
+    # Explicit server evidence that no client_session_id was sent on the call
+    # ALWAYS vetoes eviction before any terminal branch (including when a
+    # pre-call observation recorded `used_cached_csid: True`).
+    if (
+        payload.get("caller_sent_session_id") is False
+        or surface.get("caller_sent_session_id") is False
+        or unbound_reason.get("caller_sent_session_id") is False
+    ):
+        return None
+    if surface.get("continuity_token_invalid") is True:
+        return None
+
+    texts = _collect_envelope_texts(payload)
+    lowered_texts = [t.lower() for t in texts]
+    if any("you sent no client_session_id" in t for t in lowered_texts):
         return None
 
     recovery = payload.get("recovery") if isinstance(payload.get("recovery"), dict) else {}
@@ -804,13 +822,10 @@ def classify_dead_binding_response(
     reason_str = str(payload.get("reason") or "").strip().lower()
 
     details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
-    unbound_reason = payload.get("unbound_reason") if isinstance(payload.get("unbound_reason"), dict) else {}
 
     surface_rej = str(surface.get("resume_rejected_reason") or "").strip().lower()
     unbound_rej = str(unbound_reason.get("resume_rejected_reason") or "").strip().lower()
     detail_reason = str(details.get("reason") or "").strip().lower()
-
-    texts = _collect_envelope_texts(payload)
 
     # 1. stable_session_id_rejected — MUST carry an explicit terminal reason
     if (
@@ -875,20 +890,6 @@ def classify_dead_binding_response(
         )
     )
     if not is_structured_identity_refusal:
-        return None
-
-    if (
-        payload.get("caller_sent_session_id") is False
-        or surface.get("caller_sent_session_id") is False
-        or unbound_reason.get("caller_sent_session_id") is False
-    ):
-        return None
-
-    if surface.get("continuity_token_invalid") is True:
-        return None
-
-    lowered_texts = [t.lower() for t in texts]
-    if any("you sent no client_session_id" in t for t in lowered_texts):
         return None
 
     next_action = payload.get("next_action")
@@ -999,6 +1000,20 @@ def evict_if_stale(
         if not isinstance(raw_input, dict):
             return "none"
 
+        if suffix == "use_tool":
+            try:
+                outer_flat = flatten_kwargs(raw_input, "tool_input")
+            except (InvalidCallArgumentsError, ValueError, TypeError):
+                return "none"
+            outer_ok, _ = _verify_effective_args_against_slot(
+                effective_args=outer_flat,
+                cached_uuid=cached_uuid,
+                cached_csid=cached_csid,
+                cached_token=cached_token,
+            )
+            if not outer_ok:
+                return "none"
+
         effective_args = _effective_call_arguments(suffix, raw_input)
         if effective_args is None:
             return "none"
@@ -1074,6 +1089,17 @@ def evict_if_stale(
 
 
 def main(argv: list[str] | None = None) -> int:
+    real_scripts = os.path.realpath(_SCRIPTS_DIR)
+    real_cwd = os.path.realpath(os.getcwd())
+    sys.path[:] = [
+        p
+        for p in sys.path
+        if p not in ("", ".")
+        and (os.path.realpath(p) != real_cwd or real_cwd == real_scripts)
+    ]
+    if _SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPTS_DIR)
+
     parser = argparse.ArgumentParser(
         description="Evict server-rejected UNITARES session bindings on PostToolUse."
     )
@@ -1104,6 +1130,9 @@ def main(argv: list[str] | None = None) -> int:
         if len(raw_bytes) <= MAX_STDIN_BYTES:
             raw = raw_bytes.decode("utf-8", errors="replace")
             evict_if_stale(args.workspace, raw, host=args.host)
+        else:
+            while sys.stdin.buffer.read(65536):
+                pass
     except Exception:
         pass
 

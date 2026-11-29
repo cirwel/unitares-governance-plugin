@@ -51,7 +51,11 @@ if [[ -x /usr/bin/head ]]; then
 else
   HOOK_INPUT="$(head -c 1048577 2>/dev/null)" || true
 fi
-if [[ -z "${HOOK_INPUT}" || ${#HOOK_INPUT} -gt 1048576 ]]; then
+if [[ ${#HOOK_INPUT} -gt 1048576 ]]; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+if [[ -z "${HOOK_INPUT}" ]]; then
   exit 0
 fi
 

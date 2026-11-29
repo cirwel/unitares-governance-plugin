@@ -643,6 +643,7 @@ class TestPostIdentitySlotReplacementAndRebind:
             assert deny_new_proc["permissionDecision"] == "deny"
             assert self.OLD_UUID in deny_new_proc["permissionDecisionReason"]
             assert "parent_agent_id" in deny_new_proc["permissionDecisionReason"]
+            assert "bind_session" not in deny_new_proc["permissionDecisionReason"]
 
             # Non-minting calls still omit the dead client_session_id cleanly
             non_mint_new_proc = _run_hook_cmd(
@@ -701,11 +702,13 @@ class TestPostIdentitySlotReplacementAndRebind:
                 home=home_b,
                 extra_env={"UNITARES_HOOK_HOST_PID": str(proc_b.pid)},
             ).returncode == 0
+            # Codex P2-#6: leaving `prior_process: True` under `proc_b` MUST NOT
+            # wipe `prior_process_reason`, `rejected_binding`, or `rejected_host_proc`!
             after_new_pid = _read_cache(home_b, self.SLOT)
             assert after_new_pid["prior_process"] is True
-            assert after_new_pid["prior_process_reason"] == ""
-            assert after_new_pid["rejected_binding"] == ""
-            assert after_new_pid["rejected_host_proc"] == ""
+            assert after_new_pid["prior_process_reason"] == "server_rejected"
+            assert after_new_pid["rejected_binding"] == f"{self.OLD_UUID}:{self.OLD_CSID}"
+            assert after_new_pid["rejected_host_proc"] == rejected_anchor
         finally:
             for p in (proc_a, proc_b):
                 p.terminate()
@@ -1497,6 +1500,152 @@ class TestPostIdentitySlotReplacementAndRebind:
                 p.terminate()
                 p.wait(timeout=5)
 
+    def test_use_tool_outer_lineage_not_forwarded_and_live_duplicate_mint_and_spawn_reason_guards(
+        self, tmp_path: Path
+    ) -> None:
+        """Codex P1-#2 + P1-#3 + Claude L2 + L3:
+        1. Outer `parent_agent_id` / `spawn_reason` on `use_tool` are NOT copied into
+           inner `arguments` (only outer `client_session_id` is forwarded).
+        2. Progressive `use_tool(start_session, force_new=true)` on a LIVE bound slot
+           is denied by `PreToolUse` before reserving any snapshot.
+        3. Unparented `force_new` recovery on a `server_rejected` slot with non-allowlisted
+           `spawn_reason` (e.g. `"fork"` / `"explicit"`) is denied in `PreToolUse`.
+        4. Subagent `sync_state` keeps reserving `checkin` snapshots (`Claude L3`).
+        """
+        # 1. Codex P1-#2: outer `parent_agent_id` / `spawn_reason` on `use_tool` ignored!
+        ws_outer = tmp_path / "ws-outer-lineage"
+        ws_outer.mkdir()
+        home_outer = self._seed_session_start_prior_process(ws_outer)
+        outer_spoof = {
+            "session_id": self.SLOT,
+            "tool_use_id": f"toolu_outer_spoof_{next(_EVENT_IDS)}",
+            "tool_name": "mcp__unitares-governance__use_tool",
+            "tool_input": {
+                "tool_name": "start_session",
+                "parent_agent_id": self.OLD_UUID,
+                "spawn_reason": "explicit",
+                "arguments": {"force_new": True},
+            },
+            "tool_response": _wrap_mcp(
+                {
+                    "success": True,
+                    "tool": "start_session",
+                    "agent_uuid": self.NEW_UUID,
+                    "client_session_id": self.NEW_CSID,
+                    "is_new": True,
+                }
+            ),
+        }
+        assert _run_hook_cmd(PRE_HOOK, outer_spoof, ws_outer, home=home_outer).returncode == 0
+        assert _run_hook_cmd(POST_IDENTITY, outer_spoof, ws_outer, home=home_outer).returncode == 0
+        # Must NOT count as `_declared_successor` because server ignores outer parent_agent_id!
+        assert _read_cache(home_outer, self.SLOT)["uuid"] == self.OLD_UUID
+        assert _read_cache(home_outer, self.SLOT)["prior_process"] is True
+
+        # Putting `parent_agent_id` + `spawn_reason="explicit"` INSIDE `arguments` succeeds!
+        inner_valid = {
+            **outer_spoof,
+            "tool_use_id": f"toolu_inner_valid_{next(_EVENT_IDS)}",
+            "tool_input": {
+                "tool_name": "start_session",
+                "arguments": json.dumps(
+                    {
+                        "force_new": True,
+                        "parent_agent_id": self.OLD_UUID,
+                        "spawn_reason": "explicit",
+                    }
+                ),
+            },
+        }
+        assert _run_hook_cmd(PRE_HOOK, inner_valid, ws_outer, home=home_outer).returncode == 0
+        assert _run_hook_cmd(POST_IDENTITY, inner_valid, ws_outer, home=home_outer).returncode == 0
+        assert _read_cache(home_outer, self.SLOT)["uuid"] == self.NEW_UUID
+        assert _read_cache(home_outer, self.SLOT)["prior_process"] is False
+
+        # 2. Codex P1-#3: live bound slot denies progressive `use_tool` -> `start_session(force_new=true)`
+        # before reserving any `session-snapshots` file!
+        ws_live = tmp_path / "ws-live-use-tool"
+        ws_live.mkdir()
+        home_live = self._seed_live_driver(ws_live)
+        for prog_args in ({"force_new": True}, json.dumps({"force_new": True})):
+            pre_live_dup = _run_hook_cmd(
+                PRE_HOOK,
+                {
+                    "session_id": self.SLOT,
+                    "tool_use_id": f"toolu_live_use_dup_{next(_EVENT_IDS)}",
+                    "tool_name": "mcp__unitares-governance__use_tool",
+                    "tool_input": {"tool_name": "start_session", "arguments": prog_args},
+                },
+                ws_live,
+                home=home_live,
+            )
+            assert pre_live_dup.returncode == 0
+            deny_live = json.loads(pre_live_dup.stdout)["hookSpecificOutput"]
+            assert deny_live["permissionDecision"] == "deny"
+            assert self.OLD_UUID in deny_live["permissionDecisionReason"]
+        assert list((home_live / ".unitares" / "session-snapshots").glob("*.json")) == []
+
+        # 3. Claude L2: `server_rejected` slot under matching live host denies unparented
+        # `force_new` with non-allowlisted `spawn_reason` (`"fork"`, `"explicit"`, `"review"`).
+        ws_rej = tmp_path / "ws-rej-spawn-reason"
+        ws_rej.mkdir()
+        home_rej = self._seed_evicted_driver(ws_rej)
+        for bad_reason in ("fork", "explicit", "review"):
+            pre_bad_reason = _run_hook_cmd(
+                PRE_HOOK,
+                {
+                    "session_id": self.SLOT,
+                    "tool_use_id": f"toolu_bad_reason_{bad_reason}_{next(_EVENT_IDS)}",
+                    "tool_name": "mcp__unitares-governance__start_session",
+                    "tool_input": {"force_new": True, "spawn_reason": bad_reason},
+                },
+                ws_rej,
+                home=home_rej,
+            )
+            assert pre_bad_reason.returncode == 0
+            deny_reason = json.loads(pre_bad_reason.stdout)["hookSpecificOutput"]
+            assert deny_reason["permissionDecision"] == "deny"
+            assert bad_reason in deny_reason["permissionDecisionReason"]
+            assert "parent_agent_id" in deny_reason["permissionDecisionReason"]
+
+        # Child spawn (`"dispatch"`) still passes PreToolUse on `server_rejected` slot
+        pre_child_ok = _run_hook_cmd(
+            PRE_HOOK,
+            {
+                "session_id": self.SLOT,
+                "tool_use_id": f"toolu_child_dispatch_{next(_EVENT_IDS)}",
+                "tool_name": "mcp__unitares-governance__start_session",
+                "tool_input": {"force_new": True, "spawn_reason": "dispatch"},
+            },
+            ws_rej,
+            home=home_rej,
+        )
+        assert pre_child_ok.returncode == 0
+        assert pre_child_ok.stdout.strip() == ""
+
+        # 4. Claude L3: subagent `sync_state` still reserves a `checkin` snapshot
+        sub_checkin_id = f"toolu_sub_checkin_{next(_EVENT_IDS)}"
+        assert (
+            _run_hook_cmd(
+                PRE_HOOK,
+                {
+                    "session_id": self.SLOT,
+                    "tool_use_id": sub_checkin_id,
+                    "agent_id": "subagent-checkin-1",
+                    "tool_name": "mcp__unitares-governance__sync_state",
+                    "tool_input": {"response_text": "subagent milestone"},
+                },
+                ws_live,
+                home=home_live,
+                extra_env={"UNITARES_ORCHESTRATED_SUBAGENT": "1"},
+            ).returncode
+            == 0
+        )
+        assert any(
+            sub_checkin_id in p.name or p.is_file()
+            for p in (home_live / ".unitares" / "session-snapshots").glob("*.json")
+        )
+
 
 # ---------------------------------------------------------------------------
 # 2. post-stale-binding / stale_binding.py: dead-binding self-eviction & guards
@@ -1580,7 +1729,28 @@ class TestStaleBindingSelfEviction:
         res = _run_hook_cmd(POST_STALE, payload, tmp_path, home=home)
         elapsed = time.perf_counter() - t0
         assert res.returncode == 0
-        assert elapsed < 5.0, f"expected buffered <5.0s read, got {elapsed:.3f}s"
+        assert elapsed < 1.5, f"expected buffered <1.5s read, got {elapsed:.3f}s"
+        assert _read_cache(home, self.SLOT)["prior_process"] is False
+
+        # Claude L6: >1 MiB oversize payload drains remaining stdin cleanly (no EPIPE)
+        oversize_payload = json.dumps(
+            {
+                "session_id": self.SLOT,
+                "tool_use_id": "toolu_oversize_1_2mb",
+                "tool_name": "mcp__unitares-governance__sync_state",
+                "tool_input": {"client_session_id": self.CSID},
+                "tool_response": _wrap_mcp(
+                    {
+                        "resume_failed": True,
+                        "error": "stable_session_id_rejected",
+                        "reason": "no_such_agent",
+                        "padding": "z" * (1_200_000),
+                    }
+                ),
+            }
+        )
+        res_oversize = _run_hook_cmd(POST_STALE, oversize_payload, tmp_path, home=home)
+        assert res_oversize.returncode == 0
         assert _read_cache(home, self.SLOT)["prior_process"] is False
 
     @pytest.mark.parametrize(
@@ -2824,7 +2994,7 @@ class TestStaleBindingSelfEviction:
         assert late_post.returncode == 0
         rebound_cache = _read_cache(home, self.SLOT)
         assert rebound_cache.get("prior_process") is not True
-        assert rebound_cache["prior_process_reason"] == ""
+        assert rebound_cache.get("prior_process_reason", "") == ""
         assert rebound_cache["binding_incarnation"] == incarnation_after
 
     def test_slot_keyed_observations_isolate_reused_event_ids_and_tolerate_bad_seq_ints(
@@ -2926,14 +3096,26 @@ class TestStaleBindingSelfEviction:
         assert beta_after["eviction_seq"] == 1
 
     def test_stale_binding_works_without_fcntl_or_identity_sidecar(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Codex P1-#1 + Claude M2: pure-stdlib cross-platform import without `fcntl`."""
+        """Codex P1-#1 + Claude M2/Nits: importing `stale_binding` never mutates
+        `sys.path` or imports `identity_sidecar`/`fcntl`, and `evict_if_stale`
+        succeeds under Windows `msvcrt` locking when `fcntl` is unavailable."""
         import importlib
+        import types
+        import _session_cache_io
 
+        fake_msvcrt = types.SimpleNamespace(
+            LK_NBLCK=1,
+            LK_UNLCK=0,
+            locking=lambda fd, mode, nbytes: None,
+        )
         monkeypatch.setitem(sys.modules, "fcntl", None)
+        monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
         monkeypatch.delitem(sys.modules, "identity_sidecar", raising=False)
+        before_sys_path = list(sys.path)
         reloaded = importlib.reload(stale_binding)
+        assert list(sys.path) == before_sys_path
         assert "identity_sidecar" not in sys.modules
         assert reloaded.flatten_kwargs(
             {"kwargs": {"kwargs": {"spawn_reason": "dispatch"}}}
@@ -2941,11 +3123,99 @@ class TestStaleBindingSelfEviction:
         target, merged = reloaded.unwrap_use_tool_arguments(
             {
                 "tool_name": "Bind_Session",
-                "arguments": {"kwargs": {"client_session_id": "agent-win-1"}},
+                "client_session_id": "agent-win-1",
+                "parent_agent_id": "ignored-outer-parent",
+                "arguments": {"kwargs": {"resume": True}},
             }
         )
         assert target == "bind_session"
-        assert merged["client_session_id"] == "agent-win-1"
+        assert merged == {"resume": True, "client_session_id": "agent-win-1"}
+
+        # Exercise `record_call_generation(..., session_record=...)` (zero disk re-read!)
+        # + `evict_if_stale` under simulated Windows (`os.name == "nt"`, `fcntl=None`).
+        home = self._seed_live(tmp_path)
+        monkeypatch.setenv("HOME", str(home))
+        session_rec = _read_cache(home, self.SLOT)
+        monkeypatch.setattr(
+            reloaded,
+            "load_authoritative_session_for_hook",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not re-read disk")),
+        )
+        assert reloaded.record_call_generation(
+            tmp_path,
+            self.SLOT,
+            "toolu_win_evict",
+            used_cached_csid=True,
+            session_record=session_rec,
+        )
+        monkeypatch.undo()
+
+        # Re-apply Windows lock seam (`_session_cache_io.os.name == "nt"` without
+        # mutating global `os.name` so `Path.home()` stays PosixPath on macOS)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setitem(sys.modules, "fcntl", None)
+        monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+        monkeypatch.setattr(
+            _session_cache_io,
+            "os",
+            types.SimpleNamespace(**{**os.__dict__, "name": "nt"}),
+        )
+        win_raw = json.dumps(
+            {
+                "session_id": self.SLOT,
+                "tool_use_id": "toolu_win_evict",
+                "tool_name": "mcp__unitares-governance__sync_state",
+                "tool_input": {},
+                "tool_response": _wrap_mcp(
+                    {
+                        "resume_failed": True,
+                        "error": "stable_session_id_rejected",
+                        "reason": "no_such_agent",
+                    }
+                ),
+            }
+        )
+        assert reloaded.evict_if_stale(tmp_path, win_raw, host="claude") == "marked_prior_process"
+        assert _read_cache(home, self.SLOT)["prior_process"] is True
+
+        # Codex P2-#5: `caller_sent_session_id: False` ALWAYS vetoes eviction before
+        # every terminal branch, even on `stable_session_id_rejected` with `used_cached_csid=True`!
+        ws_veto = tmp_path / "ws-veto"
+        ws_veto.mkdir()
+        home_veto = self._seed_live(ws_veto)
+        pre_veto = _run_hook_cmd(
+            PRE_HOOK,
+            {
+                "session_id": self.SLOT,
+                "tool_use_id": "toolu_caller_sent_false_veto",
+                "tool_name": "mcp__unitares-governance__sync_state",
+                "tool_input": {"response_text": "veto check"},
+            },
+            ws_veto,
+            home=home_veto,
+        )
+        assert pre_veto.returncode == 0
+        post_veto = _run_hook_cmd(
+            POST_STALE,
+            {
+                "session_id": self.SLOT,
+                "tool_use_id": "toolu_caller_sent_false_veto",
+                "tool_name": "mcp__unitares-governance__sync_state",
+                "tool_input": {},
+                "tool_response": _wrap_mcp(
+                    {
+                        "resume_failed": True,
+                        "error": "stable_session_id_rejected",
+                        "reason": "no_such_agent",
+                        "caller_sent_session_id": False,
+                    }
+                ),
+            },
+            ws_veto,
+            home=home_veto,
+        )
+        assert post_veto.returncode == 0
+        assert _read_cache(home_veto, self.SLOT)["prior_process"] is False
 
     @pytest.mark.parametrize("identity_first", [True, False])
     @pytest.mark.parametrize(

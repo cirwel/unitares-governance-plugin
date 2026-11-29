@@ -76,30 +76,32 @@ fi
 # Hook matchers are intentionally broad enough to cover every configured MCP
 # alias. Enforce exact server ownership before any snapshot discard, milestone
 # reset, or session stamp so a same-named tool on another server is inert.
-IS_GOVERNANCE_CHECKIN=$(python3 -I - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
+IS_GOVERNANCE_CHECKIN=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.realpath(sys.argv[2]))
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
 
 from governance_tool_name import is_governance_tool
 
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(sys.stdin.read() or "{}")
 except Exception:
+    payload = {}
+if not isinstance(payload, dict):
     payload = {}
 print(
     "1"
     if is_governance_tool(
         payload.get("tool_name"),
-        host=sys.argv[3],
+        host=sys.argv[2],
         suffixes={"process_agent_update", "sync_state"},
     )
     else "0"
 )
 PY
-)
+)" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 [[ "${IS_GOVERNANCE_CHECKIN}" == "1" ]] || exit 0
 
 # Derive slot strictly from stdin session_id via the shared helper.
@@ -121,28 +123,32 @@ fi
 # Require the PreToolUse snapshot keyed by this invocation. Payloads without a
 # tool id cannot prove which authority generation completed and never consume
 # the pending milestone.
-TOOL_USE_ID=$(python3 -I - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
+TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import sys
 
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(sys.stdin.read() or "{}")
 except Exception:
+    payload = {}
+if not isinstance(payload, dict):
     payload = {}
 print(str(payload.get("tool_use_id") or payload.get("tool_call_id") or ""))
 PY
-)
+)" 2>/dev/null || true)
 
 # PostToolUse also fires for failed MCP calls and STRICT_IDENTITY_REQUIRED
 # refusals (`{"success": True, "refused": True, ...}`). Only an explicit
 # non-refused successful UNITARES response acknowledges pending edits.
-CHECKIN_SUCCEEDED=$(python3 -I - "${HOOK_INPUT}" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
+CHECKIN_SUCCEEDED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import sys
 
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(sys.stdin.read() or "{}")
 except Exception:
+    payload = {}
+if not isinstance(payload, dict):
     payload = {}
 
 
@@ -185,7 +191,7 @@ def explicit_success(value, depth=0):
 
 print("1" if explicit_success(payload.get("tool_response")) is True else "0")
 PY
-)
+)" 2>/dev/null || true)
 if [[ "${CHECKIN_SUCCEEDED}" != "1" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0
@@ -194,19 +200,20 @@ fi
 # A successful call acknowledges work only when its explicit proof equals the
 # protected current-process HOME binding for this exact host slot. Workspace
 # JSON is a compatibility mirror and is never an acknowledgement authority.
-SESSION_PAYLOAD=$(python3 -I - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || echo "{}"
+SESSION_PAYLOAD=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.realpath(sys.argv[2]))
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
 from _session_lookup import load_usable_session_for_hook
 
+raw_stdin = sys.stdin.read()
 try:
-    hook = json.loads(sys.argv[1])
+    hook = json.loads(raw_stdin or "{}")
 except Exception:
     hook = {}
-session = load_usable_session_for_hook(os.getcwd(), sys.argv[1])
+session = load_usable_session_for_hook(os.getcwd(), raw_stdin)
 tool_input = hook.get("tool_input") if isinstance(hook, dict) else None
 supplied = tool_input.get("client_session_id") if isinstance(tool_input, dict) else None
 expected = session.get("client_session_id") if isinstance(session, dict) else None
@@ -219,7 +226,7 @@ elif supplied is not None and (
 else:
     print(json.dumps(session))
 PY
-)
+)" "${PLUGIN_ROOT}/scripts" 2>/dev/null || echo "{}")
 if [[ -z "${SESSION_PAYLOAD}" || "${SESSION_PAYLOAD}" == "{}" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0
@@ -230,13 +237,13 @@ if [[ -z "${TOOL_USE_ID}" ]]; then
 fi
 
 NOW_EPOCH=$(python3 -I -c "import time; print(int(time.time()))" 2>/dev/null || echo "")
-STAMP_PAYLOAD=$(python3 -I - "${SESSION_PAYLOAD}" "${NOW_EPOCH}" <<'PY' 2>/dev/null || echo "{}"
+STAMP_PAYLOAD=$(printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
 import json
 import sys
 
 try:
-    session = json.loads(sys.argv[1])
-    timestamp = int(sys.argv[2])
+    session = json.loads(sys.stdin.read() or "{}")
+    timestamp = int(sys.argv[1])
 except Exception:
     print("{}")
 else:
@@ -247,7 +254,7 @@ else:
         "last_checkin_ts": timestamp,
     }))
 PY
-)
+)" "${NOW_EPOCH}" 2>/dev/null || echo "{}")
 if [[ -z "${NOW_EPOCH}" || "${STAMP_PAYLOAD}" == "{}" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0

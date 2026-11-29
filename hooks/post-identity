@@ -206,8 +206,13 @@ def _inline_unwrap_use_tool(outer_flat):
         has_iv = iv is not None and not (isinstance(iv, str) and not iv.strip())
         if has_ov and has_iv and (not isinstance(ov, str) or not isinstance(iv, str) or ov.strip() != iv.strip()):
             raise ValueError("conflicting proof")
-    merged = dict(outer_flat)
-    merged.update(inner_flat)
+    merged = dict(inner_flat)
+    ov_csid = outer_flat.get("client_session_id")
+    iv_csid = merged.get("client_session_id")
+    has_iv_csid = iv_csid is not None and not (isinstance(iv_csid, str) and not iv_csid.strip())
+    has_ov_csid = ov_csid is not None and not (isinstance(ov_csid, str) and not ov_csid.strip())
+    if not has_iv_csid and has_ov_csid:
+        merged["client_session_id"] = ov_csid
     return target, merged
 
 _flatten_fn = _inline_flatten
@@ -582,9 +587,6 @@ payload = {
         or canonical_bound_identity.get("display_name", "")
     ),
     "session_resolution_source": _response_field("session_resolution_source"),
-    "prior_process_reason": "",
-    "rejected_binding": "",
-    "rejected_host_proc": "",
     "binding_incarnation": secrets.token_hex(8),
     "rebind_seq": _safe_int(_existing.get("rebind_seq")) + 1,
     "slot": session_id,
@@ -637,6 +639,13 @@ elif suffix == "identity" and _identity_status == "created":
 elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
     payload["prior_process"] = False
     _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
+
+# Only wipe rejection metadata when `prior_process` transitions to False;
+# never erase `rejected_*` while leaving `prior_process: True`.
+if payload.get("prior_process") is False:
+    payload["prior_process_reason"] = ""
+    payload["rejected_binding"] = ""
+    payload["rejected_host_proc"] = ""
 
 print(session_id)
 print(_refresh_binding)
