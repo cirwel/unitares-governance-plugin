@@ -135,22 +135,32 @@ except Exception:  # pragma: no cover - identity injection must work alone
         return False
 
 try:
-    from write_model_stamp import stamp_write_model as _stamp_write_model
+    from write_model_stamp import (
+        stamp_write_model as _stamp_write_model,
+        strip_caller_model as _strip_caller_model,
+    )
 except Exception:  # pragma: no cover - a missing helper must not break injection
-    _stamp_write_model = None
+    _stamp_write_model = _strip_caller_model = None
 
 
 def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
-    """Stamp a row-creating knowledge write in place; see write_model_stamp."""
+    """Stamp a row-creating knowledge write in place; see write_model_stamp.
+
+    The stamp works on a copy. If it fails part-way, the caller's model fields
+    are still removed from `updated`: a forged harness-reported model must
+    never survive because the lookup broke.
+    """
     if _stamp_write_model is None:
         return False
-    # Stamp a copy and keep it only if the whole stamp succeeded, so a failure
-    # part-way leaves `updated` exactly as it was.
     trial = dict(updated)
     try:
-        if not _stamp_write_model(data, suffix, trial):
-            return False
+        stamped = _stamp_write_model(data, suffix, trial)
     except Exception:
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
+    if not stamped:
         return False
     updated.clear()
     updated.update(trial)

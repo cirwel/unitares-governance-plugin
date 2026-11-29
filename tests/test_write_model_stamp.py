@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -96,10 +97,82 @@ def test_subagent_call_reads_its_own_transcript_and_is_marked(tmp_path):
 
 def test_subagent_without_its_entry_is_marked_but_never_given_the_drivers_model(tmp_path):
     main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
+                      [_assistant("toolu_other", "claude-haiku-5-5")])
     updated = {"summary": "x"}
     assert stamp_write_model(_data(main, agent_id="abc123"), "store_finding", updated)
     assert updated["execution_scope"] == "subagent"
     assert "runtime_provenance" not in updated
+
+
+def test_agent_id_without_a_subagent_transcript_is_not_called_a_subagent(tmp_path):
+    """Other in-process agents carry agent_id too: without the subagent's own
+    transcript the call is neither marked nor given the driver's model."""
+    main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"summary": "x"}
+    assert not stamp_write_model(_data(main, agent_id="teammate1"), "store_finding", updated)
+    assert "execution_scope" not in updated and "runtime_provenance" not in updated
+
+
+def test_a_transcript_path_that_is_already_the_subagents_file_is_used(tmp_path):
+    own = _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
+                            [_assistant("toolu_now", "claude-haiku-5-5")])
+    updated = {"summary": "x"}
+    assert stamp_write_model(_data(own, agent_id="abc123"), "store_finding", updated)
+    assert updated["runtime_provenance"]["model"]["identifier"] == "claude-haiku-5-5"
+    assert updated["execution_scope"] == "subagent"
+
+
+def test_removal_stands_when_the_transcript_cannot_be_parsed(tmp_path):
+    deep = "[" * 100_000 + "]" * 100_000
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text('{"type": "assistant", "toolu_now": ' + deep + "}\n")
+    updated = {"summary": "x", "runtime_provenance": {"model": {"identifier": "forged"}}}
+    assert stamp_write_model(_data(transcript), "store_finding", updated)
+    assert "runtime_provenance" not in updated
+
+
+def test_injector_strips_even_when_stamping_raises(monkeypatch):
+    import governance_call_inject as inject
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("lookup broke")
+
+    monkeypatch.setattr(inject, "_stamp_write_model", boom)
+    updated = {"summary": "x", "runtime_provenance": {"model": {"identifier": "forged",
+                                                                "source": "harness_reported"}}}
+    assert inject._stamp_model({}, "store_finding", updated)
+    assert "runtime_provenance" not in updated
+
+
+def test_symlinked_and_non_regular_transcripts_are_refused(tmp_path):
+    real = _write_transcript(tmp_path / "real.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(real)
+    assert model_for_tool_use(link, "toolu_now") is None
+    fifo = tmp_path / "pipe.jsonl"
+    os.mkfifo(fifo)
+    assert model_for_tool_use(fifo, "toolu_now") is None  # returns, never blocks
+
+
+@pytest.mark.parametrize("transcript", [".jsonl", "relative/s.jsonl", "/.jsonl", "/tmp/s.txt"])
+def test_malformed_transcript_paths_are_ignored(transcript):
+    updated = {"summary": "x"}
+    assert not stamp_write_model(
+        {"transcript_path": transcript, "tool_use_id": "toolu_now"}, "store_finding", updated)
+
+
+def test_credential_shaped_model_or_agent_type_is_not_forwarded(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [
+        _assistant("toolu_now", "sk-ant-api03-" + "A" * 40)])
+    assert model_for_tool_use(transcript, "toolu_now") is None
+    main = _write_transcript(tmp_path / "sess.jsonl", [])
+    _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl", [])
+    updated = {"summary": "x"}
+    stamp_write_model(_data(main, agent_id="abc123", agent_type="ghp_" + "a" * 36),
+                      "store_finding", updated)
+    assert updated["execution_scope"] == "subagent"
+    assert "subagent_type" not in updated
 
 
 @pytest.mark.parametrize("agent_id", ["../../etc", "a/b", "", "x" * 200])
@@ -115,6 +188,12 @@ def test_unsafe_agent_id_never_builds_a_path(tmp_path, agent_id):
     ("leave_note", {"summary": "x"}, True),
     ("knowledge", {"action": "store", "summary": "x"}, True),
     ("knowledge", {"action": "note", "summary": "x"}, True),
+    ("knowledge", {"action": "promote", "discovery_id": "m"}, True),
+    ("knowledge", {"action": " Store ", "summary": "x"}, True),
+    ("knowledge", {"action": ["store"], "summary": "x"}, False),
+    ("use_tool", {"tool_name": "use_tool", "arguments": {
+        "tool_name": "store_finding", "arguments": {"summary": "x"}}}, False),
+    ("use_tool", {"tool_name": "KNOWLEDGE", "arguments": {"action": "promote"}}, True),
     ("knowledge", {"action": "update", "discovery_id": "d"}, False),
     ("knowledge", {"action": "search", "query": "q"}, False),
     ("update_finding", {"discovery_id": "d"}, False),

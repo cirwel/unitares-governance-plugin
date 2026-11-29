@@ -14,19 +14,21 @@ exact for this call, whatever was switched before it. The transcript is
 written asynchronously, so the entry can be missing when the hook runs; then
 no model is stamped rather than one guessed from an older message.
 
-A call made inside a subagent carries ``agent_id`` and ``agent_type``. Its
-transcript is ``<session transcript without .jsonl>/subagents/agent-<id>.jsonl``,
-which is searched instead, and the write is marked ``execution_scope`` /
-``subagent_type`` because the row is attributed to the driver identity whose
-session the subagent shares.
+A call made inside a subagent carries ``agent_id``. So can other in-process
+agents, so ``agent_id`` alone is not taken as proof of a subagent: the call is
+marked ``execution_scope="subagent"`` (with ``subagent_type``) and looked up in
+``<session transcript without .jsonl>/subagents/agent-<id>.jsonl`` only when
+that file exists. Otherwise it gets no scope mark and no model, because its
+model cannot be read from the driver's transcript. A subagent's row is
+attributed to the driver identity whose session it shares; the mark says so.
 
-Any model fields the caller put on the call are removed first. They travel in
-the same arguments an agent writes, so a caller-supplied
-``source=harness_reported`` would be indistinguishable from this stamp.
+Model fields the caller put on the call are always removed, and that removal
+does not depend on the lookup succeeding. They travel in arguments an agent
+writes, so a caller-supplied ``source=harness_reported`` would otherwise be
+indistinguishable from this stamp.
 
 Descriptive only: nothing here touches identity, the session binding, or any
-cache file, and every failure leaves the call as the caller sent it minus the
-removed fields.
+cache file.
 """
 
 from __future__ import annotations
@@ -34,13 +36,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any, Optional
+
+try:
+    from _redact import redact_secrets
+except ImportError:  # pragma: no cover - package-relative import in tests
+    from scripts._redact import redact_secrets
 
 # Knowledge-graph calls that create a row. Updates are left alone: an edit must
 # not change the model a row says created it.
 CREATE_SUFFIXES = frozenset({"store_finding", "leave_note"})
-KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note"})
+KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
 KNOWLEDGE_SUFFIX = "knowledge"
 GATEWAY_SUFFIX = "use_tool"
 
@@ -67,12 +75,22 @@ _TOOL_USE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def _identifier(value: Any, maximum: int = _MODEL_MAX) -> Optional[str]:
+    """One retainable identifier, or None (never a cut or credential-shaped one)."""
     if not isinstance(value, str):
         return None
     text = value.strip()
     if not text or len(text) > maximum or "://" in text:
         return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return None
+    if redact_secrets(text) != text:
+        return None
     return text if _IDENTIFIER_RE.fullmatch(text) else None
+
+
+def _action(value: Any) -> Optional[str]:
+    # The server lowercases actions, so " Store " creates a row too.
+    return value.strip().casefold() if isinstance(value, str) else None
 
 
 def creation_target(suffix: str, tool_input: dict) -> Optional[dict]:
@@ -80,47 +98,71 @@ def creation_target(suffix: str, tool_input: dict) -> Optional[dict]:
     if suffix in CREATE_SUFFIXES:
         return tool_input
     if suffix == KNOWLEDGE_SUFFIX:
-        action = tool_input.get("action")
-        return tool_input if action in KNOWLEDGE_CREATE_ACTIONS else None
+        return tool_input if _action(tool_input.get("action")) in KNOWLEDGE_CREATE_ACTIONS else None
     if suffix == GATEWAY_SUFFIX:
         target = tool_input.get("tool_name")
         nested = tool_input.get("arguments")
         if not isinstance(target, str) or not isinstance(nested, dict):
             return None
-        return creation_target(target.strip().casefold(), nested)
+        target = target.strip().casefold()
+        if target == GATEWAY_SUFFIX:
+            return None  # the server refuses use_tool invoking use_tool
+        return creation_target(target, nested)
     return None
 
 
-def _transcript_for(data: dict) -> Optional[Path]:
-    transcript = data.get("transcript_path")
-    if not isinstance(transcript, str) or not transcript.endswith(".jsonl"):
+def _open_regular(path: Path) -> Optional[int]:
+    """Open a regular file without following a symlink or blocking on a FIFO."""
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except (OSError, ValueError):  # ValueError: embedded NUL or lone surrogate
         return None
-    agent_id = data.get("agent_id")
-    if agent_id is None:
-        return Path(transcript)
-    if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
-        return None
-    return Path(transcript[: -len(".jsonl")]) / "subagents" / f"agent-{agent_id}.jsonl"
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _read_tail(fd: int) -> bytes:
+    """At most TAIL_BYTES from the end, sized from the open descriptor."""
+    size = os.fstat(fd).st_size
+    start = max(0, size - TAIL_BYTES)
+    os.lseek(fd, start, os.SEEK_SET)
+    chunks, remaining = [], size - start
+    while remaining > 0:
+        chunk = os.read(fd, min(remaining, 1024 * 1024))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def model_for_tool_use(transcript: Path, tool_use_id: str) -> Optional[str]:
     """The ``message.model`` of the assistant entry holding ``tool_use_id``."""
+    fd = _open_regular(transcript)
+    if fd is None:
+        return None
     try:
-        size = os.path.getsize(transcript)
-        with open(transcript, "rb") as handle:
-            if size > TAIL_BYTES:
-                handle.seek(size - TAIL_BYTES)
-            chunk = handle.read()
+        chunk = _read_tail(fd)
     except OSError:
         return None
+    finally:
+        os.close(fd)
     needle = tool_use_id.encode()
     for line in reversed(chunk.splitlines()):
         if needle not in line:
             continue
         try:
             entry = json.loads(line)
-        except ValueError:
-            continue  # the first line of the tail may be cut mid-record
+        except (ValueError, RecursionError):
+            continue  # a cut first line, or absurdly nested JSON
         if not isinstance(entry, dict) or entry.get("type") != "assistant":
             continue
         message = entry.get("message")
@@ -139,7 +181,51 @@ def model_for_tool_use(transcript: Path, tool_use_id: str) -> Optional[str]:
     return None
 
 
-def _strip_caller_model(target: dict) -> bool:
+def _main_transcript(data: dict) -> Optional[str]:
+    transcript = data.get("transcript_path")
+    if (
+        not isinstance(transcript, str)
+        or not transcript.startswith("/")
+        or not transcript.endswith(".jsonl")
+        or len(transcript) <= len("/.jsonl")
+    ):
+        return None
+    return transcript
+
+
+def _subagent_transcript(transcript: str, agent_id: str) -> Optional[Path]:
+    """The subagent's own transcript, when this call came from one."""
+    name = f"agent-{agent_id}.jsonl"
+    if transcript.endswith(f"/subagents/{name}"):
+        candidate = Path(transcript)  # already the subagent's file
+    else:
+        candidate = Path(transcript[: -len(".jsonl")]) / "subagents" / name
+    fd = _open_regular(candidate)
+    if fd is None:
+        return None
+    os.close(fd)
+    return candidate
+
+
+def strip_caller_model(suffix: str, updated: dict) -> bool:
+    """Remove caller-supplied model fields from a row-creating call in place."""
+    target = creation_target(suffix, updated)
+    if target is None:
+        return False
+    if suffix == GATEWAY_SUFFIX:
+        target = _own_nested(updated)
+    return _strip(target)
+
+
+def _own_nested(updated: dict) -> dict:
+    # `updated` is a shallow copy; its nested arguments are still the caller's
+    # dict, so edit a copy of them instead.
+    nested = dict(updated["arguments"])
+    updated["arguments"] = nested
+    return nested
+
+
+def _strip(target: dict) -> bool:
     changed = False
     for key in CALLER_MODEL_FIELDS:
         if key in target:
@@ -154,43 +240,57 @@ def _strip_caller_model(target: dict) -> bool:
     return changed
 
 
+def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
+    """(model, scope fields) for this call; either may be None."""
+    transcript = _main_transcript(data)
+    tool_use_id = data.get("tool_use_id")
+    if transcript is None or not isinstance(tool_use_id, str) or not _TOOL_USE_ID_RE.fullmatch(tool_use_id):
+        return None, None
+    agent_id = data.get("agent_id")
+    if agent_id is None:
+        return model_for_tool_use(Path(transcript), tool_use_id), None
+    if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
+        return None, None
+    own = _subagent_transcript(transcript, agent_id)
+    if own is None:
+        # Not established to be a subagent (another in-process agent also
+        # carries agent_id): no scope mark, and no model from the driver's file.
+        return None, None
+    scope = {"execution_scope": "subagent"}
+    agent_type = _identifier(data.get("agent_type"), 64)
+    if agent_type:
+        scope["subagent_type"] = agent_type
+    return model_for_tool_use(own, tool_use_id), scope
+
+
 def stamp_write_model(data: dict, suffix: str, updated: dict) -> bool:
-    """Stamp ``updated`` (the call's new input) in place; True if it changed."""
+    """Stamp ``updated`` (the call's new input) in place; True if it changed.
+
+    Caller model fields are removed before the lookup runs, and a failed
+    lookup only means no stamp: the removal stands either way.
+    """
     target = creation_target(suffix, updated)
     if target is None:
         return False
     if suffix == GATEWAY_SUFFIX:
-        # `updated` is a shallow copy; its nested arguments are still the
-        # caller's dict, so stamp a copy of them instead.
-        target = dict(target)
-        updated["arguments"] = target
-    changed = _strip_caller_model(target)
-
-    agent_id = data.get("agent_id")
-    if agent_id is not None:
-        target["execution_scope"] = "subagent"
-        agent_type = _identifier(data.get("agent_type"), 64)
-        if agent_type:
-            target["subagent_type"] = agent_type
+        target = _own_nested(updated)
+    changed = _strip(target)
+    try:
+        model, scope = _lookup(data)
+    except Exception:
+        return changed
+    if scope:
+        target.update(scope)
         changed = True
-
-    tool_use_id = data.get("tool_use_id")
-    transcript = _transcript_for(data)
-    if (
-        transcript is not None
-        and isinstance(tool_use_id, str)
-        and _TOOL_USE_ID_RE.fullmatch(tool_use_id)
-    ):
-        model = model_for_tool_use(transcript, tool_use_id)
-        if model:
-            target["runtime_provenance"] = {
-                "model": {
-                    "identifier": model,
-                    "source": "harness_reported",
-                    "exact": True,
-                    "reporting_channel": "host_hook_payload",
-                },
-                "harness": {"type": "claude-code", "source": "harness_reported"},
-            }
-            changed = True
+    if model:
+        target["runtime_provenance"] = {
+            "model": {
+                "identifier": model,
+                "source": "harness_reported",
+                "exact": True,
+                "reporting_channel": "host_hook_payload",
+            },
+            "harness": {"type": "claude-code", "source": "harness_reported"},
+        }
+        changed = True
     return changed

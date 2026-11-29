@@ -176,19 +176,23 @@ The `session-start` hook remains read-only: it tells the agent to call `start_se
 For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md).
 
 The `pre-governance-call` hook stamps each knowledge-graph row it creates
-(`store_finding`, `leave_note`, `knowledge` `store` or `note`, also through
-`use_tool`) with the model that made the write. It finds the transcript entry
+(`store_finding`, `leave_note`, `knowledge` `store`, `note` or `promote`,
+also through `use_tool`) with the model that made the write. It finds the transcript entry
 holding the call's `tool_use_id`, the assistant message that issued it, and
 sends that message's `model` as `runtime_provenance` (`harness_reported`,
 `exact`, channel `host_hook_payload`). The model is the one in effect for that
-call, after a `/model` switch or an automatic fallback too. A call inside a
-subagent is looked up in that subagent's transcript
-(`<session>/subagents/agent-<agent_id>.jsonl`) and marked
+call, after a `/model` switch or an automatic fallback too. A call carrying
+`agent_id` whose own transcript exists
+(`<session>/subagents/agent-<agent_id>.jsonl`) is looked up there and marked
 `execution_scope="subagent"` with its `subagent_type`, because the row is
-attributed to the driver identity whose session it shares. When the entry is
+attributed to the driver identity whose session it shares. Without that file
+it is not taken for a subagent (other in-process agents carry `agent_id` too)
+and gets no model. When the entry is
 not in the transcript yet (it is written asynchronously), no model is sent
 rather than one taken from an older message. Model fields the caller put on
-the call are removed first, so an agent cannot claim a harness-reported model.
+the call are always removed, even when the lookup fails, so an agent cannot
+claim a harness-reported model. Transcripts are opened without following
+symlinks or blocking, and only their last 2 MiB is read.
 Edits are not stamped. Nothing here touches identity or the slot cache.
 `scripts/write_model_stamp.py` holds the rules.
 
