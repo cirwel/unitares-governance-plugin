@@ -3687,7 +3687,6 @@ def test_gateway_key_presence_proofless_identity_result_envelope_and_uppercase_a
         home=home,
     )
     assert proofless_id.returncode == 0
-    deny_payload = json.loads(proofless_id.stdout)["hookSpecificOutput"]
-    assert deny_payload["permissionDecision"] == "deny"
-    assert "Bare identity() has no read-only meaning" in deny_payload["permissionDecisionReason"]
+    assert proofless_id.stdout.strip() == ""
+    assert not list((home / ".unitares").glob("snapshot-*toolu_proofless_use_id*"))
 

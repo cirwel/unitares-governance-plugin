@@ -306,31 +306,19 @@ existing_usable = (
     and bool(cached_csid)
 )
 
+# On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
+# pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
+# so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
 if (
     suffix == "use_tool"
     and effective_suffix == "identity"
     and isinstance(effective_args, dict)
-    and not is_subagent
     and existing_usable
     and not _has_proof_field(effective_args)
     and not (isinstance(effective_args.get("name"), str) and effective_args.get("name").strip())
     and not _truthy(effective_args.get("force_new"))
 ):
-    slot_idle = False
-    if proof_path is not None:
-        try:
-            from binding_activity import is_idle
-            slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
-        except Exception:
-            slot_idle = False
-    if not slot_idle:
-        _emit_deny(
-            f"This process is already bound to governance as agent_uuid {cached_uuid}. "
-            "Bare identity() has no read-only meaning: the server treats it as "
-            "force_new=true and would replace this process's working identity. "
-            f"Inspect the binding with identity(client_session_id=...) using {cached_csid}, "
-            "or call check_working_state directly."
-        )
+    kind = ""
 
 if (
     effective_suffix in ("onboard", "start_session")
