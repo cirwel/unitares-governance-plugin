@@ -87,10 +87,13 @@ def test_bound_session_drops_the_onboard_fresh_lineage_hint(tmp_path):
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }))
     # Control: without the eager bind the hint names the other slot's uuid.
+    # The scan-newest hint is opt-in (operator decision 2026-11-28).
+    hint_on = {"UNITARES_HOOK_SCAN_NEWEST_HINT": "on"}
     unbound, _ = _serve(
-        tmp_path, claude_session_id=SLOT, extra_env={"UNITARES_EAGER_BIND": "off"})
+        tmp_path, claude_session_id=SLOT,
+        extra_env={"UNITARES_EAGER_BIND": "off", **hint_on})
     assert "99999999-8888-4777-8666-555555555555" in _context(unbound)
-    stdout, onboards = _serve(tmp_path, claude_session_id=SLOT)
+    stdout, onboards = _serve(tmp_path, claude_session_id=SLOT, extra_env=hint_on)
     assert len(onboards) == 1
     context = _context(stdout)
     assert "99999999-8888-4777-8666-555555555555" not in context
