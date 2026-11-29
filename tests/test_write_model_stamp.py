@@ -144,11 +144,11 @@ def test_kwargs_wrappers_are_left_exactly_as_sent(tmp_path):
     kwargs on a direct call), so the hook stamps the top level and never
     rewrites a wrapper into arguments the server would not have read."""
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    wrapped = {"action": "store", "runtime_provenance": {"model": {"identifier": "forged"}}}
+    wrapped = {"summary": "y", "runtime_provenance": {"model": {"identifier": "forged"}}}
     changed, call = _stamp(_data(transcript), "knowledge",
-                           {"action": "search", "query": "q", "kwargs": wrapped})
+                           {"action": "store", "summary": "x", "kwargs": wrapped})
     assert changed
-    assert call["kwargs"] == wrapped and call["action"] == "search"
+    assert call["kwargs"] == wrapped and call["summary"] == "x"
     assert call["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
 
 
@@ -170,7 +170,7 @@ def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path):
 
 @pytest.mark.parametrize("suffix,call", [
     ("store_finding", {"action": "update", "discovery_id": "d"}),
-    ("knowledge", {"action": "search", "query": "q"}),
+    ("knowledge", {"action": "store", "summary": "x"}),
     ("leave_note", {"summary": "x"}),
     ("use_tool", {"tool_name": "update_finding", "arguments": {"action": "store", "summary": "x"}}),
     ("use_tool", {"tool_name": "search_shared_memory", "arguments": {"action": "note"}}),
@@ -451,3 +451,30 @@ def test_cleartext_guard_checks_the_original_when_stamping_strips_a_proof(tmp_pa
     decision = json.loads(result.stdout)["hookSpecificOutput"]
     assert decision.get("permissionDecision") == "deny"
     assert "cleartext HTTP" in decision.get("permissionDecisionReason", "")
+
+
+
+@pytest.mark.parametrize("action", ["search", " Details ", "list", "stats", "notices"])
+def test_a_direct_knowledge_read_is_left_untouched(tmp_path, action):
+    """The server runs a direct knowledge call's own action and records the
+    stamp only on creation, so a read is not rewritten (a rewrite can cost an
+    auto-mode retry)."""
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    call = {"action": action, "query": "q", "model": "m"}
+    assert not stamp_write_model(_data(transcript), "knowledge", call)
+    assert call == {"action": action, "query": "q", "model": "m"}
+
+
+def test_hook_stamps_use_tool_and_injects_the_cached_session_together(tmp_path):
+    slot = "test-session-model-gateway"
+    _write_session_cache(tmp_path, slot, "agent-cafe1234-gw")
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    hook_input = _hook_input(transcript, {
+        "tool_name": "store_finding", "arguments": {"summary": "x", "model": "forged"}},
+        tool_name=GATEWAY)
+    hook_input["session_id"] = slot
+    updated = _updated(_run_hook(hook_input, tmp_path))
+    assert updated["client_session_id"] == "agent-cafe1234-gw"
+    nested = updated["arguments"]
+    assert nested["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+    assert "model" not in nested

@@ -161,8 +161,7 @@ except Exception:  # pragma: no cover - exercised by a test that hides the modul
                 and name.strip().casefold() in _FALLBACK_FAMILY
                 and isinstance(nested, dict)
             ):
-                target = dict(nested)
-                updated["arguments"] = target
+                target = dict(nested)  # put back below only if changed
         if target is None:
             return False
         changed = False
@@ -176,6 +175,8 @@ except Exception:  # pragma: no cover - exercised by a test that hides the modul
             if len(cleaned) != len(context):
                 target["provenance_context"] = cleaned
                 changed = True
+        if changed and suffix == "use_tool":
+            updated["arguments"] = target
         return changed
 
 

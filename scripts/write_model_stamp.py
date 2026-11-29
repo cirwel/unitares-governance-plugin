@@ -125,12 +125,30 @@ def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
     return False
 
 
+# A direct `knowledge` call keeps its `action` through the MCP wire and the
+# server runs exactly that action, so a call naming any other action creates
+# no row: it is left untouched rather than rewritten for a stamp the server
+# would discard (a rewrite can cost an auto-mode retry). store_finding and
+# leave_note always create (their wire drops `action`); a use_tool target's
+# action is resolved by alias rules the hook does not copy, so it is stamped.
+_KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
+
+
+def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
+    if suffix != "knowledge":
+        return False
+    action = call.get("action")
+    return isinstance(action, str) and action.strip().casefold() not in _KNOWLEDGE_CREATE_ACTIONS
+
+
 def _target(suffix: str, call: dict) -> Optional[dict]:
     """The dict to edit for a knowledge call's own arguments, or None.
 
     For ``use_tool`` it is a copy of the target's arguments (never the dict
     the caller holds); ``_commit`` puts it back only if it was changed.
     """
+    if _is_direct_knowledge_read(suffix, call):
+        return None
     if suffix in DIRECT_PROVENANCE_TOOLS:
         return call
     if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) in KNOWLEDGE_FAMILY:
