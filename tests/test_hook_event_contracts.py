@@ -1283,3 +1283,464 @@ def test_stop_hook_event_shell_format_and_parent_conversation_subagent(tmp_path,
                 os.environ["HOME"] = old_home
     finally:
         os.close(held_fd)
+
+
+def _agy_start_session_call() -> dict:
+    return {
+        "name": "call_mcp_tool",
+        "args": {
+            "Arguments": '{"client_hint":"antigravity","force_new":true}',
+            "ServerName": '"unitares-governance"',
+            "ToolName": '"start_session"',
+        },
+    }
+
+
+def _agy_start_session_generic(step_index: int, uuid: str, csid: str) -> dict:
+    return {
+        "step_index": step_index,
+        "type": "GENERIC",
+        "status": "DONE",
+        "content": json.dumps(
+            {
+                "success": True,
+                "tool": "start_session",
+                "agent_uuid": uuid,
+                "client_session_id": csid,
+            }
+        ),
+    }
+
+
+def test_agy_mid_turn_system_messages_do_not_split_turn_or_drop_earlier_onboard(
+    tmp_path, monkeypatch
+):
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    conv_id = "conv-mid-turn-sysmsg"
+    uuid = "77777777-7777-4777-8777-777777777777"
+    csid = "agent-77777777-midturn"
+
+    transcript = _transcript(
+        tmp_path,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "implement feature"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Onboarding and reading file.",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(2, uuid, csid),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "file contents"},
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Reminder: work efficiently and avoid redundant tool calls.",
+            },
+            {
+                "step_index": 5,
+                "type": "SYSTEM_MESSAGE",
+                "content": "[Message] sender=subagent-1 content= background research ready",
+            },
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Applying edit after mid-turn messages.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+            {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": "edited"},
+            {
+                "step_index": 8,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Reminder: work efficiently...",
+            },
+            {
+                "step_index": 9,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Completed turn after mid-turn reminders.",
+                "tool_calls": [{"name": "run_command"}],
+            },
+            {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": "ok"},
+        ],
+    )
+    payload = {"conversationId": conv_id, "transcriptPath": transcript}
+
+    candidates, boundary_step = stop_hook_event.find_current_turn_agy_onboards(payload)
+    assert boundary_step == 0
+    assert len(candidates) == 1
+    assert candidates[0][0]["uuid"] == uuid
+    assert candidates[0][0]["client_session_id"] == csid
+
+    assert stop_hook_event.recover_agy_identity_from_transcript(
+        payload, workspace=ws, slot=conv_id
+    )
+    from scripts._session_lookup import load_usable_session_for_hook
+
+    bound = load_usable_session_for_hook(ws, json.dumps(payload))
+    assert bound["uuid"] == uuid
+    assert bound["client_session_id"] == csid
+
+    event = stop_hook_event.normalize_stop_hook(payload, host="agy")
+    assert event.response_text == "Completed turn after mid-turn reminders."
+    assert event.tool_count == 4
+    assert event.tool_names == ("call_mcp_tool", "read_file", "edit_file", "run_command")
+
+
+def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundary(
+    tmp_path, monkeypatch
+):
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    from scripts._session_lookup import load_usable_session_for_hook
+
+    # 1. USER_INPUT followed immediately by preamble SYSTEM_MESSAGE -> boundary is USER_INPUT step.
+    preamble_dir = tmp_path / "preamble"
+    preamble_dir.mkdir()
+    conv_preamble = "conv-preamble"
+    uuid_pre = "88888888-8888-4888-8888-888888888888"
+    csid_pre = "agent-88888888-preamble"
+
+    unflushed_preamble = _transcript(
+        preamble_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "content": "Turn 1 answer.",
+                "tool_calls": [{"name": "run_command"}],
+            },
+            {"step_index": 2, "type": "USER_INPUT", "content": "turn 2 with preamble"},
+            {
+                "step_index": 3,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Injected SessionStart or mode preamble.",
+            },
+        ],
+    )
+    pre_payload = {"conversationId": conv_preamble, "transcriptPath": unflushed_preamble}
+    cands_empty, boundary_empty = stop_hook_event.find_current_turn_agy_onboards(pre_payload)
+    assert cands_empty == []
+    assert boundary_empty == 2
+    ev_empty = stop_hook_event.normalize_stop_hook(pre_payload, host="agy")
+    assert ev_empty.response_text == ""
+    assert ev_empty.tool_count == 0
+    assert ev_empty.tool_names == ()
+
+    _transcript(
+        preamble_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "content": "Turn 1 answer.",
+                "tool_calls": [{"name": "run_command"}],
+            },
+            {"step_index": 2, "type": "USER_INPUT", "content": "turn 2 with preamble"},
+            {
+                "step_index": 3,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Injected SessionStart or mode preamble.",
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Preamble turn complete.",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(5, uuid_pre, csid_pre),
+            {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": "ok"},
+        ],
+    )
+    cands_pre, boundary_pre = stop_hook_event.find_current_turn_agy_onboards(pre_payload)
+    assert boundary_pre == 2
+    assert len(cands_pre) == 1
+    assert stop_hook_event.recover_agy_identity_from_transcript(
+        pre_payload, workspace=ws, slot=conv_preamble
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(pre_payload))["uuid"] == uuid_pre
+    ev_pre = stop_hook_event.normalize_stop_hook(pre_payload, host="agy")
+    assert ev_pre.response_text == "Preamble turn complete."
+    assert ev_pre.tool_count == 2
+    assert ev_pre.tool_names == ("call_mcp_tool", "read_file")
+
+    # 2. CHECKPOINT followed by mid-turn compaction SYSTEM_MESSAGE -> not a turn boundary.
+    ckpt_dir = tmp_path / "checkpoint"
+    ckpt_dir.mkdir()
+    conv_ckpt = "conv-checkpoint"
+    uuid_ckpt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    csid_ckpt = "agent-aaaaaaaa-ckpt"
+    ckpt_transcript = _transcript(
+        ckpt_dir,
+        [
+            {"step_index": 10, "type": "USER_INPUT", "content": "long refactored turn"},
+            {
+                "step_index": 11,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Starting work before compaction.",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(12, uuid_ckpt, csid_ckpt),
+            {"step_index": 13, "type": "GENERIC", "status": "DONE", "content": "data"},
+            {"step_index": 14, "type": "CHECKPOINT", "content": "compacted context"},
+            {
+                "step_index": 15,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Conversation history compacted; summary follows.",
+            },
+            {
+                "step_index": 16,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Finished after mid-turn compaction.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+            {"step_index": 17, "type": "GENERIC", "status": "DONE", "content": "edited"},
+        ],
+    )
+    ckpt_payload = {"conversationId": conv_ckpt, "transcriptPath": ckpt_transcript}
+    cands_ckpt, boundary_ckpt = stop_hook_event.find_current_turn_agy_onboards(ckpt_payload)
+    assert boundary_ckpt == 10
+    assert len(cands_ckpt) == 1
+    assert stop_hook_event.recover_agy_identity_from_transcript(
+        ckpt_payload, workspace=ws, slot=conv_ckpt
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(ckpt_payload))["uuid"] == uuid_ckpt
+    ev_ckpt = stop_hook_event.normalize_stop_hook(ckpt_payload, host="agy")
+    assert ev_ckpt.response_text == "Finished after mid-turn compaction."
+    assert ev_ckpt.tool_count == 3
+    assert ev_ckpt.tool_names == ("call_mcp_tool", "read_file", "edit_file")
+
+
+def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_truncation(
+    tmp_path, monkeypatch
+):
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    from scripts._session_lookup import load_usable_session_for_hook
+
+    # 1. PLANNER_RESPONSE(swarm_wait) -> GENERIC -> SYSTEM_MESSAGE wakeup IS a turn boundary.
+    swarm_wakeup_dir = tmp_path / "swarm_wakeup"
+    swarm_wakeup_dir.mkdir()
+    uuid_sw = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    csid_sw = "agent-bbbbbbbb-swarm"
+    swarm_wakeup_tx = _transcript(
+        swarm_wakeup_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "/swarm run"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Spawned workers and waiting.",
+                "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
+            },
+            _agy_start_session_generic(2, uuid_sw, csid_sw),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "waiting"},
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": "[Message] worker-1 reported completion",
+            },
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Integrated worker-1 output.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+        ],
+    )
+    sw_wake_payload = {"conversationId": "conv-swarm-wake", "transcriptPath": swarm_wakeup_tx}
+    cands_wake, boundary_wake = stop_hook_event.find_current_turn_agy_onboards(sw_wake_payload)
+    assert boundary_wake == 4
+    assert cands_wake == []
+    ev_wake = stop_hook_event.normalize_stop_hook(sw_wake_payload, host="agy")
+    assert ev_wake.response_text == "Integrated worker-1 output."
+    assert ev_wake.tool_count == 1
+    assert ev_wake.tool_names == ("edit_file",)
+
+    # 2. PLANNER_RESPONSE(swarm_wait) -> GENERIC -> SYSTEM_MESSAGE("Stop hook blocked termination: ...")
+    #    is NOT a turn boundary.
+    swarm_blocked_dir = tmp_path / "swarm_blocked"
+    swarm_blocked_dir.mkdir()
+    conv_blocked = "conv-swarm-blocked"
+    swarm_blocked_tx = _transcript(
+        swarm_blocked_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "/swarm run"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Attempting to wait.",
+                "tool_calls": [_agy_start_session_call(), {"name": "swarm_wait"}],
+            },
+            _agy_start_session_generic(2, uuid_sw, csid_sw),
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "blocked"},
+            {
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Stop hook blocked termination: active workers still need review.",
+            },
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Resolved stop hook block.",
+                "tool_calls": [{"name": "run_command"}],
+            },
+        ],
+    )
+    sw_block_payload = {"conversationId": conv_blocked, "transcriptPath": swarm_blocked_tx}
+    cands_block, boundary_block = stop_hook_event.find_current_turn_agy_onboards(
+        sw_block_payload
+    )
+    assert boundary_block == 0
+    assert len(cands_block) == 1
+    assert stop_hook_event.recover_agy_identity_from_transcript(
+        sw_block_payload, workspace=ws, slot=conv_blocked
+    )
+    assert load_usable_session_for_hook(ws, json.dumps(sw_block_payload))["uuid"] == uuid_sw
+    ev_block = stop_hook_event.normalize_stop_hook(sw_block_payload, host="agy")
+    assert ev_block.response_text == "Resolved stop hook block."
+    assert ev_block.tool_count == 3
+    assert ev_block.tool_names == ("call_mcp_tool", "swarm_wait", "run_command")
+
+    # 3. Aborted planner step gap (GENERIC step 4 -> SYSTEM_MESSAGE step 6, diff > 1) IS a boundary,
+    #    and ERROR_MESSAGE -> SYSTEM_MESSAGE IS a boundary.
+    gap_dir = tmp_path / "aborted_gap"
+    gap_dir.mkdir()
+    gap_tx = _transcript(
+        gap_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn before abort"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Running tools before abort.",
+                "tool_calls": [_agy_start_session_call(), {"name": "read_file"}],
+            },
+            _agy_start_session_generic(2, uuid_sw, csid_sw),
+            {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "read ok"},
+            {
+                "step_index": 6,
+                "type": "SYSTEM_MESSAGE",
+                "content": "[Message] wakeup after aborted step 5",
+            },
+            {
+                "step_index": 7,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Recovered in new wakeup turn.",
+                "tool_calls": [{"name": "edit_file"}],
+            },
+        ],
+    )
+    gap_payload = {"conversationId": "conv-gap", "transcriptPath": gap_tx}
+    cands_gap, boundary_gap = stop_hook_event.find_current_turn_agy_onboards(gap_payload)
+    assert boundary_gap == 6
+    assert cands_gap == []
+    ev_gap = stop_hook_event.normalize_stop_hook(gap_payload, host="agy")
+    assert ev_gap.response_text == "Recovered in new wakeup turn."
+    assert ev_gap.tool_count == 1
+    assert ev_gap.tool_names == ("edit_file",)
+
+    err_dir = tmp_path / "error_wakeup"
+    err_dir.mkdir()
+    err_tx = _transcript(
+        err_dir,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "read_file"}],
+            },
+            {"step_index": 2, "type": "ERROR_MESSAGE", "content": "model stream error"},
+            {"step_index": 3, "type": "SYSTEM_MESSAGE", "content": "[Message] retry wakeup"},
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "content": "Succeeded after error wakeup.",
+                "tool_calls": [{"name": "run_command"}],
+            },
+        ],
+    )
+    err_ev = stop_hook_event.normalize_stop_hook(
+        {"conversationId": "conv-err", "transcriptPath": err_tx}, host="agy"
+    )
+    assert err_ev.response_text == "Succeeded after error wakeup."
+    assert err_ev.tool_count == 1
+    assert err_ev.tool_names == ("run_command",)
+
+    # 4. Tail truncation landing right before a non-zero SYSTEM_MESSAGE keeps tool_count=None.
+    monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 2048)
+    trunc_tx = tmp_path / "trunc_sysmsg.jsonl"
+    prefix = (
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"})
+        + "\n"
+        + (
+            json.dumps(
+                {
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "content": "p" * 600,
+                }
+            )
+            + "\n"
+        )
+        * 5
+    )
+    tail_part = (
+        json.dumps(
+            {
+                "step_index": 50,
+                "type": "SYSTEM_MESSAGE",
+                "content": "Reminder: work efficiently...",
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 51,
+                "type": "PLANNER_RESPONSE",
+                "content": "Final response after truncated mid-turn sysmsg.",
+                "tool_calls": [{"name": "edit_file"}],
+            }
+        )
+        + "\n"
+    )
+    # Pad the final line slightly so the 2048-byte window cuts inside the last GENERIC line,
+    # leaving step_index=50 SYSTEM_MESSAGE as entries[0] with truncated_at_start=True.
+    pad_len = 2048 - len(tail_part) - 50
+    padded_tail = (
+        json.dumps({"step_index": 49, "type": "GENERIC", "content": "z" * max(100, pad_len)})
+        + "\n"
+        + tail_part
+    )
+    trunc_tx.write_text(prefix + padded_tail)
+    ev_trunc = stop_hook_event.normalize_stop_hook(
+        {"conversationId": "conv-trunc-sysmsg", "transcriptPath": str(trunc_tx)},
+        host="agy",
+    )
+    assert ev_trunc.response_text == "Final response after truncated mid-turn sysmsg."
+    assert ev_trunc.tool_count is None
+    assert ev_trunc.tool_names == ()

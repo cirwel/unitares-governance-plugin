@@ -398,8 +398,8 @@ def _is_subagent_first_line(first_line: bytes) -> bool:
 
 def _read_agy_transcript_tail(
     payload: Mapping[str, Any], session_id: str
-) -> tuple[list[bytes], bool, bool] | None:
-    """Return ``(lines, truncated_at_start, is_subagent)`` for the first readable agy transcript."""
+) -> tuple[list[bytes], bool, bool, str] | None:
+    """Return ``(lines, truncated_at_start, is_subagent, transcript_path)`` for the first readable agy transcript."""
     window = _AGY_TRANSCRIPT_TAIL_BYTES
     for path in _agy_transcript_candidates(payload, session_id):
         fd = _open_regular_transcript_fd(path)
@@ -423,8 +423,127 @@ def _read_agy_transcript_tail(
         lines = data.split(b"\n")
         if start > 0:
             lines = lines[1:]
-        return lines, start > 0, _is_subagent_first_line(first_line)
+        return lines, start > 0, _is_subagent_first_line(first_line), path
     return None
+
+
+def _int_step_or_none(entry: Mapping[str, Any]) -> int | None:
+    raw_step = entry.get("step_index")
+    if isinstance(raw_step, int) and not isinstance(raw_step, bool):
+        return raw_step
+    return None
+
+
+def _planner_called_swarm_wait(entry: Mapping[str, Any]) -> bool:
+    raw_calls = entry.get("tool_calls")
+    if not isinstance(raw_calls, list):
+        return False
+    return any(
+        isinstance(call, dict)
+        and isinstance(call.get("name"), str)
+        and call["name"].strip() == "swarm_wait"
+        for call in raw_calls
+    )
+
+
+def _agy_system_run_is_turn_boundary(
+    entries: list[dict[str, Any]],
+    first_sys_idx: int,
+    last_sys_idx: int,
+    *,
+    truncated_at_start: bool,
+) -> bool:
+    """Return True when a contiguous SYSTEM_MESSAGE run ``[first_sys_idx .. last_sys_idx]`` starts a turn."""
+    first_step = _int_step_or_none(entries[first_sys_idx])
+    if first_step == 0 or (first_sys_idx == 0 and not truncated_at_start):
+        return True
+    if first_sys_idx == 0:
+        return False
+    prev_entry = entries[first_sys_idx - 1]
+    prev_type = prev_entry.get("type")
+    if prev_type in ("PLANNER_RESPONSE", "ERROR_MESSAGE"):
+        return True
+    if prev_type != "GENERIC":
+        return False
+    for sys_entry in entries[first_sys_idx : last_sys_idx + 1]:
+        content = sys_entry.get("content")
+        if isinstance(content, str) and "Stop hook blocked termination:" in content:
+            return False
+    prev_step = _int_step_or_none(prev_entry)
+    if first_step is not None and prev_step is not None and first_step - prev_step > 1:
+        return True
+    scan_idx = first_sys_idx - 1
+    while scan_idx >= 0 and entries[scan_idx].get("type") == "GENERIC":
+        scan_idx -= 1
+    return (
+        scan_idx >= 0
+        and entries[scan_idx].get("type") == "PLANNER_RESPONSE"
+        and _planner_called_swarm_wait(entries[scan_idx])
+    )
+
+
+def _agy_current_turn_slice(
+    lines: list[bytes], *, truncated_at_start: bool
+) -> tuple[list[dict[str, Any]], bool, int | None]:
+    """Return ``(turn_entries_chronological, found_turn_start, turn_boundary_step)`` for an agy tail."""
+    entries: list[dict[str, Any]] = []
+    for raw_line in lines:
+        if not raw_line.strip():
+            continue
+        try:
+            item = json.loads(raw_line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            entries.append(item)
+
+    turn_entries_reversed: list[dict[str, Any]] = []
+    found_turn_start = False
+    turn_boundary_step: int | None = None
+
+    idx = len(entries) - 1
+    while idx >= 0:
+        entry = entries[idx]
+        step_type = entry.get("type")
+        if step_type == "USER_INPUT":
+            found_turn_start = True
+            turn_boundary_step = _int_step_or_none(entry)
+            break
+        if step_type == "SYSTEM_MESSAGE":
+            first_sys_idx = idx
+            while (
+                first_sys_idx > 0
+                and entries[first_sys_idx - 1].get("type") == "SYSTEM_MESSAGE"
+            ):
+                first_sys_idx -= 1
+            first_step = _int_step_or_none(entries[first_sys_idx])
+            if _agy_system_run_is_turn_boundary(
+                entries,
+                first_sys_idx,
+                idx,
+                truncated_at_start=truncated_at_start,
+            ):
+                found_turn_start = True
+                if first_step is not None:
+                    turn_boundary_step = first_step
+                else:
+                    for sys_entry in entries[first_sys_idx : idx + 1]:
+                        cand_step = _int_step_or_none(sys_entry)
+                        if cand_step is not None:
+                            turn_boundary_step = cand_step
+                            break
+                break
+            if first_sys_idx == 0 and truncated_at_start and first_step != 0:
+                # The tail window cut immediately before this SYSTEM_MESSAGE run,
+                # so its predecessor step is unknown; keep found_turn_start=False.
+                break
+            idx = first_sys_idx - 1
+            continue
+        turn_entries_reversed.append(entry)
+        idx -= 1
+
+    turn_entries_reversed.reverse()
+    return turn_entries_reversed, found_turn_start, turn_boundary_step
 
 
 def _agy_turn_from_transcript(
@@ -434,51 +553,35 @@ def _agy_turn_from_transcript(
     tail = _read_agy_transcript_tail(payload, session_id)
     if tail is None:
         return "", None, (), False
-    lines, truncated_at_start, is_subagent = tail
+    lines, truncated_at_start, is_subagent, _transcript_path = tail
+    turn_entries, found_turn_start, _turn_boundary_step = _agy_current_turn_slice(
+        lines, truncated_at_start=truncated_at_start
+    )
     response_text = ""
-    step_tool_groups: list[list[str]] = []
-    found_turn_start = False
+    ordered_names: list[str] = []
     saw_planner = False
 
-    for line in reversed(lines):
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        step_type = entry.get("type")
-        if step_type in ("USER_INPUT", "SYSTEM_MESSAGE"):
-            found_turn_start = True
-            break
-        if step_type != "PLANNER_RESPONSE":
+    for entry in turn_entries:
+        if entry.get("type") != "PLANNER_RESPONSE":
             continue
         saw_planner = True
-        if not response_text:
-            content = entry.get("content")
-            if isinstance(content, str) and content.strip():
-                response_text = content
+        content = entry.get("content")
+        if isinstance(content, str) and content.strip():
+            response_text = content
         raw_calls = entry.get("tool_calls")
         if isinstance(raw_calls, list):
-            step_tools = [
-                str(call["name"]).strip()
-                for call in raw_calls
-                if isinstance(call, dict)
-                and isinstance(call.get("name"), str)
-                and call["name"].strip()
-            ]
-            if step_tools:
-                step_tool_groups.append(step_tools)
+            for call in raw_calls:
+                if (
+                    isinstance(call, dict)
+                    and isinstance(call.get("name"), str)
+                    and call["name"].strip()
+                ):
+                    ordered_names.append(call["name"].strip())
 
     if not found_turn_start and (truncated_at_start or not saw_planner):
         return response_text, None, (), is_subagent
 
-    ordered_names = tuple(
-        name for group in reversed(step_tool_groups) for name in group
-    )
-    return response_text, len(ordered_names), ordered_names, is_subagent
+    return response_text, len(ordered_names), tuple(ordered_names), is_subagent
 
 
 def _unwrap_agy_arg_string(value: Any) -> Any:
@@ -727,56 +830,21 @@ def inspect_current_turn_agy_onboards(
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
     session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
-    window = _AGY_TRANSCRIPT_TAIL_BYTES
-    turn_entries_reversed: list[dict[str, Any]] = []
-    transcript_path_used = ""
-    turn_boundary_step: int | None = None
-
-    for path in _agy_transcript_candidates(payload, session_id):
-        fd = _open_regular_transcript_fd(path)
-        if fd is None:
-            continue
-        try:
-            size = os.lseek(fd, 0, os.SEEK_END)
-            start = max(0, size - window)
-            os.lseek(fd, start, os.SEEK_SET)
-            data = os.read(fd, window)
-        except OSError:
-            continue
-        finally:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        lines = data.split(b"\n")
-        if start > 0:
-            lines = lines[1:]
-        for raw_line in reversed(lines):
-            if not raw_line.strip():
-                continue
-            try:
-                item = json.loads(raw_line)
-            except ValueError:
-                continue
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") in ("USER_INPUT", "SYSTEM_MESSAGE"):
-                raw_step = item.get("step_index")
-                if isinstance(raw_step, int) and not isinstance(raw_step, bool):
-                    turn_boundary_step = raw_step
-                break
-            turn_entries_reversed.append(item)
-        transcript_path_used = path
-        break
-
-    if not turn_entries_reversed:
+    tail = _read_agy_transcript_tail(payload, session_id)
+    if tail is None:
+        return [], [], None
+    lines, truncated_at_start, _is_subagent, transcript_path_used = tail
+    turn_entries, _found_turn_start, turn_boundary_step = _agy_current_turn_slice(
+        lines, truncated_at_start=truncated_at_start
+    )
+    if not turn_entries:
         return [], [], turn_boundary_step
 
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
     generic_idx = 0
-    for entry in reversed(turn_entries_reversed):
+    for entry in turn_entries:
         step_type = entry.get("type")
         if step_type == "PLANNER_RESPONSE":
             pending_meta = _agy_driver_onboard_call_meta(entry)
