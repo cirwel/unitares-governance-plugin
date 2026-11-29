@@ -1,10 +1,10 @@
-# UNITARES for Claude Code, Codex, and ChatGPT
+# UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/version-0.4.44-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Advisory per-file edit leases, shared memory, and session continuity for Claude Code, Codex, Antigravity, and ChatGPT.**
+**Shared memory, structured review, and session integration for Claude Code, Codex, Antigravity, and ChatGPT—with advisory per-file edit leases in Claude Code and Codex.**
 
 Connect your existing coding agents to a self-hosted, single-operator
 [UNITARES](https://github.com/cirwel/unitares) server (accountability
@@ -14,16 +14,21 @@ storage, review, coordination, and policy.
 
 ## What changes after install
 
-- **Coordinate concurrent file edits:** cooperating Claude Code and Codex
-  sessions acquire short-lived advisory per-file edit leases through the lease
-  plane before modifying a file, helping concurrent sessions avoid stepping on
-  each other's edits.
+- **Coordinate concurrent file edits (Claude Code & Codex):** cooperating
+  Claude Code and Codex sessions acquire short-lived advisory per-file edit
+  leases through the lease plane before an `Edit`/`Write`/`MultiEdit` (Claude
+  Code) or `apply_patch` (Codex) tool call modifies a file, helping concurrent
+  sessions avoid stepping on each other's edits (shell commands are not
+  intercepted).
 - **Shared findings across tools:** search earlier work and record findings,
   corrections, and supersessions outside any single chat history so another
   harness picks up the current conclusion.
-- **Automatic session continuity:** lifecycle hooks bind the process, retain
-  slot-scoped context locally, and inject the active `client_session_id` on
-  governance calls without manual plumbing.
+- **Session continuity without manual plumbing:** once a session is bound (via
+  `start_session(force_new=true)`, or opt-in `UNITARES_AUTO_ONBOARD=on` on
+  Stop), hooks for Claude Code, Codex, and Antigravity retain slot-scoped
+  context locally and inject the active `client_session_id` on governance calls;
+  ChatGPT uses the hook-free portable skill package and explicit lifecycle
+  calls.
 - **Structured review and outcomes:** request review and record observed test
   or task results so unresolved objections and outcomes survive restarts.
 
