@@ -76,11 +76,23 @@ fi
 # Hook matchers are intentionally broad enough to cover every configured MCP
 # alias. Enforce exact server ownership before any snapshot discard, milestone
 # reset, or session stamp so a same-named tool on another server is inert.
-IS_GOVERNANCE_CHECKIN=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json
+IS_GOVERNANCE_CHECKIN=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
 import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import json
+import os
+
+_scripts_dir = os.path.realpath(sys.argv[2])
+_real_cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [
+    p
+    for p in sys.path
+    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
+]
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
 
 from governance_tool_name import is_governance_tool
 
@@ -120,9 +132,12 @@ fi
 # Require the PreToolUse snapshot keyed by this invocation. Payloads without a
 # tool id cannot prove which authority generation completed and never consume
 # the pending milestone.
-TOOL_USE_ID=$(python3 - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
-import json
+TOOL_USE_ID=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
 import sys
+
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import json
 
 try:
     payload = json.loads(sys.argv[1])
@@ -132,12 +147,15 @@ print(str(payload.get("tool_use_id") or payload.get("tool_call_id") or ""))
 PY
 )
 
-# PostToolUse also fires for failed MCP calls. Only an explicit successful
-# UNITARES response acknowledges pending edits; missing, malformed, isError,
-# or success=false results preserve the milestone and its timestamp.
-CHECKIN_SUCCEEDED=$(python3 - "${HOOK_INPUT}" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json
+# PostToolUse also fires for failed MCP calls and STRICT_IDENTITY_REQUIRED
+# refusals (`{"success": True, "refused": True, ...}`). Only an explicit
+# non-refused successful UNITARES response acknowledges pending edits.
+CHECKIN_SUCCEEDED=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
 import sys
+
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import json
 
 try:
     payload = json.loads(sys.argv[1])
@@ -156,6 +174,10 @@ def explicit_success(value, depth=0):
     if not isinstance(value, dict):
         return None
     if value.get("isError") is True:
+        return False
+    if value.get("refused") is True:
+        return False
+    if str(value.get("identity_status") or "").strip().lower() == "unbound":
         return False
     current = value.get("success")
     if current is False:
@@ -189,12 +211,23 @@ fi
 # A successful call acknowledges work only when its explicit proof equals the
 # protected current-process HOME binding for this exact host slot. Workspace
 # JSON is a compatibility mirror and is never an acknowledgement authority.
-SESSION_PAYLOAD=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || echo "{}"
-import json
-import os
+SESSION_PAYLOAD=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || echo "{}"
 import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import json
+import os
+
+_scripts_dir = os.path.realpath(sys.argv[2])
+_real_cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [
+    p
+    for p in sys.path
+    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
+]
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
 from _session_lookup import load_usable_session_for_hook
 
 try:
@@ -224,10 +257,13 @@ if [[ -z "${TOOL_USE_ID}" ]]; then
   exit 0
 fi
 
-NOW_EPOCH=$(python3 -c "import time; print(int(time.time()))" 2>/dev/null || echo "")
-STAMP_PAYLOAD=$(python3 - "${SESSION_PAYLOAD}" "${NOW_EPOCH}" <<'PY' 2>/dev/null || echo "{}"
-import json
+NOW_EPOCH=$(PYTHONSAFEPATH=1 python3 -c "import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; import time; print(int(time.time()))" 2>/dev/null || echo "")
+STAMP_PAYLOAD=$(PYTHONSAFEPATH=1 python3 - "${SESSION_PAYLOAD}" "${NOW_EPOCH}" <<'PY' 2>/dev/null || echo "{}"
 import sys
+
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import json
 
 try:
     session = json.loads(sys.argv[1])

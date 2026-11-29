@@ -6,14 +6,10 @@
 # Captures the UUID + session metadata from the tool response and writes them
 # to the slot-scoped session cache.
 #
-# Agent-initiated identity calls remain authoritative for the slot cache. If
-# the agent never calls one, post-stop may lazily onboard with the same cache
-# shape so end-of-turn summaries still carry a real client_session_id.
-#
 # Runs async on Claude / sync on Codex — must never block or produce output on failure.
 set -uo pipefail
 
-export UNITARES_HOOK_HOST_PPID="${UNITARES_HOOK_HOST_PPID:-${UNITARES_HOOK_HOST_PID:-$PPID}}"
+export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -26,10 +22,6 @@ if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
 fi
 
-# Diagnostic breadcrumb (off by default). When UNITARES_HOOK_DEBUG=1, append
-# one line per silent-exit so operators can see where the chain breaks
-# without changing user-visible behavior. Path overridable via
-# UNITARES_HOOK_DEBUG_LOG (default ~/.unitares/hook-skips.log).
 _breadcrumb() {
   [[ "${UNITARES_HOOK_DEBUG:-0}" != "1" ]] && return 0
   local log="${UNITARES_HOOK_DEBUG_LOG:-${HOME}/.unitares/hook-skips.log}"
@@ -54,7 +46,6 @@ if [[ -z "${SESSION_CACHE_HELPER}" ]]; then
   exit 0
 fi
 
-# Host sends the tool event as JSON on stdin.
 HOOK_INPUT=""
 if [[ ! -t 0 ]]; then
   HOOK_INPUT=$(cat 2>/dev/null) || true
@@ -64,11 +55,10 @@ if [[ -z "${HOOK_INPUT}" ]]; then
   exit 0
 fi
 
-# Fast path (<1ms, zero forks): non-bind_session `use_tool` calls represent the
-# vast majority of progressive `/mcp/` traffic and never write session identity.
+# Fast path (<1ms, zero forks): non-bind_session `use_tool` calls never write
+# session identity. Case-folded pattern matches `canonical_tool_name`.
 if [[ "${HOOK_INPUT}" == *'__use_tool"'* \
-      && "${HOOK_INPUT}" != *'bind_session'* \
-      && "${HOOK_INPUT}" != *'BIND_SESSION'* \
+      && "${HOOK_INPUT}" != *[bB][iI][nN][dD]_[sS][eE][sS][sS][iI][oO][nN]* \
       && "${HOOK_INPUT}" != *'\u'* ]]; then
   exit 0
 fi
@@ -76,33 +66,34 @@ fi
 TOOL_USE_ID=""
 _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
-  python3 "${SESSION_CACHE_HELPER}" discard-session-snapshot \
+  PYTHONSAFEPATH=1 python3 "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 }
 trap _discard_generation_snapshot EXIT
 
-# Extract session_id (slot), tool_use_id, and the response payload that matters.
-# MCP tool responses arrive wrapped as {"content": [{"type":"text","text":"<JSON>"}]}.
-# The inner JSON contains uuid, agent_id, client_session_id, continuity_token,
-# display_name. We only record for the four identity-creating/resuming tools
-# (plus use_tool delegating to bind_session).
-# HOOK_INPUT goes via argv[1] rather than stdin because the heredoc below
-# redirects stdin from itself — piping into `python3 - <<'PY'` would be lost.
-EXTRACTED=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json, os, sys
+EXTRACTED=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
+import sys
 
-sys.path.insert(0, sys.argv[2])
+# Strip untrusted workspace cwd before importing any disk-backed module.
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
-from governance_tool_name import governance_tool_suffix
-from identity_sidecar import ForeignSlotProofError, canonical_tool_name, flatten_kwargs
-from stale_binding import current_host_process_anchor
+import json
+import os
+
+_scripts_dir = os.path.realpath(sys.argv[2])
+_real_cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [
+    p
+    for p in sys.path
+    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
+]
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
 
 _discard_id = ""
 
 def _skip(reason):
-    # Emitted on stdout where bash captures EXTRACTED. Line 1 carries any
-    # identity tool_use_id whose pre-tool snapshot must be discarded on exit.
     print(f"__SKIP__\t{_discard_id}\t{reason}")
     sys.exit(0)
 
@@ -114,38 +105,47 @@ if not isinstance(data, dict):
     _skip("hook_input_not_dict")
 
 tool_use_id = str(data.get("tool_use_id") or data.get("tool_call_id") or "").strip()
-tool_name = data.get("tool_name") or ""
+tool_name = str(data.get("tool_name") or "")
 
-# Match only configured UNITARES aliases for the identity tools (plus use_tool
-# when delegating to bind_session).
+# Arm snapshot cleanup before helper imports unless clearly a non-bind_session use_tool.
+if not tool_name.lower().endswith("__use_tool"):
+    _discard_id = tool_use_id
+
+try:
+    from governance_tool_name import governance_tool_suffix
+    from identity_sidecar import ForeignSlotProofError, canonical_tool_name, flatten_kwargs
+    from stale_binding import current_host_process_anchor
+except Exception:
+    _skip("helper_import_failed")
+
 _id_tools = ("onboard", "start_session", "identity", "bind_session")
 raw_suffix = governance_tool_suffix(tool_name, host=sys.argv[3])
 if raw_suffix not in _id_tools and raw_suffix != "use_tool":
+    _discard_id = ""
     _skip(f"tool_name_mismatch:{tool_name or 'empty'}")
 
 raw_tool_input = data.get("tool_input")
 if raw_tool_input is None:
     raw_tool_input = {}
 if not isinstance(raw_tool_input, dict):
-    if raw_suffix in _id_tools:
-        _discard_id = tool_use_id
+    _discard_id = tool_use_id if raw_suffix in _id_tools else ""
     _skip("invalid_tool_input")
 
 try:
     _outer_input = flatten_kwargs(raw_tool_input, "tool_input")
 except (ForeignSlotProofError, ValueError, TypeError):
-    if raw_suffix in _id_tools:
-        _discard_id = tool_use_id
+    _discard_id = tool_use_id if raw_suffix in _id_tools else ""
     _skip("invalid_tool_input_kwargs")
 
 if raw_suffix == "use_tool":
     try:
         _inner_target = canonical_tool_name(_outer_input.get("tool_name"))
     except (ForeignSlotProofError, ValueError, TypeError):
+        _discard_id = ""
         _skip("use_tool_invalid_target")
     if _inner_target != "bind_session":
+        _discard_id = ""
         _skip(f"use_tool_not_identity:{_inner_target}")
-    # Confirmed use_tool(tool_name="bind_session") — arm snapshot cleanup.
     _discard_id = tool_use_id
     suffix = "bind_session"
     _raw_nested = _outer_input.get("arguments")
@@ -182,11 +182,8 @@ else:
     suffix = raw_suffix
     _effective_input = _outer_input
 
-# Client-side mirror of server PR #604 (subagent onboard pins write SET-NX):
-# subagent tool calls fire this hook under the DRIVER's session_id.
 # Claude Code sets top-level `agent_id` ONLY inside subagent hook events
-# (`agent_type` can appear on main-thread `claude --agent <name>` sessions, so
-# check ONLY `agent_id`).
+# (`agent_type` can appear on main-thread `claude --agent <name>` sessions).
 _host_subagent_event = bool(str(data.get("agent_id") or "").strip())
 if _host_subagent_event:
     _skip("subagent_hook_event_not_cached")
@@ -201,9 +198,6 @@ except Exception:
     session_id = ""
 
 resp = data.get("tool_response")
-# Claude Code delivers MCP tool responses in two observed shapes:
-#   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
-#   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
 parts = None
 if isinstance(resp, list):
     parts = resp
@@ -219,9 +213,6 @@ if parts and isinstance(parts[0], dict):
 if not isinstance(resp, dict):
     _skip("response_not_dict")
 
-# Friendly workflow tools wrap the canonical response under raw_governance and
-# lift only the fields intended for the common agent path. Keep accepting the
-# direct canonical shape used by onboard/identity/bind_session.
 canonical = resp.get("raw_governance")
 if not isinstance(canonical, dict):
     canonical = {}
@@ -248,7 +239,6 @@ def _response_field(name, default=""):
         return value
     return default
 
-# Only record if we actually got a UUID — otherwise nothing useful to cache.
 uuid_val = (
     resp.get("agent_uuid")
     or resp.get("uuid")
@@ -260,11 +250,6 @@ uuid_val = (
 if not uuid_val:
     _skip("no_uuid_in_response")
 
-# Read the existing owner from the protected HOME primary, never the
-# workspace-controlled compatibility mirror. A slot counts as `server_rejected`
-# ONLY when `prior_process` is True, `prior_process_reason == "server_rejected"`,
-# `rejected_binding` matches the exact cached `(uuid, client_session_id)`, AND
-# `rejected_host_proc` matches the current live host process anchor.
 _existing = {}
 try:
     from _session_lookup import load_authoritative_session_for_hook
@@ -338,38 +323,9 @@ if (
 if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
     _skip("bind_session_empty_slot_unverified")
 
-payload = {
-    "uuid": uuid_val,
-    "agent_id": (
-        _response_field("agent_id")
-        or bound_identity.get("agent_id", "")
-        or canonical_bound_identity.get("agent_id", "")
-    ),
-    "continuity_token": "",
-    "display_name": (
-        _response_field("display_name")
-        or bound_identity.get("display_name", "")
-        or canonical_bound_identity.get("display_name", "")
-    ),
-    "session_resolution_source": _response_field("session_resolution_source"),
-    "prior_process_reason": "",
-    "rejected_binding": "",
-    "rejected_host_proc": "",
-    "slot": session_id,
-    "schema_version": 2,
-}
-if _resolved_csid or not (
-    suffix == "bind_session"
-    and _cached_uuid
-    and str(uuid_val) == _cached_uuid
-    and _cached_csid
-):
-    payload["client_session_id"] = _resolved_csid
-
 # Server-reported ownership proof for restoring a `server_rejected` slot on a
 # same-UUID rebind. Explicit weak / server-inferred / unproven assurance ALWAYS
-# overrides `session_resolution_source` (e.g. `explicit_client_session_id` paired
-# with `caller_proven=False` / `proof_origin="server_inferred"`).
+# overrides `session_resolution_source`.
 _id_ctx = resp.get("identity_context") if isinstance(resp.get("identity_context"), dict) else {}
 _canon_id_ctx = canonical.get("identity_context") if isinstance(canonical.get("identity_context"), dict) else {}
 _assurance_dicts = [
@@ -436,6 +392,51 @@ if _was_server_rejected:
     elif suffix in ("identity", "onboard", "start_session"):
         _proven_rebind_after_rejection = _server_proven_identity
 
+_creates_new_identity = (
+    (suffix in ("onboard", "start_session") and not _resumed)
+    or (suffix == "identity" and _identity_status == "created")
+)
+
+# Guard BEFORE suffix branches so unproven same-UUID responses on ANY tool
+# (including `onboard`/`start_session` with `is_new=False`) never overwrite a
+# `server_rejected` slot or wipe its `rejected_*` recovery metadata.
+if (
+    _slot_is_server_rejected
+    and str(uuid_val) == _cached_uuid
+    and not _creates_new_identity
+    and not _proven_rebind_after_rejection
+):
+    _skip("unproven_rebind_on_server_rejected_slot")
+
+payload = {
+    "uuid": uuid_val,
+    "agent_id": (
+        _response_field("agent_id")
+        or bound_identity.get("agent_id", "")
+        or canonical_bound_identity.get("agent_id", "")
+    ),
+    "continuity_token": "",
+    "display_name": (
+        _response_field("display_name")
+        or bound_identity.get("display_name", "")
+        or canonical_bound_identity.get("display_name", "")
+    ),
+    "session_resolution_source": _response_field("session_resolution_source"),
+    "prior_process_reason": "",
+    "rejected_binding": "",
+    "rejected_host_proc": "",
+    "rebind_seq": int(_existing.get("rebind_seq") or 0) + 1,
+    "slot": session_id,
+    "schema_version": 2,
+}
+if _resolved_csid or not (
+    suffix == "bind_session"
+    and _cached_uuid
+    and str(uuid_val) == _cached_uuid
+    and _cached_csid
+):
+    payload["client_session_id"] = _resolved_csid
+
 _refresh_binding = ""
 if suffix in ("onboard", "start_session"):
     _summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
@@ -457,10 +458,7 @@ elif suffix == "identity" and _identity_status == "created":
 elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
     payload["prior_process"] = False
     _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
-elif _slot_is_server_rejected and payload.get("prior_process") is not False:
-    _skip("unproven_rebind_on_server_rejected_slot")
 
-# Line 1: tool_use_id, Line 2: slot, Line 3: optional uuid\tcsid for activity touch, Line 4+: JSON payload
 print(tool_use_id)
 print(session_id)
 print(_refresh_binding)
@@ -473,7 +471,6 @@ if [[ -z "${EXTRACTED}" ]]; then
   exit 0
 fi
 
-# Python heredoc emits __SKIP__\t<discard_id>\t<reason> when it bailed cleanly.
 if [[ "${EXTRACTED}" == $'__SKIP__\t'* ]]; then
   SKIP_REST="${EXTRACTED#$'__SKIP__\t'}"
   TOOL_USE_ID="${SKIP_REST%%$'\t'*}"
@@ -497,15 +494,12 @@ if [[ -z "${TOOL_USE_ID}" ]]; then
   exit 0
 fi
 
-# Merge into slot-scoped session cache. --merge preserves any fields the
-# session-start hook wrote earlier (e.g. server_url, agent_name) while
-# overwriting uuid/token/etc. from this response.
 SLOT_ARG=()
 if [[ -n "${SLOT}" ]]; then
   SLOT_ARG=(--slot "${SLOT}")
 fi
 
-if python3 "${SESSION_CACHE_HELPER}" \
+if PYTHONSAFEPATH=1 python3 "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   "${SLOT_ARG[@]}" \
@@ -517,10 +511,23 @@ if python3 "${SESSION_CACHE_HELPER}" \
     REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
     REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
     if [[ -n "${REFRESH_UUID}" && -n "${REFRESH_CSID}" ]]; then
-      python3 - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${REFRESH_UUID}" "${REFRESH_CSID}" <<'PY' >/dev/null 2>&1 || true
+      PYTHONSAFEPATH=1 python3 - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${REFRESH_UUID}" "${REFRESH_CSID}" <<'PY' >/dev/null 2>&1 || true
 import sys
 
-sys.path.insert(0, sys.argv[1])
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+import os
+
+_scripts_dir = os.path.realpath(sys.argv[1])
+_real_cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [
+    p
+    for p in sys.path
+    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
+]
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
+
 from binding_activity import touch
 
 touch(sys.argv[2], sys.argv[3], sys.argv[4])

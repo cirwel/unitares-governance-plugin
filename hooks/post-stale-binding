@@ -2,16 +2,16 @@
 # UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
 #
 # Runs synchronously after governance MCP calls so eviction completes before
-# the model's next recovery tool call starts. Healthy calls exit in <1ms/byte
-# buffered read + LC_ALL=C pattern match without spawning Python; when a
-# refusal token is present, stale_binding.py verifies the envelope and marks
+# the model's next recovery tool call starts. Healthy calls exit via buffered
+# head + LC_ALL=C pattern match without spawning Python; when a refusal or
+# unbound token is present, stale_binding.py verifies the envelope and marks
 # ~/.unitares/session-<slot>.json prior_process=true
-# (prior_process_reason=server_rejected, scoped to binding + host process).
+# (prior_process_reason=server_rejected, scoped to binding + verified host proc).
 #
 # Never blocks or produces output on failure (always exits 0).
 set -uo pipefail
 
-export UNITARES_HOOK_HOST_PPID="${UNITARES_HOOK_HOST_PPID:-${UNITARES_HOOK_HOST_PID:-$PPID}}"
+export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -55,7 +55,7 @@ fi
 
 # Fast path: byte-wise ASCII match (avoids Bash 3.2 UTF-8 mbrtowc scan).
 case "${HOOK_INPUT}" in
-  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*)
+  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"No active agent owns"*|*"not valid for any agent"*|*"tag does not match"*|*"names was deleted"*|*"has been archived"*|*"no longer accepts agent-"*|*"legacy unkeyed"*|*"matches more than one agent"*)
     ;;
   *)
     exit 0
@@ -73,5 +73,5 @@ if [[ ! -f "${HELPER}" ]]; then
   exit 0
 fi
 
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | PYTHONSAFEPATH=1 python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
 exit 0

@@ -40,7 +40,7 @@ fi
 HELPER="${PLUGIN_ROOT}/scripts/governance_call_inject.py"
 if [[ "${HOOK_HOST}" == "agy" ]]; then
   if [[ -n "${HOOK_INPUT}" && -f "${HELPER}" ]]; then
-    AGY_OUT=$(printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host agy 2>/dev/null || true)
+    AGY_OUT=$(printf '%s' "${HOOK_INPUT}" | PYTHONSAFEPATH=1 python3 "${HELPER}" --host agy 2>/dev/null || true)
     if [[ -n "${AGY_OUT}" ]]; then
       printf '%s\n' "${AGY_OUT}"
       exit 0
@@ -53,23 +53,31 @@ fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
 
-# Classify the governance call once:
+# Classify the governance call once (with untrusted cwd stripped from sys.path
+# before any stdlib/plugin disk import):
 # - manual check-ins reserve session + milestone snapshots before starting;
 # - identity / bind_session (including use_tool(tool_name="bind_session"))
 #   reserve a session generation snapshot before starting;
-# - all other governance calls record a non-mutating call-generation stamp
-#   directly so post-stale-binding cannot re-evict across a concurrent rebind.
-PRE_META=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json
-import os
+# - every governance call with (slot, tool_use_id) records a non-mutating
+#   identity-binding observation so post-stale-binding fails closed without it.
+PRE_META=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
 import sys
 
-sys.path.insert(0, sys.argv[2])
+# Strip untrusted workspace cwd before importing any disk-backed module.
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
-from _slot_from_stdin import slot_from_payload
-from governance_tool_name import governance_tool_suffix
-from identity_sidecar import canonical_tool_name, flatten_kwargs
-from stale_binding import record_call_generation
+import json
+import os
+
+_scripts_dir = os.path.realpath(sys.argv[2])
+_real_cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [
+    p
+    for p in sys.path
+    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
+]
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
 
 try:
     payload = json.loads(sys.argv[1])
@@ -80,34 +88,43 @@ if not isinstance(payload, dict):
 
 tool_name = str(payload.get("tool_name") or "")
 tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip()
-suffix = governance_tool_suffix(tool_name, host=sys.argv[3])
-slot = ""
-if suffix is not None and tool_use_id:
-    try:
-        slot = str(slot_from_payload(sys.argv[1]) or "").strip()
-    except Exception:
-        slot = ""
-
 kind = ""
-if suffix in ("process_agent_update", "sync_state"):
-    kind = "checkin"
-elif suffix in ("onboard", "start_session", "identity", "bind_session"):
-    kind = "identity"
-elif suffix == "use_tool":
-    raw_input = payload.get("tool_input")
-    if isinstance(raw_input, dict):
+slot = ""
+
+try:
+    from _slot_from_stdin import slot_from_payload
+    from governance_tool_name import governance_tool_suffix
+    from identity_sidecar import canonical_tool_name, flatten_kwargs
+    from stale_binding import record_call_generation
+
+    suffix = governance_tool_suffix(tool_name, host=sys.argv[3])
+    if suffix is not None and tool_use_id:
         try:
-            flat = flatten_kwargs(raw_input, "tool_input")
-            if canonical_tool_name(flat.get("tool_name")) == "bind_session":
-                kind = "identity"
+            slot = str(slot_from_payload(sys.argv[1]) or "").strip()
+        except Exception:
+            slot = ""
+
+    if suffix in ("process_agent_update", "sync_state"):
+        kind = "checkin"
+    elif suffix in ("onboard", "start_session", "identity", "bind_session"):
+        kind = "identity"
+    elif suffix == "use_tool":
+        raw_input = payload.get("tool_input")
+        if isinstance(raw_input, dict):
+            try:
+                flat = flatten_kwargs(raw_input, "tool_input")
+                if canonical_tool_name(flat.get("tool_name")) == "bind_session":
+                    kind = "identity"
+            except Exception:
+                pass
+
+    if suffix is not None and tool_use_id and slot:
+        try:
+            record_call_generation(os.getcwd(), slot, tool_use_id)
         except Exception:
             pass
-
-if suffix is not None and tool_use_id and slot:
-    try:
-        record_call_generation(os.getcwd(), slot, tool_use_id)
-    except Exception:
-        pass
+except Exception:
+    pass
 
 print(kind)
 print(tool_use_id)
@@ -125,11 +142,11 @@ if [[ "${PRE_KIND}" == "checkin" \
       && -n "${PRE_EVENT_ID}" \
       && -n "${HOOK_SLOT}" \
       && -f "${SESSION_CACHE_HELPER}" ]]; then
-  if python3 "${SESSION_CACHE_HELPER}" snapshot-session \
+  if PYTHONSAFEPATH=1 python3 "${SESSION_CACHE_HELPER}" snapshot-session \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
       --slot "${HOOK_SLOT}" >/dev/null 2>&1; then
-    python3 "${SESSION_CACHE_HELPER}" snapshot-milestone \
+    PYTHONSAFEPATH=1 python3 "${SESSION_CACHE_HELPER}" snapshot-milestone \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
       --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
@@ -138,11 +155,11 @@ elif [[ "${PRE_KIND}" == "identity" \
         && -n "${PRE_EVENT_ID}" \
         && -n "${HOOK_SLOT}" \
         && -f "${SESSION_CACHE_HELPER}" ]]; then
-  python3 "${SESSION_CACHE_HELPER}" snapshot-session \
+  PYTHONSAFEPATH=1 python3 "${SESSION_CACHE_HELPER}" snapshot-session \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
     --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
 fi
 
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host "${HOOK_HOST}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | PYTHONSAFEPATH=1 python3 "${HELPER}" --host "${HOOK_HOST}" 2>/dev/null || true
 exit 0
