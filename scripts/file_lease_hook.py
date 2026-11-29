@@ -1289,6 +1289,56 @@ def _rollback_batch_leases(
     )
 
 
+def _find_own_session_blocking_lease(
+    workspace: Path,
+    slot: str,
+    *,
+    blocking_lease_id: str,
+    held_by_uuid: str,
+    current_tool_use_id: str,
+    token: str,
+) -> dict[str, Any] | None:
+    """Return prior-edit lease metadata if THIS session holds the blocking lease.
+
+    On hosts without a PostToolUseFailure hook (e.g. Codex), a failed edit
+    leaves its per-call lease active until TTL expiry. Matching against trusted
+    local state files for the same slot lets the block message tell the caller
+    it hit its own stale edit lease rather than falsely blaming another agent.
+    """
+    if not slot or (not blocking_lease_id and not held_by_uuid):
+        return None
+    for path in _state_paths(workspace, slot):
+        data = _read_protected_state(path)
+        prior_tool_use_id = str(data.get("tool_use_id") or "")
+        if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
+            continue
+        if not _state_has_valid_mac(data, token) or not _state_is_bound(
+            data,
+            workspace=workspace,
+            slot=slot,
+            tool_use_id=prior_tool_use_id,
+        ):
+            continue
+        leases = data.get("leases")
+        if not isinstance(leases, dict):
+            continue
+        for entry in leases.values():
+            if not isinstance(entry, dict):
+                continue
+            entry_lease_id = str(entry.get("lease_id") or "")
+            entry_holder = str(entry.get("holder_uuid") or data.get("holder_uuid") or "")
+            if (blocking_lease_id and entry_lease_id == blocking_lease_id) or (
+                held_by_uuid and entry_holder == held_by_uuid
+            ):
+                return {
+                    "tool_use_id": prior_tool_use_id or str(entry.get("tool_use_id") or ""),
+                    "lease_id": entry_lease_id,
+                    "holder_uuid": entry_holder,
+                    "host": str(entry.get("host") or ""),
+                }
+    return None
+
+
 def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
@@ -1538,15 +1588,39 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
         rollback()
         if result.get("error") == "held_by_other":
             expires_at = result.get("expires_at", "?")
+            blocking_lease_id = str(result.get("blocking_lease_id") or "")
+            held_by_uuid = str(result.get("held_by_uuid") or "")
+            eta = _self_heal_eta(expires_at)
+            own_prior = _find_own_session_blocking_lease(
+                workspace,
+                payload.session_id,
+                blocking_lease_id=blocking_lease_id,
+                held_by_uuid=held_by_uuid,
+                current_tool_use_id=payload.tool_use_id,
+                token=token,
+            )
+            if own_prior is not None:
+                prior_tid = own_prior.get("tool_use_id") or "?"
+                return _block(
+                    "BLOCKED: file lease held by an earlier uncompleted edit in THIS session (not another agent)\n"
+                    f"  Path: {file_path}\n"
+                    f"  Surface: {result.get('surface_id') or surface_id}\n"
+                    f"  Blocking lease: {blocking_lease_id or '?'} (prior tool_use_id={prior_tid})\n"
+                    f"  Expires: {expires_at}{eta}\n"
+                    "A prior edit attempt in this same session did not reach its release hook "
+                    "(for example, a failed patch on a host without PostToolUseFailure cleanup).\n"
+                    "Best action: wait for the short-lived lease above to expire, then retry this edit "
+                    "(or edit a different file in the meantime)."
+                )
             return _block(
                 "BLOCKED: file lease held by another agent\n"
                 f"  Path: {file_path}\n"
                 f"  Surface: {result.get('surface_id') or surface_id}\n"
-                f"  Blocking lease: {result.get('blocking_lease_id', '?')}\n"
+                f"  Blocking lease: {blocking_lease_id or '?'}\n"
                 # The holder is the other edit's per-call lease identity, not an
                 # agent UUID that can be looked up in governance (#453).
-                f"  Held by (another edit's lease holder): {result.get('held_by_uuid', '?')}\n"
-                f"  Expires: {expires_at}{_self_heal_eta(expires_at)}\n"
+                f"  Held by (another edit's lease holder): {held_by_uuid or '?'}\n"
+                f"  Expires: {expires_at}{eta}\n"
                 "This lease self-heals: file leases auto-expire at the time above even if the "
                 "holding session died without releasing.\n"
                 "Best action: wait for it to clear or edit a different file. Force-release "

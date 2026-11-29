@@ -234,7 +234,7 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
     return sess
 
 
-def _duplicate_mint_reason(tool_input: dict, raw: str) -> str:
+def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") -> str:
     """Why a force_new mint would split an already bound process, or "".
 
     A slot whose cache already names an identity belongs to one process. A
@@ -260,14 +260,24 @@ def _duplicate_mint_reason(tool_input: dict, raw: str) -> str:
     if not uuid or not csid:
         return ""
     origin = str(sess.get("onboard_origin") or "").strip() or "unknown"
+    if host == "codex":
+        injection_note = (
+            f"the hook adds its client_session_id ({csid}) to check-in and "
+            "diagnostic calls (sync_state, check_working_state); pass "
+            f"client_session_id={csid} explicitly on shared-memory, outcome, "
+            "review, and use_tool calls."
+        )
+    else:
+        injection_note = (
+            f"the hook adds its client_session_id ({csid}) to governance calls, "
+            "so call check_working_state or sync_state directly."
+        )
     return (
         f"This process is already bound to governance as agent_uuid {uuid} "
         f"(onboard_origin={origin}). force_new would mint a second identity for "
-        "the same process. Keep using the bound one: the hook adds its "
-        f"client_session_id ({csid}) to governance calls, so call "
-        "check_working_state or sync_state directly. If you deliberately need "
-        "a new identity here (a real spawn or handoff), call again with "
-        "parent_agent_id or spawn_reason=\"explicit\"."
+        f"the same process. Keep using the bound one: {injection_note} "
+        "If you deliberately need a new identity here (a real spawn or handoff), "
+        'call again with parent_agent_id or spawn_reason="explicit".'
     )
 
 
@@ -814,7 +824,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             )
         return allow
 
-    mismatch = _foreign_slot_proof_reason(tool_input, raw)
+    mismatch = _foreign_slot_proof_reason(tool_input, raw, auto_inject=True)
     if mismatch:
         return _deny_output(mismatch, host="agy")
 
@@ -831,6 +841,18 @@ def _decide_agy(data: dict, raw: str) -> dict:
     if not _has_proof_field(tool_input):
         sess = _current_slot_binding(raw, idle_is_inherited=True)
         sid = str(sess.get("client_session_id") or "").strip()
+        if not sid:
+            # Turn-1 Antigravity fallback: Stop has not yet cached the slot
+            # file, so recover the current turn's already-minted binding from
+            # transcript.jsonl (same parser used by the duplicate-mint guard).
+            try:
+                from stop_hook_event import inspect_current_turn_agy_onboards
+
+                candidates, _, _ = inspect_current_turn_agy_onboards(data)
+                if candidates:
+                    sid = str(candidates[0][0].get("client_session_id") or "").strip()
+            except Exception:
+                sid = ""
         if sid:
             updated["client_session_id"] = sid
             changed = True
@@ -869,7 +891,9 @@ def _env_anchor() -> str:
     return value.strip()
 
 
-def _foreign_slot_proof_reason(tool_input: dict, raw: str) -> str | None:
+def _foreign_slot_proof_reason(
+    tool_input: dict, raw: str, *, auto_inject: bool = False
+) -> str | None:
     """Reject proof that conflicts with this host slot's protected owner."""
     try:
         from _session_lookup import load_usable_session_for_hook
@@ -879,6 +903,8 @@ def _foreign_slot_proof_reason(tool_input: dict, raw: str) -> str | None:
         session = {}
     if not session:
         return None
+    uuid = str(session.get("uuid") or "").strip()
+    csid = str(session.get("client_session_id") or "").strip()
     for field in SLOT_BOUND_PROOF_FIELDS:
         value = tool_input.get(field)
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -889,6 +915,24 @@ def _foreign_slot_proof_reason(tool_input: dict, raw: str) -> str | None:
             or not isinstance(expected, str)
             or value.strip() != expected.strip()
         ):
+            # Surface the active agent_uuid and client_session_id (never
+            # continuity_token) so the caller can recover in one retry instead
+            # of guessing or triggering a duplicate-mint denial.
+            if uuid and csid:
+                if auto_inject and field == "client_session_id":
+                    return (
+                        f"Refusing {field} that conflicts with the protected "
+                        f"current-slot identity (agent_uuid {uuid}). Omit "
+                        f"client_session_id so the hook injects the active "
+                        f"binding ({csid}), or pass client_session_id={csid} "
+                        "explicitly."
+                    )
+                return (
+                    f"Refusing {field} that conflicts with the protected "
+                    f"current-slot identity (agent_uuid {uuid}). Pass "
+                    f"client_session_id={csid} explicitly instead of a stale "
+                    "or foreign proof."
+                )
             return (
                 f"Refusing {field} that conflicts with the protected current-slot "
                 "identity. Use the active slot binding or start a new governed session."
@@ -1100,7 +1144,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     updated = dict(tool_input)
     changed = False
 
-    mismatch = _foreign_slot_proof_reason(tool_input, raw)
+    can_auto_inject = suffix in INJECT_SUFFIXES and (
+        host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
+    )
+    mismatch = _foreign_slot_proof_reason(
+        tool_input, raw, auto_inject=can_auto_inject
+    )
     if mismatch:
         return _deny_output(mismatch)
 
@@ -1112,7 +1161,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # explicitly names force_new or any proof field, pass the call through.
         anchor = _env_anchor()
         if not anchor and not _has_proof_field(tool_input):
-            duplicate = _duplicate_mint_reason(tool_input, raw)
+            duplicate = _duplicate_mint_reason(tool_input, raw, host=host)
             if duplicate:
                 return _deny_output(duplicate)
         if (
