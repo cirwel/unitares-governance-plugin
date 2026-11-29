@@ -134,6 +134,29 @@ except Exception:  # pragma: no cover - identity injection must work alone
     def normalize_call_tags(_tool_input: dict) -> bool:  # type: ignore[misc]
         return False
 
+try:
+    from write_model_stamp import stamp_write_model as _stamp_write_model
+except Exception:  # pragma: no cover - a missing helper must not break injection
+    _stamp_write_model = None
+
+
+def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
+    """Stamp a row-creating knowledge write in place; see write_model_stamp."""
+    if _stamp_write_model is None:
+        return False
+    # Stamp a copy and keep it only if the whole stamp succeeded, so a failure
+    # part-way leaves `updated` exactly as it was.
+    trial = dict(updated)
+    try:
+        if not _stamp_write_model(data, suffix, trial):
+            return False
+    except Exception:
+        return False
+    updated.clear()
+    updated.update(trial)
+    return True
+
+
 # Attribution-relevant tools whose server schemas accept client_session_id
 # (all inherit AgentIdentityMixin), plus their friendly-workflow aliases.
 # Deliberately EXCLUDES every identity-minting/resuming/binding tool from the
@@ -1089,6 +1112,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         )
         if mismatch:
             return _deny_output(mismatch)
+        # No session to inject, but a row-creating write is still stamped
+        # with its model (and stripped of any model the caller supplied).
+        if host == "claude":
+            stamped = dict(tool_input)
+            if _stamp_model(data, suffix, stamped):
+                return _hook_output(stamped, host)
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
@@ -1143,6 +1172,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 changed = True
         except Exception:
             updated = dict(tool_input)
+
+    # Model stamping (Claude only, row-creating knowledge writes): the model
+    # of the assistant message that issued this call, from the transcript, and
+    # a subagent marker; caller-supplied model fields are removed first. Like
+    # tag normalization it never touches identity, and a failure discards only
+    # its own edit.
+    if host == "claude" and _stamp_model(data, suffix, updated):
+        changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
     # caller declared no identity intent of its own. A present proof field

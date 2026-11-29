@@ -1,0 +1,181 @@
+"""Write-time model stamping for Claude Code knowledge-graph writes."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+PLUGIN_ROOT = Path(__file__).parent.parent
+HOOK = PLUGIN_ROOT / "hooks" / "pre-governance-call"
+sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+
+from write_model_stamp import (  # noqa: E402
+    TAIL_BYTES,
+    creation_target,
+    model_for_tool_use,
+    stamp_write_model,
+)
+
+TOOL = "mcp__plugin_unitares-governance_unitares-governance__store_finding"
+
+
+def _assistant(tool_use_id: str, model: str) -> dict:
+    return {
+        "type": "assistant",
+        "message": {
+            "model": model,
+            "content": [
+                {"type": "text", "text": "storing"},
+                {"type": "tool_use", "id": tool_use_id, "name": TOOL, "input": {}},
+            ],
+        },
+    }
+
+
+def _write_transcript(path: Path, entries: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    return path
+
+
+def _data(transcript: Path, tool_use_id: str = "toolu_now", **extra) -> dict:
+    return {"transcript_path": str(transcript), "tool_use_id": tool_use_id, **extra}
+
+
+def test_stamps_the_model_of_the_message_that_issued_the_call(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [
+        _assistant("toolu_old", "claude-opus-5-5"),
+        {"type": "user", "message": {"content": "/model fable"}},
+        _assistant("toolu_now", "claude-fable-5-2"),
+    ])
+    updated = {"summary": "x"}
+    assert stamp_write_model(_data(transcript), "store_finding", updated)
+    model = updated["runtime_provenance"]["model"]
+    assert model == {"identifier": "claude-fable-5-2", "source": "harness_reported",
+                     "exact": True, "reporting_channel": "host_hook_payload"}
+    assert "execution_scope" not in updated
+
+
+def test_a_call_not_yet_in_the_transcript_gets_no_model(tmp_path):
+    """The transcript is written asynchronously: no guessing from older turns."""
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_old", "claude-opus-5-5")])
+    updated = {"summary": "x"}
+    assert not stamp_write_model(_data(transcript), "store_finding", updated)
+    assert "runtime_provenance" not in updated
+
+
+def test_caller_supplied_model_fields_are_removed(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [])
+    updated = {
+        "summary": "x",
+        "runtime_provenance": {"model": {"identifier": "forged", "source": "harness_reported"}},
+        "model": "forged", "model_type": "forged", "execution_scope": "driver",
+        "provenance_context": {"model": "forged", "harness_type": "claude_code"},
+    }
+    assert stamp_write_model(_data(transcript), "store_finding", updated)
+    for key in ("runtime_provenance", "model", "model_type", "execution_scope"):
+        assert key not in updated
+    assert updated["provenance_context"] == {"harness_type": "claude_code"}
+
+
+def test_subagent_call_reads_its_own_transcript_and_is_marked(tmp_path):
+    main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
+                      [_assistant("toolu_now", "claude-haiku-5-5")])
+    updated = {"summary": "x"}
+    data = _data(main, agent_id="abc123", agent_type="scout")
+    assert stamp_write_model(data, "store_finding", updated)
+    assert updated["runtime_provenance"]["model"]["identifier"] == "claude-haiku-5-5"
+    assert updated["execution_scope"] == "subagent"
+    assert updated["subagent_type"] == "scout"
+
+
+def test_subagent_without_its_entry_is_marked_but_never_given_the_drivers_model(tmp_path):
+    main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"summary": "x"}
+    assert stamp_write_model(_data(main, agent_id="abc123"), "store_finding", updated)
+    assert updated["execution_scope"] == "subagent"
+    assert "runtime_provenance" not in updated
+
+
+@pytest.mark.parametrize("agent_id", ["../../etc", "a/b", "", "x" * 200])
+def test_unsafe_agent_id_never_builds_a_path(tmp_path, agent_id):
+    main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    updated = {"summary": "x"}
+    stamp_write_model(_data(main, agent_id=agent_id), "store_finding", updated)
+    assert "runtime_provenance" not in updated
+
+
+@pytest.mark.parametrize("suffix,tool_input,stamped", [
+    ("store_finding", {"summary": "x"}, True),
+    ("leave_note", {"summary": "x"}, True),
+    ("knowledge", {"action": "store", "summary": "x"}, True),
+    ("knowledge", {"action": "note", "summary": "x"}, True),
+    ("knowledge", {"action": "update", "discovery_id": "d"}, False),
+    ("knowledge", {"action": "search", "query": "q"}, False),
+    ("update_finding", {"discovery_id": "d"}, False),
+    ("sync_state", {"response_text": "r"}, False),
+])
+def test_only_row_creating_calls_are_stamped(suffix, tool_input, stamped):
+    assert (creation_target(suffix, tool_input) is not None) is stamped
+
+
+def test_gateway_stamps_a_copy_of_the_nested_arguments(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    nested = {"summary": "x", "model": "forged"}
+    updated = {"tool_name": "store_finding", "arguments": nested}
+    assert stamp_write_model(_data(transcript), "use_tool", updated)
+    assert updated["arguments"]["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+    assert "model" not in updated["arguments"]
+    assert nested == {"summary": "x", "model": "forged"}  # caller's dict untouched
+
+
+def test_long_transcripts_are_read_from_the_tail_only(tmp_path):
+    filler = {"type": "user", "message": {"content": "y" * 1000}}
+    entries = [_assistant("toolu_ancient", "claude-opus-5-5")]
+    entries += [filler] * (TAIL_BYTES // 1000 + 50)
+    entries.append(_assistant("toolu_now", "claude-fable-5-2"))
+    transcript = _write_transcript(tmp_path / "s.jsonl", entries)
+    assert model_for_tool_use(transcript, "toolu_now") == "claude-fable-5-2"
+    assert model_for_tool_use(transcript, "toolu_ancient") is None
+
+
+def test_unsafe_model_text_is_not_stamped(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [
+        _assistant("toolu_now", "https://evil.example/model")])
+    assert model_for_tool_use(transcript, "toolu_now") is None
+
+
+def _run_hook(hook_input: dict, cwd: Path, host: str | None = None):
+    command = [str(HOOK)] + (["--host", host] if host else [])
+    return subprocess.run(command, input=json.dumps(hook_input), text=True,
+                          capture_output=True, timeout=15, cwd=str(cwd))
+
+
+def _hook_input(transcript: Path, tool_input: dict, **extra) -> dict:
+    return {"session_id": "test-session-model", "hook_event_name": "PreToolUse",
+            "tool_name": TOOL, "tool_input": tool_input, "tool_use_id": "toolu_now",
+            "transcript_path": str(transcript), **extra}
+
+
+def test_hook_end_to_end_stamps_claude_store_finding(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    result = _run_hook(_hook_input(transcript, {"summary": "x", "model": "forged"}), tmp_path)
+    assert result.returncode == 0, result.stderr
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+    assert "model" not in updated
+
+
+def test_hook_leaves_codex_calls_alone(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    result = _run_hook(_hook_input(transcript, {"summary": "x"}), tmp_path, host="codex")
+    assert result.returncode == 0, result.stderr
+    out = result.stdout.strip()
+    if out:
+        updated = json.loads(out).get("hookSpecificOutput", {}).get("updatedInput", {})
+        assert "runtime_provenance" not in updated
