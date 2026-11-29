@@ -139,8 +139,36 @@ try:
         stamp_write_model as _stamp_write_model,
         strip_caller_model as _strip_caller_model,
     )
-except Exception:  # pragma: no cover - a missing helper must not break injection
-    _stamp_write_model = _strip_caller_model = None
+except Exception:  # pragma: no cover - exercised by a test that hides the module
+    _stamp_write_model = None
+    # The stamp is optional; the removal is not. Without the helper, still
+    # drop caller-supplied model claims from row-creating knowledge writes.
+    _FALLBACK_MODEL_FIELDS = (
+        "runtime_provenance", "model_provenance", "model", "model_type",
+        "model_source", "model_provider", "execution_scope", "subagent_type",
+    )
+
+    def _strip_caller_model(suffix: str, updated: dict) -> bool:
+        target = updated
+        if suffix == "use_tool":
+            nested = updated.get("arguments")
+            if not isinstance(nested, dict):
+                return False
+            target = dict(nested)
+            updated["arguments"] = target
+            suffix = str(updated.get("tool_name") or "").strip().casefold()
+        action = target.get("action")
+        action = action.strip().casefold() if isinstance(action, str) else None
+        if suffix not in ("store_finding", "leave_note") and not (
+            suffix == "knowledge" and action in ("store", "note", "promote")
+        ):
+            return False
+        changed = False
+        for key in _FALLBACK_MODEL_FIELDS:
+            if key in target:
+                del target[key]
+                changed = True
+        return changed
 
 
 def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
@@ -151,7 +179,10 @@ def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
     never survive because the lookup broke.
     """
     if _stamp_write_model is None:
-        return False
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
     trial = dict(updated)
     try:
         stamped = _stamp_write_model(data, suffix, trial)

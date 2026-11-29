@@ -243,12 +243,15 @@ def _strip(target: dict) -> bool:
 def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
     """(model, scope fields) for this call; either may be None."""
     transcript = _main_transcript(data)
-    tool_use_id = data.get("tool_use_id")
-    if transcript is None or not isinstance(tool_use_id, str) or not _TOOL_USE_ID_RE.fullmatch(tool_use_id):
+    if transcript is None:
         return None, None
+    tool_use_id = data.get("tool_use_id")
+    if not isinstance(tool_use_id, str) or not _TOOL_USE_ID_RE.fullmatch(tool_use_id):
+        tool_use_id = None  # the scope can still be established; the model cannot
     agent_id = data.get("agent_id")
     if agent_id is None:
-        return model_for_tool_use(Path(transcript), tool_use_id), None
+        model = model_for_tool_use(Path(transcript), tool_use_id) if tool_use_id else None
+        return model, None
     if not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id):
         return None, None
     own = _subagent_transcript(transcript, agent_id)
@@ -260,7 +263,8 @@ def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
     agent_type = _identifier(data.get("agent_type"), 64)
     if agent_type:
         scope["subagent_type"] = agent_type
-    return model_for_tool_use(own, tool_use_id), scope
+    model = model_for_tool_use(own, tool_use_id) if tool_use_id else None
+    return model, scope
 
 
 def stamp_write_model(data: dict, suffix: str, updated: dict) -> bool:

@@ -258,3 +258,76 @@ def test_hook_leaves_codex_calls_alone(tmp_path):
     if out:
         updated = json.loads(out).get("hookSpecificOutput", {}).get("updatedInput", {})
         assert "runtime_provenance" not in updated
+
+
+def test_subagent_scope_does_not_need_a_tool_use_id(tmp_path):
+    main = _write_transcript(tmp_path / "sess.jsonl", [])
+    _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl", [])
+    updated = {"summary": "x"}
+    data = {"transcript_path": str(main), "agent_id": "abc123", "agent_type": "scout"}
+    assert stamp_write_model(data, "store_finding", updated)
+    assert updated["execution_scope"] == "subagent" and updated["subagent_type"] == "scout"
+    assert "runtime_provenance" not in updated
+
+
+def test_without_the_stamp_module_the_injector_still_strips(tmp_path):
+    """Run the hook with write_model_stamp hidden: the stamp is optional, the
+    removal of caller model claims is not."""
+    import shutil
+
+    scripts = tmp_path / "plugin" / "scripts"
+    shutil.copytree(PLUGIN_ROOT / "scripts", scripts)
+    (scripts / "write_model_stamp.py").unlink()
+    code = (
+        "import sys, json; sys.path.insert(0, %r)\n"
+        "import governance_call_inject as g\n"
+        "assert g._stamp_write_model is None\n"
+        "u = {'tool_name': 'store_finding', 'arguments': {'summary': 'x', 'model': 'forged',"
+        " 'runtime_provenance': {'model': {'identifier': 'forged'}}}}\n"
+        "print(json.dumps([g._stamp_model({}, 'use_tool', u), u]))\n"
+    ) % str(scripts)
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                            timeout=30, cwd=str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    changed, updated = json.loads(result.stdout.strip().splitlines()[-1])
+    assert changed is True
+    assert updated["arguments"] == {"summary": "x"}
+
+
+def _write_session_cache(workspace: Path, slot: str, sid: str) -> None:
+    payload = json.dumps({"uuid": "cafe1234-0000-0000-0000-000000000000",
+                          "client_session_id": sid, "schema_version": 2, "slot": slot})
+    safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)[:64]
+    for cache_dir in {workspace / ".unitares", Path.home() / ".unitares"}:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / f"session-{safe}.json"
+        path.write_text(payload)
+        path.chmod(0o600)
+
+
+def test_hook_end_to_end_injects_session_and_stamps_model_together(tmp_path):
+    slot = "test-session-model-cache"
+    _write_session_cache(tmp_path, slot, "agent-cafe1234-model")
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    hook_input = _hook_input(transcript, {"summary": "x", "model_type": "forged"})
+    hook_input["session_id"] = slot
+    result = _run_hook(hook_input, tmp_path)
+    assert result.returncode == 0, result.stderr
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated["client_session_id"] == "agent-cafe1234-model"
+    assert updated["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+    assert "model_type" not in updated
+
+
+def test_hook_end_to_end_stamps_through_use_tool(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-fable-5-2")])
+    hook_input = _hook_input(transcript, {
+        "tool_name": "knowledge",
+        "arguments": {"action": "store", "summary": "x", "model": "forged"}})
+    hook_input["tool_name"] = "mcp__plugin_unitares-governance_unitares-governance__use_tool"
+    result = _run_hook(hook_input, tmp_path)
+    assert result.returncode == 0, result.stderr
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    nested = updated["arguments"]
+    assert nested["runtime_provenance"]["model"]["identifier"] == "claude-fable-5-2"
+    assert "model" not in nested
