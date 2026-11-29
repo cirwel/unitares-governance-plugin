@@ -22,6 +22,9 @@ from write_model_stamp import (  # noqa: E402
     stamp_write_model,
 )
 
+_DIR_FD = os.open in getattr(os, "supports_dir_fd", set()) and bool(getattr(os, "O_DIRECTORY", 0))
+needs_dir_fd = pytest.mark.skipif(not _DIR_FD, reason="no descriptor-relative opens")
+
 TOOL = "mcp__plugin_unitares-governance_unitares-governance__store_finding"
 GATEWAY = "mcp__plugin_unitares-governance_unitares-governance__use_tool"
 
@@ -175,6 +178,9 @@ def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path):
     ("leave_note", {"summary": "x"}),
     ("use_tool", {"tool_name": "update_finding", "arguments": {"action": "store", "summary": "x"}}),
     ("use_tool", {"tool_name": "search_shared_memory", "arguments": {"action": "note"}}),
+    ("use_tool", {"tool_name": "knowledge", "arguments": {
+        "action": "search", "kwargs": {"action": "store"}}}),
+    ("knowledge", {"action": "  ", "summary": "x"}),
 ])
 def test_every_provenance_carrying_call_is_stripped_and_stamped_whatever_its_action(
     tmp_path, suffix, call,
@@ -245,6 +251,7 @@ def test_injector_strips_even_when_stamping_raises(monkeypatch):
 # --- subagents --------------------------------------------------------------
 
 
+@needs_dir_fd
 def test_subagent_call_reads_its_own_transcript_and_is_marked(tmp_path):
     main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
     _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
@@ -256,6 +263,7 @@ def test_subagent_call_reads_its_own_transcript_and_is_marked(tmp_path):
     assert call["execution_scope"] == "subagent" and call["subagent_type"] == "scout"
 
 
+@needs_dir_fd
 def test_subagent_without_its_entry_is_marked_but_never_given_the_drivers_model(tmp_path):
     main = _write_transcript(tmp_path / "sess.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
     _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
@@ -265,6 +273,7 @@ def test_subagent_without_its_entry_is_marked_but_never_given_the_drivers_model(
     assert "runtime_provenance" not in call
 
 
+@needs_dir_fd
 def test_subagent_scope_does_not_need_a_tool_use_id(tmp_path):
     main = _write_transcript(tmp_path / "sess.jsonl", [])
     _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl", [])
@@ -281,6 +290,7 @@ def test_agent_id_without_a_subagent_transcript_is_not_called_a_subagent(tmp_pat
     assert not changed and "execution_scope" not in call and "runtime_provenance" not in call
 
 
+@needs_dir_fd
 def test_a_transcript_path_that_is_already_the_subagents_file_is_used(tmp_path):
     own = _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
                             [_assistant("toolu_now", "claude-haiku-5-5")])
@@ -311,6 +321,7 @@ def test_unsafe_agent_id_never_builds_a_path(tmp_path, agent_id):
     assert "runtime_provenance" not in call and "execution_scope" not in call
 
 
+@needs_dir_fd
 def test_credential_shaped_agent_type_is_not_forwarded(tmp_path):
     main = _write_transcript(tmp_path / "sess.jsonl", [])
     _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl", [])
@@ -487,3 +498,48 @@ def test_a_knowledge_read_through_use_tool_is_left_untouched(tmp_path):
     call = {"tool_name": "knowledge", "arguments": {"action": "search", "query": "q"}}
     assert not stamp_write_model(_data(transcript), "use_tool", call)
     assert call == {"tool_name": "knowledge", "arguments": {"action": "search", "query": "q"}}
+
+
+
+@pytest.mark.parametrize("call", [
+    {"tool_name": "search_shared_memory", "arguments": {"query": "q"}},
+    {"tool_name": "update_finding", "arguments": {"discovery_id": "d"}},
+    {"tool_name": "knowledge", "arguments": {"action": "details", "discovery_id": "d"}},
+])
+def test_a_use_tool_read_nothing_can_override_is_left_untouched(tmp_path, call):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    before = json.loads(json.dumps(call))
+    assert not stamp_write_model(_data(transcript), "use_tool", call)
+    assert call == before
+
+
+def test_without_descriptor_relative_opens_no_call_is_a_subagent(tmp_path, monkeypatch):
+    import write_model_stamp as wms
+
+    main = _write_transcript(tmp_path / "sess.jsonl", [])
+    _write_transcript(tmp_path / "sess" / "subagents" / "agent-abc123.jsonl",
+                      [_assistant("toolu_now", "claude-haiku-5-5")])
+    monkeypatch.setattr(wms, "_O_DIRECTORY", 0)
+    changed, call = _stamp(_data(main, agent_id="abc123"), "store_finding", {"summary": "x"})
+    assert not changed and "execution_scope" not in call and "runtime_provenance" not in call
+
+
+def test_fallback_leaves_reads_untouched_too():
+    code = (
+        "import sys, json, builtins; sys.path.insert(0, %r)\n"
+        "real = builtins.__import__\n"
+        "def fake(name, *a, **k):\n"
+        "    if name == 'write_model_stamp': raise ImportError(name)\n"
+        "    return real(name, *a, **k)\n"
+        "builtins.__import__ = fake\n"
+        "import governance_call_inject as g\n"
+        "read = {'action': 'search', 'query': 'q', 'model': 'm'}\n"
+        "write = {'action': 'store', 'summary': 's', 'model': 'm'}\n"
+        "print(json.dumps([g._stamp_model({}, 'knowledge', read), read,\n"
+        "                  g._stamp_model({}, 'knowledge', write), write]))\n"
+    ) % str(PLUGIN_ROOT / "scripts")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    read_changed, read, write_changed, write = json.loads(result.stdout.strip().splitlines()[-1])
+    assert read_changed is False and read == {"action": "search", "query": "q", "model": "m"}
+    assert write_changed is True and "model" not in write

@@ -16,10 +16,10 @@ no model is stamped rather than one guessed from an older message.
 
 Which calls: ``knowledge``, ``store_finding`` and ``leave_note`` called
 directly (the only knowledge tools whose MCP schema keeps runtime provenance),
-and any knowledge-family target of ``use_tool``, whatever the action. The
-server records the stamp only where it creates a row and ignores it on a read
-or an edit, so the hook does not have to predict the server's action routing
-to get it right. Only the arguments the call itself carries are stripped and
+and any knowledge-family target of ``use_tool``. The server records the stamp
+only where it creates a row and ignores it elsewhere, so a call is stamped
+unless its action is a read that nothing can override (``_is_direct_knowledge_read``),
+which is left untouched. Only the arguments the call itself carries are stripped and
 stamped: the server takes runtime provenance from those alone and drops any
 copy inside a ``kwargs`` wrapper (and its MCP wire drops an undeclared
 ``kwargs`` on a direct call), so a wrapper can neither override the stamp nor
@@ -125,30 +125,47 @@ def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
     return False
 
 
-# A direct `knowledge` call keeps its `action` through the MCP wire and the
-# server runs exactly that action, so a call naming any other action creates
-# no row: it is left untouched rather than rewritten for a stamp the server
-# would discard (a rewrite can cost an auto-mode retry). store_finding and
-# leave_note always create (their wire drops `action`); an alias reached
-# through use_tool resolves its action by alias rules the hook does not copy,
-# so it is stamped, while the use_tool target `knowledge` itself is exempt
-# like a direct call.
+# A call whose action is a read creates no row, so it is left untouched
+# rather than rewritten for a stamp the server would discard (a rewrite can
+# cost an auto-mode retry). Only an action nothing can override counts:
+#   - a direct `knowledge` call keeps `action` through the MCP wire, which
+#     drops an undeclared `kwargs`, and the server runs exactly that action;
+#     store_finding and leave_note always create (their wire drops `action`);
+#   - a use_tool target is dispatched with its `kwargs` merged first, so its
+#     action is trusted only when its arguments carry no `kwargs`; an alias
+#     then runs the action it names, else its own (KNOWLEDGE_ALIAS_ACTIONS).
+# A blank action is not a read.
 _KNOWLEDGE_CREATE_ACTIONS = frozenset({"store", "note", "promote"})
+KNOWLEDGE_ALIAS_ACTIONS = {
+    "store_finding": "store",
+    "update_finding": "update",
+    "search_shared_memory": "search",
+}
 
 
-def _names_read_action(arguments: Any) -> bool:
-    action = arguments.get("action") if isinstance(arguments, dict) else None
-    return isinstance(action, str) and action.strip().casefold() not in _KNOWLEDGE_CREATE_ACTIONS
+def _is_read_action(action: Any) -> bool:
+    if not isinstance(action, str) or not action.strip():
+        return False
+    return action.strip().casefold() not in _KNOWLEDGE_CREATE_ACTIONS
 
 
 def _is_direct_knowledge_read(suffix: str, call: dict) -> bool:
-    """A `knowledge` call (direct, or the use_tool target `knowledge`, which is
-    no alias) that names a non-creating action: the server runs exactly that
-    action, so the call creates no row."""
+    """A call whose effective action, which nothing can override, is a read."""
     if suffix == "knowledge":
-        return _names_read_action(call)
-    if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) == "knowledge":
-        return _names_read_action(call.get("arguments"))
+        return _is_read_action(call.get("action"))
+    if suffix != GATEWAY_SUFFIX:
+        return False
+    target = _tool(call.get("tool_name"))
+    arguments = call.get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict) or "kwargs" in arguments:
+        return False
+    if target == "knowledge":
+        return _is_read_action(arguments.get("action"))
+    if target in KNOWLEDGE_ALIAS_ACTIONS:
+        action = arguments["action"] if "action" in arguments else KNOWLEDGE_ALIAS_ACTIONS[target]
+        return _is_read_action(action)
     return False
 
 

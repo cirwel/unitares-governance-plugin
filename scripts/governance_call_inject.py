@@ -151,7 +151,31 @@ except Exception:  # pragma: no cover - exercised by a test that hides the modul
     _FALLBACK_DIRECT = frozenset({"knowledge", "store_finding", "leave_note"})
     _FALLBACK_FAMILY = _FALLBACK_DIRECT | {"update_finding", "search_shared_memory"}
 
+    def _fallback_is_read(suffix: str, call: dict) -> bool:
+        # Same rule as write_model_stamp._is_direct_knowledge_read.
+        def read(action) -> bool:
+            return (isinstance(action, str) and bool(action.strip())
+                    and action.strip().casefold() not in ("store", "note", "promote"))
+        if suffix == "knowledge":
+            return read(call.get("action"))
+        if suffix != "use_tool":
+            return False
+        name = call.get("tool_name")
+        name = name.strip().casefold() if isinstance(name, str) else None
+        args = call.get("arguments") or {}
+        if not isinstance(args, dict) or "kwargs" in args:
+            return False
+        defaults = {"store_finding": "store", "update_finding": "update",
+                    "search_shared_memory": "search"}
+        if name == "knowledge":
+            return read(args.get("action"))
+        if name in defaults:
+            return read(args["action"] if "action" in args else defaults[name])
+        return False
+
     def _strip_caller_model(suffix: str, updated: dict) -> bool:
+        if _fallback_is_read(suffix, updated):
+            return False
         target = updated if suffix in _FALLBACK_DIRECT else None
         if suffix == "use_tool":
             name = updated.get("tool_name")

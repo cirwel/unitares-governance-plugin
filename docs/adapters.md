@@ -178,8 +178,9 @@ For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md
 The `pre-governance-call` hook stamps `knowledge`, `store_finding` and
 `leave_note` calls (the knowledge tools whose MCP schema keeps runtime
 provenance) and any knowledge-family target of `use_tool`, with the model
-that made it. A `knowledge` call naming a non-creating action (a search,
-say), directly or as a `use_tool` target, is left untouched: the server runs exactly that action and would
+that made it. A call whose action is a read that nothing can override (a
+direct `knowledge` search, or a `use_tool` knowledge target without `kwargs`
+whose named or alias action is a read) is left untouched: the server would
 discard the stamp, and a rewrite can cost an auto-mode retry. The server records the stamp where the call
 creates a row and ignores it on a read or an edit, so the hook needs no copy
 of the server's action routing. Only the arguments the call itself carries
