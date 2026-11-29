@@ -136,63 +136,35 @@ except Exception:  # pragma: no cover - identity injection must work alone
 
 try:
     from write_model_stamp import (
-        is_knowledge_call as _is_knowledge_call,
-        normalize_call as _normalize_call,
         stamp_write_model as _stamp_write_model,
         strip_caller_model as _strip_caller_model,
     )
 except Exception:  # pragma: no cover - exercised by a test that hides the module
     _stamp_write_model = None
-    # The stamp is optional; normalizing the call and removing caller model
-    # claims are not. Without the helper, do both with the shared flattener,
-    # removing only provenance fields of the effective knowledge write.
+    # The stamp is optional; removing caller model claims is not. Without the
+    # helper, remove them from the arguments the call itself carries (the
+    # server takes runtime provenance from those only, never from kwargs).
     _FALLBACK_MODEL_FIELDS = (
         "runtime_provenance", "model_provenance", "model", "model_type",
         "model_source", "model_provider", "execution_scope", "subagent_type",
     )
-    _FALLBACK_FAMILY = frozenset({
-        "knowledge", "store_finding", "leave_note", "update_finding",
-        "search_shared_memory",
-    })
-    try:
-        from kwargs_flatten import flatten_kwargs as _fallback_flatten
-    except Exception:  # pragma: no cover
-        def _fallback_flatten(arguments, where="arguments"):  # type: ignore[misc]
-            if "kwargs" in arguments:
-                raise ValueError(f"refusing {where}.kwargs: no flattener available")
-            return dict(arguments)
-
-    def _fallback_target_name(suffix: str, call: dict) -> str | None:
-        if suffix in ("knowledge", "store_finding", "leave_note"):
-            return suffix
-        name = call.get("tool_name") if suffix == "use_tool" else None
-        name = name.strip().casefold() if isinstance(name, str) else None
-        return name if name in _FALLBACK_FAMILY else None
-
-    def _is_knowledge_call(suffix: str, tool_input: dict) -> bool:
-        if suffix in ("knowledge", "store_finding", "leave_note"):
-            return True
-        try:
-            return _fallback_target_name(suffix, _fallback_flatten(tool_input)) is not None
-        except ValueError:
-            return False
-
-    def _normalize_call(suffix: str, tool_input: dict) -> dict:
-        flat = _fallback_flatten(tool_input)
-        if suffix == "use_tool" and isinstance(flat.get("arguments"), dict):
-            flat["arguments"] = _fallback_flatten(flat["arguments"], "arguments.arguments")
-        return flat
+    _FALLBACK_DIRECT = frozenset({"knowledge", "store_finding", "leave_note"})
+    _FALLBACK_FAMILY = _FALLBACK_DIRECT | {"update_finding", "search_shared_memory"}
 
     def _strip_caller_model(suffix: str, updated: dict) -> bool:
-        if _fallback_target_name(suffix, updated) is None:
-            return False
-        target = updated
+        target = updated if suffix in _FALLBACK_DIRECT else None
         if suffix == "use_tool":
+            name = updated.get("tool_name")
             nested = updated.get("arguments")
-            if not isinstance(nested, dict):
-                return False
-            target = dict(nested)
-            updated["arguments"] = target
+            if (
+                isinstance(name, str)
+                and name.strip().casefold() in _FALLBACK_FAMILY
+                and isinstance(nested, dict)
+            ):
+                target = dict(nested)
+                updated["arguments"] = target
+        if target is None:
+            return False
         changed = False
         for key in _FALLBACK_MODEL_FIELDS:
             if key in target:
@@ -1180,22 +1152,6 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
-    # A knowledge-family call is read the way server dispatch will read it
-    # (kwargs wrappers merged in) before anything else, so the slot-proof
-    # check, the gateway decision, session injection and model stamping all
-    # see the same arguments, and that flat form is what gets forwarded.
-    normalized = False
-    if host == "claude" and _is_knowledge_call(suffix, tool_input):
-        try:
-            flat = _normalize_call(suffix, tool_input)
-        except ValueError as exc:
-            return _deny_output(
-                f"Refusing a knowledge call the server could read differently: {exc}. "
-                "Pass the arguments directly, or as one kwargs object."
-            )
-        normalized = flat != tool_input
-        tool_input = flat
-
     if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
         nested = tool_input.get("arguments")
         mismatch = (
@@ -1209,7 +1165,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # with its model (and stripped of any model the caller supplied).
         if host == "claude":
             stamped = dict(tool_input)
-            if _stamp_model(data, suffix, stamped) or normalized:
+            if _stamp_model(data, suffix, stamped):
                 return _hook_output(stamped, host)
         return None
 
@@ -1220,7 +1176,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     updated = dict(tool_input)
-    changed = normalized
+    changed = False
 
     mismatch = _foreign_slot_proof_reason(tool_input, raw)
     if mismatch:

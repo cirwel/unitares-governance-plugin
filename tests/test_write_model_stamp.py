@@ -19,7 +19,6 @@ from write_model_stamp import (  # noqa: E402
     _main_transcript,
     is_knowledge_call,
     model_for_tool_use,
-    normalize_call,
     stamp_write_model,
 )
 
@@ -51,10 +50,10 @@ def _data(transcript: Path, tool_use_id: str = "toolu_now", **extra) -> dict:
 
 
 def _stamp(data: dict, suffix: str, call: dict) -> tuple[bool, dict]:
-    """What the injector does: normalize, then stamp the normalized call."""
-    normalized = normalize_call(suffix, call)
-    changed = stamp_write_model(data, suffix, normalized)
-    return changed, normalized
+    """What the injector does: stamp a copy of the call's input."""
+    stamped = dict(call)
+    changed = stamp_write_model(data, suffix, stamped)
+    return changed, stamped
 
 
 # --- the model -------------------------------------------------------------
@@ -114,8 +113,11 @@ def test_malformed_transcript_paths_are_ignored(transcript):
     assert not changed and "runtime_provenance" not in call
 
 
-def test_windows_style_absolute_transcript_path_is_accepted():
-    assert _main_transcript({"transcript_path": "C:\\Users\\u\\.claude\\projects\\p\\s.jsonl"})
+def test_transcript_path_absoluteness_uses_native_semantics():
+    """A drive-qualified path is relative to os.open on POSIX, so it is not
+    accepted there; on Windows os.path.isabs accepts it."""
+    windows = "C:\\Users\\u\\.claude\\projects\\p\\s.jsonl"
+    assert bool(_main_transcript({"transcript_path": windows})) is (os.name == "nt")
     assert _main_transcript({"transcript_path": "relative\\s.jsonl"}) is None
 
 
@@ -136,41 +138,34 @@ def test_caller_supplied_model_fields_are_removed(tmp_path):
     assert call["provenance_context"] == {"harness_type": "claude_code"}
 
 
-@pytest.mark.parametrize("wrapped", [
-    {"runtime_provenance": {"model": {"identifier": "forged", "source": "harness_reported"}}},
-    '{"runtime_provenance": {"model": {"identifier": "forged"}}, "model": "forged"}',
-    {"kwargs": {"kwargs": {"runtime_provenance": {"model": {"identifier": "forged"}}}}},
-])
-def test_wrapped_kwargs_cannot_override_the_stamp(tmp_path, wrapped):
-    """The server merges kwargs over the outer arguments (and use_tool
-    dispatches again), so the call is flattened completely, then stripped."""
+def test_kwargs_wrappers_are_left_exactly_as_sent(tmp_path):
+    """The server takes runtime provenance from the call's own arguments only
+    and drops any copy inside kwargs (and its MCP wire drops an undeclared
+    kwargs on a direct call), so the hook stamps the top level and never
+    rewrites a wrapper into arguments the server would not have read."""
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    changed, call = _stamp(_data(transcript), "store_finding", {"summary": "x", "kwargs": wrapped})
+    wrapped = {"action": "store", "runtime_provenance": {"model": {"identifier": "forged"}}}
+    changed, call = _stamp(_data(transcript), "knowledge",
+                           {"action": "search", "query": "q", "kwargs": wrapped})
     assert changed
-    assert "kwargs" not in call and "model" not in call
+    assert call["kwargs"] == wrapped and call["action"] == "search"
     assert call["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
 
 
-def test_use_tool_is_flattened_at_both_layers(tmp_path):
+def test_use_tool_stamps_a_copy_of_the_target_arguments(tmp_path):
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    original_nested = {"kwargs": '{"action": "store", "summary": "x", "model": "forged"}'}
-    changed, call = _stamp(_data(transcript), "use_tool",
-                           {"kwargs": {"tool_name": "knowledge", "arguments": original_nested}})
+    nested = {"action": "store", "summary": "x", "model": "forged"}
+    changed, call = _stamp(_data(transcript), "use_tool", {"tool_name": "knowledge", "arguments": nested})
     assert changed
-    nested = call["arguments"]
-    assert nested["action"] == "store" and "model" not in nested and "kwargs" not in nested
-    assert nested["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
-    assert original_nested == {"kwargs": '{"action": "store", "summary": "x", "model": "forged"}'}
+    assert "model" not in call["arguments"]
+    assert call["arguments"]["runtime_provenance"]["model"]["identifier"] == "claude-opus-5-5"
+    assert nested == {"action": "store", "summary": "x", "model": "forged"}  # caller's dict untouched
 
 
-@pytest.mark.parametrize("wrapper", [
-    {"kwargs": 5},
-    {"kwargs": "not json"},
-    {"kwargs": {"kwargs": {"kwargs": {"kwargs": {"kwargs": {}}}}}},
-])
-def test_a_wrapper_the_server_could_read_differently_is_refused(wrapper):
-    with pytest.raises(ValueError):
-        normalize_call("knowledge", {"action": "store", **wrapper})
+def test_use_tool_with_non_object_arguments_is_left_alone(tmp_path):
+    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
+    call = {"tool_name": "knowledge", "arguments": '{"action": "store"}'}
+    assert not stamp_write_model(_data(transcript), "use_tool", call)
 
 
 @pytest.mark.parametrize("suffix,call", [
@@ -207,7 +202,8 @@ def test_direct_calls_that_drop_provenance_are_left_alone(tmp_path, suffix):
 @pytest.mark.parametrize("suffix,call,expected", [
     ("knowledge", {}, True),
     ("use_tool", {"tool_name": "store_finding"}, True),
-    ("use_tool", {"kwargs": {"tool_name": "KNOWLEDGE"}}, True),
+    ("use_tool", {"tool_name": " KNOWLEDGE "}, True),
+    ("use_tool", {"kwargs": {"tool_name": "knowledge"}}, False),
     ("use_tool", {"tool_name": "start_session", "arguments": {"model_type": "x"}}, False),
     ("sync_state", {}, False),
     ("start_session", {}, False),
@@ -378,21 +374,6 @@ def test_hook_end_to_end_injects_session_and_stamps_model_together(tmp_path):
     assert "model_type" not in updated
 
 
-def test_hook_checks_slot_proof_on_the_flattened_call(tmp_path):
-    """Review on #499: a client_session_id inside kwargs is checked like a
-    top-level one, because the hook checks the form it forwards."""
-    slot = "test-session-model-proof"
-    _write_session_cache(tmp_path, slot, "agent-cafe1234-model")
-    transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-opus-5-5")])
-    hook_input = _hook_input(transcript, {
-        "summary": "x", "kwargs": {"client_session_id": "agent-someone-else"}})
-    hook_input["session_id"] = slot
-    result = _run_hook(hook_input, tmp_path)
-    assert result.returncode == 0, result.stderr
-    decision = json.loads(result.stdout)["hookSpecificOutput"]
-    assert decision.get("permissionDecision") == "deny"
-
-
 def test_hook_end_to_end_stamps_through_use_tool(tmp_path):
     transcript = _write_transcript(tmp_path / "s.jsonl", [_assistant("toolu_now", "claude-fable-5-2")])
     updated = _updated(_run_hook(_hook_input(transcript, {
@@ -402,13 +383,6 @@ def test_hook_end_to_end_stamps_through_use_tool(tmp_path):
     nested = updated["arguments"]
     assert nested["runtime_provenance"]["model"]["identifier"] == "claude-fable-5-2"
     assert "model" not in nested
-
-
-def test_hook_refuses_an_unreadable_kwargs_wrapper(tmp_path):
-    transcript = _write_transcript(tmp_path / "s.jsonl", [])
-    result = _run_hook(_hook_input(transcript, {"summary": "x", "kwargs": 5}), tmp_path)
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_hook_leaves_codex_calls_alone(tmp_path):
@@ -421,8 +395,8 @@ def test_hook_leaves_codex_calls_alone(tmp_path):
         assert "runtime_provenance" not in updated
 
 
-def test_without_the_stamp_module_the_injector_still_normalizes_and_strips(tmp_path):
-    """The stamp is optional; normalizing and removing caller claims are not.
+def test_without_the_stamp_module_the_injector_still_strips(tmp_path):
+    """The stamp is optional; removing caller claims is not.
     The fallback touches only provenance fields of the effective write."""
     code = (
         "import sys, json, builtins; sys.path.insert(0, %r)\n"
@@ -433,10 +407,9 @@ def test_without_the_stamp_module_the_injector_still_normalizes_and_strips(tmp_p
         "builtins.__import__ = fake\n"
         "import governance_call_inject as g\n"
         "assert g._stamp_write_model is None\n"
-        "call = g._normalize_call('use_tool', {'tool_name': 'store_finding', 'arguments': {\n"
-        "    'summary': 'x', 'details': json.dumps({'model': 'kept-in-details'}),\n"
-        "    'provenance_context': {'runtime_provenance': {}, 'harness': 'h'},\n"
-        "    'kwargs': {'model': 'forged'}}})\n"
+        "call = {'tool_name': 'store_finding', 'arguments': {\n"
+        "    'summary': 'x', 'model': 'forged', 'details': json.dumps({'model': 'kept-in-details'}),\n"
+        "    'provenance_context': {'runtime_provenance': {}, 'harness': 'h'}}}\n"
         "other = {'tool_name': 'start_session', 'arguments': {'model_type': 'claude-code'}}\n"
         "print(json.dumps([g._stamp_model({}, 'use_tool', call), call,\n"
         "                  g._stamp_model({}, 'use_tool', other), other]))\n"
@@ -447,7 +420,7 @@ def test_without_the_stamp_module_the_injector_still_normalizes_and_strips(tmp_p
     changed, call, other_changed, other = json.loads(result.stdout.strip().splitlines()[-1])
     assert changed is True
     nested = call["arguments"]
-    assert "model" not in nested and "kwargs" not in nested
+    assert "model" not in nested
     assert nested["provenance_context"] == {"harness": "h"}
     assert json.loads(nested["details"]) == {"model": "kept-in-details"}
     assert other_changed is False

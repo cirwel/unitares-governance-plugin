@@ -19,9 +19,12 @@ directly (the only knowledge tools whose MCP schema keeps runtime provenance),
 and any knowledge-family target of ``use_tool``, whatever the action. The
 server records the stamp only where it creates a row and ignores it on a read
 or an edit, so the hook does not have to predict the server's action routing
-to get it right. The caller passes through ``normalize_call`` first, which
-flattens ``kwargs`` wrappers into the form server dispatch acts on; the hook
-checks, stamps and forwards that one form.
+to get it right. Only the arguments the call itself carries are stripped and
+stamped: the server takes runtime provenance from those alone and drops any
+copy inside a ``kwargs`` wrapper (and its MCP wire drops an undeclared
+``kwargs`` on a direct call), so a wrapper can neither override the stamp nor
+stand in for one, and the hook never rewrites a wrapper into arguments the
+server would not have read.
 
 A call made inside a subagent carries ``agent_id``. So can other in-process
 agents, so ``agent_id`` alone is not taken as proof of a subagent: the call is
@@ -43,7 +46,6 @@ cache file.
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import re
 import stat
@@ -52,10 +54,8 @@ from typing import Any, Optional
 
 try:
     from _redact import redact_secrets
-    from kwargs_flatten import flatten_kwargs
 except ImportError:  # pragma: no cover - package-relative import in tests
     from scripts._redact import redact_secrets
-    from scripts.kwargs_flatten import flatten_kwargs
 
 KNOWLEDGE_FAMILY = frozenset({
     "knowledge", "store_finding", "leave_note", "update_finding", "search_shared_memory",
@@ -91,6 +91,7 @@ _TOOL_USE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)  # absent on native Windows
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)  # Windows: no newline translation, no ^Z stop
 
 
 def _identifier(value: Any, maximum: int = _MODEL_MAX) -> Optional[str]:
@@ -112,44 +113,26 @@ def _tool(value: Any) -> Optional[str]:
 
 
 def is_knowledge_call(suffix: str, tool_input: dict) -> bool:
-    """Whether this call (or the ``use_tool`` target) is a knowledge-family call."""
+    """Whether this call can carry runtime provenance to a knowledge tool."""
     if suffix in DIRECT_PROVENANCE_TOOLS:
         return True
     if suffix == GATEWAY_SUFFIX:
-        try:
-            flat = flatten_kwargs(tool_input)
-        except ValueError:
-            return False  # the server cannot read a target through it either
-        return _tool(flat.get("tool_name")) in KNOWLEDGE_FAMILY
+        return _tool(tool_input.get("tool_name")) in KNOWLEDGE_FAMILY
     return False
 
 
-def normalize_call(suffix: str, tool_input: dict) -> dict:
-    """A knowledge-family call in the flat form server dispatch acts on.
-
-    ``kwargs`` wrappers are merged in (inner keys winning), for both the
-    ``use_tool`` call and its target's arguments. Raises ValueError for a
-    wrapper the server could read differently (a non-object ``kwargs`` or one
-    nested deeper than it unwraps). Returns a new dict.
-    """
-    flat = flatten_kwargs(tool_input)
-    if suffix == GATEWAY_SUFFIX:
-        nested = flat.get("arguments")
-        if nested is not None:
-            if not isinstance(nested, dict):
-                raise ValueError("refusing use_tool arguments that are not an object")
-            flat["arguments"] = flatten_kwargs(nested, "arguments.arguments")
-    return flat
-
-
-def _target(suffix: str, normalized: dict) -> Optional[dict]:
-    """The dict a normalized knowledge call's own arguments live in."""
+def _target(suffix: str, call: dict) -> Optional[dict]:
+    """The dict a knowledge call's own arguments live in, or None."""
     if suffix in DIRECT_PROVENANCE_TOOLS:
-        return normalized
-    if suffix == GATEWAY_SUFFIX and _tool(normalized.get("tool_name")) in KNOWLEDGE_FAMILY:
-        nested = normalized.get("arguments")
-        nested = dict(nested) if isinstance(nested, dict) else {}
-        normalized["arguments"] = nested  # never edit a dict the caller holds
+        return call
+    if suffix == GATEWAY_SUFFIX and _tool(call.get("tool_name")) in KNOWLEDGE_FAMILY:
+        nested = call.get("arguments")
+        if nested is None:
+            nested = {}
+        if not isinstance(nested, dict):
+            return None  # use_tool refuses non-object arguments
+        nested = dict(nested)
+        call["arguments"] = nested  # never edit a dict the caller holds
         return nested
     return None
 
@@ -172,7 +155,7 @@ def _is_regular(fd: int) -> bool:
 
 def _open_file(path: Path) -> Optional[int]:
     """A regular file opened without following a symlink or blocking on a FIFO."""
-    fd = _open_at(str(path), None, os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW)
+    fd = _open_at(str(path), None, os.O_RDONLY | _O_BINARY | _O_NONBLOCK | _O_NOFOLLOW)
     if fd is not None and not _is_regular(fd):
         os.close(fd)
         return None
@@ -197,7 +180,7 @@ def _open_subagent_file(session_dir: Path, name: str) -> Optional[int]:
     if subagents_fd is None:
         return None
     try:
-        fd = _open_at(name, subagents_fd, os.O_RDONLY | _O_NONBLOCK | _O_NOFOLLOW)
+        fd = _open_at(name, subagents_fd, os.O_RDONLY | _O_BINARY | _O_NONBLOCK | _O_NOFOLLOW)
     finally:
         os.close(subagents_fd)
     if fd is not None and not _is_regular(fd):
@@ -266,7 +249,7 @@ def _main_transcript(data: dict) -> Optional[str]:
     transcript = data.get("transcript_path")
     if (
         not isinstance(transcript, str)
-        or not (os.path.isabs(transcript) or ntpath.isabs(transcript))
+        or not os.path.isabs(transcript)  # native semantics, as os.open reads it
         or not transcript.endswith(".jsonl")
         or len(Path(transcript).name) <= len(".jsonl")
     ):
@@ -300,9 +283,9 @@ def _strip(target: dict) -> bool:
     return changed
 
 
-def strip_caller_model(suffix: str, normalized: dict) -> bool:
-    """Remove caller-supplied model fields from a normalized knowledge call."""
-    target = _target(suffix, normalized)
+def strip_caller_model(suffix: str, call: dict) -> bool:
+    """Remove caller-supplied model fields from a knowledge call in place."""
+    target = _target(suffix, call)
     return False if target is None else _strip(target)
 
 
@@ -335,13 +318,13 @@ def _lookup(data: dict) -> tuple[Optional[str], Optional[dict]]:
     return _model_in(fd, tool_use_id), scope
 
 
-def stamp_write_model(data: dict, suffix: str, normalized: dict) -> bool:
-    """Stamp a normalized knowledge call in place; True if it changed.
+def stamp_write_model(data: dict, suffix: str, call: dict) -> bool:
+    """Stamp a knowledge call in place; True if it changed.
 
     Caller model fields are removed before the lookup runs, and a failed
     lookup only means no stamp: the removal stands either way.
     """
-    target = _target(suffix, normalized)
+    target = _target(suffix, call)
     if target is None:
         return False
     changed = _strip(target)

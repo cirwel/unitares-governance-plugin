@@ -120,9 +120,7 @@ UPSTREAM_NAME_PREFIX = "mcp_unitares_"
 #: ``kwargs`` object or JSON-object string over the outer arguments, inner
 #: keys winning, and some handlers unwrap again (params_step.unwrapped_view
 #: looks four levels deep). Deeper wrapping is refused.
-
-
-from kwargs_flatten import MAX_KWARGS_DEPTH, flatten_kwargs as _flatten_kwargs  # noqa: E402, F401 (MAX_KWARGS_DEPTH re-exported)
+MAX_KWARGS_DEPTH = 4
 
 
 class ForeignSlotProofError(ValueError):
@@ -160,13 +158,30 @@ def flatten_kwargs(arguments: dict[str, Any], where: str = "arguments") -> dict[
     the outer keys, inner keys winning, as upstream unwrap_kwargs does. The
     sidecar checks and forwards this flat copy, so the server never sees a
     wrapper it could unwrap differently. Any other ``kwargs`` value, or
-    wrapping deeper than MAX_KWARGS_DEPTH, is refused. The rule itself lives
-    in kwargs_flatten, shared with the pre-governance-call hook.
+    wrapping deeper than MAX_KWARGS_DEPTH, is refused.
     """
-    try:
-        return _flatten_kwargs(arguments, where)
-    except ValueError as exc:
-        raise ForeignSlotProofError(f"sidecar {exc}") from None
+    flat = {key: value for key, value in arguments.items() if key != "kwargs"}
+    layer: dict[str, Any] = arguments
+    for _ in range(MAX_KWARGS_DEPTH):
+        if "kwargs" not in layer:
+            return flat
+        wrapped = layer["kwargs"]
+        if isinstance(wrapped, str):
+            try:
+                wrapped = json.loads(wrapped)
+            except (ValueError, RecursionError):
+                wrapped = None
+        if not isinstance(wrapped, dict):
+            raise ForeignSlotProofError(
+                f"sidecar refuses {where}.kwargs that is not an object or a JSON object string"
+            )
+        flat.update({key: value for key, value in wrapped.items() if key != "kwargs"})
+        layer = wrapped
+    if "kwargs" in layer:
+        raise ForeignSlotProofError(
+            f"sidecar refuses {where}.kwargs nested more than {MAX_KWARGS_DEPTH} deep"
+        )
+    return flat
 
 
 def canonicalize_call(name: object, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:

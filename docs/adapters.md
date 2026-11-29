@@ -180,13 +180,11 @@ The `pre-governance-call` hook stamps `knowledge`, `store_finding` and
 provenance) and any knowledge-family target of `use_tool`, whatever the
 action, with the model that made it. The server records the stamp where the call
 creates a row and ignores it on a read or an edit, so the hook needs no copy
-of the server's action routing. Before any check, the hook flattens `kwargs`
-wrappers into the form server dispatch acts on (objects or JSON-object
-strings, inner keys winning, up to four levels, at both `use_tool` layers;
-anything it cannot read that way is refused) and checks, stamps and forwards
-that one form, so no wrapped value can override the stamp or slip past the
-slot-proof check. `scripts/kwargs_flatten.py` holds that rule, shared with
-the sidecar.
+of the server's action routing. Only the arguments the call itself carries
+(and, for `use_tool`, its target's `arguments`) are stripped and stamped: the
+server takes runtime provenance from those alone and drops any copy inside a
+`kwargs` wrapper, so a wrapper can neither override the stamp nor stand in
+for one, and the hook leaves wrappers exactly as sent.
 
 The model comes from the transcript entry holding the call's `tool_use_id`,
 the assistant message that issued it: that message's `model` is sent as
