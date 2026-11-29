@@ -7,11 +7,12 @@
 **Shared memory, structured review, and host integrations for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
 
 Connect your existing coding agents to a self-hosted, single-operator
-[UNITARES](https://github.com/cirwel/unitares) server (accountability
-infrastructure for long-running AI agents). This plugin supplies lifecycle
-hooks, skills, and client helpers, plus bundled MCP configs for Claude Code and
-Codex (Antigravity and ChatGPT configure the UNITARES MCP endpoint separately);
-the server owns storage, review, coordination, and policy.
+[UNITARES](https://github.com/cirwel/unitares) server — accountability
+infrastructure for long-running AI agents. This plugin supplies lifecycle
+hooks, skills, and client helpers, with bundled MCP configs for Claude Code and
+Codex (Antigravity registers the MCP endpoint separately, and ChatGPT uses
+either an existing MCP endpoint or a generated direct hosted package); the
+server owns storage, review, coordination, and policy.
 
 ## What changes after install
 
@@ -19,25 +20,21 @@ the server owns storage, review, coordination, and policy.
   `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
   modifies a file, hooks attempt to acquire a short-lived per-file edit lease
   through the lease plane: a lease held by another cooperating session blocks
-  the edit, shell commands are not intercepted, and missing or unreachable lease
-  infrastructure (or an edit event carrying neither `tool_use_id` nor
-  `tool_call_id`) fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`.
+  the edit, other tools and shell commands are not intercepted, and missing or
+  unreachable lease infrastructure (or an edit event carrying neither
+  `tool_use_id` nor `tool_call_id`) fails open unless
+  `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings across tools:** search earlier work and record findings,
   corrections, and supersessions outside any single chat history so another
   harness picks up the current conclusion.
-- **Session continuity without manual plumbing:** once a fresh process binds
-  (via `start_session(force_new=true)` / `onboard`, `bind_session`, or opt-in
-  `UNITARES_AUTO_ONBOARD=on`—which binds at `SessionStart` for a new Claude
-  Code or Codex session while `UNITARES_EAGER_BIND` defaults to `on`, with
-  `Stop` as fallback), hooks retain slot-scoped context locally and inject
-  `client_session_id` on supported calls once cached. Because Claude Code writes
-  its post-identity cache asynchronously and Antigravity caches explicit binds
-  at `Stop`, pass the returned `client_session_id` explicitly on immediate
-  same-turn follow-up calls; in Codex, hooks inject only into check-in and
-  read-only diagnostic calls, so all other calls (including shared-memory
-  writes, review, and outcome calls) pass `client_session_id` explicitly;
-  ChatGPT uses the hook-free portable skill package and explicit lifecycle
-  calls.
+- **Hook-maintained session continuity:** once a fresh process binds via
+  `start_session(force_new=true)` (or conditional opt-in
+  `UNITARES_AUTO_ONBOARD=on`—see [Configuration](#configuration)), host hooks
+  retain slot-scoped context locally and inject `client_session_id` on
+  supported calls once cached (see the [adapter reference](docs/adapters.md)
+  and [Codex quickstart](CODEX_START.md) for host-specific injection scope,
+  async/Stop cache timing, and anchored startup rules; ChatGPT uses the
+  hook-free portable skill package and explicit lifecycle calls).
 - **Structured review and outcomes:** request review and record observed test
   or task results so unresolved objections and outcomes survive restarts.
 
@@ -212,11 +209,13 @@ kill switch.
 
 ## Configuration
 
-Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` if
-you want the hooks to create a slot-scoped identity when none is bound (at
-`SessionStart` for a new Claude Code or Codex session while
-`UNITARES_EAGER_BIND` is on, with `Stop` as fallback). Otherwise an unbound
-session can produce identity-free observations.
+Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` to
+let hooks create a slot-scoped identity when none is bound (conditionally at
+`SessionStart` for eligible new Claude Code or Codex sessions while
+`UNITARES_EAGER_BIND` is `on`—the default—with `Stop` as fallback; dispatched
+children with `UNITARES_PARENT_AGENT_ID` bind explicitly or at `Stop`; see
+[Configuration](docs/configuration.md) for all skip conditions). Otherwise an
+unbound session can produce identity-free observations.
 
 Edit leases default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
