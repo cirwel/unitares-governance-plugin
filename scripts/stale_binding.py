@@ -9,11 +9,12 @@ self-eviction, ``PreToolUse`` keeps re-injecting the dead ``client_session_id``
 on every governance call while simultaneously denying ``start_session(force_new=true)``
 as a duplicate mint — wedging the session until manual cache surgery.
 
-This helper inspects ``PostToolUse`` payloads for authoritative dead-binding
+This helper is pure-stdlib + cross-platform (no ``fcntl`` or ``identity_sidecar``
+dependency) and inspects ``PostToolUse`` payloads for authoritative dead-binding
 rejections on calls that:
-1. carry a valid, unexpired pre-call observation record from
+1. carry a valid, unexpired slot-scoped pre-call observation record from
    ``hooks/pre-governance-call`` for ``(slot, tool_use_id)`` (fail-closed when
-   missing, redelivered, or older than 3600s); and
+   missing, redelivered, slot-mismatched, or older than 3600s); and
 2. are proven to have used the slot's cached ``client_session_id`` (via
    ``effective_args["client_session_id"] == cached_csid`` after flattening
    ``kwargs`` / ``use_tool.arguments``, or via the server refusal payload
@@ -29,7 +30,7 @@ from __future__ import annotations
 
 import sys
 
-# Strip untrusted cwd entries before any stdlib/plugin disk import.
+# Strip untrusted cwd entries before any disk-backed import.
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
 import argparse  # noqa: E402
@@ -53,15 +54,9 @@ sys.path[:] = [
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from _session_cache_io import (  # noqa: E402
-    _read_transaction_current_unlocked,
-    _session_cache_locks,
-    _transaction_paths,
-    update_session_cache,
-)
+from _session_cache_io import update_session_cache  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
-from governance_tool_name import governance_tool_suffix  # noqa: E402
-from identity_sidecar import ForeignSlotProofError, flatten_kwargs  # noqa: E402
+from governance_tool_name import governance_tool_suffix, parse_mcp_tool_name  # noqa: E402
 from session_cache import (  # noqa: E402
     CACHE_DIR,
     _cache_path,
@@ -72,6 +67,8 @@ from session_cache import (  # noqa: E402
 )
 
 MAX_STDIN_BYTES = 1_048_576
+MAX_KWARGS_DEPTH = 4
+UPSTREAM_NAME_PREFIX = "mcp_unitares_"
 CALL_GENERATIONS_DIR = "call-generations"
 CALL_GENERATION_MAX_AGE_S = 3600.0
 
@@ -138,16 +135,12 @@ NON_EVICTABLE_TEXT_SNIPPETS = (
     "timeout",
 )
 
-# Exact server-authored terminal sentences from unitares stable_session.py and
-# unbound metrics recovery mapped to their terminal reason.
+# Exact server-authored terminal sentences from unitares identity/stable_session.py.
 STABLE_SESSION_MESSAGE_TO_REASON = (
     ("no active agent owns this client_session_id", "no_such_agent"),
     ("this client_session_id is not valid for any agent", "tag_mismatch"),
-    ("tag does not match", "tag_mismatch"),
     ("the agent this client_session_id names was deleted", "agent_deleted"),
-    ("has been archived", "no_such_agent"),
     ("this server no longer accepts agent-", "legacy_session_id"),
-    ("legacy unkeyed", "legacy_session_id"),
     ("this client_session_id's uuid prefix matches more than one agent", "ambiguous_prefix"),
 )
 
@@ -158,17 +151,151 @@ SESSION_ID_NAMES_NO_IDENTITY_SNIPPET = (
 )
 
 
+class InvalidCallArgumentsError(ValueError):
+    """Raised when ``kwargs`` or ``use_tool`` arguments cannot be canonicalized."""
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    """Coerce an integer cache field safely without raising on malformed values."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def canonical_inner_tool_name(value: object) -> str:
+    """Normalize an inner ``use_tool`` ``tool_name`` without ``fcntl``/sidecar imports."""
+    if not isinstance(value, str):
+        raise InvalidCallArgumentsError("tool_name is not a string")
+    stripped = value.strip()
+    parsed = parse_mcp_tool_name(stripped)
+    name = (parsed[1] if parsed else stripped).casefold()
+    if name.startswith(UPSTREAM_NAME_PREFIX):
+        name = name[len(UPSTREAM_NAME_PREFIX):]
+    if not name or name.startswith("mcp_") or name != name.strip() or len(name) > 100:
+        raise InvalidCallArgumentsError(f"ambiguous tool_name: {value!r}")
+    return name
+
+
+def flatten_kwargs(arguments: dict[str, Any], where: str = "arguments") -> dict[str, Any]:
+    """Recursively unwrap up to ``MAX_KWARGS_DEPTH`` ``kwargs`` dicts or JSON strings."""
+    if not isinstance(arguments, dict):
+        raise InvalidCallArgumentsError(f"{where} must be a dict")
+    flat = {key: value for key, value in arguments.items() if key != "kwargs"}
+    layer: dict[str, Any] = arguments
+    for _ in range(MAX_KWARGS_DEPTH):
+        if "kwargs" not in layer:
+            return flat
+        wrapped = layer["kwargs"]
+        if isinstance(wrapped, str):
+            stripped = wrapped.strip()
+            if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
+                wrapped = None
+            else:
+                try:
+                    wrapped = json.loads(stripped)
+                except (ValueError, RecursionError):
+                    wrapped = None
+        if not isinstance(wrapped, dict):
+            raise InvalidCallArgumentsError(
+                f"{where}.kwargs is not an object or JSON object string"
+            )
+        flat.update({key: value for key, value in wrapped.items() if key != "kwargs"})
+        layer = wrapped
+    if "kwargs" in layer:
+        raise InvalidCallArgumentsError(
+            f"{where}.kwargs nested more than {MAX_KWARGS_DEPTH} deep"
+        )
+    return flat
+
+
+def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]:
+    """Decode an optional dict or JSON-object string; ``(None, False)`` if invalid."""
+    if value is None:
+        return {}, True
+    if isinstance(value, dict):
+        return value, True
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return {}, True
+        if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
+            return None, False
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, RecursionError):
+            return None, False
+        if isinstance(parsed, dict):
+            return parsed, True
+    return None, False
+
+
+def _non_empty_value(mapping: dict[str, Any], key: str) -> tuple[bool, Any]:
+    """Return ``(present_non_empty, raw_value)`` for ``key`` in ``mapping``."""
+    if key not in mapping:
+        return False, None
+    val = mapping.get(key)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return False, None
+    return True, val
+
+
+def unwrap_use_tool_arguments(
+    outer_flat: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Validate and merge ``use_tool(tool_name=..., arguments=...)`` arguments.
+
+    Raises ``InvalidCallArgumentsError`` if ``tool_name`` is invalid/recursive,
+    ``arguments`` is malformed, or outer vs inner proof fields conflict.
+    """
+    target = canonical_inner_tool_name(outer_flat.get("tool_name"))
+    if target == "use_tool":
+        raise InvalidCallArgumentsError("use_tool cannot invoke use_tool")
+
+    raw_nested = outer_flat.get("arguments")
+    if raw_nested is None:
+        inner_raw: dict[str, Any] = {}
+    elif isinstance(raw_nested, dict):
+        inner_raw = raw_nested
+    elif isinstance(raw_nested, str):
+        if not raw_nested.strip():
+            raise InvalidCallArgumentsError("empty string use_tool.arguments")
+        parsed_nested, ok = _parse_dict_or_json_object(raw_nested)
+        if not ok or parsed_nested is None:
+            raise InvalidCallArgumentsError("invalid JSON string use_tool.arguments")
+        inner_raw = parsed_nested
+    else:
+        raise InvalidCallArgumentsError("use_tool.arguments must be a JSON object")
+
+    inner_flat = flatten_kwargs(inner_raw, "tool_input.arguments")
+
+    for proof_key in ("client_session_id", "agent_uuid", "continuity_token"):
+        has_outer, outer_val = _non_empty_value(outer_flat, proof_key)
+        has_inner, inner_val = _non_empty_value(inner_flat, proof_key)
+        if has_outer and has_inner:
+            if (
+                not isinstance(outer_val, str)
+                or not isinstance(inner_val, str)
+                or outer_val.strip() != inner_val.strip()
+            ):
+                raise InvalidCallArgumentsError(f"conflicting use_tool {proof_key}")
+
+    merged = dict(outer_flat)
+    merged.update(inner_flat)
+    return target, merged
+
+
 def current_host_process_anchor() -> str:
     """Return verified ``pid:<pid>:<lstart>`` for the live host CLI, else ``""``.
 
     Prefers ``UNITARES_HOOK_HOST_PID`` (set fresh on every hook invocation by
-    ``run-hook.cmd`` and the hook wrappers). If ``ps -o lstart= -p <pid>`` fails,
-    times out, or returns empty (dead or unverifiable PID), returns ``""`` so
-    ``post-identity`` fails closed to strict S11 declared-lineage rules.
+    ``run-hook.cmd`` and the hook wrappers). Never trusts workspace-controllable
+    test overrides. If ``ps -o lstart= -p <pid>`` fails, times out, or returns
+    empty (dead or unverifiable PID), returns ``""`` so ``pre-governance-call``
+    and ``post-identity`` fail closed to strict S11 declared-lineage rules.
     """
-    if os.environ.get("UNITARES_TEST_MODE") == "1" and "UNITARES_TEST_HOST_PROC_ANCHOR" in os.environ:
-        return str(os.environ.get("UNITARES_TEST_HOST_PROC_ANCHOR") or "").strip()
-
     raw_pid = str(os.environ.get("UNITARES_HOOK_HOST_PID") or "").strip()
     if not raw_pid and os.environ.get("UNITARES_ANCHOR_IGNORED") != "1":
         raw_pid = str(os.environ.get("UNITARES_ORCHESTRATED_OWNER_PID") or "").strip()
@@ -205,12 +332,14 @@ def current_host_process_anchor() -> str:
     return f"pid:{pid_val}:{lstart}"
 
 
-def _call_generation_digest(event_id: str) -> str:
-    return hashlib.sha256(event_id.encode("utf-8")).hexdigest()[:24]
+def _call_generation_digest(slot: str, event_id: str) -> str:
+    safe_slot = _slot_suffix(str(slot or "").strip())
+    clean_event = str(event_id or "").strip()
+    return hashlib.sha256(f"{safe_slot}\0{clean_event}".encode("utf-8")).hexdigest()[:24]
 
 
-def _call_generation_path(event_id: str) -> Path:
-    return Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{_call_generation_digest(event_id)}.json"
+def _call_generation_path(slot: str, event_id: str) -> Path:
+    return Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{_call_generation_digest(slot, event_id)}.json"
 
 
 def _prune_call_generations(*, now: float | None = None) -> int:
@@ -242,15 +371,16 @@ def _prune_call_generations(*, now: float | None = None) -> int:
 
 
 def _identity_binding_digest(record: dict[str, Any]) -> str:
-    """Hash ONLY identity-binding state so ``post-checkin`` metadata stamps commute."""
+    """Hash ONLY identity-binding state (including random ``binding_incarnation``)."""
     if not record:
         return "empty"
     projection = {
         "uuid": str(record.get("uuid") or ""),
         "client_session_id": str(record.get("client_session_id") or ""),
         "prior_process": bool(record.get("prior_process") is True),
-        "eviction_seq": int(record.get("eviction_seq") or 0),
-        "rebind_seq": int(record.get("rebind_seq") or 0),
+        "binding_incarnation": str(record.get("binding_incarnation") or ""),
+        "eviction_seq": safe_int(record.get("eviction_seq")),
+        "rebind_seq": safe_int(record.get("rebind_seq")),
     }
     return hashlib.sha256(
         json.dumps(projection, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -262,8 +392,9 @@ def record_call_generation(
     slot: str,
     event_id: str,
 ) -> bool:
-    """Record a non-mutating identity-binding observation for ``(slot, event_id)``."""
-    safe_slot = _slot_suffix(str(slot or "").strip())
+    """Record a lock-free pre-call identity-binding observation for ``(slot, event_id)``."""
+    raw_slot = str(slot or "").strip()
+    safe_slot = _slot_suffix(raw_slot)
     clean_event = str(event_id or "").strip()
     if not safe_slot or not clean_event:
         return False
@@ -272,32 +403,12 @@ def record_call_generation(
     if not home_unitares.is_dir():
         return False
 
-    resolved_ws = _workspace_path(str(workspace))
-    ws_cache = _cache_path("session", resolved_ws, safe_slot)
-    home_cache = _cache_path("session", Path.home(), safe_slot)
+    current = load_authoritative_session_for_hook(
+        workspace,
+        json.dumps({"session_id": raw_slot}),
+    ) or {}
 
-    path, mirror_path, authority_path, home_is_primary = _transaction_paths(
-        ws_cache,
-        home_cache,
-    )
-
-    if not path.exists() and (authority_path is None or not authority_path.exists()):
-        current: dict[str, Any] = {}
-    else:
-        with _session_cache_locks(
-            path,
-            mirror_path,
-            authority_path=authority_path,
-            lock_mirror=False,
-        ):
-            current = _read_transaction_current_unlocked(
-                path,
-                authority_path=authority_path,
-                home_is_primary=home_is_primary,
-            )
-
-    digest = _call_generation_digest(clean_event)
-    # Sampled ~1-in-16 st_mtime prune keeps PreToolUse fast even under heavy load.
+    digest = _call_generation_digest(safe_slot, clean_event)
     if digest[0] == "0":
         _prune_call_generations()
 
@@ -306,119 +417,91 @@ def record_call_generation(
         "event_id": clean_event,
         "slot": safe_slot,
         "cache_digest": _identity_binding_digest(current),
-        "eviction_seq": int(current.get("eviction_seq") or 0),
-        "rebind_seq": int(current.get("rebind_seq") or 0),
+        "eviction_seq": safe_int(current.get("eviction_seq")),
+        "rebind_seq": safe_int(current.get("rebind_seq")),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{digest}.json", record)
     return True
 
 
+def discard_call_generation(slot: str, event_id: str) -> None:
+    """Opportunistically remove a ``(slot, event_id)`` observation if owned by ``slot``."""
+    safe_slot = _slot_suffix(str(slot or "").strip())
+    clean_event = str(event_id or "").strip()
+    if not safe_slot or not clean_event:
+        return
+    snap_path = _call_generation_path(safe_slot, clean_event)
+    if not snap_path.is_file() or snap_path.is_symlink():
+        return
+    snap = _read_json(snap_path)
+    stored_slot = _slot_suffix(str(snap.get("slot") or ""))
+    if stored_slot and stored_slot != safe_slot:
+        return
+    try:
+        snap_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _load_call_generation(
     slot: str,
     event_id: str,
-) -> tuple[Path | None, str | None, int | None, int | None]:
-    """Return ``(snap_path, expected_digest, expected_eviction_seq, expected_rebind_seq)``."""
+) -> tuple[Path | None, str | None, int | None, int | None, bool]:
+    """Return ``(snap_path, expected_digest, expected_eviction_seq, expected_rebind_seq, can_unlink)``."""
     clean_event = str(event_id or "").strip()
     safe_slot = _slot_suffix(str(slot or "").strip())
     if not clean_event or not safe_slot:
-        return None, None, None, None
-    snap_path = _call_generation_path(clean_event)
+        return None, None, None, None, False
+    snap_path = _call_generation_path(safe_slot, clean_event)
+    if snap_path.is_symlink():
+        return None, None, None, None, False
     try:
         st = snap_path.stat()
     except OSError:
-        return None, None, None, None
-    if time.time() - st.st_mtime > CALL_GENERATION_MAX_AGE_S:
-        return snap_path, None, None, None
+        return None, None, None, None, False
     snap = _read_json(snap_path)
+    stored_slot = _slot_suffix(str(snap.get("slot") or ""))
+    if stored_slot and stored_slot != safe_slot:
+        return None, None, None, None, False
+    if time.time() - st.st_mtime > CALL_GENERATION_MAX_AGE_S:
+        return snap_path, None, None, None, True
     cache_digest = snap.get("cache_digest")
     eviction_seq = snap.get("eviction_seq")
     rebind_seq = snap.get("rebind_seq", 0)
     if (
         snap.get("schema_version") != 1
         or snap.get("event_id") != clean_event
-        or _slot_suffix(str(snap.get("slot") or "")) != safe_slot
+        or stored_slot != safe_slot
         or not isinstance(cache_digest, str)
         or not cache_digest
         or not isinstance(eviction_seq, int)
+        or isinstance(eviction_seq, bool)
         or not isinstance(rebind_seq, int)
+        or isinstance(rebind_seq, bool)
     ):
-        return snap_path, None, None, None
-    return snap_path, cache_digest, eviction_seq, rebind_seq
-
-
-def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]:
-    """Decode an optional dict or JSON-object string; ``(None, False)`` if invalid."""
-    if value is None:
-        return {}, True
-    if isinstance(value, dict):
-        return value, True
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return {}, True
-        if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
-            return None, False
-        try:
-            parsed = json.loads(stripped)
-        except (ValueError, RecursionError):
-            return None, False
-        if isinstance(parsed, dict):
-            return parsed, True
-    return None, False
-
-
-def _non_empty_value(mapping: dict[str, Any], key: str) -> tuple[bool, Any]:
-    """Return ``(present_non_empty, raw_value)`` for ``key`` in ``mapping``."""
-    if key not in mapping:
-        return False, None
-    val = mapping.get(key)
-    if val is None or (isinstance(val, str) and not val.strip()):
-        return False, None
-    return True, val
+        return snap_path, None, None, None, True
+    return snap_path, cache_digest, eviction_seq, rebind_seq, True
 
 
 def _effective_call_arguments(
     suffix: str,
     tool_input: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Flatten ``kwargs`` and ``use_tool.arguments`` with ``identity_sidecar.flatten_kwargs``."""
+    """Flatten ``kwargs`` and ``use_tool.arguments`` fail-closed."""
     try:
         outer_effective = flatten_kwargs(tool_input, "tool_input")
-    except (ForeignSlotProofError, ValueError, TypeError):
+    except (InvalidCallArgumentsError, ValueError, TypeError):
         return None
 
-    if suffix == "use_tool" and "arguments" in outer_effective:
-        raw_nested = outer_effective.get("arguments")
-        if raw_nested is None:
-            inner_raw: dict[str, Any] = {}
-        elif isinstance(raw_nested, dict):
-            inner_raw = raw_nested
-        elif isinstance(raw_nested, str):
-            parsed_nested, ok = _parse_dict_or_json_object(raw_nested)
-            if not ok or parsed_nested is None or not raw_nested.strip():
-                return None
-            inner_raw = parsed_nested
-        else:
-            return None
-
+    if suffix == "use_tool":
+        if "arguments" not in outer_effective and "tool_name" not in outer_effective:
+            return outer_effective
         try:
-            inner_effective = flatten_kwargs(inner_raw, "tool_input.arguments")
-        except (ForeignSlotProofError, ValueError, TypeError):
+            _target, merged = unwrap_use_tool_arguments(outer_effective)
+        except (InvalidCallArgumentsError, ValueError, TypeError):
             return None
-
-        for proof_key in ("client_session_id", "agent_uuid", "continuity_token"):
-            has_outer, outer_val = _non_empty_value(outer_effective, proof_key)
-            has_inner, inner_val = _non_empty_value(inner_effective, proof_key)
-            if has_outer and has_inner:
-                if (
-                    not isinstance(outer_val, str)
-                    or not isinstance(inner_val, str)
-                    or outer_val.strip() != inner_val.strip()
-                ):
-                    return None
-
-        outer_effective.update(inner_effective)
+        return merged
 
     return outer_effective
 
@@ -454,9 +537,14 @@ def _verify_effective_args_against_slot(
     return True, input_matches_cached_csid
 
 
-def _unwrap_mcp_envelope(tool_response: Any) -> dict[str, Any] | None:
-    """Unwrap ONLY the outer MCP transport wrapper into the single top-level dict."""
-    if tool_response is None:
+def _unwrap_mcp_envelope(tool_response: Any, _depth: int = 0) -> dict[str, Any] | None:
+    """Unwrap ONLY outer MCP / JSON-RPC transport wrappers (``structuredContent``,
+    ``content``, ``result``) into the single top-level tool response dict.
+
+    Never walks ``data``, ``results``, or ``result`` inside an already-unwrapped
+    ``success: True`` tool payload.
+    """
+    if tool_response is None or _depth > 3:
         return None
 
     if isinstance(tool_response, list):
@@ -466,16 +554,16 @@ def _unwrap_mcp_envelope(tool_response: Any) -> dict[str, Any] | None:
         if not isinstance(text, str):
             return None
         parsed, ok = _parse_dict_or_json_object(text)
-        return parsed if ok and parsed else None
+        return _unwrap_mcp_envelope(parsed, _depth + 1) if ok and parsed else None
 
     if isinstance(tool_response, str):
         parsed, ok = _parse_dict_or_json_object(tool_response)
-        return parsed if ok and parsed else None
+        return _unwrap_mcp_envelope(parsed, _depth + 1) if ok and parsed else None
 
     if isinstance(tool_response, dict):
         structured = tool_response.get("structuredContent")
         if isinstance(structured, dict):
-            return structured
+            return _unwrap_mcp_envelope(structured, _depth + 1)
         if "content" in tool_response and isinstance(tool_response.get("content"), list):
             parts = tool_response.get("content") or []
             if not parts or not isinstance(parts[0], dict):
@@ -484,7 +572,11 @@ def _unwrap_mcp_envelope(tool_response: Any) -> dict[str, Any] | None:
             if not isinstance(text, str):
                 return None
             parsed, ok = _parse_dict_or_json_object(text)
-            return parsed if ok and parsed else None
+            return _unwrap_mcp_envelope(parsed, _depth + 1) if ok and parsed else None
+        if "result" in tool_response and tool_response.get("success") is not True:
+            unwrapped_result = _unwrap_mcp_envelope(tool_response.get("result"), _depth + 1)
+            if unwrapped_result is not None:
+                return unwrapped_result
         return tool_response
 
     return None
@@ -703,7 +795,6 @@ def classify_dead_binding_response(
         return None
 
     # identity() / onboard() error_response wrapping stable_session.refusal
-    # (error_response auto-classifies error_code="SESSION_ERROR" when omitted).
     if payload.get("success") is False and (
         rec_reason == "resume_failed" or err_code == "RESUME_FAILED"
     ):
@@ -711,9 +802,7 @@ def classify_dead_binding_response(
         if inferred:
             return f"stable_session_id_rejected:{inferred}"
 
-    # 2. Structured identity-refusal & unbound metrics envelopes (including
-    # compact `check_working_state` where `unbound_reason` is omitted and the
-    # server's terminal sentence is surfaced in `next_action.note`).
+    # 2. Structured identity-refusal & unbound metrics envelopes
     state_summary = payload.get("state_summary")
     is_structured_identity_refusal = (
         err_code in IDENTITY_REFUSAL_ERROR_CODES
@@ -731,7 +820,6 @@ def classify_dead_binding_response(
         or (
             payload.get("resume_failed") is True
             and err_str == "session_resolve_miss"
-            and not err_code
         )
         or (
             _is_unbound_status(payload.get("status"))
@@ -795,12 +883,11 @@ def classify_dead_binding_response(
         or str(unbound_reason.get("reason") or "").strip().lower() == "session_resolve_miss"
         or str(unbound_reason.get("error") or "").strip().lower() == "session_resolve_miss"
     )
-    caller_sent_true = (
-        payload.get("caller_sent_session_id") is True
-        or surface.get("caller_sent_session_id") is True
-        or unbound_reason.get("caller_sent_session_id") is True
-    )
-    if has_explicit_miss and caller_sent_true:
+    # In unitares identity/resolution.py:1568, `session_resolve_miss` returns
+    # `{"resume_failed": True, "error": "session_resolve_miss", "session_key": "..."}`
+    # without `caller_sent_session_id: True`; caller/echo CSID proof was already
+    # verified above, and `caller_sent_session_id is False` was rejected above.
+    if has_explicit_miss:
         return "session_resolve_miss"
 
     return None
@@ -838,12 +925,14 @@ def evict_if_stale(
     expected_cache_digest: str | None = None
     expected_eviction_seq: int | None = None
     expected_rebind_seq: int | None = None
+    can_unlink = False
     if slot_for_cleanup:
         (
             snap_path,
             expected_cache_digest,
             expected_eviction_seq,
             expected_rebind_seq,
+            can_unlink,
         ) = _load_call_generation(slot_for_cleanup, event_id)
 
     try:
@@ -857,9 +946,6 @@ def evict_if_stale(
         if not slot or not cached_uuid or not cached_csid:
             return "none"
 
-        # Fail closed when pre-call observation is missing, malformed, expired,
-        # or already consumed (prevents redelivered/untracked refusals from
-        # evicting a restored binding with the same (uuid, csid)).
         if snap_path is None or expected_cache_digest is None:
             return "none"
 
@@ -895,9 +981,6 @@ def evict_if_stale(
         if not rejection:
             return "none"
 
-        # If PID verification fails (""), still evict the dead binding so
-        # PreToolUse stops re-injecting it, while post-identity's non-empty
-        # anchor requirement fails closed to strict S11 declared-lineage rules.
         host_proc_anchor = current_host_process_anchor()
 
         home_cache = _cache_path("session", Path.home(), slot)
@@ -914,13 +997,13 @@ def evict_if_stale(
                 return None
             if _identity_binding_digest(current) != expected_cache_digest:
                 return None
-            if int(current.get("eviction_seq") or 0) != expected_eviction_seq:
+            if safe_int(current.get("eviction_seq")) != expected_eviction_seq:
                 return None
-            if int(current.get("rebind_seq") or 0) != expected_rebind_seq:
+            if safe_int(current.get("rebind_seq")) != expected_rebind_seq:
                 return None
             if current.get("continuity_token"):
                 current["continuity_token"] = ""
-            current["eviction_seq"] = int(current.get("eviction_seq") or 0) + 1
+            current["eviction_seq"] = safe_int(current.get("eviction_seq")) + 1
             current["prior_process"] = True
             current["prior_process_reason"] = "server_rejected"
             current["rejected_binding"] = f"{cached_uuid}:{cached_csid}"
@@ -938,7 +1021,7 @@ def evict_if_stale(
 
         return "marked_prior_process" if committed else "none"
     finally:
-        if snap_path is not None:
+        if snap_path is not None and can_unlink:
             try:
                 snap_path.unlink(missing_ok=True)
             except OSError:

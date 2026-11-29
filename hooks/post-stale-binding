@@ -2,11 +2,13 @@
 # UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
 #
 # Runs synchronously after governance MCP calls so eviction completes before
-# the model's next recovery tool call starts. Healthy calls exit via buffered
-# head + LC_ALL=C pattern match without spawning Python; when a refusal or
-# unbound token is present, stale_binding.py verifies the envelope and marks
-# ~/.unitares/session-<slot>.json prior_process=true
-# (prior_process_reason=server_rejected, scoped to binding + verified host proc).
+# the model's next recovery tool call starts. Healthy responses exit in bash
+# after a buffered `head -c` read and `LC_ALL=C` pattern check without starting
+# `stale_binding.py` (note: on Codex, `run-hook.cmd` still wraps hook entry in
+# `hook_invocations.py`). When a refusal or unbound token is present,
+# `stale_binding.py` verifies the envelope and marks
+# `~/.unitares/session-<slot>.json` `prior_process=true`
+# (`prior_process_reason=server_rejected`, scoped to binding + verified host proc).
 #
 # Never blocks or produces output on failure (always exits 0).
 set -uo pipefail
@@ -34,8 +36,8 @@ if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
 fi
 
-# Fast path (<1ms, zero forks): authoritative slot bindings live under
-# $HOME/.unitares. When absent or stdin is a TTY, there is nothing to evict.
+# Authoritative slot bindings live under $HOME/.unitares; skip immediately when
+# absent or when stdin is a TTY.
 if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
   exit 0
 fi
@@ -53,9 +55,10 @@ if [[ -z "${HOOK_INPUT}" || ${#HOOK_INPUT} -gt 1048576 ]]; then
   exit 0
 fi
 
-# Fast path: byte-wise ASCII match (avoids Bash 3.2 UTF-8 mbrtowc scan).
+# Byte-wise ASCII match skips starting `stale_binding.py` on healthy responses
+# (avoids Bash 3.2 UTF-8 mbrtowc scans on large tool outputs).
 case "${HOOK_INPUT}" in
-  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"No active agent owns"*|*"not valid for any agent"*|*"tag does not match"*|*"names was deleted"*|*"has been archived"*|*"no longer accepts agent-"*|*"legacy unkeyed"*|*"matches more than one agent"*)
+  *stable_session_id_rejected*|*STABLE_SESSION_ID_REJECTED*|*session_resolve_miss*|*SESSION_RESOLVE_MISS*|*SESSION_ID_NAMES_NO_IDENTITY*|*"names no identity on this server"*|*resume_failed*|*RESUME_FAILED*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"No active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
     ;;
   *)
     exit 0
@@ -73,5 +76,5 @@ if [[ ! -f "${HELPER}" ]]; then
   exit 0
 fi
 
-printf '%s' "${HOOK_INPUT}" | PYTHONSAFEPATH=1 python3 "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
 exit 0

@@ -59,10 +59,10 @@ SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
 _discard_snapshots() {
   local event_id="$1"
   [[ -z "${event_id}" ]] && return 0
-  python3 "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
+  python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
     --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
-  python3 "${SESSION_CACHE_HELPER}" discard-session-snapshot \
+  python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
 }
@@ -76,23 +76,12 @@ fi
 # Hook matchers are intentionally broad enough to cover every configured MCP
 # alias. Enforce exact server ownership before any snapshot discard, milestone
 # reset, or session stamp so a same-named tool on another server is inert.
-IS_GOVERNANCE_CHECKIN=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import sys
-
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
+IS_GOVERNANCE_CHECKIN=$(python3 -I - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
 import json
 import os
+import sys
 
-_scripts_dir = os.path.realpath(sys.argv[2])
-_real_cwd = os.path.realpath(os.getcwd())
-sys.path[:] = [
-    p
-    for p in sys.path
-    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
-]
-if _scripts_dir not in sys.path:
-    sys.path.insert(0, _scripts_dir)
+sys.path.insert(0, os.path.realpath(sys.argv[2]))
 
 from governance_tool_name import is_governance_tool
 
@@ -116,7 +105,7 @@ PY
 # Derive slot strictly from stdin session_id via the shared helper.
 SLOT=""
 if [[ -n "${HOOK_INPUT}" && -f "${SLOT_HELPER}" ]]; then
-  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 "${SLOT_HELPER}" 2>/dev/null || true)
+  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" 2>/dev/null || true)
 fi
 
 # Slotless path: full no-op with a stderr breadcrumb. Pre-S20.1a, the hook
@@ -132,12 +121,9 @@ fi
 # Require the PreToolUse snapshot keyed by this invocation. Payloads without a
 # tool id cannot prove which authority generation completed and never consume
 # the pending milestone.
-TOOL_USE_ID=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
-import sys
-
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
+TOOL_USE_ID=$(python3 -I - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
 import json
+import sys
 
 try:
     payload = json.loads(sys.argv[1])
@@ -150,12 +136,9 @@ PY
 # PostToolUse also fires for failed MCP calls and STRICT_IDENTITY_REQUIRED
 # refusals (`{"success": True, "refused": True, ...}`). Only an explicit
 # non-refused successful UNITARES response acknowledges pending edits.
-CHECKIN_SUCCEEDED=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import sys
-
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
+CHECKIN_SUCCEEDED=$(python3 -I - "${HOOK_INPUT}" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
 import json
+import sys
 
 try:
     payload = json.loads(sys.argv[1])
@@ -211,23 +194,12 @@ fi
 # A successful call acknowledges work only when its explicit proof equals the
 # protected current-process HOME binding for this exact host slot. Workspace
 # JSON is a compatibility mirror and is never an acknowledgement authority.
-SESSION_PAYLOAD=$(PYTHONSAFEPATH=1 python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || echo "{}"
-import sys
-
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
+SESSION_PAYLOAD=$(python3 -I - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || echo "{}"
 import json
 import os
+import sys
 
-_scripts_dir = os.path.realpath(sys.argv[2])
-_real_cwd = os.path.realpath(os.getcwd())
-sys.path[:] = [
-    p
-    for p in sys.path
-    if p and (os.path.realpath(p) != _real_cwd or _real_cwd == _scripts_dir)
-]
-if _scripts_dir not in sys.path:
-    sys.path.insert(0, _scripts_dir)
+sys.path.insert(0, os.path.realpath(sys.argv[2]))
 from _session_lookup import load_usable_session_for_hook
 
 try:
@@ -257,13 +229,10 @@ if [[ -z "${TOOL_USE_ID}" ]]; then
   exit 0
 fi
 
-NOW_EPOCH=$(PYTHONSAFEPATH=1 python3 -c "import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; import time; print(int(time.time()))" 2>/dev/null || echo "")
-STAMP_PAYLOAD=$(PYTHONSAFEPATH=1 python3 - "${SESSION_PAYLOAD}" "${NOW_EPOCH}" <<'PY' 2>/dev/null || echo "{}"
-import sys
-
-sys.path[:] = [p for p in sys.path if p not in ("", ".")]
-
+NOW_EPOCH=$(python3 -I -c "import time; print(int(time.time()))" 2>/dev/null || echo "")
+STAMP_PAYLOAD=$(python3 -I - "${SESSION_PAYLOAD}" "${NOW_EPOCH}" <<'PY' 2>/dev/null || echo "{}"
 import json
+import sys
 
 try:
     session = json.loads(sys.argv[1])
@@ -287,22 +256,33 @@ fi
 # The pre-tool session snapshot carries both cache and authority generations.
 # If the slot owner changed while the call was in flight, this CAS fails and
 # the milestone remains pending for the new owner.
-if ! python3 "${SESSION_CACHE_HELPER}" set session \
+if ! python3 -I "${SESSION_CACHE_HELPER}" set session \
     --workspace "${PWD}" \
     --slot "${SLOT}" \
     --merge \
     --stamp \
     --snapshot-id "${TOOL_USE_ID}" \
     --json "${STAMP_PAYLOAD}" >/dev/null 2>&1; then
-  python3 "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
+  python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
     --workspace "${PWD}" --slot "${SLOT}" --event-id "${TOOL_USE_ID}" \
     >/dev/null 2>&1 || true
   exit 0
 fi
 
-python3 "${SESSION_CACHE_HELPER}" reset-milestone \
+python3 -I "${SESSION_CACHE_HELPER}" reset-milestone \
   --workspace "${PWD}" \
   --slot "${SLOT}" \
   --snapshot-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
+
+# Opportunistically clean up the pre-call observation after a healthy check-in.
+python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" <<'PY' >/dev/null 2>&1 || true
+import os
+import sys
+
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+from stale_binding import discard_call_generation
+
+discard_call_generation(sys.argv[2], sys.argv[3])
+PY
 
 exit 0
