@@ -213,7 +213,13 @@ def normalize_agy(payload: Mapping[str, Any]) -> EditHookEvent:
             and isinstance(workspaces[0], str)
             and workspaces[0].strip()
         ):
-            expanded = os.path.join(workspaces[0].strip(), expanded)
+            ws_dir = os.path.expanduser(workspaces[0].strip())
+            if os.path.isdir(ws_dir):
+                expanded = os.path.join(ws_dir, expanded)
+        if not os.path.isabs(expanded):
+            raise EditHookPayloadError(
+                "Antigravity edit payload requires an absolute path or valid workspacePaths[0] directory"
+            )
     session_id = str(
         payload.get("conversationId")
         or payload.get("conversation_id")

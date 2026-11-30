@@ -24,7 +24,7 @@
           {
             "type": "command",
             "command": "exec \"${PLUGIN_ROOT:-.}/hooks/run-hook.cmd\" pre-edit --host agy",
-            "timeout": 5
+            "timeout": 6
           }
         ]
       }
@@ -36,7 +36,7 @@
           {
             "type": "command",
             "command": "exec \"${PLUGIN_ROOT:-.}/hooks/run-hook.cmd\" post-edit-release --host agy",
-            "timeout": 5
+            "timeout": 6
           }
         ]
       }

@@ -2681,6 +2681,30 @@ def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
         assert res_corrupt.returncode == 0
         assert json.loads(res_corrupt.stdout) == {"decision": "allow"}
 
+        # Required mode denies instead of failing open when payload/relative path is invalid
+        req_env = {**env, "UNITARES_FILE_LEASES_REQUIRED": "1"}
+        res_req_deny = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": "agy-conv-rel",
+                    "stepIdx": 9,
+                    "toolCall": {"name": "edit_file", "args": {"Path": "rel_only.py"}},
+                }
+            ),
+            cwd=str(gemini_cfg),
+            env=req_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_req_deny.returncode == 0
+        out_req = json.loads(res_req_deny.stdout)
+        assert out_req["decision"] == "deny"
+        assert "relative" in out_req["reason"].lower() or "absolute path" in out_req["reason"].lower()
+        _assert_agy_contract(out_req)
+
         # 5. Documented stepIdx-only write_to_file + failed PostToolUse error still releases lease
         held_mode["contend"] = False
         events.clear()
@@ -2754,4 +2778,12 @@ def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
     )
     assert not file_lease_hook._state_is_bound(
         state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
+    )
+    # Stored host field mismatch is also rejected even if holder_uuid were shared
+    hosted_state = {**state, "host": "claude", "holder_uuid": "33333333-3333-4333-8333-333333333333"}
+    assert file_lease_hook._state_is_bound(
+        hosted_state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="claude"
+    )
+    assert not file_lease_hook._state_is_bound(
+        hosted_state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
     )

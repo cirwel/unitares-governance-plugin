@@ -270,6 +270,15 @@ def _state_has_valid_mac(state: dict[str, Any], token: str) -> bool:
     )
 
 
+def _expected_holder_uuid(host: str, session_id: str, tool_use_id: str) -> str:
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"unitares:file-lease:{host}:{session_id}:{tool_use_id}",
+        )
+    )
+
+
 def _state_is_bound(
     state: dict[str, Any],
     *,
@@ -299,11 +308,8 @@ def _state_is_bound(
             return False
         if state_tool_use_id:
             for other_host in SUPPORTED_HOSTS:
-                if other_host != host and holder_uuid == str(
-                    uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"unitares:file-lease:{other_host}:{slot}:{state_tool_use_id}",
-                    )
+                if other_host != host and holder_uuid == _expected_holder_uuid(
+                    other_host, slot, state_tool_use_id
                 ):
                     return False
     leases = state.get("leases")
@@ -1219,12 +1225,7 @@ def _load_state(
 
 def _holder_uuid(workspace: Path, event: EditHookEvent, state: dict[str, Any]) -> str:
     if event.tool_use_id:
-        return str(
-            uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"unitares:file-lease:{event.host}:{event.session_id}:{event.tool_use_id}",
-            )
-        )
+        return _expected_holder_uuid(event.host, event.session_id, event.tool_use_id)
     existing = str(state.get("holder_uuid") or "").strip()
     if existing:
         return existing
@@ -1910,7 +1911,7 @@ def _release_state_file(
 def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     session_id = _session_id(stdin_text)
     if not session_id:
         return 0
