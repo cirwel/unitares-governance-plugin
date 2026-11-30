@@ -447,21 +447,42 @@ def _agy_claim_turn_mint_guard(
     mints).
     """
     turn_boundary_step: int | None = None
+    last_transcript_step: int | None = None
     failed_attempts: list[dict] = []
     try:
-        from stop_hook_event import (
-            _agy_turn_mint_marker_path,
-            inspect_current_turn_agy_onboards,
-        )
+        try:
+            from stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
 
-        candidates, failed_attempts, turn_boundary_step = inspect_current_turn_agy_onboards(
-            data
-        )
+        inspection = _inspect_current_turn_agy_onboards_internal(data)
+        candidates = inspection.candidates
+        failed_attempts = inspection.failed_attempts
+        turn_boundary_step = inspection.turn_boundary_step
+        last_transcript_step = inspection.last_step
         if candidates:
             first_cand, _ = candidates[0]
             first_uuid = str(first_cand.get("uuid") or "").strip()
             first_csid = str(first_cand.get("client_session_id") or "").strip()
             if first_uuid and first_csid:
+                if (
+                    inspection.corrupt_or_gapped
+                    or inspection.has_partial_eof_write
+                    or inspection.truncated_without_start
+                ):
+                    return (
+                        f"This Antigravity turn already contains a {kind} mint in its "
+                        "transcript tail, and the turn start could not be verified from "
+                        "the transcript window. A second unparented mint in the same "
+                        "turn would create a duplicate identity. Pass "
+                        'spawn_reason="subagent" only when spawning a separate subagent.'
+                    )
                 return (
                     f"This Antigravity turn already minted governance identity "
                     f"agent_uuid {first_uuid} (client_session_id={first_csid}). "
@@ -520,12 +541,30 @@ def _agy_claim_turn_mint_guard(
                 existing = None
             if isinstance(existing, dict):
                 prev_ts = existing.get("ts")
-                fresh = isinstance(prev_ts, (int, float)) and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 prev_boundary = existing.get("turn_boundary_step")
-                new_turn = (
-                    turn_boundary_step is not None
-                    and prev_boundary is not None
-                    and turn_boundary_step != prev_boundary
+                prev_last_step = existing.get("last_step")
+                curr_b_is_int = isinstance(turn_boundary_step, int) and not isinstance(
+                    turn_boundary_step, bool
+                )
+                if (
+                    curr_b_is_int
+                    and isinstance(prev_boundary, int)
+                    and not isinstance(prev_boundary, bool)
+                ):
+                    new_turn = turn_boundary_step > prev_boundary  # type: ignore[operator]
+                elif (
+                    prev_boundary is None
+                    and curr_b_is_int
+                    and isinstance(prev_last_step, int)
+                    and not isinstance(prev_last_step, bool)
+                ):
+                    new_turn = turn_boundary_step > prev_last_step  # type: ignore[operator]
+                else:
+                    new_turn = False
+                fresh = (
+                    isinstance(prev_ts, (int, float))
+                    and not isinstance(prev_ts, bool)
+                    and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 )
                 prev_call_id = str(existing.get("tool_call_id") or "").strip()
                 same_call = bool(call_id and prev_call_id and call_id == prev_call_id)
@@ -561,11 +600,18 @@ def _agy_claim_turn_mint_guard(
         mint_failed_count = sum(
             1 for item in failed_attempts if item.get("tool") in ANCHORED_MINT_SUFFIXES
         )
+        step_candidates = [
+            s
+            for s in (step_idx, last_transcript_step)
+            if isinstance(s, int) and not isinstance(s, bool)
+        ]
+        effective_last_step = max(step_candidates) if step_candidates else None
         record = json.dumps(
             {
                 "tool_call_id": call_id,
                 "step_idx": step_idx,
                 "turn_boundary_step": turn_boundary_step,
+                "last_step": effective_last_step,
                 "baseline_failed_count": mint_failed_count,
                 "ts": now,
             },

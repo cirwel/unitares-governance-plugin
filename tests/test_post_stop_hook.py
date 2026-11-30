@@ -1125,3 +1125,210 @@ def test_a_mark_helper_that_fails_withholds_the_evidence(tmp_path, host, status)
 
     assert json.loads(cache.read_text()).get("prior_process") is not True
     _assert_no_evidence_under(old_csid)
+
+
+def test_agy_post_stop_skips_auto_onboard_when_transcript_scan_is_inconclusive(
+    tmp_path, monkeypatch
+):
+    """When Antigravity's current-turn transcript scan aborts before finding the
+    turn start (e.g. a corrupt JSON line or 2 MB tail truncation), --recover-agy-identity
+    exits 3 and hooks/post-stop suppresses fallback auto-onboarding and clears cached
+    non-anchor CSID/UUID so unverified turns route to the substrate floor."""
+    import stop_hook_event
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    slot = "agy-inconclusive-slot"
+    corrupt_tx = tmp_path / "inconclusive.jsonl"
+    corrupt_tx.write_bytes(
+        b"\n".join(
+            [
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}).encode(),
+                json.dumps(
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {
+                                "name": "call_mcp_tool",
+                                "args": {
+                                    "ServerName": '"unitares-governance"',
+                                    "ToolName": '"start_session"',
+                                    "Arguments": '{"force_new":true}',
+                                },
+                            }
+                        ],
+                    }
+                ).encode(),
+                json.dumps(
+                    {
+                        "step_index": 2,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "content": json.dumps(
+                            {
+                                "success": True,
+                                "tool": "start_session",
+                                "agent_uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                                "client_session_id": "agent-aaaaaaaa-explicit",
+                            }
+                        ),
+                    }
+                ).encode(),
+                b"{corrupt mid-turn record",
+                json.dumps(
+                    {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Turn complete."}
+                ).encode(),
+            ]
+        )
+        + b"\n"
+    )
+    payload_str = json.dumps(
+        {
+            "conversationId": slot,
+            "transcriptPath": str(corrupt_tx),
+            "workspacePaths": [str(tmp_path)],
+        }
+    )
+
+    rc = stop_hook_event.main(
+        [
+            "--host",
+            "agy",
+            "--recover-agy-identity",
+            "--workspace",
+            str(tmp_path),
+            "--slot",
+            slot,
+        ],
+        stdin_text=payload_str,
+    )
+    assert rc == 3
+
+    # Clean unbound transcript without start_session returns 4 (conclusive empty).
+    clean_slot = "agy-clean-slot"
+    clean_tx = tmp_path / "clean_unbound.jsonl"
+    clean_tx.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "hi"})
+        + "\n"
+        + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "hello"})
+        + "\n"
+    )
+    clean_payload_str = json.dumps(
+        {
+            "conversationId": clean_slot,
+            "transcriptPath": str(clean_tx),
+            "workspacePaths": [str(tmp_path)],
+        }
+    )
+    rc_clean = stop_hook_event.main(
+        [
+            "--host",
+            "agy",
+            "--recover-agy-identity",
+            "--workspace",
+            str(tmp_path),
+            "--slot",
+            clean_slot,
+        ],
+        stdin_text=clean_payload_str,
+    )
+    assert rc_clean == 4
+
+    LazyOnboardHandler.calls = []
+    srv = _ReusableTCPServer(("127.0.0.1", 0), LazyOnboardHandler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "HOME": str(tmp_path),
+            "UNITARES_SERVER_URL": f"http://127.0.0.1:{port}",
+            "UNITARES_AUTO_ONBOARD": "on",
+            "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
+            "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+            "PWD": str(tmp_path),
+        }
+        hook = PLUGIN_ROOT / "hooks" / "post-stop"
+
+        # Positive control: conclusive empty-onboard turn (rc=4) auto-onboards normally.
+        proc_clean = subprocess.run(
+            [str(hook), "--host", "agy"],
+            env=env,
+            cwd=str(tmp_path),
+            input=clean_payload_str,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc_clean.returncode == 0
+        assert proc_clean.stdout.strip() == "{}"
+        clean_onboard_calls = [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"]
+        assert len(clean_onboard_calls) == 1
+
+        # Inconclusive scan (rc=3) on unbound slot: suppresses fallback auto-onboarding.
+        LazyOnboardHandler.calls = []
+        proc = subprocess.run(
+            [str(hook), "--host", "agy"],
+            env=env,
+            cwd=str(tmp_path),
+            input=payload_str,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0
+        assert proc.stdout.strip() == "{}"
+        onboard_calls = [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"]
+        assert onboard_calls == [], f"Expected post-stop to skip auto-onboard on rc=3, got {onboard_calls}"
+
+        # Inconclusive scan (rc=3) on an already-bound slot: preserves cached identity
+        # (never dropping session continuity on >2 MB turns) without calling onboard.
+        bound_inconc_slot = "agy-bound-inconclusive-slot"
+        session_dir = tmp_path / ".unitares"
+        session_dir.mkdir(exist_ok=True)
+        bound_csid = "agent-bound-cached-owner"
+        cache_file = session_dir / _slot_filename(bound_inconc_slot)
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "uuid": "99999999-8888-4777-8666-555555555555",
+                    "client_session_id": bound_csid,
+                    "schema_version": 2,
+                    "slot": bound_inconc_slot,
+                }
+            )
+        )
+        cache_file.chmod(0o600)
+        LazyOnboardHandler.calls = []
+        proc_bound = subprocess.run(
+            [str(hook), "--host", "agy"],
+            env=env,
+            cwd=str(tmp_path),
+            input=json.dumps(
+                {
+                    "conversationId": bound_inconc_slot,
+                    "transcriptPath": str(corrupt_tx),
+                    "workspacePaths": [str(tmp_path)],
+                }
+            ),
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc_bound.returncode == 0
+        assert [c for c in LazyOnboardHandler.calls if c.get("name") == "onboard"] == []
+        bound_checkins = [
+            c
+            for c in LazyOnboardHandler.calls
+            if c.get("name") == "process_agent_update"
+        ]
+        assert len(bound_checkins) == 1
+        assert bound_checkins[0]["arguments"]["client_session_id"] == bound_csid
+    finally:
+        srv.shutdown()
+        thread.join(timeout=2)
