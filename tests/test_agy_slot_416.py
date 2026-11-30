@@ -2534,6 +2534,39 @@ def test_agy_edit_hook_event_normalizes_paths_and_requires_identity(tmp_path):
         assert re.search(hooks_manifest["unitares-governance"]["PreToolUse"][1]["matcher"], tool), tool
         assert re.search(hooks_manifest["unitares-governance"]["PostToolUse"][0]["matcher"], tool), tool
 
+    # Trailing literal space in unquoted/quoted TargetFile is preserved, not trimmed
+    ev_space = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-space",
+            "stepIdx": 8,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"name": "edit_file", "args": {"TargetFile": "space.py "}},
+        },
+        host="agy",
+    )
+    assert ev_space.paths == (str(ws / "space.py "),)
+
+    # PreToolUse with both toolCall.id and stepIdx matches PostToolUse with only stepIdx
+    ev_pre = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-key",
+            "stepIdx": 12,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"id": "call-xyz", "name": "edit_file", "args": {"Path": "tracked.py"}},
+        },
+        host="agy",
+    )
+    ev_post = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-key",
+            "stepIdx": 12,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"name": "edit_file", "args": {"Path": "tracked.py"}},
+        },
+        host="agy",
+    )
+    assert ev_pre.tool_use_id == ev_post.tool_use_id == "step:12"
+
 
 def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -2787,3 +2820,24 @@ def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
     assert not file_lease_hook._state_is_bound(
         hosted_state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
     )
+    # Per-edit state path for agy is namespaced away from claude/codex
+    assert (
+        file_lease_hook._state_path(ws, "shared-slot", "shared-id", host="agy")
+        != file_lease_hook._state_path(ws, "shared-slot", "shared-id", host="claude")
+    )
+    # Multi-root workspacePaths: second mount is resolved when target lies inside it
+    non_git_mount = tmp_path / "notes"
+    non_git_mount.mkdir()
+    git_mount = tmp_path / "repo-mount"
+    git_mount.mkdir()
+    target_in_second = git_mount / "sub.py"
+    target_in_second.write_text("y = 2\n", encoding="utf-8")
+    multi_stdin = json.dumps(
+        {
+            "conversationId": "agy-multi",
+            "stepIdx": 3,
+            "workspacePaths": [str(non_git_mount), str(git_mount)],
+            "toolCall": {"name": "edit_file", "args": {"Path": str(target_in_second)}},
+        }
+    )
+    assert file_lease_hook._resolve_workspace(str(non_git_mount), "agy", multi_stdin) == git_mount.resolve()

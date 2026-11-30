@@ -35,14 +35,18 @@ try:
         EditHookEvent,
         EditHookPayloadError,
         SUPPORTED_HOSTS,
+        _unwrap_agy_scalar,
         normalize_edit_hook,
+        valid_agy_workspace_dirs,
     )
 except ImportError:  # Executed directly from an installed plugin.
     from edit_hook_event import (
         EditHookEvent,
         EditHookPayloadError,
         SUPPORTED_HOSTS,
+        _unwrap_agy_scalar,
         normalize_edit_hook,
+        valid_agy_workspace_dirs,
     )
 
 try:
@@ -129,16 +133,25 @@ def _resolve_workspace(default_workspace: str, host: str, stdin_text: str) -> Pa
         except json.JSONDecodeError:
             payload = None
         if isinstance(payload, dict):
-            workspaces = payload.get("workspacePaths")
-            if (
-                isinstance(workspaces, list)
-                and workspaces
-                and isinstance(workspaces[0], str)
-                and workspaces[0].strip()
-            ):
-                candidate = Path(os.path.expanduser(workspaces[0].strip()))
-                if candidate.is_dir():
-                    return candidate.resolve()
+            valid_dirs = valid_agy_workspace_dirs(payload.get("workspacePaths"))
+            if valid_dirs:
+                tool_call = payload.get("toolCall")
+                raw_args = tool_call.get("args") if isinstance(tool_call, dict) else None
+                raw_target = (
+                    _unwrap_agy_scalar(raw_args.get("Path"))
+                    or _unwrap_agy_scalar(raw_args.get("TargetFile"))
+                    if isinstance(raw_args, dict)
+                    else ""
+                )
+                if raw_target:
+                    target_path = Path(os.path.expanduser(raw_target))
+                    if target_path.is_absolute():
+                        resolved_target = target_path.resolve(strict=False)
+                        for ws_dir in valid_dirs:
+                            ws_resolved = Path(ws_dir).resolve()
+                            if resolved_target.is_relative_to(ws_resolved):
+                                return ws_resolved
+                return Path(valid_dirs[0]).resolve()
     return Path(default_workspace).resolve()
 
 
@@ -153,18 +166,25 @@ def _legacy_state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Pat
     return workspace / ".unitares" / f"file-leases-{_safe_slot(slot)}{edit_suffix}.json"
 
 
-def _state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Path:
+def _state_path(
+    workspace: Path,
+    slot: str,
+    tool_use_id: str = "",
+    *,
+    host: str = "",
+) -> Path:
     """Return the owner-private authority path; workspace JSON is never proof."""
     workspace_key = hashlib.sha256(
         str(workspace.resolve()).encode("utf-8")
     ).hexdigest()[:20]
+    host_prefix = "agy-" if host == "agy" else ""
     edit_suffix = f"-edit-{_edit_key(tool_use_id)}" if tool_use_id else ""
     return (
         Path.home().resolve()
         / ".unitares"
         / "file-lease-state"
         / workspace_key
-        / f"file-leases-{_slot_key(slot)}{edit_suffix}.json"
+        / f"file-leases-{host_prefix}{_slot_key(slot)}{edit_suffix}.json"
     )
 
 
@@ -173,8 +193,9 @@ def _state_paths(
     slot: str,
     *,
     deadline: float | None = None,
+    host: str = "",
 ) -> list[Path]:
-    directory = _state_path(workspace, slot).parent
+    directory = _state_path(workspace, slot, host=host).parent
     if not directory.is_dir():
         return []
     paths: list[Path] = []
@@ -192,13 +213,14 @@ def _state_paths(
             seen.add(path)
         return True
 
-    for path in (_state_path(workspace, slot),):
+    for path in (_state_path(workspace, slot, host=host),):
         if not add_if_owned(path):
             _debug("state discovery deadline reached; TTL cleanup remains")
             return paths
 
+    host_prefix = "agy-" if host == "agy" else ""
     edit_prefixes = (
-        f"file-leases-{_slot_key(slot)}-edit-",
+        f"file-leases-{host_prefix}{_slot_key(slot)}-edit-",
     )
     try:
         entries = os.scandir(directory)
@@ -1199,7 +1221,7 @@ def _load_state(
     token: str,
     host: str | None = None,
 ) -> dict[str, Any]:
-    path = _state_path(workspace, slot, tool_use_id)
+    path = _state_path(workspace, slot, tool_use_id, host=host or "")
     if path.is_file():
         data = _read_protected_state(path)
         if not _state_has_valid_mac(data, token) or not _state_is_bound(
@@ -1245,8 +1267,10 @@ def _save_state(
     tool_use_id: str = "",
     *,
     token: str,
+    host: str | None = None,
 ) -> None:
-    path = _state_path(workspace, slot, tool_use_id)
+    resolved_host = host if host is not None else str(state.get("host") or "")
+    path = _state_path(workspace, slot, tool_use_id, host=resolved_host)
     if not _state_is_bound(
         state,
         workspace=workspace,
@@ -1442,14 +1466,16 @@ def _persist_or_remove_state(
     token: str,
     keep_lock_sidecar: bool = False,
 ) -> None:
+    resolved_host = str(state.get("host") or "")
     if _has_tracked_rows(state):
-        _save_state(workspace, slot, state, tool_use_id, token=token)
+        _save_state(workspace, slot, state, tool_use_id, token=token, host=resolved_host)
     else:
-        _state_path(workspace, slot, tool_use_id).unlink(missing_ok=True)
+        path = _state_path(workspace, slot, tool_use_id, host=resolved_host)
+        path.unlink(missing_ok=True)
         # A caller that keeps working under the lock after this must keep the
         # sidecar: unlinking it would let another process lock a new inode.
         if tool_use_id and not keep_lock_sidecar:
-            _remove_edit_lock_sidecar(_state_path(workspace, slot, tool_use_id))
+            _remove_edit_lock_sidecar(path)
 
 
 def _remove_edit_lock_sidecar(state_path: Path) -> None:
@@ -1817,7 +1843,7 @@ def cmd_pre_edit(args: argparse.Namespace, stdin_text: str) -> int:
         return _cmd_pre_edit_locked(args, stdin_text)
     if not _bearer_token():
         return _cmd_pre_edit_locked(args, stdin_text)
-    path = _state_path(workspace, payload.session_id, payload.tool_use_id)
+    path = _state_path(workspace, payload.session_id, payload.tool_use_id, host=payload.host)
     try:
         with session_cache_lock(path):
             return _cmd_pre_edit_locked(args, stdin_text)
@@ -1841,6 +1867,7 @@ def _release_state_file(
     deadline: float,
     expected_slot: str | None = None,
     expected_tool_use_id: str | None = None,
+    expected_host: str | None = None,
     final: bool = False,
     resolve_pending: bool = True,
 ) -> bool:
@@ -1868,6 +1895,7 @@ def _release_state_file(
                 workspace=workspace,
                 slot=slot,
                 tool_use_id=expected_tool_use_id,
+                host=expected_host,
             ):
                 _debug(f"release preserved untrusted or mismatched state: {state_path}")
                 return False
@@ -1928,7 +1956,7 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
             else _batch_timeout_s()
         )
     deadline = time.monotonic() + release_budget
-    state_paths = _state_paths(workspace, session_id, deadline=deadline)
+    state_paths = _state_paths(workspace, session_id, deadline=deadline, host=args.host)
     # Leases with a known id go first across every file, so the budget is not
     # spent looking up pending acquires that may have nothing left to release.
     for resolve_pending in (False, True):
@@ -1942,6 +1970,7 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
                 token=token,
                 deadline=deadline,
                 expected_slot=session_id,
+                expected_host="agy" if args.host == "agy" else None,
                 final=True,
                 resolve_pending=resolve_pending,
             ):
@@ -2039,7 +2068,7 @@ def cmd_release_edit(args: argparse.Namespace, stdin_text: str) -> int:
         return _cmd_release_edit_locked(args, stdin_text)
     if not _bearer_token():
         return _cmd_release_edit_locked(args, stdin_text)
-    path = _state_path(workspace, payload.session_id, payload.tool_use_id)
+    path = _state_path(workspace, payload.session_id, payload.tool_use_id, host=payload.host)
     try:
         with session_cache_lock(path):
             return _cmd_release_edit_locked(args, stdin_text)
@@ -2086,7 +2115,7 @@ def cmd_release_batch(args: argparse.Namespace, stdin_text: str) -> int:
         if time.monotonic() >= deadline:
             _debug("release-batch deadline reached; SessionEnd/TTL cleanup remains")
             break
-        for state_path in (_state_path(workspace, session_id, tool_use_id),):
+        for state_path in (_state_path(workspace, session_id, tool_use_id, host="claude"),):
             if _release_state_file(
                 state_path,
                 workspace=workspace,
@@ -2094,6 +2123,8 @@ def cmd_release_batch(args: argparse.Namespace, stdin_text: str) -> int:
                 deadline=deadline,
                 expected_slot=session_id,
                 expected_tool_use_id=tool_use_id,
+                expected_host="claude",
+                final=True,
             ):
                 return 0
     return 0
