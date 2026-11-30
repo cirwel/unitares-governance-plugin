@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synchronous PostToolUse lease cleanup for Claude and Codex. This is separate
+# Synchronous PostToolUse lease cleanup for Claude, Codex, and Antigravity. This is separate
 # from the milestone/check-in hook so cache or slot failures there cannot skip
 # release, and a later edit cannot race the prior edit's lease cleanup.
 set -uo pipefail
@@ -11,7 +11,7 @@ HOOK_HOST="claude"
 if [[ "${1:-}" == "--host" && -n "${2:-}" ]]; then
   HOOK_HOST="$2"
 fi
-if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
+if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" && "${HOOK_HOST}" != "agy" ]]; then
   exit 0
 fi
 
@@ -35,6 +35,10 @@ HELPER="${PLUGIN_ROOT}/scripts/file_lease_hook.py"
 if [[ -f "${HELPER}" ]]; then
   printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" release-edit \
     --workspace "${PWD}" --host "${HOOK_HOST}" >/dev/null 2>&1 || true
+fi
+
+if [[ "${HOOK_HOST}" == "agy" ]]; then
+  printf '{}\n'
 fi
 
 exit 0

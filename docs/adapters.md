@@ -132,6 +132,12 @@ only a bounded cleanup attempt. Abrupt shutdown may leave a lease until its
 short TTL expires, while the preceding Stop event remains the final governance
 delivery path.
 
+Antigravity emits synchronous `PreToolUse` and `PostToolUse` per-edit lease hooks
+(`hooks/agy-hooks.json`, covering `edit_file`, `write_file`, `write_to_file`,
+`replace_file_content`, and `multi_replace_file_content`, including failed
+completions) and exposes no `SessionEnd` hook event today, so cancelled or crashed
+Antigravity edits rely on the default 30-second TTL backstop.
+
 Lifecycle hooks may release resources owned by their exact host event, but they
 must not run `git stash`, `git reset`, `git checkout`, or `git clean`. A host
 session can share a worktree with subagents and other clients, so SessionEnd is

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
+#
+# Runs synchronously after governance MCP calls so eviction completes before
+# the model's next recovery tool call starts. Healthy responses exit in bash
+# after a buffered `head -c` read and `LC_ALL=C` case-insensitive pattern check
+# without starting `stale_binding.py` (note: on Codex, `run-hook.cmd` still
+# wraps hook entry in `hook_invocations.py`). When a refusal or unbound token is
+# present, `stale_binding.py` verifies the envelope and marks
+# `~/.unitares/session-<slot>.json` `prior_process=true`
+# (`prior_process_reason=server_rejected`, scoped to binding + verified host proc).
+#
+# Never blocks or produces output on failure (always exits 0).
+set -uo pipefail
+
+export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+HOOK_HOST="claude"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host)
+      [[ $# -ge 2 ]] || exit 0
+      HOOK_HOST="$2"
+      shift 2
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+done
+
+if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
+  exit 0
+fi
+
+# Authoritative slot bindings live under $HOME/.unitares; skip immediately when
+# absent or when stdin is a TTY.
+if [[ -t 0 || ! -d "${HOME}/.unitares" ]]; then
+  exit 0
+fi
+
+_SAVED_LC_ALL="${LC_ALL:-}"
+_HAD_LC_ALL="${LC_ALL+1}"
+LC_ALL=C
+
+if [[ -x /usr/bin/head ]]; then
+  HOOK_INPUT="$(/usr/bin/head -c 1048577 2>/dev/null)" || true
+else
+  HOOK_INPUT="$(head -c 1048577 2>/dev/null)" || true
+fi
+if [[ ${#HOOK_INPUT} -gt 1048576 ]]; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+if [[ -z "${HOOK_INPUT}" ]]; then
+  exit 0
+fi
+
+# Case-insensitive byte-wise ASCII match skips starting `stale_binding.py` on
+# healthy responses while avoiding Bash 3.2 UTF-8 mbrtowc scans.
+shopt -s nocasematch
+case "${HOOK_INPUT}" in
+  *stable_session_id_rejected*|*session_resolve_miss*|*session_id_names_no_identity*|*"names no identity on this server"*|*resume_failed*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"no active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
+    shopt -u nocasematch
+    ;;
+  *)
+    shopt -u nocasematch
+    exit 0
+    ;;
+esac
+
+if [[ -n "${_HAD_LC_ALL}" ]]; then
+  export LC_ALL="${_SAVED_LC_ALL}"
+else
+  unset LC_ALL
+fi
+
+HELPER="${PLUGIN_ROOT}/scripts/stale_binding.py"
+if [[ ! -f "${HELPER}" ]]; then
+  exit 0
+fi
+
+printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
+exit 0
