@@ -104,7 +104,32 @@ def _session_id(stdin_text: str) -> str:
         return ""
     if not isinstance(payload, dict):
         return ""
-    return str(payload.get("session_id") or "").strip()
+    return str(
+        payload.get("session_id")
+        or payload.get("conversationId")
+        or payload.get("conversation_id")
+        or ""
+    ).strip()
+
+
+def _resolve_workspace(default_workspace: str, host: str, stdin_text: str) -> Path:
+    if host == "agy" and stdin_text.strip():
+        try:
+            payload = json.loads(stdin_text)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            workspaces = payload.get("workspacePaths")
+            if (
+                isinstance(workspaces, list)
+                and workspaces
+                and isinstance(workspaces[0], str)
+                and workspaces[0].strip()
+            ):
+                candidate = Path(os.path.expanduser(workspaces[0].strip()))
+                if candidate.is_dir():
+                    return candidate.resolve()
+    return Path(default_workspace).resolve()
 
 
 def _edit_key(tool_use_id: str) -> str:
@@ -1453,7 +1478,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
 
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError as exc:
@@ -1741,7 +1766,7 @@ def cmd_pre_edit(args: argparse.Namespace, stdin_text: str) -> int:
     """Run one pre-edit state transaction under its stable tool lock."""
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError:
@@ -1896,7 +1921,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     """
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError as exc:
@@ -1962,7 +1987,7 @@ def cmd_release_edit(args: argparse.Namespace, stdin_text: str) -> int:
     """Release one completed edit under its exact tool-state lock."""
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError:
@@ -2228,7 +2253,7 @@ def build_parser() -> argparse.ArgumentParser:
         ],
     )
     parser.add_argument("--workspace", default=os.getcwd())
-    parser.add_argument("--host", choices=("claude", "codex"), default="claude")
+    parser.add_argument("--host", choices=("claude", "codex", "agy"), default="claude")
     parser.add_argument(
         "--budget",
         type=float,
