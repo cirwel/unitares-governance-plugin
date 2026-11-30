@@ -31,9 +31,19 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
+    from .edit_hook_event import (
+        EditHookEvent,
+        EditHookPayloadError,
+        SUPPORTED_HOSTS,
+        normalize_edit_hook,
+    )
 except ImportError:  # Executed directly from an installed plugin.
-    from edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
+    from edit_hook_event import (
+        EditHookEvent,
+        EditHookPayloadError,
+        SUPPORTED_HOSTS,
+        normalize_edit_hook,
+    )
 
 try:
     from ._http_auth import (
@@ -266,6 +276,7 @@ def _state_is_bound(
     workspace: Path,
     slot: str,
     tool_use_id: str | None = None,
+    host: str | None = None,
 ) -> bool:
     """Validate the release authority's complete holder/event binding."""
     if (
@@ -282,6 +293,19 @@ def _state_is_bound(
     holder_uuid = state.get("holder_uuid")
     if not isinstance(holder_uuid, str) or not holder_uuid.strip():
         return False
+    if host is not None:
+        state_host = state.get("host")
+        if isinstance(state_host, str) and state_host.strip() and state_host != host:
+            return False
+        if state_tool_use_id:
+            for other_host in SUPPORTED_HOSTS:
+                if other_host != host and holder_uuid == str(
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"unitares:file-lease:{other_host}:{slot}:{state_tool_use_id}",
+                    )
+                ):
+                    return False
     leases = state.get("leases")
     if not isinstance(leases, dict):
         return False
@@ -293,6 +317,12 @@ def _state_is_bound(
             or row.get("surface_id") != surface
             or row.get("holder_uuid") != holder_uuid
             or row.get("tool_use_id") != state_tool_use_id
+            or (
+                host is not None
+                and isinstance(row.get("host"), str)
+                and bool(row["host"].strip())
+                and row["host"] != host
+            )
             or not isinstance(row.get("path"), str)
             or not row.get("path")
             or not isinstance(row.get("lease_id"), str)
@@ -312,6 +342,12 @@ def _state_is_bound(
             or row.get("surface_id") != surface
             or row.get("holder_uuid") != holder_uuid
             or row.get("tool_use_id") != state_tool_use_id
+            or (
+                host is not None
+                and isinstance(row.get("host"), str)
+                and bool(row["host"].strip())
+                and row["host"] != host
+            )
             or not isinstance(row.get("path"), str)
             or not row.get("path")
         ):
@@ -1155,6 +1191,7 @@ def _load_state(
     tool_use_id: str = "",
     *,
     token: str,
+    host: str | None = None,
 ) -> dict[str, Any]:
     path = _state_path(workspace, slot, tool_use_id)
     if path.is_file():
@@ -1164,6 +1201,7 @@ def _load_state(
             workspace=workspace,
             slot=slot,
             tool_use_id=tool_use_id,
+            host=host,
         ):
             raise UnsupportedLeaseStateError(
                 f"untrusted or ownership-mismatched lease state at {path}"
@@ -1512,6 +1550,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             payload.session_id,
             payload.tool_use_id,
             token=token,
+            host=payload.host,
         )
     except UnsupportedLeaseStateError as exc:
         return _fail_open_or_block(str(exc))
@@ -1691,6 +1730,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             key = str(lease.get("surface_id") or surface_id)
             idempotent = bool(result.get("idempotent"))
             state["holder_uuid"] = holder_uuid
+            state["host"] = payload.host
             leases[key] = {
                 "lease_id": lease_id,
                 "path": file_path,
@@ -1729,6 +1769,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             # Record it so the post-edit release and session end can find and
             # release it instead of leaving it to block the next edit.
             state["holder_uuid"] = holder_uuid
+            state["host"] = payload.host
             pending = state.setdefault("pending_acquires", {})
             pending[surface_id] = {
                 "surface_id": surface_id,
@@ -1946,6 +1987,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             payload.session_id,
             state_tool_use_id,
             token=token,
+            host=payload.host,
         )
     except UnsupportedLeaseStateError as exc:
         _debug(f"release-edit preserved state: {exc}")

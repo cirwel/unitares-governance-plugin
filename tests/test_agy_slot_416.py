@@ -2512,6 +2512,28 @@ def test_agy_edit_hook_event_normalizes_paths_and_requires_identity(tmp_path):
             host="agy",
         )
 
+    ev_step = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-step",
+            "stepIdx": 7,
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": "new_file.py"},
+            },
+        },
+        host="agy",
+    )
+    assert ev_step.tool_name == "write_to_file"
+    assert ev_step.tool_use_id == "step:7"
+    assert ev_step.paths == (str(ws / "new_file.py"),)
+
+    hooks_manifest = json.loads((PLUGIN_ROOT / "hooks" / "agy-hooks.json").read_text(encoding="utf-8"))
+    import re
+    for tool in ("edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"):
+        assert re.search(hooks_manifest["unitares-governance"]["PreToolUse"][1]["matcher"], tool), tool
+        assert re.search(hooks_manifest["unitares-governance"]["PostToolUse"][0]["matcher"], tool), tool
+
 
 def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -2658,6 +2680,78 @@ def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
         )
         assert res_corrupt.returncode == 0
         assert json.loads(res_corrupt.stdout) == {"decision": "allow"}
+
+        # 5. Documented stepIdx-only write_to_file + failed PostToolUse error still releases lease
+        held_mode["contend"] = False
+        events.clear()
+        step_payload = {
+            "conversationId": "agy-conv-step-live",
+            "stepIdx": 42,
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": "tracked.py"},
+            },
+        }
+        res_step_pre = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(step_payload),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_step_pre.returncode == 0
+        assert json.loads(res_step_pre.stdout) == {"decision": "allow"}
+        assert any(p == "/v1/lease/acquire" for p, _ in events)
+
+        step_fail_post = {**step_payload, "error": "edit conflict"}
+        res_step_post = subprocess.run(
+            [post_hook, "--host", "agy"],
+            input=json.dumps(step_fail_post),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_step_post.returncode == 0
+        assert json.loads(res_step_post.stdout) == {}
+        assert any(p == "/v1/lease/release" and b.get("lease_id") == "lease-agy-1" for p, b in events)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
+    from scripts import edit_hook_event, file_lease_hook
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    claude_ev = edit_hook_event.EditHookEvent(
+        host="claude", session_id="shared-slot", tool_name="Edit", tool_use_id="shared-id", paths=(str(ws / "a.py"),)
+    )
+    agy_ev = edit_hook_event.EditHookEvent(
+        host="agy", session_id="shared-slot", tool_name="edit_file", tool_use_id="shared-id", paths=(str(ws / "a.py"),)
+    )
+    claude_holder = file_lease_hook._holder_uuid(ws, claude_ev, {})
+    agy_holder = file_lease_hook._holder_uuid(ws, agy_ev, {})
+    assert claude_holder != agy_holder
+    state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": "shared-slot",
+        "workspace": str(ws.resolve()),
+        "tool_use_id": "shared-id",
+        "holder_uuid": claude_holder,
+        "leases": {},
+        "pending_acquires": {},
+    }
+    assert file_lease_hook._state_is_bound(
+        state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="claude"
+    )
+    assert not file_lease_hook._state_is_bound(
+        state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
+    )

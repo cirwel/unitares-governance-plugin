@@ -16,6 +16,7 @@ MAX_EDIT_PATHS = 256
 _AGY_EDIT_TOOLS = frozenset({
     "edit_file",
     "write_file",
+    "write_to_file",
     "replace_file_content",
     "multi_replace_file_content",
 })
@@ -185,10 +186,6 @@ def _unwrap_agy_scalar(value: object) -> str:
 
 def normalize_agy(payload: Mapping[str, Any]) -> EditHookEvent:
     """Normalize Antigravity file-edit PreToolUse/PostToolUse hook input."""
-    if payload.get("error") or _response_is_explicit_failure(
-        payload.get("toolResponse") or payload.get("tool_response")
-    ):
-        raise EditHookPayloadError("Antigravity edit response reports failure")
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, Mapping):
         raise EditHookPayloadError("Antigravity edit payload requires toolCall object")
@@ -234,8 +231,17 @@ def normalize_agy(payload: Mapping[str, Any]) -> EditHookEvent:
         or ""
     ).strip()
     if not tool_use_id:
+        step_idx = payload.get("stepIdx")
+        if (
+            step_idx is not None
+            and not isinstance(step_idx, bool)
+            and isinstance(step_idx, (int, str))
+            and str(step_idx).strip()
+        ):
+            tool_use_id = f"step:{str(step_idx).strip()}"
+    if not tool_use_id:
         raise EditHookPayloadError(
-            "Antigravity edit payload requires toolCall.id or tool_use_id"
+            "Antigravity edit payload requires toolCall.id, stepIdx, or tool_use_id"
         )
     normalized_payload = dict(payload)
     normalized_payload["session_id"] = session_id
