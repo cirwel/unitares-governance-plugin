@@ -31,9 +31,23 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
+    from .edit_hook_event import (
+        EditHookEvent,
+        EditHookPayloadError,
+        SUPPORTED_HOSTS,
+        _unwrap_agy_scalar,
+        normalize_edit_hook,
+        valid_agy_workspace_dirs,
+    )
 except ImportError:  # Executed directly from an installed plugin.
-    from edit_hook_event import EditHookEvent, EditHookPayloadError, normalize_edit_hook
+    from edit_hook_event import (
+        EditHookEvent,
+        EditHookPayloadError,
+        SUPPORTED_HOSTS,
+        _unwrap_agy_scalar,
+        normalize_edit_hook,
+        valid_agy_workspace_dirs,
+    )
 
 try:
     from ._http_auth import (
@@ -104,7 +118,45 @@ def _session_id(stdin_text: str) -> str:
         return ""
     if not isinstance(payload, dict):
         return ""
-    return str(payload.get("session_id") or "").strip()
+    return str(
+        payload.get("session_id")
+        or payload.get("conversationId")
+        or payload.get("conversation_id")
+        or ""
+    ).strip()
+
+
+def _resolve_workspace(default_workspace: str, host: str, stdin_text: str) -> Path:
+    if host == "agy" and stdin_text.strip():
+        try:
+            payload = json.loads(stdin_text)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            valid_dirs = valid_agy_workspace_dirs(payload.get("workspacePaths"))
+            if valid_dirs:
+                tool_call = payload.get("toolCall")
+                raw_args = tool_call.get("args") if isinstance(tool_call, dict) else None
+                raw_target = (
+                    _unwrap_agy_scalar(raw_args.get("Path"))
+                    or _unwrap_agy_scalar(raw_args.get("TargetFile"))
+                    if isinstance(raw_args, dict)
+                    else ""
+                )
+                if raw_target:
+                    expanded_target = os.path.expanduser(raw_target)
+                    if os.path.isabs(expanded_target):
+                        lexical_target = Path(os.path.abspath(expanded_target))
+                        matches = []
+                        for ws_dir in valid_dirs:
+                            lexical_ws = Path(os.path.abspath(ws_dir))
+                            if lexical_target.is_relative_to(lexical_ws):
+                                matches.append(lexical_ws)
+                        if matches:
+                            best = max(matches, key=lambda p: len(p.parts))
+                            return best.resolve()
+                return Path(valid_dirs[0]).resolve()
+    return Path(default_workspace).resolve()
 
 
 def _edit_key(tool_use_id: str) -> str:
@@ -118,18 +170,25 @@ def _legacy_state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Pat
     return workspace / ".unitares" / f"file-leases-{_safe_slot(slot)}{edit_suffix}.json"
 
 
-def _state_path(workspace: Path, slot: str, tool_use_id: str = "") -> Path:
+def _state_path(
+    workspace: Path,
+    slot: str,
+    tool_use_id: str = "",
+    *,
+    host: str = "",
+) -> Path:
     """Return the owner-private authority path; workspace JSON is never proof."""
     workspace_key = hashlib.sha256(
         str(workspace.resolve()).encode("utf-8")
     ).hexdigest()[:20]
+    host_prefix = "agy-" if host == "agy" else ""
     edit_suffix = f"-edit-{_edit_key(tool_use_id)}" if tool_use_id else ""
     return (
         Path.home().resolve()
         / ".unitares"
         / "file-lease-state"
         / workspace_key
-        / f"file-leases-{_slot_key(slot)}{edit_suffix}.json"
+        / f"file-leases-{host_prefix}{_slot_key(slot)}{edit_suffix}.json"
     )
 
 
@@ -138,8 +197,9 @@ def _state_paths(
     slot: str,
     *,
     deadline: float | None = None,
+    host: str = "",
 ) -> list[Path]:
-    directory = _state_path(workspace, slot).parent
+    directory = _state_path(workspace, slot, host=host).parent
     if not directory.is_dir():
         return []
     paths: list[Path] = []
@@ -157,13 +217,14 @@ def _state_paths(
             seen.add(path)
         return True
 
-    for path in (_state_path(workspace, slot),):
+    for path in (_state_path(workspace, slot, host=host),):
         if not add_if_owned(path):
             _debug("state discovery deadline reached; TTL cleanup remains")
             return paths
 
+    host_prefix = "agy-" if host == "agy" else ""
     edit_prefixes = (
-        f"file-leases-{_slot_key(slot)}-edit-",
+        f"file-leases-{host_prefix}{_slot_key(slot)}-edit-",
     )
     try:
         entries = os.scandir(directory)
@@ -235,12 +296,22 @@ def _state_has_valid_mac(state: dict[str, Any], token: str) -> bool:
     )
 
 
+def _expected_holder_uuid(host: str, session_id: str, tool_use_id: str) -> str:
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"unitares:file-lease:{host}:{session_id}:{tool_use_id}",
+        )
+    )
+
+
 def _state_is_bound(
     state: dict[str, Any],
     *,
     workspace: Path,
     slot: str,
     tool_use_id: str | None = None,
+    host: str | None = None,
 ) -> bool:
     """Validate the release authority's complete holder/event binding."""
     if (
@@ -257,6 +328,16 @@ def _state_is_bound(
     holder_uuid = state.get("holder_uuid")
     if not isinstance(holder_uuid, str) or not holder_uuid.strip():
         return False
+    if host is not None:
+        state_host = state.get("host")
+        if isinstance(state_host, str) and state_host.strip() and state_host != host:
+            return False
+        if state_tool_use_id:
+            for other_host in SUPPORTED_HOSTS:
+                if other_host != host and holder_uuid == _expected_holder_uuid(
+                    other_host, slot, state_tool_use_id
+                ):
+                    return False
     leases = state.get("leases")
     if not isinstance(leases, dict):
         return False
@@ -268,6 +349,12 @@ def _state_is_bound(
             or row.get("surface_id") != surface
             or row.get("holder_uuid") != holder_uuid
             or row.get("tool_use_id") != state_tool_use_id
+            or (
+                host is not None
+                and isinstance(row.get("host"), str)
+                and bool(row["host"].strip())
+                and row["host"] != host
+            )
             or not isinstance(row.get("path"), str)
             or not row.get("path")
             or not isinstance(row.get("lease_id"), str)
@@ -287,6 +374,12 @@ def _state_is_bound(
             or row.get("surface_id") != surface
             or row.get("holder_uuid") != holder_uuid
             or row.get("tool_use_id") != state_tool_use_id
+            or (
+                host is not None
+                and isinstance(row.get("host"), str)
+                and bool(row["host"].strip())
+                and row["host"] != host
+            )
             or not isinstance(row.get("path"), str)
             or not row.get("path")
         ):
@@ -1130,8 +1223,9 @@ def _load_state(
     tool_use_id: str = "",
     *,
     token: str,
+    host: str | None = None,
 ) -> dict[str, Any]:
-    path = _state_path(workspace, slot, tool_use_id)
+    path = _state_path(workspace, slot, tool_use_id, host=host or "")
     if path.is_file():
         data = _read_protected_state(path)
         if not _state_has_valid_mac(data, token) or not _state_is_bound(
@@ -1139,12 +1233,13 @@ def _load_state(
             workspace=workspace,
             slot=slot,
             tool_use_id=tool_use_id,
+            host=host,
         ):
             raise UnsupportedLeaseStateError(
                 f"untrusted or ownership-mismatched lease state at {path}"
             )
         return data
-    return {
+    new_state: dict[str, Any] = {
         "version": STATE_VERSION,
         "slot": slot,
         "workspace": str(workspace.resolve()),
@@ -1152,16 +1247,14 @@ def _load_state(
         "holder_uuid": "",
         "leases": {},
     }
+    if host:
+        new_state["host"] = host
+    return new_state
 
 
 def _holder_uuid(workspace: Path, event: EditHookEvent, state: dict[str, Any]) -> str:
     if event.tool_use_id:
-        return str(
-            uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                f"unitares:file-lease:{event.host}:{event.session_id}:{event.tool_use_id}",
-            )
-        )
+        return _expected_holder_uuid(event.host, event.session_id, event.tool_use_id)
     existing = str(state.get("holder_uuid") or "").strip()
     if existing:
         return existing
@@ -1181,8 +1274,10 @@ def _save_state(
     tool_use_id: str = "",
     *,
     token: str,
+    host: str | None = None,
 ) -> None:
-    path = _state_path(workspace, slot, tool_use_id)
+    resolved_host = host if host is not None else str(state.get("host") or "")
+    path = _state_path(workspace, slot, tool_use_id, host=resolved_host)
     if not _state_is_bound(
         state,
         workspace=workspace,
@@ -1378,14 +1473,16 @@ def _persist_or_remove_state(
     token: str,
     keep_lock_sidecar: bool = False,
 ) -> None:
+    resolved_host = str(state.get("host") or "")
     if _has_tracked_rows(state):
-        _save_state(workspace, slot, state, tool_use_id, token=token)
+        _save_state(workspace, slot, state, tool_use_id, token=token, host=resolved_host)
     else:
-        _state_path(workspace, slot, tool_use_id).unlink(missing_ok=True)
+        path = _state_path(workspace, slot, tool_use_id, host=resolved_host)
+        path.unlink(missing_ok=True)
         # A caller that keeps working under the lock after this must keep the
         # sidecar: unlinking it would let another process lock a new inode.
         if tool_use_id and not keep_lock_sidecar:
-            _remove_edit_lock_sidecar(_state_path(workspace, slot, tool_use_id))
+            _remove_edit_lock_sidecar(path)
 
 
 def _remove_edit_lock_sidecar(state_path: Path) -> None:
@@ -1453,7 +1550,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
 
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError as exc:
@@ -1487,6 +1584,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             payload.session_id,
             payload.tool_use_id,
             token=token,
+            host=payload.host,
         )
     except UnsupportedLeaseStateError as exc:
         return _fail_open_or_block(str(exc))
@@ -1666,6 +1764,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             key = str(lease.get("surface_id") or surface_id)
             idempotent = bool(result.get("idempotent"))
             state["holder_uuid"] = holder_uuid
+            state["host"] = payload.host
             leases[key] = {
                 "lease_id": lease_id,
                 "path": file_path,
@@ -1704,6 +1803,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             # Record it so the post-edit release and session end can find and
             # release it instead of leaving it to block the next edit.
             state["holder_uuid"] = holder_uuid
+            state["host"] = payload.host
             pending = state.setdefault("pending_acquires", {})
             pending[surface_id] = {
                 "surface_id": surface_id,
@@ -1741,7 +1841,7 @@ def cmd_pre_edit(args: argparse.Namespace, stdin_text: str) -> int:
     """Run one pre-edit state transaction under its stable tool lock."""
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError:
@@ -1750,7 +1850,7 @@ def cmd_pre_edit(args: argparse.Namespace, stdin_text: str) -> int:
         return _cmd_pre_edit_locked(args, stdin_text)
     if not _bearer_token():
         return _cmd_pre_edit_locked(args, stdin_text)
-    path = _state_path(workspace, payload.session_id, payload.tool_use_id)
+    path = _state_path(workspace, payload.session_id, payload.tool_use_id, host=payload.host)
     try:
         with session_cache_lock(path):
             return _cmd_pre_edit_locked(args, stdin_text)
@@ -1774,6 +1874,7 @@ def _release_state_file(
     deadline: float,
     expected_slot: str | None = None,
     expected_tool_use_id: str | None = None,
+    expected_host: str | None = None,
     final: bool = False,
     resolve_pending: bool = True,
 ) -> bool:
@@ -1801,6 +1902,7 @@ def _release_state_file(
                 workspace=workspace,
                 slot=slot,
                 tool_use_id=expected_tool_use_id,
+                host=expected_host,
             ):
                 _debug(f"release preserved untrusted or mismatched state: {state_path}")
                 return False
@@ -1844,7 +1946,7 @@ def _release_state_file(
 def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     session_id = _session_id(stdin_text)
     if not session_id:
         return 0
@@ -1861,7 +1963,7 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
             else _batch_timeout_s()
         )
     deadline = time.monotonic() + release_budget
-    state_paths = _state_paths(workspace, session_id, deadline=deadline)
+    state_paths = _state_paths(workspace, session_id, deadline=deadline, host=args.host)
     # Leases with a known id go first across every file, so the budget is not
     # spent looking up pending acquires that may have nothing left to release.
     for resolve_pending in (False, True):
@@ -1875,6 +1977,7 @@ def cmd_release_session(args: argparse.Namespace, stdin_text: str) -> int:
                 token=token,
                 deadline=deadline,
                 expected_slot=session_id,
+                expected_host="agy" if args.host == "agy" else None,
                 final=True,
                 resolve_pending=resolve_pending,
             ):
@@ -1896,7 +1999,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     """
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError as exc:
@@ -1921,6 +2024,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             payload.session_id,
             state_tool_use_id,
             token=token,
+            host=payload.host,
         )
     except UnsupportedLeaseStateError as exc:
         _debug(f"release-edit preserved state: {exc}")
@@ -1962,7 +2066,7 @@ def cmd_release_edit(args: argparse.Namespace, stdin_text: str) -> int:
     """Release one completed edit under its exact tool-state lock."""
     if not _enabled():
         return 0
-    workspace = Path(args.workspace).resolve()
+    workspace = _resolve_workspace(args.workspace, args.host, stdin_text)
     try:
         payload = normalize_edit_hook(stdin_text, host=args.host)
     except EditHookPayloadError:
@@ -1971,7 +2075,7 @@ def cmd_release_edit(args: argparse.Namespace, stdin_text: str) -> int:
         return _cmd_release_edit_locked(args, stdin_text)
     if not _bearer_token():
         return _cmd_release_edit_locked(args, stdin_text)
-    path = _state_path(workspace, payload.session_id, payload.tool_use_id)
+    path = _state_path(workspace, payload.session_id, payload.tool_use_id, host=payload.host)
     try:
         with session_cache_lock(path):
             return _cmd_release_edit_locked(args, stdin_text)
@@ -2018,7 +2122,7 @@ def cmd_release_batch(args: argparse.Namespace, stdin_text: str) -> int:
         if time.monotonic() >= deadline:
             _debug("release-batch deadline reached; SessionEnd/TTL cleanup remains")
             break
-        for state_path in (_state_path(workspace, session_id, tool_use_id),):
+        for state_path in (_state_path(workspace, session_id, tool_use_id, host="claude"),):
             if _release_state_file(
                 state_path,
                 workspace=workspace,
@@ -2026,6 +2130,7 @@ def cmd_release_batch(args: argparse.Namespace, stdin_text: str) -> int:
                 deadline=deadline,
                 expected_slot=session_id,
                 expected_tool_use_id=tool_use_id,
+                expected_host="claude",
             ):
                 return 0
     return 0
@@ -2228,7 +2333,7 @@ def build_parser() -> argparse.ArgumentParser:
         ],
     )
     parser.add_argument("--workspace", default=os.getcwd())
-    parser.add_argument("--host", choices=("claude", "codex"), default="claude")
+    parser.add_argument("--host", choices=("claude", "codex", "agy"), default="claude")
     parser.add_argument(
         "--budget",
         type=float,

@@ -843,13 +843,24 @@ def test_agy_hooks_manifest_matches_antigravity_schema_and_avoids_local_paths():
     assert isinstance(entry["SessionStart"], list) and len(entry["SessionStart"]) == 1
     assert "post-stop --host agy --session-start" in entry["SessionStart"][0]["command"]
 
-    # PreToolUse is grouped under the anchored matcher the helper derives
-    assert isinstance(entry["PreToolUse"], list) and len(entry["PreToolUse"]) == 1
+    # PreToolUse[0] is pre-governance-call under the derived matcher;
+    # PreToolUse[1] is pre-edit for Antigravity file-edit tools.
+    assert isinstance(entry["PreToolUse"], list) and len(entry["PreToolUse"]) == 2
     pre = entry["PreToolUse"][0]
     from governance_call_inject import agy_pre_tool_use_matcher
 
     assert pre["matcher"] == agy_pre_tool_use_matcher()
     assert "pre-governance-call --host agy" in pre["hooks"][0]["command"]
+
+    pre_edit = entry["PreToolUse"][1]
+    assert "edit_file" in pre_edit["matcher"] and "write_file" in pre_edit["matcher"]
+    assert "pre-edit --host agy" in pre_edit["hooks"][0]["command"]
+
+    # PostToolUse releases the per-edit lease on completion.
+    assert isinstance(entry["PostToolUse"], list) and len(entry["PostToolUse"]) == 1
+    post_edit = entry["PostToolUse"][0]
+    assert post_edit["matcher"] == pre_edit["matcher"]
+    assert "post-edit-release --host agy" in post_edit["hooks"][0]["command"]
 
     # Stop is flat list of handler objects
     assert isinstance(entry["Stop"], list) and len(entry["Stop"]) == 1
@@ -2457,3 +2468,378 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert out_unv["decision"] == "deny"
     assert UUID_B not in out_unv["reason"]
     assert CSID_B not in out_unv["reason"]
+
+
+def test_agy_edit_hook_event_normalizes_paths_and_requires_identity(tmp_path):
+    from scripts import edit_hook_event
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    ev = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-1",
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "id": "call-edit-1",
+                "name": "write_file",
+                "args": {"Path": '"src/app.py"'},
+            },
+        },
+        host="agy",
+    )
+    assert ev.host == "agy"
+    assert ev.session_id == "agy-conv-1"
+    assert ev.tool_name == "write_file"
+    assert ev.tool_use_id == "call-edit-1"
+    assert ev.paths == (str(ws / "src/app.py"),)
+
+    ev_target = edit_hook_event.normalize_edit_hook(
+        {
+            "conversation_id": "agy-conv-2",
+            "toolCall": {
+                "id": "call-edit-2",
+                "name": "edit_file",
+                "args": {"TargetFile": str(ws / "other.py")},
+            },
+        },
+        host="agy",
+    )
+    assert ev_target.paths == (str(ws / "other.py"),)
+
+    with pytest.raises(edit_hook_event.EditHookPayloadError, match="conversationId"):
+        edit_hook_event.normalize_edit_hook(
+            {"toolCall": {"id": "c1", "name": "edit_file", "args": {"Path": "/tmp/x.py"}}},
+            host="agy",
+        )
+
+    ev_step = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-step",
+            "stepIdx": 7,
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": "new_file.py"},
+            },
+        },
+        host="agy",
+    )
+    assert ev_step.tool_name == "write_to_file"
+    assert ev_step.tool_use_id == "step:7"
+    assert ev_step.paths == (str(ws / "new_file.py"),)
+
+    hooks_manifest = json.loads((PLUGIN_ROOT / "hooks" / "agy-hooks.json").read_text(encoding="utf-8"))
+    import re
+    for tool in ("edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"):
+        assert re.search(hooks_manifest["unitares-governance"]["PreToolUse"][1]["matcher"], tool), tool
+        assert re.search(hooks_manifest["unitares-governance"]["PostToolUse"][0]["matcher"], tool), tool
+
+    # Trailing literal space in unquoted/quoted TargetFile is preserved, not trimmed
+    ev_space = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-space",
+            "stepIdx": 8,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"name": "edit_file", "args": {"TargetFile": "space.py "}},
+        },
+        host="agy",
+    )
+    assert ev_space.paths == (str(ws / "space.py "),)
+
+    # PreToolUse with both toolCall.id and stepIdx matches PostToolUse with only stepIdx
+    ev_pre = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-key",
+            "stepIdx": 12,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"id": "call-xyz", "name": "edit_file", "args": {"Path": "tracked.py"}},
+        },
+        host="agy",
+    )
+    ev_post = edit_hook_event.normalize_edit_hook(
+        {
+            "conversationId": "agy-conv-key",
+            "stepIdx": 12,
+            "workspacePaths": [str(ws)],
+            "toolCall": {"name": "edit_file", "args": {"Path": "tracked.py"}},
+        },
+        host="agy",
+    )
+    assert ev_pre.tool_use_id == ev_post.tool_use_id == "step:12"
+
+
+def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    gemini_cfg = tmp_path / "gemini-cfg"
+    gemini_cfg.mkdir()
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    target_file = ws / "tracked.py"
+    target_file.write_text("x = 1\n")
+
+    events: list[tuple[str, dict]] = []
+    held_mode = {"contend": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            events.append((self.path, body))
+            if self.path == "/v1/lease/acquire" and held_mode["contend"]:
+                resp = {
+                    "ok": False,
+                    "error": "held_by_other",
+                    "surface_id": body.get("surface_id"),
+                    "blocking_lease_id": "lease-other-99",
+                    "held_by_uuid": "other-agent-uuid",
+                    "expires_at": "2099-01-01T00:00:00Z",
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(409)
+            elif self.path == "/v1/lease/acquire":
+                resp = {
+                    "ok": True,
+                    "lease": {
+                        "lease_id": "lease-agy-1",
+                        "surface_id": body.get("surface_id"),
+                        "expires_at": "2099-01-01T00:00:00Z",
+                    },
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+            elif self.path == "/v1/lease/release":
+                raw = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+            else:
+                raw = json.dumps({"ok": False}).encode("utf-8")
+                self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home_dir),
+            "UNITARES_LEASE_PLANE_URL": base_url,
+            "LEASE_PLANE_BEARER_TOKEN": "test-bearer",
+            "UNITARES_ALLOW_INSECURE_LOOPBACK_LEASE_HTTP": "1",
+        }
+        payload = {
+            "conversationId": "agy-conv-live",
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "id": "call-agy-live-1",
+                "name": "edit_file",
+                "args": {"Path": "tracked.py"},
+            },
+        }
+        pre_hook = str(PLUGIN_ROOT / "hooks" / "pre-edit")
+        post_hook = str(PLUGIN_ROOT / "hooks" / "post-edit-release")
+
+        # 1. Uncontended acquire -> JSON allow, exit 0
+        res_allow = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(payload),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_allow.returncode == 0, res_allow.stderr
+        out_allow = json.loads(res_allow.stdout)
+        assert out_allow == {"decision": "allow"}
+        _assert_agy_contract(out_allow)
+        assert any(p == "/v1/lease/acquire" for p, _ in events)
+
+        # 2. Release on PostToolUse -> releases lease and prints {}
+        res_rel = subprocess.run(
+            [post_hook, "--host", "agy"],
+            input=json.dumps(payload),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_rel.returncode == 0, res_rel.stderr
+        assert json.loads(res_rel.stdout) == {}
+        assert any(p == "/v1/lease/release" and b.get("lease_id") == "lease-agy-1" for p, b in events)
+
+        # 3. Contended acquire (held_by_other) -> JSON deny (exit 0), no auto_approve
+        held_mode["contend"] = True
+        payload["toolCall"]["id"] = "call-agy-live-2"
+        res_deny = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(payload),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_deny.returncode == 0, res_deny.stderr
+        out_deny = json.loads(res_deny.stdout)
+        assert out_deny["decision"] == "deny"
+        assert "held by another agent" in out_deny["reason"]
+        _assert_agy_contract(out_deny)
+        # Early deny rollback cleans up the agy-*.lock sidecar without leaving litter
+        assert list((home_dir / ".unitares" / "file-lease-state").rglob("*.lock")) == []
+
+        # 4. Corrupt stdin -> fail-open JSON allow, exit 0
+        res_corrupt = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input="{not-json",
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_corrupt.returncode == 0
+        assert json.loads(res_corrupt.stdout) == {"decision": "allow"}
+
+        # Required mode denies instead of failing open when payload/relative path is invalid
+        req_env = {**env, "UNITARES_FILE_LEASES_REQUIRED": "1"}
+        res_req_deny = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": "agy-conv-rel",
+                    "stepIdx": 9,
+                    "toolCall": {"name": "edit_file", "args": {"Path": "rel_only.py"}},
+                }
+            ),
+            cwd=str(gemini_cfg),
+            env=req_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_req_deny.returncode == 0
+        out_req = json.loads(res_req_deny.stdout)
+        assert out_req["decision"] == "deny"
+        assert "relative" in out_req["reason"].lower() or "absolute path" in out_req["reason"].lower()
+        _assert_agy_contract(out_req)
+
+        # 5. Documented stepIdx-only write_to_file + failed PostToolUse error still releases lease
+        held_mode["contend"] = False
+        events.clear()
+        step_payload = {
+            "conversationId": "agy-conv-step-live",
+            "stepIdx": 42,
+            "workspacePaths": [str(ws)],
+            "toolCall": {
+                "name": "write_to_file",
+                "args": {"TargetFile": "tracked.py"},
+            },
+        }
+        res_step_pre = subprocess.run(
+            [pre_hook, "--host", "agy"],
+            input=json.dumps(step_payload),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_step_pre.returncode == 0
+        assert json.loads(res_step_pre.stdout) == {"decision": "allow"}
+        assert any(p == "/v1/lease/acquire" for p, _ in events)
+
+        step_fail_post = {**step_payload, "error": "edit conflict"}
+        res_step_post = subprocess.run(
+            [post_hook, "--host", "agy"],
+            input=json.dumps(step_fail_post),
+            cwd=str(gemini_cfg),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res_step_post.returncode == 0
+        assert json.loads(res_step_post.stdout) == {}
+        assert any(p == "/v1/lease/release" and b.get("lease_id") == "lease-agy-1" for p, b in events)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
+    from scripts import edit_hook_event, file_lease_hook
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    claude_ev = edit_hook_event.EditHookEvent(
+        host="claude", session_id="shared-slot", tool_name="Edit", tool_use_id="shared-id", paths=(str(ws / "a.py"),)
+    )
+    agy_ev = edit_hook_event.EditHookEvent(
+        host="agy", session_id="shared-slot", tool_name="edit_file", tool_use_id="shared-id", paths=(str(ws / "a.py"),)
+    )
+    claude_holder = file_lease_hook._holder_uuid(ws, claude_ev, {})
+    agy_holder = file_lease_hook._holder_uuid(ws, agy_ev, {})
+    assert claude_holder != agy_holder
+    state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": "shared-slot",
+        "workspace": str(ws.resolve()),
+        "tool_use_id": "shared-id",
+        "holder_uuid": claude_holder,
+        "leases": {},
+        "pending_acquires": {},
+    }
+    assert file_lease_hook._state_is_bound(
+        state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="claude"
+    )
+    assert not file_lease_hook._state_is_bound(
+        state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
+    )
+    # Stored host field mismatch is also rejected even if holder_uuid were shared
+    hosted_state = {**state, "host": "claude", "holder_uuid": "33333333-3333-4333-8333-333333333333"}
+    assert file_lease_hook._state_is_bound(
+        hosted_state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="claude"
+    )
+    assert not file_lease_hook._state_is_bound(
+        hosted_state, workspace=ws, slot="shared-slot", tool_use_id="shared-id", host="agy"
+    )
+    # Per-edit state path for agy is namespaced away from claude/codex
+    assert (
+        file_lease_hook._state_path(ws, "shared-slot", "shared-id", host="agy")
+        != file_lease_hook._state_path(ws, "shared-slot", "shared-id", host="claude")
+    )
+    # Multi-root workspacePaths: second mount is resolved when target lies inside it
+    non_git_mount = tmp_path / "notes"
+    non_git_mount.mkdir()
+    git_mount = tmp_path / "repo-mount"
+    git_mount.mkdir()
+    target_in_second = git_mount / "sub.py"
+    target_in_second.write_text("y = 2\n", encoding="utf-8")
+    multi_stdin = json.dumps(
+        {
+            "conversationId": "agy-multi",
+            "stepIdx": 3,
+            "workspacePaths": [str(non_git_mount), str(git_mount)],
+            "toolCall": {"name": "edit_file", "args": {"Path": str(target_in_second)}},
+        }
+    )
+    assert file_lease_hook._resolve_workspace(str(non_git_mount), "agy", multi_stdin) == git_mount.resolve()
