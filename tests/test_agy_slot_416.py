@@ -2699,6 +2699,8 @@ def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
         assert out_deny["decision"] == "deny"
         assert "held by another agent" in out_deny["reason"]
         _assert_agy_contract(out_deny)
+        # Early deny rollback cleans up the agy-*.lock sidecar without leaving litter
+        assert list((home_dir / ".unitares" / "file-lease-state").rglob("*.lock")) == []
 
         # 4. Corrupt stdin -> fail-open JSON allow, exit 0
         res_corrupt = subprocess.run(

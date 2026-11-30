@@ -144,13 +144,17 @@ def _resolve_workspace(default_workspace: str, host: str, stdin_text: str) -> Pa
                     else ""
                 )
                 if raw_target:
-                    target_path = Path(os.path.expanduser(raw_target))
-                    if target_path.is_absolute():
-                        resolved_target = target_path.resolve(strict=False)
+                    expanded_target = os.path.expanduser(raw_target)
+                    if os.path.isabs(expanded_target):
+                        lexical_target = Path(os.path.abspath(expanded_target))
+                        matches = []
                         for ws_dir in valid_dirs:
-                            ws_resolved = Path(ws_dir).resolve()
-                            if resolved_target.is_relative_to(ws_resolved):
-                                return ws_resolved
+                            lexical_ws = Path(os.path.abspath(ws_dir))
+                            if lexical_target.is_relative_to(lexical_ws):
+                                matches.append(lexical_ws)
+                        if matches:
+                            best = max(matches, key=lambda p: len(p.parts))
+                            return best.resolve()
                 return Path(valid_dirs[0]).resolve()
     return Path(default_workspace).resolve()
 
@@ -1235,7 +1239,7 @@ def _load_state(
                 f"untrusted or ownership-mismatched lease state at {path}"
             )
         return data
-    return {
+    new_state: dict[str, Any] = {
         "version": STATE_VERSION,
         "slot": slot,
         "workspace": str(workspace.resolve()),
@@ -1243,6 +1247,9 @@ def _load_state(
         "holder_uuid": "",
         "leases": {},
     }
+    if host:
+        new_state["host"] = host
+    return new_state
 
 
 def _holder_uuid(workspace: Path, event: EditHookEvent, state: dict[str, Any]) -> str:
@@ -2124,7 +2131,6 @@ def cmd_release_batch(args: argparse.Namespace, stdin_text: str) -> int:
                 expected_slot=session_id,
                 expected_tool_use_id=tool_use_id,
                 expected_host="claude",
-                final=True,
             ):
                 return 0
     return 0

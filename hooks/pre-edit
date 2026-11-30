@@ -95,7 +95,9 @@ if [[ "${HOOK_HOST}" == "agy" ]]; then
     --workspace "${PWD}" --host agy 2>&1 >/dev/null)
   HELPER_STATUS=$?
   if [[ "${HELPER_STATUS}" -eq 2 ]]; then
-    _agy_deny "${HELPER_ERR:-BLOCKED: file lease held by another agent}"
+    HELPER_LINE="${HELPER_ERR%%$'\n'*}"
+    HELPER_LINE="${HELPER_LINE:0:240}"
+    _agy_deny "${HELPER_LINE:-BLOCKED: file lease held by another agent}"
   fi
   if [[ "${HELPER_STATUS}" -ne 0 ]] && _leases_required; then
     HELPER_LINE="${HELPER_ERR%%$'\n'*}"
