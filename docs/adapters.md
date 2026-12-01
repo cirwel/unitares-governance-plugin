@@ -181,6 +181,47 @@ The `session-start` hook remains read-only: it tells the agent to call `start_se
 
 For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md).
 
+The `pre-governance-call` hook stamps `knowledge`, `store_finding` and
+`leave_note` calls (the knowledge tools whose MCP schema keeps runtime
+provenance) and any knowledge-family target of `use_tool`, with the model
+that made it. A call whose action is a known read (`search`, `get`, `list`,
+`details`, `stats`, `audit`, `notices`) that nothing can override (a direct
+`knowledge` call, or a `use_tool` knowledge target without `kwargs`, by its
+named or alias action) is left untouched: the server would
+discard the stamp, and a rewrite can cost an auto-mode retry. The server records the stamp where the call
+creates a row and ignores it on a read or an edit, so the hook needs no copy
+of the server's action routing. Only the arguments the call itself carries
+(and, for `use_tool`, its target's `arguments`) are stripped and stamped: the
+server takes runtime provenance from those alone and drops any copy inside a
+`kwargs` wrapper, so a wrapper can neither override the stamp nor stand in
+for one, and the hook leaves wrappers exactly as sent.
+
+The model comes from the transcript entry holding the call's `tool_use_id`,
+the assistant message that issued it: that message's `model` is sent as
+`runtime_provenance` (`harness_reported`, `exact`, channel
+`host_hook_payload`), the model in effect for that call after a `/model`
+switch or an automatic fallback too. A call carrying `agent_id` whose own
+transcript exists (`<session>/subagents/agent-<agent_id>.jsonl`, under real
+directories opened as descriptors) is looked up there and marked
+`execution_scope="subagent"` with its `subagent_type`, because the row is
+attributed to the driver identity whose session it shares. Without that file
+it is not taken for a subagent (other in-process agents carry `agent_id`
+too) and gets no model. The hook does not run on native Windows at all (the
+injector needs `fcntl`), so neither the stamp nor the removal of caller
+claims applies there. When the entry is not in the transcript yet (it is
+written asynchronously), no model is sent rather than one taken from an
+older message. Model fields the caller put on the call are always removed,
+even when the lookup fails, so an agent cannot claim a harness-reported
+model. A transcript file (and a subagent's session and `subagents`
+directories) is opened without following a symlink or blocking, and only
+the last 2 MiB is read; ancestor directories are resolved normally. Nothing here touches identity or the slot cache.
+The stamp is the harness's best report of the model, not proof: tool
+arguments are written by the agent, and an agent set on misreporting its own
+model can still reach the field by routes this hook does not rewrite (the
+identity sidecar, REST, or a call Claude replays without the hook's rewrite
+in auto mode). The field is display only; nothing reads it to decide
+anything. `scripts/write_model_stamp.py` holds the rules.
+
 ## Codex
 
 Codex and ChatGPT support should stay minimal and explicit:

@@ -134,6 +134,103 @@ except Exception:  # pragma: no cover - identity injection must work alone
     def normalize_call_tags(_tool_input: dict) -> bool:  # type: ignore[misc]
         return False
 
+try:
+    from write_model_stamp import (
+        stamp_write_model as _stamp_write_model,
+        strip_caller_model as _strip_caller_model,
+    )
+except Exception:  # pragma: no cover - exercised by a test that hides the module
+    _stamp_write_model = None
+    # The stamp is optional; removing caller model claims is not. Without the
+    # helper, remove them from the arguments the call itself carries (the
+    # server takes runtime provenance from those only, never from kwargs).
+    _FALLBACK_MODEL_FIELDS = (
+        "runtime_provenance", "model_provenance", "model", "model_type",
+        "model_source", "model_provider", "execution_scope", "subagent_type",
+    )
+    _FALLBACK_DIRECT = frozenset({"knowledge", "store_finding", "leave_note"})
+    _FALLBACK_FAMILY = _FALLBACK_DIRECT | {"update_finding", "search_shared_memory"}
+
+    def _fallback_is_read(suffix: str, call: dict) -> bool:
+        # Same rule as write_model_stamp._is_direct_knowledge_read.
+        def read(action) -> bool:
+            return isinstance(action, str) and action.strip().casefold() in (
+                "search", "get", "list", "details", "stats", "audit", "notices")
+        if suffix == "knowledge":
+            return read(call.get("action"))
+        if suffix != "use_tool":
+            return False
+        name = call.get("tool_name")
+        name = name.strip().casefold() if isinstance(name, str) else None
+        args = call.get("arguments") or {}
+        if not isinstance(args, dict) or "kwargs" in args:
+            return False
+        defaults = {"store_finding": "store", "update_finding": "update",
+                    "search_shared_memory": "search"}
+        if name == "knowledge":
+            return read(args.get("action"))
+        if name in defaults:
+            return read(args["action"] if "action" in args else defaults[name])
+        return False
+
+    def _strip_caller_model(suffix: str, updated: dict) -> bool:
+        if _fallback_is_read(suffix, updated):
+            return False
+        target = updated if suffix in _FALLBACK_DIRECT else None
+        if suffix == "use_tool":
+            name = updated.get("tool_name")
+            nested = updated.get("arguments")
+            if (
+                isinstance(name, str)
+                and name.strip().casefold() in _FALLBACK_FAMILY
+                and isinstance(nested, dict)
+            ):
+                target = dict(nested)  # put back below only if changed
+        if target is None:
+            return False
+        changed = False
+        for key in _FALLBACK_MODEL_FIELDS:
+            if key in target:
+                del target[key]
+                changed = True
+        context = target.get("provenance_context")
+        if isinstance(context, dict):
+            cleaned = {k: v for k, v in context.items() if k not in _FALLBACK_MODEL_FIELDS}
+            if len(cleaned) != len(context):
+                target["provenance_context"] = cleaned
+                changed = True
+        if changed and suffix == "use_tool":
+            updated["arguments"] = target
+        return changed
+
+
+def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
+    """Stamp a row-creating knowledge write in place; see write_model_stamp.
+
+    The stamp works on a copy. If it fails part-way, the caller's model fields
+    are still removed from `updated`: a forged harness-reported model must
+    never survive because the lookup broke.
+    """
+    if _stamp_write_model is None:
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
+    trial = dict(updated)
+    try:
+        stamped = _stamp_write_model(data, suffix, trial)
+    except Exception:
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
+    if not stamped:
+        return False
+    updated.clear()
+    updated.update(trial)
+    return True
+
+
 # Attribution-relevant tools whose server schemas accept client_session_id
 # (all inherit AgentIdentityMixin), plus their friendly-workflow aliases.
 # Deliberately EXCLUDES every identity-minting/resuming/binding tool from the
@@ -1064,9 +1161,15 @@ def _insecure_bundled_transport_reason(
         return ""
     if _bundled_transport_is_secure():
         return ""
-    effective = specific.get("updatedInput", data.get("tool_input"))
+    original = data.get("tool_input")
+    effective = specific.get("updatedInput", original)
+    # Both forms count: a rewrite (model stamping strips caller provenance
+    # objects) can remove a proof the original carried, and Claude can replay
+    # the original without the rewrite, so a clean rewrite proves nothing.
     try:
-        carries = _carries_proof(effective)
+        carries = _carries_proof(effective) or (
+            effective is not original and _carries_proof(original)
+        )
     except Exception:
         carries = True
     return _INSECURE_TRANSPORT_REASON if carries else ""
@@ -1135,6 +1238,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         )
         if mismatch:
             return _deny_output(mismatch)
+        # No session to inject, but a row-creating write is still stamped
+        # with its model (and stripped of any model the caller supplied).
+        if host == "claude":
+            stamped = dict(tool_input)
+            if _stamp_model(data, suffix, stamped):
+                return _hook_output(stamped, host)
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
@@ -1189,6 +1298,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 changed = True
         except Exception:
             updated = dict(tool_input)
+
+    # Model stamping (Claude only, row-creating knowledge writes): the model
+    # of the assistant message that issued this call, from the transcript, and
+    # a subagent marker; caller-supplied model fields are removed first. Like
+    # tag normalization it never touches identity, and a failure discards only
+    # its own edit.
+    if host == "claude" and _stamp_model(data, suffix, updated):
+        changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
     # caller declared no identity intent of its own. A present proof field
