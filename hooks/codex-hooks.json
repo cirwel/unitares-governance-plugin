@@ -15,7 +15,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool)",
+        "matcher": "mcp__(unitares-governance|unitares_governance)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool)",
         "hooks": [
           {
             "type": "command",
@@ -143,13 +143,25 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(onboard|start_session|identity|bind_session)",
+        "matcher": "mcp__(unitares-governance|unitares_governance)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
         "hooks": [
           {
             "type": "command",
             "command": "_unitares_runner=\"${PLUGIN_ROOT}/hooks/run-hook.cmd\"; if [ ! -f \"$_unitares_runner\" ]; then for _unitares_candidate in \"${PLUGIN_ROOT%/*}\"/*/hooks/run-hook.cmd; do [ -f \"$_unitares_candidate\" ] && /usr/bin/grep -q UNITARES_ORCHESTRATED_OWNER_PID \"$_unitares_candidate\" && _unitares_runner=\"$_unitares_candidate\"; done; fi; exec \"$_unitares_runner\" post-identity --host codex",
             "commandWindows": "\"%PLUGIN_ROOT%\\hooks\\run-hook.cmd\" post-identity --host codex",
             "statusMessage": "Saving session identity",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(unitares-governance|unitares_governance)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "_unitares_runner=\"${PLUGIN_ROOT}/hooks/run-hook.cmd\"; if [ ! -f \"$_unitares_runner\" ]; then for _unitares_candidate in \"${PLUGIN_ROOT%/*}\"/*/hooks/run-hook.cmd; do [ -f \"$_unitares_candidate\" ] && /usr/bin/grep -q UNITARES_ORCHESTRATED_OWNER_PID \"$_unitares_candidate\" && _unitares_runner=\"$_unitares_candidate\"; done; fi; exec \"$_unitares_runner\" post-stale-binding --host codex",
+            "commandWindows": "\"%PLUGIN_ROOT%\\hooks\\run-hook.cmd\" post-stale-binding --host codex",
+            "statusMessage": "Checking governance session binding",
             "timeout": 5
           }
         ]

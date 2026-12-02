@@ -134,6 +134,103 @@ except Exception:  # pragma: no cover - identity injection must work alone
     def normalize_call_tags(_tool_input: dict) -> bool:  # type: ignore[misc]
         return False
 
+try:
+    from write_model_stamp import (
+        stamp_write_model as _stamp_write_model,
+        strip_caller_model as _strip_caller_model,
+    )
+except Exception:  # pragma: no cover - exercised by a test that hides the module
+    _stamp_write_model = None
+    # The stamp is optional; removing caller model claims is not. Without the
+    # helper, remove them from the arguments the call itself carries (the
+    # server takes runtime provenance from those only, never from kwargs).
+    _FALLBACK_MODEL_FIELDS = (
+        "runtime_provenance", "model_provenance", "model", "model_type",
+        "model_source", "model_provider", "execution_scope", "subagent_type",
+    )
+    _FALLBACK_DIRECT = frozenset({"knowledge", "store_finding", "leave_note"})
+    _FALLBACK_FAMILY = _FALLBACK_DIRECT | {"update_finding", "search_shared_memory"}
+
+    def _fallback_is_read(suffix: str, call: dict) -> bool:
+        # Same rule as write_model_stamp._is_direct_knowledge_read.
+        def read(action) -> bool:
+            return isinstance(action, str) and action.strip().casefold() in (
+                "search", "get", "list", "details", "stats", "audit", "notices")
+        if suffix == "knowledge":
+            return read(call.get("action"))
+        if suffix != "use_tool":
+            return False
+        name = call.get("tool_name")
+        name = name.strip().casefold() if isinstance(name, str) else None
+        args = call.get("arguments") or {}
+        if not isinstance(args, dict) or "kwargs" in args:
+            return False
+        defaults = {"store_finding": "store", "update_finding": "update",
+                    "search_shared_memory": "search"}
+        if name == "knowledge":
+            return read(args.get("action"))
+        if name in defaults:
+            return read(args["action"] if "action" in args else defaults[name])
+        return False
+
+    def _strip_caller_model(suffix: str, updated: dict) -> bool:
+        if _fallback_is_read(suffix, updated):
+            return False
+        target = updated if suffix in _FALLBACK_DIRECT else None
+        if suffix == "use_tool":
+            name = updated.get("tool_name")
+            nested = updated.get("arguments")
+            if (
+                isinstance(name, str)
+                and name.strip().casefold() in _FALLBACK_FAMILY
+                and isinstance(nested, dict)
+            ):
+                target = dict(nested)  # put back below only if changed
+        if target is None:
+            return False
+        changed = False
+        for key in _FALLBACK_MODEL_FIELDS:
+            if key in target:
+                del target[key]
+                changed = True
+        context = target.get("provenance_context")
+        if isinstance(context, dict):
+            cleaned = {k: v for k, v in context.items() if k not in _FALLBACK_MODEL_FIELDS}
+            if len(cleaned) != len(context):
+                target["provenance_context"] = cleaned
+                changed = True
+        if changed and suffix == "use_tool":
+            updated["arguments"] = target
+        return changed
+
+
+def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
+    """Stamp a row-creating knowledge write in place; see write_model_stamp.
+
+    The stamp works on a copy. If it fails part-way, the caller's model fields
+    are still removed from `updated`: a forged harness-reported model must
+    never survive because the lookup broke.
+    """
+    if _stamp_write_model is None:
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
+    trial = dict(updated)
+    try:
+        stamped = _stamp_write_model(data, suffix, trial)
+    except Exception:
+        try:
+            return bool(_strip_caller_model(suffix, updated))
+        except Exception:
+            return False
+    if not stamped:
+        return False
+    updated.clear()
+    updated.update(trial)
+    return True
+
+
 # Attribution-relevant tools whose server schemas accept client_session_id
 # (all inherit AgentIdentityMixin), plus their friendly-workflow aliases.
 # Deliberately EXCLUDES every identity-minting/resuming/binding tool from the
@@ -447,21 +544,42 @@ def _agy_claim_turn_mint_guard(
     mints).
     """
     turn_boundary_step: int | None = None
+    last_transcript_step: int | None = None
     failed_attempts: list[dict] = []
     try:
-        from stop_hook_event import (
-            _agy_turn_mint_marker_path,
-            inspect_current_turn_agy_onboards,
-        )
+        try:
+            from stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import (
+                _agy_turn_mint_marker_path,
+                _inspect_current_turn_agy_onboards_internal,
+            )
 
-        candidates, failed_attempts, turn_boundary_step = inspect_current_turn_agy_onboards(
-            data
-        )
+        inspection = _inspect_current_turn_agy_onboards_internal(data)
+        candidates = inspection.candidates
+        failed_attempts = inspection.failed_attempts
+        turn_boundary_step = inspection.turn_boundary_step
+        last_transcript_step = inspection.last_step
         if candidates:
             first_cand, _ = candidates[0]
             first_uuid = str(first_cand.get("uuid") or "").strip()
             first_csid = str(first_cand.get("client_session_id") or "").strip()
             if first_uuid and first_csid:
+                if (
+                    inspection.corrupt_or_gapped
+                    or inspection.has_partial_eof_write
+                    or inspection.truncated_without_start
+                ):
+                    return (
+                        f"This Antigravity turn already contains a {kind} mint in its "
+                        "transcript tail, and the turn start could not be verified from "
+                        "the transcript window. A second unparented mint in the same "
+                        "turn would create a duplicate identity. Pass "
+                        'spawn_reason="subagent" only when spawning a separate subagent.'
+                    )
                 return (
                     f"This Antigravity turn already minted governance identity "
                     f"agent_uuid {first_uuid} (client_session_id={first_csid}). "
@@ -520,12 +638,30 @@ def _agy_claim_turn_mint_guard(
                 existing = None
             if isinstance(existing, dict):
                 prev_ts = existing.get("ts")
-                fresh = isinstance(prev_ts, (int, float)) and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 prev_boundary = existing.get("turn_boundary_step")
-                new_turn = (
-                    turn_boundary_step is not None
-                    and prev_boundary is not None
-                    and turn_boundary_step != prev_boundary
+                prev_last_step = existing.get("last_step")
+                curr_b_is_int = isinstance(turn_boundary_step, int) and not isinstance(
+                    turn_boundary_step, bool
+                )
+                if (
+                    curr_b_is_int
+                    and isinstance(prev_boundary, int)
+                    and not isinstance(prev_boundary, bool)
+                ):
+                    new_turn = turn_boundary_step > prev_boundary  # type: ignore[operator]
+                elif (
+                    prev_boundary is None
+                    and curr_b_is_int
+                    and isinstance(prev_last_step, int)
+                    and not isinstance(prev_last_step, bool)
+                ):
+                    new_turn = turn_boundary_step > prev_last_step  # type: ignore[operator]
+                else:
+                    new_turn = False
+                fresh = (
+                    isinstance(prev_ts, (int, float))
+                    and not isinstance(prev_ts, bool)
+                    and (now - prev_ts) < _AGY_TURN_MINT_TTL_S
                 )
                 prev_call_id = str(existing.get("tool_call_id") or "").strip()
                 same_call = bool(call_id and prev_call_id and call_id == prev_call_id)
@@ -561,11 +697,18 @@ def _agy_claim_turn_mint_guard(
         mint_failed_count = sum(
             1 for item in failed_attempts if item.get("tool") in ANCHORED_MINT_SUFFIXES
         )
+        step_candidates = [
+            s
+            for s in (step_idx, last_transcript_step)
+            if isinstance(s, int) and not isinstance(s, bool)
+        ]
+        effective_last_step = max(step_candidates) if step_candidates else None
         record = json.dumps(
             {
                 "tool_call_id": call_id,
                 "step_idx": step_idx,
                 "turn_boundary_step": turn_boundary_step,
+                "last_step": effective_last_step,
                 "baseline_failed_count": mint_failed_count,
                 "ts": now,
             },
@@ -1018,9 +1161,15 @@ def _insecure_bundled_transport_reason(
         return ""
     if _bundled_transport_is_secure():
         return ""
-    effective = specific.get("updatedInput", data.get("tool_input"))
+    original = data.get("tool_input")
+    effective = specific.get("updatedInput", original)
+    # Both forms count: a rewrite (model stamping strips caller provenance
+    # objects) can remove a proof the original carried, and Claude can replay
+    # the original without the rewrite, so a clean rewrite proves nothing.
     try:
-        carries = _carries_proof(effective)
+        carries = _carries_proof(effective) or (
+            effective is not original and _carries_proof(original)
+        )
     except Exception:
         carries = True
     return _INSECURE_TRANSPORT_REASON if carries else ""
@@ -1089,6 +1238,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         )
         if mismatch:
             return _deny_output(mismatch)
+        # No session to inject, but a row-creating write is still stamped
+        # with its model (and stripped of any model the caller supplied).
+        if host == "claude":
+            stamped = dict(tool_input)
+            if _stamp_model(data, suffix, stamped):
+                return _hook_output(stamped, host)
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
@@ -1143,6 +1298,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 changed = True
         except Exception:
             updated = dict(tool_input)
+
+    # Model stamping (Claude only, row-creating knowledge writes): the model
+    # of the assistant message that issued this call, from the transcript, and
+    # a subagent marker; caller-supplied model fields are removed first. Like
+    # tag normalization it never touches identity, and a failure discards only
+    # its own edit.
+    if host == "claude" and _stamp_model(data, suffix, updated):
+        changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
     # caller declared no identity intent of its own. A present proof field

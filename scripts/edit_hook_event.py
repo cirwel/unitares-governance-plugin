@@ -5,13 +5,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
 
-SUPPORTED_HOSTS = ("claude", "codex")
+SUPPORTED_HOSTS = ("claude", "codex", "agy")
 MAX_EDIT_PATHS = 256
+_AGY_EDIT_TOOLS = frozenset({
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+})
 
 
 class EditHookPayloadError(ValueError):
@@ -57,8 +65,14 @@ def _event(
     host: str,
     tool_name: str,
     paths: list[str],
+    strip_paths: bool = True,
 ) -> EditHookEvent:
-    ordered_paths = tuple(dict.fromkeys(path.strip() for path in paths if path.strip()))
+    normalized = (
+        (path.strip() for path in paths if path.strip())
+        if strip_paths
+        else (path for path in paths if path and path.strip())
+    )
+    ordered_paths = tuple(dict.fromkeys(normalized))
     if not ordered_paths:
         raise EditHookPayloadError(f"{host} edit payload did not name any file paths")
     if len(ordered_paths) > MAX_EDIT_PATHS:
@@ -161,6 +175,108 @@ def normalize_codex(payload: Mapping[str, Any]) -> EditHookEvent:
     return event
 
 
+def _unwrap_agy_scalar(value: object) -> str:
+    """Decode plain or JSON-quoted string values in Antigravity toolCall.args."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    stripped = value.strip()
+    if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
+        try:
+            decoded = json.loads(stripped)
+            if isinstance(decoded, str):
+                return decoded if decoded.strip() else ""
+        except ValueError:
+            return stripped
+    return value
+
+
+def valid_agy_workspace_dirs(workspaces: object) -> list[str]:
+    """Return existing absolute Antigravity workspace directories without control characters."""
+    if not isinstance(workspaces, list):
+        return []
+    valid: list[str] = []
+    for entry in workspaces:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        if any(ord(ch) < 32 for ch in entry):
+            continue
+        if not os.path.isabs(entry) or not os.path.isdir(entry):
+            continue
+        valid.append(entry)
+    return valid
+
+
+def normalize_agy(payload: Mapping[str, Any]) -> EditHookEvent:
+    """Normalize Antigravity file-edit PreToolUse/PostToolUse hook input."""
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, Mapping):
+        raise EditHookPayloadError("Antigravity edit payload requires toolCall object")
+    tool_name = str(tool_call.get("name") or "").strip()
+    if tool_name not in _AGY_EDIT_TOOLS:
+        raise EditHookPayloadError(
+            f"unsupported Antigravity edit tool: {tool_name or '<missing>'}"
+        )
+    raw_args = tool_call.get("args")
+    if not isinstance(raw_args, Mapping):
+        raise EditHookPayloadError("Antigravity edit payload requires toolCall.args object")
+    raw_path = _unwrap_agy_scalar(raw_args.get("Path")) or _unwrap_agy_scalar(
+        raw_args.get("TargetFile")
+    )
+    if not raw_path:
+        raise EditHookPayloadError(
+            "Antigravity edit payload requires string toolCall.args.Path or TargetFile"
+        )
+    expanded = os.path.expanduser(raw_path)
+    if not os.path.isabs(expanded):
+        valid_dirs = valid_agy_workspace_dirs(payload.get("workspacePaths"))
+        if valid_dirs:
+            expanded = os.path.join(valid_dirs[0], expanded)
+        if not os.path.isabs(expanded):
+            raise EditHookPayloadError(
+                "Antigravity edit payload requires an absolute path or valid workspacePaths[0] directory"
+            )
+    session_id = str(
+        payload.get("conversationId")
+        or payload.get("conversation_id")
+        or payload.get("session_id")
+        or ""
+    ).strip()
+    if not session_id:
+        raise EditHookPayloadError(
+            "Antigravity edit payload requires conversationId or session_id"
+        )
+    step_idx = payload.get("stepIdx")
+    tool_use_id = ""
+    if (
+        step_idx is not None
+        and not isinstance(step_idx, bool)
+        and isinstance(step_idx, (int, str))
+        and str(step_idx).strip()
+    ):
+        tool_use_id = f"step:{str(step_idx).strip()}"
+    if not tool_use_id:
+        tool_use_id = str(
+            tool_call.get("id")
+            or payload.get("tool_use_id")
+            or payload.get("tool_call_id")
+            or ""
+        ).strip()
+    if not tool_use_id:
+        raise EditHookPayloadError(
+            "Antigravity edit payload requires toolCall.id, stepIdx, or tool_use_id"
+        )
+    normalized_payload = dict(payload)
+    normalized_payload["session_id"] = session_id
+    normalized_payload["tool_use_id"] = tool_use_id
+    return _event(
+        normalized_payload,
+        host="agy",
+        tool_name=tool_name,
+        paths=[expanded],
+        strip_paths=False,
+    )
+
+
 def normalize_edit_hook(
     raw: str | Mapping[str, Any],
     *,
@@ -172,6 +288,8 @@ def normalize_edit_hook(
         return normalize_claude(payload)
     if host == "codex":
         return normalize_codex(payload)
+    if host == "agy":
+        return normalize_agy(payload)
     raise EditHookPayloadError(f"unsupported hook host: {host or '<missing>'}")
 
 

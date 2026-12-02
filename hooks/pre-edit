@@ -13,9 +13,25 @@ HOOK_HOST="claude"
 if [[ "${1:-}" == "--host" && -n "${2:-}" ]]; then
   HOOK_HOST="$2"
 fi
-if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
+if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" && "${HOOK_HOST}" != "agy" ]]; then
   exit 0
 fi
+
+_agy_allow() {
+  printf '{"decision":"allow"}\n'
+  exit 0
+}
+
+_agy_deny() {
+  local reason="${1:-Blocked by UNITARES file lease}"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; print(json.dumps({"decision":"deny","reason":sys.argv[1]}))' "$reason" 2>/dev/null \
+      || printf '{"decision":"deny","reason":"Blocked by UNITARES file lease"}\n'
+  else
+    printf '{"decision":"deny","reason":"Blocked by UNITARES file lease"}\n'
+  fi
+  exit 0
+}
 
 DEFAULTS_FILE=""
 for candidate in \
@@ -47,6 +63,12 @@ _leases_required() {
 
 _missing_runtime() {
   local reason="$1"
+  if [[ "${HOOK_HOST}" == "agy" ]]; then
+    if _leases_required; then
+      _agy_deny "BLOCKED: file lease required but unavailable: ${reason}"
+    fi
+    _agy_allow
+  fi
   if _leases_required; then
     printf 'BLOCKED: file lease required but unavailable: %s\n' "${reason}" >&2
     exit 2
@@ -65,6 +87,24 @@ if [[ ! -f "${HELPER}" ]]; then
 fi
 if ! command -v python3 >/dev/null 2>&1; then
   _missing_runtime "python3 is missing"
+fi
+
+if [[ "${HOOK_HOST}" == "agy" ]]; then
+  HELPER_ERR=""
+  HELPER_ERR=$(printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
+    --workspace "${PWD}" --host agy 2>&1 >/dev/null)
+  HELPER_STATUS=$?
+  if [[ "${HELPER_STATUS}" -eq 2 ]]; then
+    HELPER_LINE="${HELPER_ERR%%$'\n'*}"
+    HELPER_LINE="${HELPER_LINE:0:240}"
+    _agy_deny "${HELPER_LINE:-BLOCKED: file lease held by another agent}"
+  fi
+  if [[ "${HELPER_STATUS}" -ne 0 ]] && _leases_required; then
+    HELPER_LINE="${HELPER_ERR%%$'\n'*}"
+    HELPER_LINE="${HELPER_LINE:0:240}"
+    _agy_deny "BLOCKED: required file lease helper exited with status ${HELPER_STATUS}${HELPER_LINE:+: ${HELPER_LINE}}"
+  fi
+  _agy_allow
 fi
 
 printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
