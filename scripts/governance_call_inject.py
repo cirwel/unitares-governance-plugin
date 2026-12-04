@@ -867,6 +867,49 @@ def _handle_agy_mint_call(
     return None, None
 
 
+def _merge_agy_gateway_inner_args(
+    outer_input: dict, inner_args: dict
+) -> dict | None:
+    """Merge outer ``use_tool`` proof into ``inner_args`` and flatten ``kwargs``; None on conflict."""
+    try:
+        try:
+            from stop_hook_event import _flatten_onboard_tool_args
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import _flatten_onboard_tool_args
+        outer_flat = _flatten_onboard_tool_args(outer_input)
+        inner_flat = _flatten_onboard_tool_args(inner_args)
+    except Exception:
+        outer_flat = dict(outer_input)
+        inner_flat = dict(inner_args)
+    if outer_flat is None or inner_flat is None:
+        return None
+    for field in ("client_session_id", "continuity_token", "agent_uuid"):
+        v_outer = outer_flat.get(field)
+        v_inner = inner_flat.get(field)
+        has_outer = v_outer is not None and not (
+            isinstance(v_outer, str) and not v_outer.strip()
+        )
+        has_inner = v_inner is not None and not (
+            isinstance(v_inner, str) and not v_inner.strip()
+        )
+        if has_outer and has_inner:
+            if (
+                not isinstance(v_outer, str)
+                or not isinstance(v_inner, str)
+                or v_outer.strip() != v_inner.strip()
+            ):
+                return None
+    merged = dict(inner_flat)
+    outer_csid = outer_flat.get("client_session_id")
+    if (
+        "client_session_id" not in merged
+        and outer_csid is not None
+        and not (isinstance(outer_csid, str) and not outer_csid.strip())
+    ):
+        merged["client_session_id"] = outer_csid
+    return merged
+
+
 def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
     """Parse ``use_tool``'s nested ``arguments``/``args`` payload.
 
@@ -944,26 +987,24 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
       against foreign proof and bare identity(), but is NOT auto-injected.
     - ``"truncated"``: the current turn exceeded the 2 MiB transcript scan
       window without reaching its boundary (and without a visible live-slot
-      lineage switch) or hit a corrupt/gapped transcript; withholds
-      auto-injection while retaining any live cached binding for foreign-proof,
-      bare-identity, and duplicate-mint guards.
+      match or lineage switch) or hit a corrupt/gapped transcript; withholds
+      auto-injection, refuses explicit slot-bound proofs while ownership is
+      unresolved, and retains any live cached binding for bare-identity and
+      duplicate-mint guards.
     - ``"truncated_idle"``: same incomplete-turn safeguard over an idle cache;
-      withholds auto-injection while retaining idle-slot foreign-proof and
-      bare-identity protection.
+      withholds auto-injection, refuses explicit slot-bound proofs while
+      ownership is unresolved, and retains bare-identity protection.
     - ``"conflicting_slot"``: payload carries disagreeing ``conversationId`` and
       ``session_id`` values; withholds auto-injection and refuses identity
       mints, assertions, or explicit slot-bound proofs.
     - ``"none"``: no usable or idle binding found.
     """
     try:
-        try:
-            from stop_hook_event import _has_conflicting_agy_slot_ids
-        except ModuleNotFoundError:
-            from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
-        if _has_conflicting_agy_slot_ids(data):
-            return {}, "conflicting_slot"
-    except Exception:
-        pass
+        from stop_hook_event import _has_conflicting_agy_slot_ids
+    except ModuleNotFoundError:
+        from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
+    if _has_conflicting_agy_slot_ids(data):
+        return {}, "conflicting_slot"
 
     cached: dict = {}
     is_live_cache = False
@@ -1024,11 +1065,11 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                 return {}, "truncated"
             candidates = inspection.candidates
             if inspection.truncated_without_start:
-                # On a live slot, a declared lineage switch or same-UUID CSID
-                # rotation visible inside the 2 MiB tail window is still
-                # authoritative (matching Stop's _recover_agy_identity_with_status).
+                # On a live slot, a declared lineage switch, same-UUID CSID
+                # rotation, or exact cache match visible inside the 2 MiB tail
+                # window is authoritative (matching Stop's recovery rules).
                 if is_live_cache and cached and candidates:
-                    chosen, _ = resolve_agy_turn_candidates(
+                    chosen, matched = resolve_agy_turn_candidates(
                         candidates,
                         current=cached,
                         inherited=False,
@@ -1041,6 +1082,8 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                         and str(chosen.get("client_session_id") or "").strip()
                     ):
                         return chosen, "turn_transcript"
+                    if matched:
+                        return cached, "live"
                 if is_live_cache and cached:
                     return cached, "truncated"
                 if is_idle_cache and cached:
@@ -1060,13 +1103,35 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                 ):
                     return chosen, "turn_transcript"
         except Exception:
-            pass
+            if is_live_cache and cached:
+                return cached, "truncated"
+            if is_idle_cache and cached:
+                return cached, "truncated_idle"
+            return {}, "truncated"
 
     if is_live_cache and cached:
         return cached, "live"
     if is_idle_cache and cached:
         return cached, "idle"
     return {}, "none"
+
+
+def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
+    """Refuse explicit slot-bound proof when an incomplete turn leaves ownership unresolved."""
+    for field in SLOT_BOUND_PROOF_FIELDS:
+        value = tool_input.get(field)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        uuid = str(binding.get("uuid") or "").strip()
+        slot_note = f" (last cached agent_uuid {uuid})" if uuid else ""
+        return (
+            f"Refusing {field} because the current Antigravity turn's transcript "
+            f"is incomplete or exceeds the scan window{slot_note}, so active slot "
+            "ownership cannot be verified right now. Omit explicit proof on "
+            "driver calls until Stop commits the turn's binding, or start a "
+            'separate subagent session with spawn_reason="subagent".'
+        )
+    return None
 
 
 def _decide_agy(data: dict, raw: str) -> dict:
@@ -1108,10 +1173,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
             ):
                 return _deny_output(ambiguous_msg, host="agy")
     binding_idle = binding_state in ("idle", "truncated_idle")
+    binding_unresolved = binding_state in ("truncated", "truncated_idle")
     can_inject = binding_state in ("live", "turn_transcript")
-    # Keep any cached binding authoritative against unverified conflicting proof
-    # even when the current turn's transcript is incomplete/truncated, while
-    # withholding automatic injection until a binding is verified.
     proof_binding = binding
 
     if suffix in GATEWAY_SUFFIXES:
@@ -1119,14 +1182,23 @@ def _decide_agy(data: dict, raw: str) -> dict:
             tool_input.get("tool_name") or tool_input.get("name") or ""
         ).strip().casefold()
         inner_args, inner_was_str, inner_key = _parse_agy_gateway_args(tool_input)
+        merged_inner = (
+            _merge_agy_gateway_inner_args(tool_input, inner_args)
+            if isinstance(inner_args, dict)
+            else None
+        )
         if inner_tool in ANCHORED_MINT_SUFFIXES:
-            if inner_args is None:
+            if inner_args is None or merged_inner is None:
                 return _deny_output(
-                    "Refusing use_tool identity mint with unparseable arguments.",
+                    "Refusing use_tool identity mint with unparseable or conflicting arguments.",
                     host="agy",
                 )
+            if binding_unresolved:
+                trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
+                if trunc_err:
+                    return _deny_output(trunc_err, host="agy")
             deny_resp, updated_mint = _handle_agy_mint_call(
-                inner_args,
+                merged_inner,
                 data,
                 raw,
                 binding=binding,
@@ -1148,33 +1220,47 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 )
             return allow
         if inner_tool in IDENTITY_ASSERT_SUFFIXES:
-            if inner_args is None:
+            if inner_args is None or merged_inner is None:
                 return _deny_output(
-                    "Refusing use_tool identity call with unparseable arguments.",
+                    "Refusing use_tool identity call with unparseable or conflicting arguments.",
                     host="agy",
                 )
+            if binding_unresolved:
+                trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
+                if trunc_err:
+                    return _deny_output(trunc_err, host="agy")
             mismatch = _foreign_slot_proof_reason(
-                inner_args, raw, binding=proof_binding, binding_idle=binding_idle
+                merged_inner, raw, binding=proof_binding, binding_idle=binding_idle
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
-            duplicate = _proofless_identity_reason(inner_args, raw, binding=binding)
+            duplicate = _proofless_identity_reason(merged_inner, raw, binding=binding)
             if duplicate:
                 return _deny_output(duplicate, host="agy")
             return allow
         if not _gateway_target_injectable(tool_input):
-            mismatch = (
-                _foreign_slot_proof_reason(
-                    inner_args, raw, binding=proof_binding, binding_idle=binding_idle
+            if isinstance(inner_args, dict) and merged_inner is None:
+                return _deny_output(
+                    "Refusing use_tool call with conflicting outer and inner identity proof.",
+                    host="agy",
                 )
-                if isinstance(inner_args, dict)
-                else None
+            target_for_proof = merged_inner if isinstance(merged_inner, dict) else tool_input
+            if binding_unresolved:
+                trunc_err = _truncated_proof_reason(target_for_proof, binding=binding)
+                if trunc_err:
+                    return _deny_output(trunc_err, host="agy")
+            mismatch = _foreign_slot_proof_reason(
+                target_for_proof, raw, binding=proof_binding, binding_idle=binding_idle
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
             return allow
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
+        if binding_unresolved:
+            trunc_err = _truncated_proof_reason(tool_input, binding=binding)
+            if trunc_err:
+                return _deny_output(trunc_err, host="agy")
         mismatch = _foreign_slot_proof_reason(
             tool_input, raw, binding=proof_binding, binding_idle=binding_idle
         )
@@ -1186,6 +1272,10 @@ def _decide_agy(data: dict, raw: str) -> dict:
         return allow
 
     if suffix in ANCHORED_MINT_SUFFIXES:
+        if binding_unresolved:
+            trunc_err = _truncated_proof_reason(tool_input, binding=binding)
+            if trunc_err:
+                return _deny_output(trunc_err, host="agy")
         deny_resp, updated_mint = _handle_agy_mint_call(
             tool_input,
             data,
@@ -1204,6 +1294,11 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 args_was_str=args_was_str,
             )
         return allow
+
+    if binding_unresolved:
+        trunc_err = _truncated_proof_reason(tool_input, binding=binding)
+        if trunc_err:
+            return _deny_output(trunc_err, host="agy")
 
     mismatch = _foreign_slot_proof_reason(
         tool_input,

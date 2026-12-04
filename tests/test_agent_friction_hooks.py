@@ -465,10 +465,15 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
         assert _call("store_finding", {"summary": "after long output"}) == {
             "decision": "allow"
         }
-        # Matching cached proof CSID_A still passes; unverified foreign proof is denied!
-        assert _call(
-            "store_finding", {"summary": "after long output", "client_session_id": CSID_A}
-        ) == {"decision": "allow"}
+        # Both predecessor CSID_A and foreign proofs are refused while ownership
+        # across the truncated boundary is unresolved.
+        assert (
+            _call(
+                "store_finding",
+                {"summary": "after long output", "client_session_id": CSID_A},
+            )["decision"]
+            == "deny"
+        )
         assert (
             _call(
                 "store_finding",
@@ -479,6 +484,27 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
         # Bare identity() and unparented force_new mint MUST still be denied!
         assert _call("identity", {})["decision"] == "deny"
         assert _call("start_session", {"force_new": True})["decision"] == "deny"
+
+    # (c2) Live cache A + truncated >2 MiB turn where visible candidate matches
+    # cached (UUID_A, CSID_A): live auto-injection is preserved!
+    with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024):
+        _write_transcript(
+            tx,
+            [
+                {"step_index": 25, "type": "USER_INPUT", "content": "u" * 900},
+                {"step_index": 26, "type": "GENERIC", "content": "g" * 900},
+                *_turn_start_session_entries(
+                    step_base=27,
+                    tool="identity",
+                    args={"client_session_id": CSID_A},
+                    resp_uuid=UUID_A,
+                    resp_csid=CSID_A,
+                    is_new=False,
+                ),
+            ],
+        )
+        out_matched = _call("store_finding", {"summary": "matched cache in tail"})
+        assert out_matched["overwrite"]["Arguments"]["client_session_id"] == CSID_A
 
     # (d) Live cache A + truncated >2 MiB turn where declared switch A -> B IS
     # visible inside the tail window: PreToolUse resolves B just like Stop!
@@ -545,7 +571,7 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
     )
 
     # (f) Eager Antigravity gateway tool mcp_unitares_use_tool wrapping start_session
-    # handoff A -> B is recognized identically to call_mcp_tool.
+    # handoff A -> B (including nested kwargs) is recognized identically to call_mcp_tool.
     _write_transcript(
         tx,
         [
@@ -562,8 +588,10 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
                             "tool_name": "start_session",
                             "arguments": {
                                 "force_new": True,
-                                "parent_agent_id": UUID_A,
-                                "spawn_reason": "explicit",
+                                "kwargs": {
+                                    "parent_agent_id": UUID_A,
+                                    "spawn_reason": "explicit",
+                                },
                             },
                         },
                     }
@@ -737,7 +765,8 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     # Slotless payload against an EXISTING populated transcript MUST NOT inject.
     assert _call(bound_tx, conv_id=None) == {"decision": "allow"}
     # Disagreement between conversationId and session_id MUST NOT inject even when
-    # session_id has its own live cached binding, and MUST deny explicit proof.
+    # session_id has its own live cached binding, MUST deny explicit proof, and
+    # MUST fail Stop normalization before touching any slot cache.
     _write_slot_session(tmp_path, "different-slot", uuid=UUID_B, csid=CSID_B)
     assert _call(bound_tx, conv_id=slot, session_id="different-slot") == {
         "decision": "allow"
@@ -751,6 +780,11 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
         )["decision"]
         == "deny"
     )
+    with pytest.raises(stop_hook_event.StopHookPayloadError):
+        stop_hook_event.normalize_stop_hook(
+            {"conversationId": slot, "session_id": "different-slot"},
+            host="agy",
+        )
 
     # World-writable transcript MUST NOT be trusted.
     bound_tx.chmod(0o666)
@@ -759,12 +793,12 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     finally:
         bound_tx.chmod(0o644)
 
-    # Stop candidate priority: when stray transcriptPath AND slot-bound artifactDirectoryPath
-    # are both present on disk, Stop and PreToolUse both pick ONLY the slot-bound transcript;
-    # when the derived artifactDirectoryPath transcript is absent, Stop falls back to transcriptPath.
+    # Stop candidate priority: trusted host app-data beats both stray transcriptPath
+    # AND workspace brain/<slot> lookalikes; when the derived artifactDirectoryPath
+    # transcript is absent, Stop falls back to transcriptPath.
     mixed_payload = {
         "conversationId": slot,
-        "transcriptPath": str(unbound_tx),
+        "transcriptPath": str(workspace_lookalike_tx),
         "artifactDirectoryPath": str(
             tmp_path / ".gemini" / "antigravity" / "brain" / slot
         ),
@@ -817,6 +851,29 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     )
     assert deny_gateway_bare_id["decision"] == "deny"
     assert UUID_A in deny_gateway_bare_id["reason"]
+
+    # Outer client_session_id on use_tool wrapping identity() is forwarded by
+    # the server and must be accepted when matching CSID_A, denied when foreign.
+    allow_gateway_outer_csid = _call(
+        bound_tx,
+        tool="use_tool",
+        extra_args={
+            "tool_name": "identity",
+            "client_session_id": CSID_A,
+            "arguments": {},
+        },
+    )
+    assert allow_gateway_outer_csid == {"decision": "allow"}
+    deny_gateway_outer_foreign = _call(
+        bound_tx,
+        tool="use_tool",
+        extra_args={
+            "tool_name": "identity",
+            "client_session_id": "agent-foreign-outer",
+            "arguments": {},
+        },
+    )
+    assert deny_gateway_outer_foreign["decision"] == "deny"
 
     # (e) Same-turn unparented duplicate mint B after A keeps A (matches Stop).
     _write_transcript(
