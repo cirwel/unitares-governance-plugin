@@ -308,6 +308,16 @@ def normalize_codex(payload: Mapping[str, Any]) -> StopHookEvent:
     )
 
 
+def _has_conflicting_agy_slot_ids(payload: Mapping[str, Any]) -> bool:
+    """Return True when an Antigravity payload carries disagreeing slot IDs."""
+    ids = {
+        str(payload.get(key) or "").strip()
+        for key in ("conversationId", "conversation_id", "session_id")
+        if isinstance(payload.get(key), str) and str(payload.get(key) or "").strip()
+    }
+    return len(ids) > 1
+
+
 def _brain_session_mismatch(parts: tuple[str, ...], session_id: str) -> bool:
     """Return True if ``parts`` contains ``brain/<id>`` that does not match ``session_id``."""
     if not session_id or "brain" not in parts:
@@ -324,6 +334,107 @@ def _brain_session_bound(parts: tuple[str, ...], session_id: str) -> bool:
     return idx + 1 < len(parts) and parts[idx + 1] == session_id
 
 
+def _is_group_writable_to_others(st: os.stat_result) -> bool:
+    """Return True when ``S_IWGRP`` exposes write access beyond the owner's UPG."""
+    if not (st.st_mode & stat.S_IWGRP):
+        return False
+    if st.st_gid != st.st_uid:
+        return True
+    try:
+        import grp
+        import pwd
+
+        owner_name = pwd.getpwuid(st.st_uid).pw_name
+        members = [m for m in grp.getgrgid(st.st_gid).gr_mem if m and m != owner_name]
+        return bool(members)
+    except Exception:
+        return True
+
+
+def _mode_and_owner_safe(st: os.stat_result) -> bool:
+    """Verify owner matches current UID and neither world nor shared-group has write access."""
+    if os.name == "nt":
+        return True
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid) and st.st_uid != getuid():
+        return False
+    if st.st_mode & stat.S_IWOTH:
+        return False
+    if _is_group_writable_to_others(st):
+        return False
+    return True
+
+
+def _trusted_agy_brain_roots() -> list[Path]:
+    """Return trusted Antigravity ``brain`` root directories for the current user."""
+    roots: list[Path] = []
+    raw_app_dir = (os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
+    if raw_app_dir.startswith("/") and ".." not in Path(raw_app_dir).parts:
+        roots.append(Path(raw_app_dir) / "brain")
+    home = Path.home()
+    roots.extend(
+        (
+            home / ".gemini" / "antigravity" / "brain",
+            home / ".gemini" / "antigravity-cli" / "brain",
+            home / ".antigravity" / "brain",
+        )
+    )
+    return roots
+
+
+def _dir_is_safe_owned(path: Path) -> bool:
+    """Verify an existing directory is a real directory with safe owner/write bits."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    return _mode_and_owner_safe(st)
+
+
+def _is_trusted_slot_bound_transcript(cand: str, session_id: str) -> bool:
+    """Return True iff ``cand`` resolves to ``<trusted_brain>/<session_id>/.system_generated/logs/transcript.jsonl``."""
+    if not session_id or "/" in session_id or session_id in (".", ".."):
+        return False
+    cand_norm = os.path.normpath(cand)
+    cand_real = os.path.realpath(cand)
+    rel_suffix = f"{session_id}/.system_generated/logs/transcript.jsonl"
+    for brain_root in _trusted_agy_brain_roots():
+        root_norm = os.path.normpath(str(brain_root))
+        if cand_norm != f"{root_norm}/{rel_suffix}":
+            continue
+        root_real = os.path.realpath(root_norm)
+        if cand_real != f"{root_real}/{rel_suffix}":
+            continue
+        session_root = Path(root_real) / session_id
+        if not all(
+            _dir_is_safe_owned(d)
+            for d in (
+                Path(root_real),
+                session_root,
+                session_root / ".system_generated",
+                session_root / ".system_generated" / "logs",
+            )
+        ):
+            return False
+        return True
+    return False
+
+
+def _candidate_exists_or_inaccessible(path: str) -> bool:
+    """Return True unless ``lstat(path)`` proves the path does not exist."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
 def _agy_transcript_candidates(
     payload: Mapping[str, Any],
     session_id: str,
@@ -331,6 +442,8 @@ def _agy_transcript_candidates(
     require_slot_bound: bool = False,
 ) -> list[str]:
     """Return validated candidate transcript paths for an Antigravity payload."""
+    if _has_conflicting_agy_slot_ids(payload):
+        return []
     if require_slot_bound and not session_id:
         return []
     candidates: list[str] = []
@@ -358,32 +471,40 @@ def _agy_transcript_candidates(
         if ".." in parts:
             continue
         real_parts = Path(os.path.realpath(cand)).parts
-        is_bound = bool(session_id) and _brain_session_bound(
-            parts, session_id
-        ) and _brain_session_bound(real_parts, session_id)
+        is_trusted_bound = bool(session_id) and _is_trusted_slot_bound_transcript(
+            cand, session_id
+        )
         if require_slot_bound:
-            if not is_bound:
-                continue
-            if cand not in slot_bound:
+            if is_trusted_bound and cand not in slot_bound:
                 slot_bound.append(cand)
             continue
         if _brain_session_mismatch(parts, session_id) or _brain_session_mismatch(
             real_parts, session_id
         ):
             continue
-        if is_bound:
+        if is_trusted_bound or (
+            bool(session_id)
+            and _brain_session_bound(parts, session_id)
+            and _brain_session_bound(real_parts, session_id)
+        ):
             if cand not in slot_bound:
                 slot_bound.append(cand)
         elif cand not in other:
             other.append(cand)
-    # Whenever any candidate is explicitly bound to brain/<session_id>, prefer
-    # it exclusively so Stop and PreToolUse never disagree when a payload mixes
-    # an unrelated transcriptPath with a valid slot-bound artifactDirectoryPath.
-    return slot_bound if slot_bound else other
+    if require_slot_bound:
+        return slot_bound
+    # Prefer a slot-bound transcript exclusively whenever it exists on disk (or
+    # fails stat with a non-ENOENT error so unreadable/corrupt slot-bound paths
+    # fail closed rather than falling back to a stray transcriptPath). Fall back
+    # to ``other`` only when every derived slot-bound path is genuinely absent.
+    present_bound = [p for p in slot_bound if _candidate_exists_or_inaccessible(p)]
+    if present_bound:
+        return present_bound
+    return other if other else slot_bound
 
 
 def _open_regular_transcript_fd(path: str) -> int | None:
-    """Open ``path`` non-blocking without following a terminal symlink, verifying regular file and owner."""
+    """Open ``path`` non-blocking without following a terminal symlink, verifying regular file, owner, and write bits."""
     flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -391,11 +512,7 @@ def _open_regular_transcript_fd(path: str) -> int | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
-            return None
-        getuid = getattr(os, "getuid", None)
-        if callable(getuid) and st.st_uid != getuid():
+        if not stat.S_ISREG(st.st_mode) or not _mode_and_owner_safe(st):
             os.close(fd)
             return None
         return fd
@@ -1193,11 +1310,33 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                     for server in sorted(_AGY_GOVERNANCE_SERVERS, key=len, reverse=True):
                         for sep in ("__", "_"):
                             tag = f"{server}{sep}"
-                            if rest.startswith(tag) and rest[len(tag):] in _AGY_ONBOARD_TOOLS:
-                                matched_tool = rest[len(tag):]
+                            if not rest.startswith(tag):
+                                continue
+                            suffix_cand = rest[len(tag):]
+                            if suffix_cand in _AGY_ONBOARD_TOOLS:
+                                matched_tool = suffix_cand
                                 tool_args = {
                                     k: _unwrap_agy_arg_string(v) for k, v in args.items()
                                 }
+                                break
+                            if suffix_cand == "use_tool":
+                                unwrapped_gw = {
+                                    k: _unwrap_agy_arg_string(v) for k, v in args.items()
+                                }
+                                inner_tool = str(
+                                    unwrapped_gw.get("tool_name")
+                                    or unwrapped_gw.get("name")
+                                    or ""
+                                ).strip().casefold()
+                                if inner_tool in _AGY_ONBOARD_TOOLS:
+                                    matched_tool = inner_tool
+                                    inner_args = _unwrap_agy_arg_string(
+                                        unwrapped_gw.get("arguments")
+                                        if "arguments" in unwrapped_gw
+                                        else unwrapped_gw.get("args")
+                                    )
+                                    if isinstance(inner_args, dict):
+                                        tool_args = inner_args
                                 break
                         if matched_tool:
                             break
@@ -1409,32 +1548,31 @@ def _inspect_current_turn_agy_onboards_internal(
     require_slot_bound: bool = False,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
-    conv_id = str(payload.get("conversationId") or "").strip()
+    if _has_conflicting_agy_slot_ids(payload):
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=None,
+            corrupt_or_gapped=True,
+            has_partial_eof_write=False,
+            truncated_without_start=False,
+            last_step=None,
+        )
+    conv_id = str(
+        payload.get("conversationId") or payload.get("conversation_id") or ""
+    ).strip()
     sess_id = str(payload.get("session_id") or "").strip()
-    if require_slot_bound:
-        if conv_id and sess_id and conv_id != sess_id:
-            return _AgyTurnOnboardInspection(
-                candidates=[],
-                failed_attempts=[],
-                turn_boundary_step=None,
-                corrupt_or_gapped=False,
-                has_partial_eof_write=False,
-                truncated_without_start=False,
-                last_step=None,
-            )
-        session_id = conv_id or sess_id
-        if not session_id:
-            return _AgyTurnOnboardInspection(
-                candidates=[],
-                failed_attempts=[],
-                turn_boundary_step=None,
-                corrupt_or_gapped=False,
-                has_partial_eof_write=False,
-                truncated_without_start=False,
-                last_step=None,
-            )
-    else:
-        session_id = conv_id or sess_id
+    session_id = conv_id or sess_id
+    if require_slot_bound and not session_id:
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=None,
+            corrupt_or_gapped=False,
+            has_partial_eof_write=False,
+            truncated_without_start=False,
+            last_step=None,
+        )
     tail = _read_agy_transcript_tail(
         payload,
         session_id,

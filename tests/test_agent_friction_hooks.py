@@ -234,7 +234,16 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
 
     # Once this resumed turn mints UUID_B in a verified slot-bound transcript, both
     # validation and injection resolve to UUID_B/CSID_B consistently.
-    tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+    tx = (
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / slot
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
     _write_transcript(
         tx,
         [
@@ -301,8 +310,9 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
     assert UUID_B in out_stale["reason"]
     assert CSID_B not in out_stale["reason"]
 
-    # Truncated idle turn (>2 MiB without boundary): withhold injection, allow explicit
-    # replacement CSID_B (not falsely denied against idle cache A), still deny bare identity().
+    # Truncated idle turn (>2 MiB without boundary): withhold injection, keep
+    # idle slot protection active against unverified conflicting proof, and
+    # still deny bare identity().
     with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 512):
         _write_transcript(
             tx,
@@ -321,9 +331,12 @@ def test_agy_idle_binding_deny_is_honest_and_defers_to_current_turn_mint(
         assert governance_call_inject._decide_agy(
             resumed_omitted, json.dumps(resumed_omitted)
         ) == {"decision": "allow"}
-        assert governance_call_inject._decide_agy(
-            resumed_explicit_b, json.dumps(resumed_explicit_b)
-        ) == {"decision": "allow"}
+        assert (
+            governance_call_inject._decide_agy(
+                resumed_explicit_b, json.dumps(resumed_explicit_b)
+            )["decision"]
+            == "deny"
+        )
         idle_trunc_bare_id = {
             **resumed_omitted,
             "toolCall": {
@@ -347,7 +360,16 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
     monkeypatch.chdir(tmp_path)
     slot = "conv-agy-live-handoff"
     _write_slot_session(tmp_path, slot, uuid=UUID_A, csid=CSID_A)
-    tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+    tx = (
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / slot
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
 
     # (a) Live cache A + declared same-turn handoff A -> B: PreToolUse must inject B,
     # allow explicit B, and deny stale A (matching what Stop will commit).
@@ -418,7 +440,8 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
     assert out_rebind["overwrite"]["Arguments"]["client_session_id"] == CSID_A2
 
     # (c) Live cache A + truncated >2 MiB turn (handoff pushed out of window):
-    # PreToolUse must withhold auto-injection rather than reverting to stale A.
+    # PreToolUse must withhold auto-injection rather than reverting to stale A,
+    # while keeping live-slot protection active against unverified foreign proof.
     with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 512):
         _write_transcript(
             tx,
@@ -442,13 +465,128 @@ def test_agy_live_cache_advances_on_same_turn_handoff_and_rebind(
         assert _call("store_finding", {"summary": "after long output"}) == {
             "decision": "allow"
         }
-        # Explicit successor CSID_B: allowed (handoff may have scrolled off).
+        # Matching cached proof CSID_A still passes; unverified foreign proof is denied!
         assert _call(
-            "store_finding", {"summary": "after long output", "client_session_id": CSID_B}
+            "store_finding", {"summary": "after long output", "client_session_id": CSID_A}
         ) == {"decision": "allow"}
+        assert (
+            _call(
+                "store_finding",
+                {"summary": "after long output", "client_session_id": "agent-foreign-spoof"},
+            )["decision"]
+            == "deny"
+        )
         # Bare identity() and unparented force_new mint MUST still be denied!
         assert _call("identity", {})["decision"] == "deny"
         assert _call("start_session", {"force_new": True})["decision"] == "deny"
+
+    # (d) Live cache A + truncated >2 MiB turn where declared switch A -> B IS
+    # visible inside the tail window: PreToolUse resolves B just like Stop!
+    with patch.object(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024):
+        _write_transcript(
+            tx,
+            [
+                {"step_index": 30, "type": "USER_INPUT", "content": "u" * 900},
+                {"step_index": 31, "type": "GENERIC", "content": "g" * 900},
+                *_turn_start_session_entries(
+                    step_base=32,
+                    tool="start_session",
+                    args={
+                        "force_new": True,
+                        "parent_agent_id": UUID_A,
+                        "spawn_reason": "explicit",
+                    },
+                    resp_uuid=UUID_B,
+                    resp_csid=CSID_B,
+                ),
+            ],
+        )
+        out_vis = _call("store_finding", {"summary": "visible switch in tail"})
+        assert out_vis["overwrite"]["Arguments"]["client_session_id"] == CSID_B
+        assert _call(
+            "store_finding", {"summary": "explicit B", "client_session_id": CSID_B}
+        ) == {"decision": "allow"}
+        assert (
+            _call(
+                "store_finding", {"summary": "stale A", "client_session_id": CSID_A}
+            )["decision"]
+            == "deny"
+        )
+
+    # (e) Partial unterminated write at EOF during PreToolUse (host mid-flush)
+    # must NOT disable live/turn-transcript injection or foreign-proof checks.
+    valid_bytes = tx.parent / "partial_check.tmp"
+    _write_transcript(
+        valid_bytes,
+        [
+            {"step_index": 40, "type": "USER_INPUT", "content": "go"},
+            *_turn_start_session_entries(
+                step_base=41,
+                tool="start_session",
+                args={
+                    "force_new": True,
+                    "parent_agent_id": UUID_A,
+                    "spawn_reason": "explicit",
+                },
+                resp_uuid=UUID_B,
+                resp_csid=CSID_B,
+            ),
+        ],
+    )
+    tx.write_bytes(valid_bytes.read_bytes() + b'{"step_index":43,"type":"PLANNER_')
+    out_partial = _call("store_finding", {"summary": "during partial flush"})
+    assert out_partial["overwrite"]["Arguments"]["client_session_id"] == CSID_B
+    assert (
+        _call(
+            "store_finding",
+            {"summary": "during partial flush", "client_session_id": "agent-foreign"},
+        )["decision"]
+        == "deny"
+    )
+
+    # (f) Eager Antigravity gateway tool mcp_unitares_use_tool wrapping start_session
+    # handoff A -> B is recognized identically to call_mcp_tool.
+    _write_transcript(
+        tx,
+        [
+            {"step_index": 50, "type": "USER_INPUT", "content": "eager gw"},
+            {
+                "step_index": 51,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {
+                        "id": "call_eager_gw",
+                        "name": "mcp_unitares_use_tool",
+                        "args": {
+                            "tool_name": "start_session",
+                            "arguments": {
+                                "force_new": True,
+                                "parent_agent_id": UUID_A,
+                                "spawn_reason": "explicit",
+                            },
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 52,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "tool": "start_session",
+                        "agent_uuid": UUID_B,
+                        "client_session_id": CSID_B,
+                        "is_new": True,
+                    }
+                ),
+            },
+        ],
+    )
+    out_eager_gw = _call("store_finding", {"summary": "after eager gateway handoff"})
+    assert out_eager_gw["overwrite"]["Arguments"]["client_session_id"] == CSID_B
 
 
 def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
@@ -457,7 +595,16 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     slot = "conv-turn1-bound"
-    bound_tx = tmp_path / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+    bound_tx = (
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / slot
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
 
     def _call(
         tx_path: Path | str,
@@ -507,7 +654,14 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     assert _call(unbound_tx) == {"decision": "allow"}
 
     other_conv_tx = (
-        tmp_path / "brain" / "other-conv" / ".system_generated" / "logs" / "transcript.jsonl"
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / "other-conv"
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
     )
     _write_transcript(
         other_conv_tx,
@@ -524,8 +678,27 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     )
     assert _call(other_conv_tx) == {"decision": "allow"}
 
+    # Workspace directory named brain/<slot> outside host app-data MUST NOT inject.
+    workspace_lookalike_tx = (
+        tmp_path / "workspace-repo" / "brain" / slot / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    _write_transcript(
+        workspace_lookalike_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+            *_turn_start_session_entries(
+                step_base=1,
+                tool="start_session",
+                args={"force_new": True},
+                resp_uuid=UUID_A,
+                resp_csid=CSID_A,
+            ),
+        ],
+    )
+    assert _call(workspace_lookalike_tx) == {"decision": "allow"}
+
     # (b) Symlink inside brain/<slot> pointing outside brain/<slot> MUST NOT inject.
-    escape_dir = tmp_path / "brain" / slot / ".system_generated" / "logs"
+    escape_dir = bound_tx.parent
     escape_dir.mkdir(parents=True, exist_ok=True)
     symlink_tx = escape_dir / "escaped.jsonl"
     symlink_tx.symlink_to(other_conv_tx)
@@ -563,17 +736,38 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     )
     # Slotless payload against an EXISTING populated transcript MUST NOT inject.
     assert _call(bound_tx, conv_id=None) == {"decision": "allow"}
-    # Disagreement between conversationId and session_id MUST NOT inject.
+    # Disagreement between conversationId and session_id MUST NOT inject even when
+    # session_id has its own live cached binding, and MUST deny explicit proof.
+    _write_slot_session(tmp_path, "different-slot", uuid=UUID_B, csid=CSID_B)
     assert _call(bound_tx, conv_id=slot, session_id="different-slot") == {
         "decision": "allow"
     }
+    assert (
+        _call(
+            bound_tx,
+            conv_id=slot,
+            session_id="different-slot",
+            extra_args={"client_session_id": CSID_B},
+        )["decision"]
+        == "deny"
+    )
+
+    # World-writable transcript MUST NOT be trusted.
+    bound_tx.chmod(0o666)
+    try:
+        assert _call(bound_tx) == {"decision": "allow"}
+    finally:
+        bound_tx.chmod(0o644)
 
     # Stop candidate priority: when stray transcriptPath AND slot-bound artifactDirectoryPath
-    # are both present, Stop and PreToolUse both pick ONLY the slot-bound transcript.
+    # are both present on disk, Stop and PreToolUse both pick ONLY the slot-bound transcript;
+    # when the derived artifactDirectoryPath transcript is absent, Stop falls back to transcriptPath.
     mixed_payload = {
         "conversationId": slot,
         "transcriptPath": str(unbound_tx),
-        "artifactDirectoryPath": str(tmp_path / "brain" / slot),
+        "artifactDirectoryPath": str(
+            tmp_path / ".gemini" / "antigravity" / "brain" / slot
+        ),
     }
     assert stop_hook_event._agy_transcript_candidates(
         mixed_payload, slot, require_slot_bound=False
@@ -581,6 +775,16 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
     assert stop_hook_event._agy_transcript_candidates(
         mixed_payload, slot, require_slot_bound=True
     ) == [str(bound_tx)]
+    missing_art_payload = {
+        "conversationId": "slot-without-artifact-tx",
+        "transcriptPath": str(unbound_tx),
+        "artifactDirectoryPath": str(
+            tmp_path / ".gemini" / "antigravity" / "brain" / "slot-without-artifact-tx"
+        ),
+    }
+    assert stop_hook_event._agy_transcript_candidates(
+        missing_art_payload, "slot-without-artifact-tx", require_slot_bound=False
+    ) == [str(unbound_tx)]
 
     # Valid Turn-1 call injects A, denies foreign csid naming A (without leaking CSID_A),
     # and denies bare identity() (direct and via use_tool).

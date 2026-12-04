@@ -43,19 +43,21 @@ Contract:
 - Preserves explicit identity fields only when they do not conflict with the
   protected current-slot binding. A foreign client_session_id or any cached-
   slot continuity_token is denied before the call can override attribution;
-  the denial names the protected agent_uuid and recovery action (omitting
-  reusable proof values like client_session_id and continuity_token so a
-  subagent sharing the driver's hook slot cannot extract the driver's proof),
-  reflects whether omitting client_session_id will auto-inject on retry, and
-  warns separate subagents not to adopt the driver's identity.
+  the denial names the protected agent_uuid and recovery action, never prints
+  any stored continuity_token, avoids echoing the slot's client_session_id on
+  mismatch denials (so a subagent that passed a wrong proof is steered to
+  spawn_reason="subagent" rather than nudged to copy the driver's session id;
+  same-slot client_session_id visibility remains governed by the Known
+  residual below), and reflects whether omitting client_session_id will
+  auto-inject on retry.
 - Reads ONLY the slot-scoped session cache (slot = Claude session_id via
   _session_lookup; no workspace-flat fallback). With the post-identity
   subagent guard, the slot cache holds the driver's identity. On Antigravity
-  (--host agy), PreToolUse also evaluates verified slot-bound current-turn
-  transcripts (requiring a complete turn prefix) using Stop's chronological
-  selection rules so Turn-1 mints, idle-slot replacements, same-turn declared
-  handoffs, and same-UUID resumes match what Stop will commit across mismatch
-  checks, identity/mint guards, and injection.
+  (--host agy), PreToolUse also evaluates verified host-app-data slot-bound
+  current-turn transcripts using Stop's chronological selection rules so
+  Turn-1 mints, idle-slot replacements, same-turn declared handoffs, and
+  same-UUID resumes match what Stop will commit across mismatch checks,
+  identity/mint guards, and injection.
 - Claude emits hookSpecificOutput.updatedInput without a permission decision,
   so its normal permission flow is unchanged. Codex requires
   permissionDecision="allow" whenever updatedInput is returned. Codex rewrites
@@ -941,16 +943,28 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
       idle past the session TTL with no current-turn replacement; still guards
       against foreign proof and bare identity(), but is NOT auto-injected.
     - ``"truncated"``: the current turn exceeded the 2 MiB transcript scan
-      window without reaching its boundary; withholds auto-injection and
-      foreign-proof denies (a same-turn handoff may have scrolled off) while
-      retaining any live cached binding for bare-identity and duplicate-mint
-      guards.
-    - ``"truncated_idle"``: same truncated-turn safeguard over an idle cache;
-      withholds auto-injection and foreign-proof denies (so a scrolled-off
-      replacement session's explicit proof is not falsely rejected) while
-      retaining bare-identity protection.
+      window without reaching its boundary (and without a visible live-slot
+      lineage switch) or hit a corrupt/gapped transcript; withholds
+      auto-injection while retaining any live cached binding for foreign-proof,
+      bare-identity, and duplicate-mint guards.
+    - ``"truncated_idle"``: same incomplete-turn safeguard over an idle cache;
+      withholds auto-injection while retaining idle-slot foreign-proof and
+      bare-identity protection.
+    - ``"conflicting_slot"``: payload carries disagreeing ``conversationId`` and
+      ``session_id`` values; withholds auto-injection and refuses identity
+      mints, assertions, or explicit slot-bound proofs.
     - ``"none"``: no usable or idle binding found.
     """
+    try:
+        try:
+            from stop_hook_event import _has_conflicting_agy_slot_ids
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
+        if _has_conflicting_agy_slot_ids(data):
+            return {}, "conflicting_slot"
+    except Exception:
+        pass
+
     cached: dict = {}
     is_live_cache = False
     is_idle_cache = False
@@ -1002,22 +1016,36 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                 data,
                 require_slot_bound=True,
             )
-            if (
-                inspection.truncated_without_start
-                or inspection.corrupt_or_gapped
-                or inspection.has_partial_eof_write
-            ):
-                # The turn exceeded the 2 MiB scan window without reaching its
-                # turn boundary (or hit a corrupt/gapped/partial transcript tail),
-                # so an earlier handoff or first mint may have scrolled off or
-                # remain unverified. Withhold auto-injection while retaining any
-                # cached binding for bare-identity and duplicate-mint guards.
+            if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
                     return cached, "truncated"
                 if is_idle_cache and cached:
                     return cached, "truncated_idle"
                 return {}, "truncated"
             candidates = inspection.candidates
+            if inspection.truncated_without_start:
+                # On a live slot, a declared lineage switch or same-UUID CSID
+                # rotation visible inside the 2 MiB tail window is still
+                # authoritative (matching Stop's _recover_agy_identity_with_status).
+                if is_live_cache and cached and candidates:
+                    chosen, _ = resolve_agy_turn_candidates(
+                        candidates,
+                        current=cached,
+                        inherited=False,
+                        slot=slot,
+                        truncated_without_start=True,
+                    )
+                    if (
+                        chosen
+                        and str(chosen.get("uuid") or "").strip()
+                        and str(chosen.get("client_session_id") or "").strip()
+                    ):
+                        return chosen, "turn_transcript"
+                if is_live_cache and cached:
+                    return cached, "truncated"
+                if is_idle_cache and cached:
+                    return cached, "truncated_idle"
+                return {}, "truncated"
             if candidates:
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
@@ -1058,14 +1086,33 @@ def _decide_agy(data: dict, raw: str) -> dict:
         return allow
 
     binding, binding_state = _agy_effective_binding(data, raw)
+    if binding_state == "conflicting_slot":
+        ambiguous_msg = (
+            "Refusing governance identity or proof call because hook payload "
+            "carries conflicting conversationId and session_id."
+        )
+        if suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES:
+            return _deny_output(ambiguous_msg, host="agy")
+        if _has_slot_bound_proof(tool_input):
+            return _deny_output(ambiguous_msg, host="agy")
+        if suffix in GATEWAY_SUFFIXES:
+            inner_tool = str(
+                tool_input.get("tool_name") or tool_input.get("name") or ""
+            ).strip().casefold()
+            inner_args, _, _ = _parse_agy_gateway_args(tool_input)
+            if (
+                inner_tool in ANCHORED_MINT_SUFFIXES
+                or inner_tool in IDENTITY_ASSERT_SUFFIXES
+                or inner_args is None
+                or _has_slot_bound_proof(inner_args)
+            ):
+                return _deny_output(ambiguous_msg, host="agy")
     binding_idle = binding_state in ("idle", "truncated_idle")
     can_inject = binding_state in ("live", "turn_transcript")
-    # On any truncated turn (>2 MiB without turn boundary), a valid same-turn
-    # handoff or idle-slot replacement may have scrolled off, so skip
-    # foreign-proof mismatch checks (avoiding false denies on the replacement
-    # session's CSID) while keeping bare-identity and duplicate-mint guards
-    # active and withholding injection.
-    proof_binding = {} if binding_state in ("truncated", "truncated_idle") else binding
+    # Keep any cached binding authoritative against unverified conflicting proof
+    # even when the current turn's transcript is incomplete/truncated, while
+    # withholding automatic injection until a binding is verified.
+    proof_binding = binding
 
     if suffix in GATEWAY_SUFFIXES:
         inner_tool = str(
@@ -1251,10 +1298,11 @@ def _foreign_slot_proof_reason(
             or value.strip() != expected.strip()
         ):
             # Surface the protected agent_uuid and recovery guidance without
-            # disclosing reusable proof values (client_session_id or
-            # continuity_token), because on hosts where subagents share the
-            # driver's hook slot a subagent would otherwise receive the
-            # driver's proof in the denial text.
+            # printing continuity_token (a cross-process bearer secret) or
+            # echoing the slot's client_session_id on mismatch denials (which
+            # would nudge a misconfigured subagent to copy the driver's CSID
+            # instead of starting a spawn_reason="subagent" session; see Known
+            # residual above for same-slot injection behavior).
             if uuid and csid:
                 missing_stored_tok = field == "continuity_token" and not (
                     isinstance(expected, str) and expected.strip()
