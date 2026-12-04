@@ -192,11 +192,50 @@ def _state_path(
     )
 
 
+_MAX_DIAGNOSTIC_STATE_BYTES = 262_144
+
+
+def _read_bounded_regular_json(
+    path: Path, *, max_bytes: int, require_private_owner: bool = False
+) -> dict[str, Any]:
+    """Open ``path`` once with O_NOFOLLOW, verify fstat/size, and parse JSON."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return {}
+        if require_private_owner and os.name != "nt":
+            getuid = getattr(os, "getuid", None)
+            if info.st_mode & 0o077 or (callable(getuid) and info.st_uid != getuid()):
+                return {}
+        raw = os.read(fd, max_bytes + 1)
+        if len(raw) > max_bytes:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _state_paths(
     workspace: Path,
     slot: str,
     *,
     deadline: float | None = None,
+    max_bytes: int | None = None,
     host: str = "",
 ) -> list[Path]:
     directory = _state_path(workspace, slot, host=host).parent
@@ -208,11 +247,17 @@ def _state_paths(
     def add_if_owned(path: Path) -> bool:
         if deadline is not None and time.monotonic() >= deadline:
             return False
-        if path in paths or not path.is_file():
+        if path in paths:
             return True
+        if max_bytes is not None:
+            parsed = _read_bounded_regular_json(path, max_bytes=max_bytes)
+        else:
+            if not path.is_file():
+                return True
+            parsed = _read_json(path)
         # Legacy sanitized names can collide. Trust only the exact raw slot
         # persisted inside the state, never the filename prefix alone.
-        if _read_json(path).get("slot") == slot:
+        if parsed.get("slot") == slot:
             paths.append(path)
             seen.add(path)
         return True
@@ -291,6 +336,7 @@ def _state_has_valid_mac(state: dict[str, Any], token: str) -> bool:
     return (
         isinstance(supplied, str)
         and len(supplied) == 64
+        and supplied.isascii()
         and bool(token)
         and hmac.compare_digest(supplied, _state_mac(state, token))
     )
@@ -1546,6 +1592,96 @@ def _rollback_batch_leases(
     )
 
 
+def _find_own_session_blocking_lease(
+    workspace: Path,
+    slot: str,
+    *,
+    blocking_lease_id: str,
+    held_by_uuid: str,
+    current_tool_use_id: str,
+    token: str,
+    deadline: float | None = None,
+    host: str = "",
+) -> dict[str, Any] | None:
+    """Return prior-edit lease metadata if THIS session holds the blocking lease.
+
+    On hosts without a PostToolUseFailure hook (e.g. Codex), a failed edit
+    leaves its per-call lease active until TTL expiry. Likewise, a timed-out
+    acquire recorded under ``pending_acquires`` (#501) may have committed on the
+    lease plane and block the next edit in the same session. Matching against
+    trusted local state files for the same slot lets the block message tell the
+    caller it hit its own stale edit lease rather than falsely blaming another
+    agent. Bounded by ``deadline`` and defensive against corrupt state records
+    so a diagnostic failure can never displace a confirmed ``held_by_other``
+    block.
+    """
+    if not slot or (not blocking_lease_id and not held_by_uuid):
+        return None
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
+    for path in _state_paths(
+        workspace,
+        slot,
+        deadline=deadline,
+        max_bytes=_MAX_DIAGNOSTIC_STATE_BYTES,
+        host=host,
+    ):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        try:
+            data = _read_bounded_regular_json(
+                path,
+                max_bytes=_MAX_DIAGNOSTIC_STATE_BYTES,
+                require_private_owner=True,
+            )
+            if not data:
+                continue
+            prior_tool_use_id = str(data.get("tool_use_id") or "")
+            if current_tool_use_id and prior_tool_use_id == current_tool_use_id:
+                continue
+            if not _state_has_valid_mac(data, token) or not _state_is_bound(
+                data,
+                workspace=workspace,
+                slot=slot,
+                tool_use_id=prior_tool_use_id,
+                host=host or None,
+            ):
+                continue
+        except Exception as exc:
+            _debug(f"skipping unreadable lease state during contention lookup ({path}): {exc}")
+            continue
+        leases = data.get("leases")
+        if isinstance(leases, dict):
+            for entry in leases.values():
+                if not isinstance(entry, dict):
+                    continue
+                entry_lease_id = str(entry.get("lease_id") or "")
+                entry_holder = str(entry.get("holder_uuid") or data.get("holder_uuid") or "")
+                if (blocking_lease_id and entry_lease_id == blocking_lease_id) or (
+                    held_by_uuid and entry_holder == held_by_uuid
+                ):
+                    return {
+                        "tool_use_id": prior_tool_use_id or str(entry.get("tool_use_id") or ""),
+                        "lease_id": entry_lease_id,
+                        "holder_uuid": entry_holder,
+                        "host": str(entry.get("host") or data.get("host") or ""),
+                    }
+        pending = data.get("pending_acquires")
+        if isinstance(pending, dict):
+            for entry in pending.values():
+                if not isinstance(entry, dict):
+                    continue
+                entry_holder = str(entry.get("holder_uuid") or data.get("holder_uuid") or "")
+                if held_by_uuid and entry_holder == held_by_uuid:
+                    return {
+                        "tool_use_id": prior_tool_use_id or str(entry.get("tool_use_id") or ""),
+                        "lease_id": blocking_lease_id,
+                        "holder_uuid": entry_holder,
+                        "host": str(entry.get("host") or data.get("host") or ""),
+                    }
+    return None
+
+
 def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     if not _enabled():
         return 0
@@ -1816,15 +1952,47 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
         rollback()
         if result.get("error") == "held_by_other":
             expires_at = result.get("expires_at", "?")
+            blocking_lease_id = str(result.get("blocking_lease_id") or "")
+            held_by_uuid = str(result.get("held_by_uuid") or "")
+            eta = _self_heal_eta(expires_at)
+            diag_deadline = min(deadline, time.monotonic() + 0.25)
+            try:
+                own_prior = _find_own_session_blocking_lease(
+                    workspace,
+                    payload.session_id,
+                    blocking_lease_id=blocking_lease_id,
+                    held_by_uuid=held_by_uuid,
+                    current_tool_use_id=payload.tool_use_id,
+                    token=token,
+                    deadline=diag_deadline,
+                    host=payload.host,
+                )
+            except Exception as exc:
+                _debug(f"own-session lease diagnostic failed: {exc}")
+                own_prior = None
+            if own_prior is not None:
+                prior_tid = own_prior.get("tool_use_id") or "?"
+                return _block(
+                    "BLOCKED: file lease held by an earlier uncompleted or concurrent edit in this session\n"
+                    f"  Path: {file_path}\n"
+                    f"  Surface: {result.get('surface_id') or surface_id}\n"
+                    f"  Blocking lease: {blocking_lease_id or '?'} (prior tool_use_id={prior_tid})\n"
+                    f"  Expires: {expires_at}{eta}\n"
+                    "An earlier or concurrent edit in this same session holds the lease "
+                    "(for example, a sibling subagent edit or a failed patch on a host "
+                    "without PostToolUseFailure cleanup).\n"
+                    "Best action: wait for the short-lived lease above to clear or expire, "
+                    "then retry this edit (or edit a different file in the meantime)."
+                )
             return _block(
                 "BLOCKED: file lease held by another agent\n"
                 f"  Path: {file_path}\n"
                 f"  Surface: {result.get('surface_id') or surface_id}\n"
-                f"  Blocking lease: {result.get('blocking_lease_id', '?')}\n"
+                f"  Blocking lease: {blocking_lease_id or '?'}\n"
                 # The holder is the other edit's per-call lease identity, not an
                 # agent UUID that can be looked up in governance (#453).
-                f"  Held by (another edit's lease holder): {result.get('held_by_uuid', '?')}\n"
-                f"  Expires: {expires_at}{_self_heal_eta(expires_at)}\n"
+                f"  Held by (another edit's lease holder): {held_by_uuid or '?'}\n"
+                f"  Expires: {expires_at}{eta}\n"
                 "This lease self-heals: file leases auto-expire at the time above even if the "
                 "holding session died without releasing.\n"
                 "Best action: wait for it to clear or edit a different file. Force-release "

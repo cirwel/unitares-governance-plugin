@@ -349,14 +349,24 @@ if (
                 slot_idle = False
         if not slot_idle:
             origin = str(existing.get("onboard_origin") or "").strip() or "unknown"
+            if host == "codex":
+                rewritten = ", ".join(sorted(CODEX_REWRITE_SUFFIXES))
+                injection_note = (
+                    f"the hook adds its client_session_id ({cached_csid}) only to "
+                    f"{rewritten}; pass client_session_id={cached_csid} explicitly on "
+                    "every other governance call."
+                )
+            else:
+                injection_note = (
+                    f"the hook adds its client_session_id ({cached_csid}) to governance calls, "
+                    "so call check_working_state or sync_state directly."
+                )
             _emit_deny(
                 f"This process is already bound to governance as agent_uuid {cached_uuid} "
                 f"(onboard_origin={origin}). force_new would mint a second identity for "
-                "the same process. Keep using the bound one: the hook adds its "
-                f"client_session_id ({cached_csid}) to governance calls, so call "
-                "check_working_state or sync_state directly. If you deliberately need "
-                "a new identity here (a real spawn or handoff), call again with "
-                'parent_agent_id or spawn_reason="explicit".'
+                f"the same process. Keep using the bound one: {injection_note} "
+                "If you deliberately need a new identity here (a real spawn or handoff), "
+                'call again with parent_agent_id or spawn_reason="explicit".'
             )
 
     # 2. `server_rejected` slot unparented `force_new` guards: align PreToolUse

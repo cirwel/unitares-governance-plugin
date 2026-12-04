@@ -308,6 +308,16 @@ def normalize_codex(payload: Mapping[str, Any]) -> StopHookEvent:
     )
 
 
+def _has_conflicting_agy_slot_ids(payload: Mapping[str, Any]) -> bool:
+    """Return True when an Antigravity payload carries disagreeing slot IDs."""
+    ids = {
+        str(payload.get(key) or "").strip()
+        for key in ("conversationId", "session_id")
+        if isinstance(payload.get(key), str) and str(payload.get(key) or "").strip()
+    }
+    return len(ids) > 1
+
+
 def _brain_session_mismatch(parts: tuple[str, ...], session_id: str) -> bool:
     """Return True if ``parts`` contains ``brain/<id>`` that does not match ``session_id``."""
     if not session_id or "brain" not in parts:
@@ -316,8 +326,134 @@ def _brain_session_mismatch(parts: tuple[str, ...], session_id: str) -> bool:
     return idx + 1 < len(parts) and parts[idx + 1] != session_id
 
 
-def _agy_transcript_candidates(payload: Mapping[str, Any], session_id: str) -> list[str]:
+def _brain_session_bound(parts: tuple[str, ...], session_id: str) -> bool:
+    """Return True only when ``parts`` explicitly contains ``brain/<session_id>``."""
+    if not session_id or "brain" not in parts:
+        return False
+    idx = parts.index("brain")
+    return idx + 1 < len(parts) and parts[idx + 1] == session_id
+
+
+def _is_group_writable_to_others(st: os.stat_result) -> bool:
+    """Return True when ``S_IWGRP`` exposes write access beyond the owner's exclusive UPG."""
+    if not (st.st_mode & stat.S_IWGRP):
+        return False
+    if st.st_gid != st.st_uid:
+        return True
+    try:
+        import grp
+        import pwd
+
+        owner_name = pwd.getpwuid(st.st_uid).pw_name
+        members = [m for m in grp.getgrgid(st.st_gid).gr_mem if m and m != owner_name]
+        if members:
+            return True
+        if any(
+            entry.pw_uid != st.st_uid and entry.pw_gid == st.st_gid
+            for entry in pwd.getpwall()
+        ):
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _mode_and_owner_safe(st: os.stat_result, *, check_write_bits: bool = True) -> bool:
+    """Verify owner matches current UID and (when requested) no foreign write bits exist."""
+    if os.name == "nt":
+        return True
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid) and st.st_uid != getuid():
+        return False
+    if check_write_bits:
+        if st.st_mode & stat.S_IWOTH:
+            return False
+        if _is_group_writable_to_others(st):
+            return False
+    return True
+
+
+def _trusted_agy_brain_roots() -> list[Path]:
+    """Return trusted Antigravity ``brain`` root directories for the current user."""
+    roots: list[Path] = []
+    raw_app_dir = (os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "").strip()
+    if raw_app_dir.startswith("/") and ".." not in Path(raw_app_dir).parts:
+        roots.append(Path(raw_app_dir) / "brain")
+    home = Path.home()
+    roots.extend(
+        (
+            home / ".gemini" / "antigravity" / "brain",
+            home / ".gemini" / "antigravity-cli" / "brain",
+            home / ".antigravity" / "brain",
+        )
+    )
+    return roots
+
+
+def _dir_is_safe_owned(path: Path) -> bool:
+    """Verify an existing directory is a real directory with safe owner/write bits."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    return _mode_and_owner_safe(st)
+
+
+def _is_trusted_slot_bound_transcript(cand: str, session_id: str) -> bool:
+    """Return True iff ``cand`` resolves to ``<trusted_brain>/<session_id>/.system_generated/logs/transcript.jsonl``."""
+    if not session_id or "/" in session_id or session_id in (".", ".."):
+        return False
+    cand_norm = os.path.normpath(cand)
+    cand_real = os.path.realpath(cand)
+    rel_suffix = f"{session_id}/.system_generated/logs/transcript.jsonl"
+    for brain_root in _trusted_agy_brain_roots():
+        root_norm = os.path.normpath(str(brain_root))
+        if cand_norm != f"{root_norm}/{rel_suffix}":
+            continue
+        root_real = os.path.realpath(root_norm)
+        if cand_real != f"{root_real}/{rel_suffix}":
+            continue
+        session_root = Path(root_real) / session_id
+        if not all(
+            _dir_is_safe_owned(d)
+            for d in (
+                Path(root_real),
+                session_root,
+                session_root / ".system_generated",
+                session_root / ".system_generated" / "logs",
+            )
+        ):
+            return False
+        return True
+    return False
+
+
+def _candidate_exists_or_inaccessible(path: str) -> bool:
+    """Return True unless ``lstat(path)`` proves the path does not exist."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _agy_transcript_candidates(
+    payload: Mapping[str, Any],
+    session_id: str,
+    *,
+    require_slot_bound: bool = False,
+) -> list[str]:
     """Return validated candidate transcript paths for an Antigravity payload."""
+    if _has_conflicting_agy_slot_ids(payload):
+        return []
+    if require_slot_bound and not session_id:
+        return []
     candidates: list[str] = []
     for key in ("transcriptPath", "transcript_path"):
         raw = payload.get(key)
@@ -332,7 +468,9 @@ def _agy_transcript_candidates(payload: Mapping[str, Any], session_id: str) -> l
                 f"{art_clean}/.system_generated/logs/transcript.jsonl"
             )
 
-    valid: list[str] = []
+    trusted_bound: list[str] = []
+    brain_bound: list[str] = []
+    other: list[str] = []
     for cand in candidates:
         if not cand.startswith("/") or not cand.endswith(".jsonl"):
             continue
@@ -341,17 +479,50 @@ def _agy_transcript_candidates(payload: Mapping[str, Any], session_id: str) -> l
         parts = Path(cand).parts
         if ".." in parts:
             continue
-        if _brain_session_mismatch(parts, session_id):
-            continue
         real_parts = Path(os.path.realpath(cand)).parts
-        if _brain_session_mismatch(real_parts, session_id):
+        is_trusted = bool(session_id) and _is_trusted_slot_bound_transcript(
+            cand, session_id
+        )
+        if require_slot_bound:
+            if is_trusted and cand not in trusted_bound:
+                trusted_bound.append(cand)
             continue
-        if cand not in valid:
-            valid.append(cand)
-    return valid
+        if _brain_session_mismatch(parts, session_id) or _brain_session_mismatch(
+            real_parts, session_id
+        ):
+            continue
+        if is_trusted:
+            if cand not in trusted_bound:
+                trusted_bound.append(cand)
+        elif (
+            bool(session_id)
+            and _brain_session_bound(parts, session_id)
+            and _brain_session_bound(real_parts, session_id)
+        ):
+            if cand not in brain_bound:
+                brain_bound.append(cand)
+        elif cand not in other:
+            other.append(cand)
+    if require_slot_bound:
+        return trusted_bound
+    # Prefer trusted host app-data transcripts over workspace brain/<slot>
+    # lookalikes so Stop and PreToolUse never disagree when both exist; fall
+    # back to workspace brain/<slot> or ``other`` only when higher-priority
+    # derived paths are genuinely absent on disk.
+    present_trusted = [p for p in trusted_bound if _candidate_exists_or_inaccessible(p)]
+    if present_trusted:
+        return present_trusted
+    present_brain = [p for p in brain_bound if _candidate_exists_or_inaccessible(p)]
+    if present_brain:
+        return present_brain
+    if other:
+        return other
+    return trusted_bound if trusted_bound else brain_bound
 
 
-def _open_regular_transcript_fd(path: str) -> int | None:
+def _open_regular_transcript_fd(
+    path: str, *, check_write_bits: bool = False
+) -> int | None:
     """Open ``path`` non-blocking without following a terminal symlink, verifying regular file and owner."""
     flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -360,11 +531,9 @@ def _open_regular_transcript_fd(path: str) -> int | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
-            return None
-        getuid = getattr(os, "getuid", None)
-        if callable(getuid) and st.st_uid != getuid():
+        if not stat.S_ISREG(st.st_mode) or not _mode_and_owner_safe(
+            st, check_write_bits=check_write_bits
+        ):
             os.close(fd)
             return None
         return fd
@@ -410,11 +579,14 @@ def _read_agy_transcript_tail(
     session_id: str,
     *,
     check_subagent: bool = True,
+    require_slot_bound: bool = False,
 ) -> tuple[list[bytes], bool, bool, str, bool] | None:
     """Return ``(lines, truncated_at_start, is_subagent, transcript_path, has_partial_eof_write)``."""
     window = _AGY_TRANSCRIPT_TAIL_BYTES
-    for path in _agy_transcript_candidates(payload, session_id):
-        fd = _open_regular_transcript_fd(path)
+    for path in _agy_transcript_candidates(
+        payload, session_id, require_slot_bound=require_slot_bound
+    ):
+        fd = _open_regular_transcript_fd(path, check_write_bits=require_slot_bound)
         if fd is None:
             continue
         try:
@@ -453,9 +625,16 @@ def _read_agy_transcript_tail(
     return None
 
 
-def _tail_missing_is_inconclusive(payload: Mapping[str, Any], session_id: str) -> bool:
+def _tail_missing_is_inconclusive(
+    payload: Mapping[str, Any],
+    session_id: str,
+    *,
+    require_slot_bound: bool = False,
+) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
-    for cand in _agy_transcript_candidates(payload, session_id):
+    for cand in _agy_transcript_candidates(
+        payload, session_id, require_slot_bound=require_slot_bound
+    ):
         try:
             os.lstat(cand)
             return True
@@ -1109,6 +1288,38 @@ def _unwrap_agy_arg_string(value: Any) -> Any:
     return value
 
 
+def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Flatten up to two nested ``kwargs`` layers, returning None on malformed/conflicting proof."""
+    flat: dict[str, Any] = {k: _unwrap_agy_arg_string(v) for k, v in raw_args.items() if k != "kwargs"}
+    layer: Mapping[str, Any] = raw_args
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return flat
+        nested = _unwrap_agy_arg_string(layer.get("kwargs"))
+        if nested is None:
+            return flat
+        if not isinstance(nested, dict):
+            return None
+        for key in (
+            "client_session_id",
+            "continuity_token",
+            "agent_uuid",
+            "parent_agent_id",
+            "spawn_reason",
+        ):
+            v_outer = flat.get(key)
+            v_inner = _unwrap_agy_arg_string(nested.get(key)) if key in nested else None
+            has_outer = v_outer is not None and not (isinstance(v_outer, str) and not v_outer.strip())
+            has_inner = v_inner is not None and not (isinstance(v_inner, str) and not v_inner.strip())
+            if has_outer and has_inner and str(v_outer).strip() != str(v_inner).strip():
+                return None
+        for k, v in nested.items():
+            if k != "kwargs":
+                flat[k] = _unwrap_agy_arg_string(v)
+        layer = nested
+    return None if "kwargs" in layer else flat
+
+
 def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[str, str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
     raw_calls = entry.get("tool_calls")
@@ -1120,7 +1331,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             continue
         name = str(call.get("name") or "").strip()
         args = call.get("args") if isinstance(call.get("args"), dict) else {}
-        tool_args: dict[str, Any] = {}
+        tool_args: dict[str, Any] | None = None
         matched_tool = ""
         if name == "call_mcp_tool":
             server = str(_unwrap_agy_arg_string(args.get("ServerName")) or "").strip().casefold()
@@ -1130,20 +1341,30 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                 if tool in _AGY_ONBOARD_TOOLS:
                     matched_tool = tool
                     if isinstance(unwrapped_args, dict):
-                        tool_args = unwrapped_args
+                        tool_args = _flatten_onboard_tool_args(unwrapped_args)
+                    elif unwrapped_args is None:
+                        tool_args = {}
                 elif tool == "use_tool" and isinstance(unwrapped_args, dict):
-                    inner_tool = str(
-                        unwrapped_args.get("tool_name") or unwrapped_args.get("name") or ""
-                    ).strip().casefold()
-                    if inner_tool in _AGY_ONBOARD_TOOLS:
-                        matched_tool = inner_tool
-                        inner_args = _unwrap_agy_arg_string(
-                            unwrapped_args.get("arguments")
-                            if "arguments" in unwrapped_args
-                            else unwrapped_args.get("args")
-                        )
-                        if isinstance(inner_args, dict):
-                            tool_args = inner_args
+                    outer_flat = _flatten_onboard_tool_args(unwrapped_args)
+                    if outer_flat is not None:
+                        inner_tool = str(
+                            outer_flat.get("tool_name") or outer_flat.get("name") or ""
+                        ).strip().casefold()
+                        if inner_tool in _AGY_ONBOARD_TOOLS:
+                            matched_tool = inner_tool
+                            inner_raw = _unwrap_agy_arg_string(
+                                outer_flat.get("arguments")
+                                if "arguments" in outer_flat
+                                else outer_flat.get("args")
+                            )
+                            if inner_raw is None:
+                                inner_raw = {}
+                            if isinstance(inner_raw, dict):
+                                tool_args = _flatten_onboard_tool_args(inner_raw)
+                                if tool_args is not None and "client_session_id" not in tool_args:
+                                    outer_csid = outer_flat.get("client_session_id")
+                                    if isinstance(outer_csid, str) and outer_csid.strip():
+                                        tool_args["client_session_id"] = outer_csid.strip()
         else:
             lowered = name.casefold()
             for prefix in ("mcp__", "mcp_"):
@@ -1152,15 +1373,43 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                     for server in sorted(_AGY_GOVERNANCE_SERVERS, key=len, reverse=True):
                         for sep in ("__", "_"):
                             tag = f"{server}{sep}"
-                            if rest.startswith(tag) and rest[len(tag):] in _AGY_ONBOARD_TOOLS:
-                                matched_tool = rest[len(tag):]
-                                tool_args = {
-                                    k: _unwrap_agy_arg_string(v) for k, v in args.items()
-                                }
+                            if not rest.startswith(tag):
+                                continue
+                            suffix_cand = rest[len(tag):]
+                            if suffix_cand in _AGY_ONBOARD_TOOLS:
+                                matched_tool = suffix_cand
+                                tool_args = _flatten_onboard_tool_args(args)
+                                break
+                            if suffix_cand == "use_tool":
+                                outer_flat = _flatten_onboard_tool_args(args)
+                                if outer_flat is not None:
+                                    inner_tool = str(
+                                        outer_flat.get("tool_name")
+                                        or outer_flat.get("name")
+                                        or ""
+                                    ).strip().casefold()
+                                    if inner_tool in _AGY_ONBOARD_TOOLS:
+                                        matched_tool = inner_tool
+                                        inner_raw = _unwrap_agy_arg_string(
+                                            outer_flat.get("arguments")
+                                            if "arguments" in outer_flat
+                                            else outer_flat.get("args")
+                                        )
+                                        if inner_raw is None:
+                                            inner_raw = {}
+                                        if isinstance(inner_raw, dict):
+                                            tool_args = _flatten_onboard_tool_args(inner_raw)
+                                            if (
+                                                tool_args is not None
+                                                and "client_session_id" not in tool_args
+                                            ):
+                                                outer_csid = outer_flat.get("client_session_id")
+                                                if isinstance(outer_csid, str) and outer_csid.strip():
+                                                    tool_args["client_session_id"] = outer_csid.strip()
                                 break
                         if matched_tool:
                             break
-        if not matched_tool:
+        if not matched_tool or tool_args is None:
             continue
         if matched_tool == "identity" and not (
             tool_args.get("resume") is True
@@ -1364,12 +1613,43 @@ def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
 
 def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
+    *,
+    require_slot_bound: bool = False,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
-    session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
-    tail = _read_agy_transcript_tail(payload, session_id, check_subagent=False)
+    if _has_conflicting_agy_slot_ids(payload):
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=None,
+            corrupt_or_gapped=True,
+            has_partial_eof_write=False,
+            truncated_without_start=False,
+            last_step=None,
+        )
+    conv_id = str(payload.get("conversationId") or "").strip()
+    sess_id = str(payload.get("session_id") or "").strip()
+    session_id = conv_id or sess_id
+    if require_slot_bound and not session_id:
+        return _AgyTurnOnboardInspection(
+            candidates=[],
+            failed_attempts=[],
+            turn_boundary_step=None,
+            corrupt_or_gapped=False,
+            has_partial_eof_write=False,
+            truncated_without_start=False,
+            last_step=None,
+        )
+    tail = _read_agy_transcript_tail(
+        payload,
+        session_id,
+        check_subagent=False,
+        require_slot_bound=require_slot_bound,
+    )
     if tail is None:
-        missing_inconc = _tail_missing_is_inconclusive(payload, session_id)
+        missing_inconc = _tail_missing_is_inconclusive(
+            payload, session_id, require_slot_bound=require_slot_bound
+        )
         return _AgyTurnOnboardInspection(
             candidates=[],
             failed_attempts=[],
@@ -1493,13 +1773,24 @@ def _inspect_current_turn_agy_onboards_internal(
 
 def inspect_current_turn_agy_onboards(
     payload: Mapping[str, Any],
+    *,
+    require_slot_bound: bool = False,
+    require_complete_turn: bool = False,
 ) -> tuple[
     list[tuple[dict[str, Any], dict[str, str]]],
     list[dict[str, Any]],
     int | None,
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
-    info = _inspect_current_turn_agy_onboards_internal(payload)
+    info = _inspect_current_turn_agy_onboards_internal(
+        payload, require_slot_bound=require_slot_bound
+    )
+    if require_complete_turn and (
+        info.truncated_without_start
+        or info.corrupt_or_gapped
+        or info.has_partial_eof_write
+    ):
+        return [], [], None
     return info.candidates, info.failed_attempts, info.turn_boundary_step
 
 
@@ -1509,6 +1800,88 @@ def find_current_turn_agy_onboards(
     """Return chronological ``(candidates, turn_boundary_step)`` for the current agy turn."""
     candidates, _failed, turn_boundary_step = inspect_current_turn_agy_onboards(payload)
     return candidates, turn_boundary_step
+
+
+def resolve_agy_turn_candidates(
+    candidates: list[tuple[dict[str, Any], dict[str, str]]],
+    *,
+    current: Mapping[str, Any] | None = None,
+    inherited: bool = False,
+    slot: str = "",
+    truncated_without_start: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Apply chronological agy slot-binding rules to current-turn candidates.
+
+    Shared by Stop transcript recovery and PreToolUse Turn-1 fallback so both
+    paths select the exact same binding after initial mints, same-UUID resumes,
+    and declared lineage switches while ignoring unparented duplicate mints.
+    Returns ``(chosen_state_or_None, matched_existing)``.
+    """
+    state = dict(current or {})
+    state_uuid = str(state.get("uuid") or "").strip()
+    state_csid = str(state.get("client_session_id") or "").strip()
+    state_inherited = bool(inherited)
+
+    mutated = False
+    matched_existing = False
+    # Evaluate candidates in chronological order so that on an unbound/idle
+    # slot the FIRST valid mint binds the slot and any subsequent unparented
+    # duplicate in the same turn is rejected by live-slot protection.
+    for candidate, meta in candidates:
+        cand_uuid = str(candidate.get("uuid") or "").strip()
+        cand_csid = str(candidate.get("client_session_id") or "").strip()
+        if not cand_uuid or not cand_csid:
+            continue
+        is_new = candidate.get("_is_new")
+        lineage_rejected = bool(candidate.get("_lineage_rejected"))
+        public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
+        entry_cache = {
+            **public_fields,
+            "continuity_token": "",
+            "prior_process": False,
+            "schema_version": 2,
+            "slot": slot,
+        }
+        if not state_uuid or not state_csid or state_inherited:
+            if truncated_without_start:
+                # First-mint-wins on an unbound/idle slot requires seeing
+                # from the turn start; stay inconclusive on >2 MB tails.
+                return None, False
+            state = {**state, **entry_cache}
+            state_uuid = cand_uuid
+            state_csid = cand_csid
+            state_inherited = False
+            mutated = True
+            continue
+        if cand_uuid == state_uuid:
+            if cand_csid == state_csid:
+                matched_existing = True
+                continue
+            if meta.get("tool") in ("identity", "bind_session") or is_new is False:
+                if state.get("onboard_origin"):
+                    entry_cache["onboard_origin"] = state["onboard_origin"]
+                if state.get("onboard_origin_basis"):
+                    entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
+            state = {**state, **entry_cache}
+            state_csid = cand_csid
+            mutated = True
+            continue
+        # Protect a live, non-idle slot binding against silent overwrites by
+        # unparented duplicate mints, mismatched parent_agent_id, rejected
+        # server lineage dispositions (e.g. rejected_coincidental), or
+        # foreign identity/bind_session resumes (#416).
+        declared_switch = (
+            meta.get("tool") in ("onboard", "start_session")
+            and meta.get("parent_agent_id") == state_uuid
+            and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+            and not lineage_rejected
+        )
+        if declared_switch:
+            state = {**state, **entry_cache}
+            state_uuid = cand_uuid
+            state_csid = cand_csid
+            mutated = True
+    return (state if mutated else None), matched_existing
 
 
 def _recover_agy_identity_with_status(
@@ -1565,74 +1938,32 @@ def _recover_agy_identity_with_status(
 
     def _commit_if_eligible(current: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal chosen, matched_existing, blocked_by_truncation
-        state = dict(current)
-        state_uuid = str(state.get("uuid") or "").strip()
-        state_csid = str(state.get("client_session_id") or "").strip()
-        state_inherited = bool(state.get("prior_process"))
+        state_uuid = str(current.get("uuid") or "").strip()
+        state_csid = str(current.get("client_session_id") or "").strip()
+        state_inherited = bool(current.get("prior_process"))
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid, state_csid):
                 state_inherited = True
-
-        mutated = False
-        # Evaluate candidates in chronological order so that on an unbound/idle
-        # slot the FIRST valid mint binds the slot and any subsequent unparented
-        # duplicate in the same turn is rejected by live-slot protection.
-        for candidate, meta in candidates:
-            cand_uuid = str(candidate.get("uuid") or "").strip()
-            cand_csid = str(candidate.get("client_session_id") or "").strip()
-            is_new = candidate.get("_is_new")
-            lineage_rejected = bool(candidate.get("_lineage_rejected"))
-            public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
-            entry_cache = {
-                **public_fields,
-                "continuity_token": "",
-                "prior_process": False,
-                "schema_version": 2,
-                "slot": slot_clean,
-            }
-            if not state_uuid or not state_csid or state_inherited:
-                if truncated_without_start:
-                    # First-mint-wins on an unbound/idle slot requires seeing
-                    # from the turn start; stay inconclusive on >2 MB tails.
-                    blocked_by_truncation = True
-                    return None
-                state = {**state, **entry_cache}
-                state_uuid = cand_uuid
-                state_csid = cand_csid
-                state_inherited = False
-                mutated = True
-                continue
-            if cand_uuid == state_uuid:
-                if cand_csid == state_csid:
-                    matched_existing = True
-                    continue
-                if meta.get("tool") in ("identity", "bind_session") or is_new is False:
-                    if state.get("onboard_origin"):
-                        entry_cache["onboard_origin"] = state["onboard_origin"]
-                    if state.get("onboard_origin_basis"):
-                        entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
-                state = {**state, **entry_cache}
-                state_csid = cand_csid
-                mutated = True
-                continue
-            # Protect a live, non-idle slot binding against silent overwrites by
-            # unparented duplicate mints, mismatched parent_agent_id, rejected
-            # server lineage dispositions (e.g. rejected_coincidental), or
-            # foreign identity/bind_session resumes (#416).
-            declared_switch = (
-                meta.get("tool") in ("onboard", "start_session")
-                and meta.get("parent_agent_id") == state_uuid
-                and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
-                and not lineage_rejected
-            )
-            if declared_switch:
-                state = {**state, **entry_cache}
-                state_uuid = cand_uuid
-                state_csid = cand_csid
-                mutated = True
-        if mutated:
-            chosen = state
-            return state
+        resolved, matched = resolve_agy_turn_candidates(
+            candidates,
+            current=current,
+            inherited=state_inherited,
+            slot=slot_clean,
+            truncated_without_start=truncated_without_start,
+        )
+        if (
+            truncated_without_start
+            and (not state_uuid or not state_csid or state_inherited)
+            and resolved is None
+            and not matched
+        ):
+            blocked_by_truncation = True
+            return None
+        if matched:
+            matched_existing = True
+        if resolved is not None:
+            chosen = resolved
+            return resolved
         return None
 
     try:
@@ -1680,6 +2011,10 @@ def recover_agy_identity_from_transcript(
 
 def normalize_agy(payload: Mapping[str, Any]) -> StopHookEvent:
     """Normalize Antigravity (agy) Stop/SessionStart input and its transcript tail."""
+    if _has_conflicting_agy_slot_ids(payload):
+        raise StopHookPayloadError(
+            "Antigravity Stop payload carries conflicting conversationId and session_id"
+        )
     session_id = str(
         payload.get("conversationId") or payload.get("session_id") or ""
     ).strip()
