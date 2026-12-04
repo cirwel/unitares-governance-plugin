@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# UNITARES Governance Plugin — PostToolUse hook (onboard|identity|bind_session)
+# UNITARES Governance Plugin — PostToolUse hook (onboard|identity|bind_session|use_tool)
 #
-# Fires when the agent calls a governance identity-creating/resuming tool.
+# Fires when the agent calls a governance identity-creating/resuming tool
+# (including progressive `use_tool` delegating to `onboard`, `start_session`,
+# `identity`, or `bind_session`).
 # Captures the UUID + token + label from the tool response and writes them
 # to the slot-scoped session cache.
 #
@@ -9,8 +11,10 @@
 # the agent never calls one, post-stop may lazily onboard with the same cache
 # shape so end-of-turn summaries still carry a real client_session_id.
 #
-# Runs async — must never block or produce output on failure.
+# Runs async on Claude / sync on Codex — must never block or produce output on failure.
 set -uo pipefail
+
+export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -51,7 +55,7 @@ if [[ -z "${SESSION_CACHE_HELPER}" ]]; then
   exit 0
 fi
 
-# Claude Code sends the tool event as JSON on stdin.
+# Claude Code / Codex send the tool event as JSON on stdin.
 HOOK_INPUT=""
 if [[ ! -t 0 ]]; then
   HOOK_INPUT=$(cat 2>/dev/null) || true
@@ -64,19 +68,26 @@ fi
 # PostToolUse may run asynchronously on Claude, so a response can arrive after
 # another identity writer or a session clear. PreToolUse records the slot's
 # generation under this exact tool ID; the cache helper consumes it as a CAS.
-TOOL_USE_ID=$(python3 - "${HOOK_INPUT}" <<'PY' 2>/dev/null || true
+# Extract TOOL_USE_ID first via stdin (never argv) so the EXIT trap is armed
+# even if the main extraction step fails unexpectedly.
+TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import sys
 
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(sys.stdin.read() or "{}")
 except Exception:
     payload = {}
-print(payload.get("tool_use_id") or payload.get("tool_call_id") or "")
+if not isinstance(payload, dict):
+    payload = {}
+print(str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip())
 PY
-)
+)" 2>/dev/null || true)
+
 _discard_generation_snapshot() {
-  python3 "${SESSION_CACHE_HELPER}" discard-session-snapshot \
+  [[ -n "${TOOL_USE_ID}" ]] || return 0
+  [[ -d "${HOME}/.unitares/session-snapshots" ]] || return 0
+  python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 }
@@ -84,42 +95,149 @@ if [[ -n "${TOOL_USE_ID}" ]]; then
   trap _discard_generation_snapshot EXIT
 fi
 
-# Extract session_id (slot), tool_name, and the response payload that matters.
+# Extract session_id (slot), tool_name, and the response payload that matters
+# via stdin (never passing HOOK_INPUT on argv so tool responses never appear in ps).
 # MCP tool responses arrive wrapped as {"content": [{"type":"text","text":"<JSON>"}]}.
 # The inner JSON contains uuid, agent_id, client_session_id, continuity_token,
-# display_name. We only record for the four identity-creating/resuming tools.
-# HOOK_INPUT goes via argv[1] rather than stdin because the heredoc below
-# redirects stdin from itself — piping into `python3 - <<'PY'` would be lost.
-EXTRACTED=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json, os, sys
+# display_name. We only record for the four identity-creating/resuming tools
+# (plus progressive `use_tool` delegating to those four tools).
+EXTRACTED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+import json
+import os
+import secrets
+import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+host = sys.argv[2]
 
-from governance_tool_name import governance_tool_suffix
+def _safe_int(val, default=0):
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
 
 def _skip(reason):
     # Emitted on stdout where bash captures EXTRACTED. The bash side
     # recognizes the __SKIP__ prefix and breadcrumbs the reason when
     # UNITARES_HOOK_DEBUG=1. Plain (non-debug) operation is unchanged
     # because empty/SKIP output both lead to silent exit downstream.
+    # Never delete pre-call observations here: refused identity/bind_session
+    # calls still need their observation for `post-stale-binding`!
     print(f"__SKIP__:{reason}")
     sys.exit(0)
 
+raw_stdin = sys.stdin.read()
 try:
-    data = json.loads(sys.argv[1] if len(sys.argv) > 1 else "{}")
+    data = json.loads(raw_stdin or "{}")
 except Exception:
     _skip("hook_input_not_json")
+if not isinstance(data, dict):
+    _skip("hook_input_not_dict")
 
-tool_name = data.get("tool_name") or ""
+tool_name = str(data.get("tool_name") or "")
+
+# Primary import block matches origin/master so identity caching never breaks
+# even if optional stale_binding helpers are unavailable.
+from governance_tool_name import governance_tool_suffix, parse_mcp_tool_name
+
+def _inline_flatten(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("arguments must be a dict")
+    flat = {k: v for k, v in arguments.items() if k != "kwargs"}
+    layer = arguments
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return flat
+        wrapped = layer["kwargs"]
+        if isinstance(wrapped, str):
+            stripped = wrapped.strip()
+            if len(stripped) > 1048576 or not stripped.startswith("{"):
+                wrapped = None
+            else:
+                try:
+                    wrapped = json.loads(stripped)
+                except (ValueError, RecursionError):
+                    wrapped = None
+        if not isinstance(wrapped, dict):
+            raise ValueError("invalid kwargs")
+        for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+            va = flat.get(pk)
+            vb = wrapped.get(pk)
+            ha = va is not None and not (isinstance(va, str) and not va.strip())
+            hb = vb is not None and not (isinstance(vb, str) and not vb.strip())
+            if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
+                raise ValueError("conflicting kwargs proof")
+        flat.update({k: v for k, v in wrapped.items() if k != "kwargs"})
+        layer = wrapped
+    if "kwargs" in layer:
+        raise ValueError("kwargs nested > 2")
+    return flat
+
+def _inline_unwrap_use_tool(outer_flat):
+    raw_target = outer_flat.get("tool_name")
+    if not isinstance(raw_target, str):
+        raise ValueError("invalid tool_name")
+    s = raw_target.strip()
+    p = parse_mcp_tool_name(s)
+    target = (p[1] if p else s).casefold()
+    if target.startswith("mcp_unitares_"):
+        target = target[len("mcp_unitares_"):]
+    if not target or target.startswith("mcp_") or target != target.strip() or len(target) > 100 or target == "use_tool":
+        raise ValueError("invalid inner target")
+    raw_nested = outer_flat.get("arguments")
+    if raw_nested is None:
+        inner_dict = {}
+    elif isinstance(raw_nested, dict):
+        inner_dict = raw_nested
+    elif isinstance(raw_nested, str) and raw_nested.strip().startswith("{"):
+        parsed_nested = json.loads(raw_nested)
+        if not isinstance(parsed_nested, dict):
+            raise ValueError("invalid arguments")
+        inner_dict = parsed_nested
+    else:
+        raise ValueError("invalid arguments")
+    inner_flat = _inline_flatten(inner_dict)
+    for pk in ("client_session_id", "agent_uuid", "continuity_token"):
+        ov = outer_flat.get(pk)
+        iv = inner_flat.get(pk)
+        has_ov = ov is not None and not (isinstance(ov, str) and not ov.strip())
+        has_iv = iv is not None and not (isinstance(iv, str) and not iv.strip())
+        if has_ov and has_iv and (not isinstance(ov, str) or not isinstance(iv, str) or ov.strip() != iv.strip()):
+            raise ValueError("conflicting proof")
+    merged = dict(inner_flat)
+    ov_csid = outer_flat.get("client_session_id")
+    has_ov_csid = ov_csid is not None and not (isinstance(ov_csid, str) and not ov_csid.strip())
+    if "client_session_id" not in merged and has_ov_csid:
+        merged["client_session_id"] = ov_csid
+    return target, merged
+
+_flatten_fn = _inline_flatten
+_unwrap_use_tool_fn = _inline_unwrap_use_tool
+_host_anchor_fn = lambda: ""
+try:
+    from stale_binding import (
+        current_host_process_anchor as _sb_anchor,
+        flatten_kwargs as _sb_flatten,
+        unwrap_use_tool_arguments as _sb_unwrap_use_tool,
+    )
+    _flatten_fn = _sb_flatten
+    _unwrap_use_tool_fn = _sb_unwrap_use_tool
+    _host_anchor_fn = _sb_anchor
+except Exception:
+    pass
+
 # Match only configured UNITARES aliases for the identity tools. The manifest
 # matcher is intentionally broad, so suffix-only matching here would let a
 # foreign MCP server overwrite the slot cache with its own UUID response.
 # start_session is the friendly-workflow alias for onboard — without it,
 # alias-onboarded sessions never write the slot cache and run dark.
 _id_tools = ("onboard", "start_session", "identity", "bind_session")
-suffix = governance_tool_suffix(tool_name, host=sys.argv[3])
-if suffix not in _id_tools:
-    _skip(f"tool_name_mismatch:{tool_name or 'empty'}")
+raw_suffix = governance_tool_suffix(tool_name, host=host)
+if raw_suffix not in _id_tools and raw_suffix != "use_tool":
+    print(f"__SKIP_NO_SNAPSHOT__:{tool_name or 'empty'}")
+    sys.exit(0)
 
 # Client-side mirror of server PR #604 (subagent onboard pins write SET-NX):
 # subagent tool calls fire this hook under the DRIVER's session_id, so a
@@ -130,30 +248,71 @@ if suffix not in _id_tools:
 # The explicit marker remains a fast-path rejection. The existing protected
 # slot owner below is the authority boundary: a missing or dishonest marker
 # still cannot replace a current driver binding.
-_tool_input = data.get("tool_input")
-if isinstance(_tool_input, dict):
-    if str(_tool_input.get("spawn_reason") or "").strip().lower() == "subagent":
-        _skip("subagent_onboard_not_cached")
+# Claude Code sets top-level `agent_id` ONLY inside subagent hook events
+# (`agent_type` can appear on main-thread `claude --agent <name>` sessions);
+# orchestrated subagents set `UNITARES_ORCHESTRATED_SUBAGENT=1`.
+_host_subagent_event = (
+    bool(str(data.get("agent_id") or "").strip())
+    or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+)
+if _host_subagent_event:
+    print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
+    sys.exit(0)
+
+raw_tool_input = data.get("tool_input")
+if raw_tool_input is None:
+    raw_tool_input = {}
+if not isinstance(raw_tool_input, dict):
+    if raw_suffix == "use_tool":
+        print("__SKIP_NO_SNAPSHOT__:invalid_tool_input")
+        sys.exit(0)
+    _skip("invalid_tool_input")
+
+try:
+    _outer_input = _flatten_fn(raw_tool_input)
+except Exception:
+    if raw_suffix == "use_tool":
+        print("__SKIP_NO_SNAPSHOT__:invalid_tool_input_kwargs")
+        sys.exit(0)
+    _skip("invalid_tool_input_kwargs")
+
+if raw_suffix == "use_tool":
+    try:
+        _inner_target, _effective_input = _unwrap_use_tool_fn(_outer_input)
+    except Exception:
+        print("__SKIP_NO_SNAPSHOT__:invalid_use_tool_call")
+        sys.exit(0)
+    if _inner_target not in _id_tools:
+        print(f"__SKIP_NO_SNAPSHOT__:use_tool_not_identity:{_inner_target}")
+        sys.exit(0)
+    suffix = _inner_target
 else:
-    _tool_input = {}
+    suffix = raw_suffix
+    _effective_input = _outer_input
+
+if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
+    print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+    sys.exit(0)
 
 try:
     from _slot_from_stdin import slot_from_payload
-    session_id = slot_from_payload(sys.argv[1])
+    session_id = slot_from_payload(raw_stdin)
 except Exception:
     session_id = ""
 
 resp = data.get("tool_response")
+if isinstance(resp, dict) and "result" in resp and "success" not in resp and isinstance(resp.get("result"), (dict, list)):
+    resp = resp.get("result")
 # Claude Code delivers MCP tool responses in two observed shapes:
 #   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
 #   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
-# Accept either. Empirically (2026-04-19) Claude Code sends shape 2 for MCP
-# tools; the previous dict-only check bailed silently on every onboard and
-# never wrote the session cache.
+# Accept either (plus `tool_response.result` wrappers). Empirically (2026-04-19)
+# Claude Code sends shape 2 for MCP tools; the previous dict-only check bailed
+# silently on every onboard and never wrote the session cache.
 parts = None
 if isinstance(resp, list):
     parts = resp
-elif isinstance(resp, dict) and "content" in resp:
+elif isinstance(resp, dict) and "content" in resp and "success" not in resp:
     parts = resp.get("content") or []
 if parts and isinstance(parts[0], dict):
     text = parts[0].get("text") or ""
@@ -210,16 +369,52 @@ if not uuid_val:
 # Read the existing owner from the protected HOME primary, never the
 # workspace-controlled compatibility mirror. A different UUID may replace it
 # only when session-start already marked that slot as a prior process and the
-# tool declares exact parent lineage. Missing caller role evidence therefore
-# cannot turn a subagent result into the driver's identity.
+# tool declares exact parent lineage — OR when `post-stale-binding` evicted the
+# exact `(uuid, client_session_id)` under this same verified live host process
+# (`_slot_is_server_rejected`) and the main-thread driver receives positive
+# server creation evidence (`is_new=true` / `identity_status="created"`).
+# Missing caller role evidence therefore cannot turn a subagent result into the
+# driver's identity.
 _existing = {}
 try:
-    sys.path.insert(0, sys.argv[2])
     from _session_lookup import load_authoritative_session_for_hook
-    _existing = load_authoritative_session_for_hook(os.getcwd(), sys.argv[1]) or {}
+    _existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
 except Exception:
     _existing = {}
-_cached_uuid = str(_existing.get("uuid") or "")
+_cached_uuid = str(_existing.get("uuid") or "").strip()
+_cached_csid = str(_existing.get("client_session_id") or "").strip()
+_prior_reason = str(_existing.get("prior_process_reason") or "").strip()
+_current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
+_slot_is_server_rejected = (
+    _existing.get("prior_process") is True
+    and _prior_reason == "server_rejected"
+    and bool(_cached_uuid)
+    and bool(_cached_csid)
+    and str(_existing.get("rejected_binding") or "") == f"{_cached_uuid}:{_cached_csid}"
+    and bool(_current_host_proc)
+    and str(_existing.get("rejected_host_proc") or "") == _current_host_proc
+)
+
+_identity_status = str(_response_field("identity_status") or "").strip().lower()
+_positive_mint = (
+    resp.get("is_new") is True
+    or canonical.get("is_new") is True
+    or _identity_status == "created"
+)
+_resumed = (
+    resp.get("is_new") is False
+    or canonical.get("is_new") is False
+    or resp.get("resumed") is True
+    or canonical.get("resumed") is True
+    or _identity_status == "resumed"
+)
+
+if suffix == "bind_session" and (
+    resp.get("bound") is False
+    or canonical.get("bound") is False
+    or bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+):
+    _skip("bind_session_refused")
 
 # Resume-shaped tools (identity, bind_session) don't carry spawn_reason, so
 # the subagent guard above can't see a subagent's identity() call — observed
@@ -232,7 +427,7 @@ _cached_uuid = str(_existing.get("uuid") or "")
 # self-heals on the next onboard. Minting tools (onboard, start_session)
 # stay on the spawn_reason guard: a fresh mint by this session IS the
 # session's identity.
-_identity_status = str(_response_field("identity_status") or "").strip().lower()
+_declared_successor = False
 if suffix in ("identity", "bind_session"):
     # A new process may inherit the predecessor's lineage anchor and make one
     # proofless identity() call to establish its own identity. The server marks
@@ -250,15 +445,122 @@ if suffix in ("identity", "bind_session"):
     ):
         _skip("resume_uuid_mismatch_not_cached")
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
-    _spawn_reason = str((_tool_input or {}).get("spawn_reason") or "").strip().lower()
-    _parent = str((_tool_input or {}).get("parent_agent_id") or "").strip()
+    _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
+    _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
     _declared_successor = (
         _existing.get("prior_process") is True
+        and not _resumed
         and _parent == _cached_uuid
         and _spawn_reason in {"explicit", "compaction"}
     )
-    if _cached_uuid and not _declared_successor:
+    _evicted_owner_fresh_mint = (
+        _slot_is_server_rejected
+        and _positive_mint
+        and not _parent
+        and _spawn_reason in {"", "new_session"}
+        and not _host_subagent_event
+    )
+    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint):
         _skip("mint_uuid_mismatch_without_authoritative_lineage")
+
+_resolved_csid = str(_response_field("client_session_id") or "").strip()
+if (
+    not _resolved_csid
+    and suffix == "bind_session"
+    and (resp.get("bound") is True or canonical.get("bound") is True)
+    and bool(_cached_uuid)
+    and str(uuid_val) == _cached_uuid
+    and (_slot_is_server_rejected or not _cached_csid)
+):
+    _resolved_csid = str(_effective_input.get("client_session_id") or "").strip()
+
+if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
+    _skip("bind_session_empty_slot_unverified")
+
+# Server-reported ownership proof for restoring a `server_rejected` slot on a
+# same-UUID rebind. Explicit weak / server-inferred / unproven assurance ALWAYS
+# overrides `session_resolution_source`.
+_id_ctx = resp.get("identity_context") if isinstance(resp.get("identity_context"), dict) else {}
+_canon_id_ctx = canonical.get("identity_context") if isinstance(canonical.get("identity_context"), dict) else {}
+_assurance_dicts = [
+    d
+    for d in (
+        resp.get("identity_assurance"),
+        canonical.get("identity_assurance"),
+        _id_ctx.get("identity_assurance"),
+        _canon_id_ctx.get("identity_assurance"),
+    )
+    if isinstance(d, dict)
+]
+_primary_assurance = _assurance_dicts[0] if _assurance_dicts else {}
+_assurance_explicitly_weak = any(
+    d.get("caller_proven") is False
+    or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
+    or str(d.get("tier") or "").strip().lower() == "weak"
+    for d in _assurance_dicts
+)
+_res_source = str(
+    _response_field("session_resolution_source")
+    or _primary_assurance.get("session_source")
+    or ""
+).strip().lower()
+
+if _assurance_explicitly_weak:
+    _server_proven_identity = False
+else:
+    _server_proven_identity = (
+        not bool(resp.get("archived") or canonical.get("archived"))
+        and _identity_status != "archived"
+        and resp.get("resumed") is not False
+        and canonical.get("resumed") is not False
+        and resp.get("success") is not False
+        and canonical.get("success") is not False
+        and (
+            any(
+                d.get("caller_proven") is True
+                or str(d.get("tier") or "").strip().lower() == "strong"
+                for d in _assurance_dicts
+            )
+            or resp.get("rebound") is True
+            or canonical.get("rebound") is True
+            or _res_source in {
+                "continuity_token",
+                "explicit_client_session_id",
+                "explicit_client_session_id_scoped",
+            }
+        )
+    )
+
+_was_server_rejected = (
+    _slot_is_server_rejected
+    and str(uuid_val) == _cached_uuid
+    and bool(_resolved_csid)
+)
+_proven_rebind_after_rejection = False
+if _was_server_rejected:
+    if suffix == "bind_session":
+        _proven_rebind_after_rejection = (
+            (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
+    elif suffix in ("identity", "onboard", "start_session"):
+        _proven_rebind_after_rejection = _server_proven_identity
+
+_creates_new_identity = (
+    (suffix in ("onboard", "start_session") and _positive_mint)
+    or (suffix == "identity" and _identity_status == "created")
+)
+
+# Guard BEFORE suffix branches so unproven same-UUID responses on ANY tool
+# (including `onboard`/`start_session` omitting `is_new` or returning `is_new=False`)
+# never overwrite a `server_rejected` slot or wipe its `rejected_*` recovery metadata.
+if (
+    _slot_is_server_rejected
+    and str(uuid_val) == _cached_uuid
+    and not _creates_new_identity
+    and not _proven_rebind_after_rejection
+):
+    _skip("unproven_rebind_on_server_rejected_slot")
 
 # Identity ontology (, §S11): the
 # workspace cache is a lineage anchor, not a resume credential. We stamp
@@ -269,6 +571,9 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
 # prior onboard_helper path may have left in the cache. `schema_version: 2`
 # marks the post-S11 shape; v1 caches (no schema_version, token present)
 # are treated as read-only legacy — readers ignore their token field.
+# `binding_incarnation` stamps a fresh 64-bit random token on every identity
+# write so even clearing `session-<slot>.json` and rebinding the exact same
+# `(uuid, client_session_id)` invalidates pre-clear observations.
 payload = {
     "uuid": uuid_val,
     "agent_id": (
@@ -276,7 +581,6 @@ payload = {
         or bound_identity.get("agent_id", "")
         or canonical_bound_identity.get("agent_id", "")
     ),
-    "client_session_id": _response_field("client_session_id"),
     "continuity_token": "",
     "display_name": (
         _response_field("display_name")
@@ -284,23 +588,40 @@ payload = {
         or canonical_bound_identity.get("display_name", "")
     ),
     "session_resolution_source": _response_field("session_resolution_source"),
+    "binding_incarnation": secrets.token_hex(8),
+    "rebind_seq": _safe_int(_existing.get("rebind_seq")) + 1,
     "slot": session_id,
     "schema_version": 2,
 }
+if _resolved_csid or not (
+    suffix == "bind_session"
+    and _cached_uuid
+    and str(uuid_val) == _cached_uuid
+    and _cached_csid
+):
+    payload["client_session_id"] = _resolved_csid
+
 # A mint replaces the slot's identity, so it also replaces the record of who
 # minted it. Without this, --merge kept the previous identity's
 # onboard_origin: an agent-minted uuid read "harness_backstop" (seen live
 # 2026-10-14). Resume-shaped tools keep the cached value; they do not mint.
 # onboard/start_session can also RESUME (is_new=false); that is no mint, so the
 # cached provenance stays (a resume's state_summary describes the call, not
-# the identity's birth).
-_resumed = resp.get("is_new") is False or canonical.get("is_new") is False
+# the identity's birth). Require `_positive_mint` on `server_rejected` slots
+# while preserving `origin/master`'s `not _resumed` behavior elsewhere.
+_treat_as_mint = (
+    _positive_mint
+    if (_slot_is_server_rejected and not _declared_successor)
+    else not _resumed
+)
+
+_refresh_binding = ""
 if suffix in ("onboard", "start_session"):
     _summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
     _canon_summary = canonical.get("state_summary") if isinstance(canonical.get("state_summary"), dict) else {}
     _origin = (_summary.get("onboard_origin") or _canon_summary.get("onboard_origin")
                or _response_field("onboard_origin"))
-    if not _resumed:
+    if _treat_as_mint:
         # A mint belongs to the process that made it, not to a predecessor.
         payload["prior_process"] = False
         payload["onboard_origin"] = str(_origin or "agent")
@@ -308,31 +629,52 @@ if suffix in ("onboard", "start_session"):
             _summary.get("onboard_origin_basis") or _canon_summary.get("onboard_origin_basis")
             or _response_field("onboard_origin_basis") or ""
         )
+    elif _proven_rebind_after_rejection:
+        payload["prior_process"] = False
+        _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
 elif suffix == "identity" and _identity_status == "created":
     # Positive server evidence that this process minted the returned UUID.
     # Consume the inherited-slot exemption so a second bare identity() is
     # denied by pre-governance-call instead of minting again.
     payload["prior_process"] = False
-# Emit session_id on stdout line 1, JSON payload on line 2 — the shell
-# splits them to pass --slot and --json separately.
+elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
+    payload["prior_process"] = False
+    _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
+
+# Only wipe rejection metadata when `prior_process` transitions to False;
+# never erase `rejected_*` while leaving `prior_process: True`.
+if payload.get("prior_process") is False:
+    payload["prior_process_reason"] = ""
+    payload["rejected_binding"] = ""
+    payload["rejected_host_proc"] = ""
+
 print(session_id)
+print(_refresh_binding)
 print(json.dumps(payload))
 PY
-)
+)" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 
 if [[ -z "${EXTRACTED}" ]]; then
   _breadcrumb python_unknown_skip
   exit 0
 fi
 
-# Python heredoc emits __SKIP__:<reason> when it bailed for a known cause.
+# Non-identity / subagent calls never reserved a session snapshot in PreToolUse,
+# so disarm TOOL_USE_ID before exiting to avoid touching a driver's snapshot.
+if [[ "${EXTRACTED}" == __SKIP_NO_SNAPSHOT__:* ]]; then
+  _breadcrumb "${EXTRACTED#__SKIP_NO_SNAPSHOT__:}"
+  TOOL_USE_ID=""
+  exit 0
+fi
+
 if [[ "${EXTRACTED}" == __SKIP__:* ]]; then
   _breadcrumb "${EXTRACTED#__SKIP__:}"
   exit 0
 fi
 
-SLOT=$(printf '%s' "${EXTRACTED}" | head -n 1)
-PAYLOAD=$(printf '%s' "${EXTRACTED}" | tail -n +2)
+SLOT=$(printf '%s\n' "${EXTRACTED}" | sed -n '1p')
+REFRESH_BINDING=$(printf '%s\n' "${EXTRACTED}" | sed -n '2p')
+PAYLOAD=$(printf '%s\n' "${EXTRACTED}" | tail -n +3)
 
 if [[ -z "${PAYLOAD}" || "${PAYLOAD}" == "{}" ]]; then
   _breadcrumb empty_payload
@@ -352,13 +694,43 @@ if [[ -n "${SLOT}" ]]; then
   SLOT_ARG=(--slot "${SLOT}")
 fi
 
-python3 "${SESSION_CACHE_HELPER}" \
+if python3 -I "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   "${SLOT_ARG[@]}" \
   --merge \
   --stamp \
   --snapshot-id "${TOOL_USE_ID}" \
-  --json "${PAYLOAD}" >/dev/null 2>&1 || true
+  --json "${PAYLOAD}" >/dev/null 2>&1; then
+  REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
+  REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
+  if [[ -n "${SLOT}" ]]; then
+    printf '%s' "${REFRESH_BINDING}" | python3 -I -c "$(cat <<'PY'
+import os
+import sys
+
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+slot_val = sys.argv[2]
+event_val = sys.argv[3]
+raw_refresh = sys.stdin.read()
+r_uuid, _, r_csid = raw_refresh.partition("\t")
+
+if r_uuid and r_csid:
+    try:
+        from binding_activity import touch
+        touch(slot_val, r_uuid, r_csid)
+    except Exception:
+        pass
+
+if event_val:
+    try:
+        from stale_binding import discard_call_generation
+        discard_call_generation(slot_val, event_val)
+    except Exception:
+        pass
+PY
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
+  fi
+fi
 
 exit 0

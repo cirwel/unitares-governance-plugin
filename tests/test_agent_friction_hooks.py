@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -684,9 +685,9 @@ def test_agy_turn1_transcript_selection_security_guards_and_stop_parity(
                     resp_uuid=UUID_A,
                     resp_csid=CSID_A,
                 ),
-                {"step_index": 2, "type": "GENERIC", "content": "x" * 1024},
+                {"step_index": 3, "type": "GENERIC", "content": "x" * 1024},
                 *_turn_start_session_entries(
-                    step_base=3,
+                    step_base=4,
                     tool="start_session",
                     args={"force_new": True},
                     resp_uuid=UUID_B,
@@ -724,6 +725,34 @@ def test_codex_duplicate_mint_reason_discloses_write_tool_explicit_csid_requirem
     for suffix in governance_call_inject.CODEX_REWRITE_SUFFIXES:
         assert suffix in reason
     assert "explicitly on every other governance call" in reason
+
+    # Progressive Codex use_tool -> start_session(force_new=True) in hooks/pre-governance-call
+    # must emit the exact same Codex duplicate-mint wording.
+    hook_script = Path(__file__).resolve().parents[1] / "hooks" / "pre-governance-call"
+    gateway_payload = {
+        "session_id": slot,
+        "tool_name": "mcp__unitares-governance__use_tool",
+        "tool_use_id": "call-codex-gw-dup-1",
+        "tool_input": {
+            "tool_name": "start_session",
+            "arguments": {"force_new": True},
+        },
+    }
+    env = dict(os.environ)
+    env["HOME"] = str(tmp_path)
+    proc = subprocess.run(
+        [str(hook_script), "--host", "codex"],
+        input=json.dumps(gateway_payload),
+        text=True,
+        capture_output=True,
+        cwd=str(tmp_path),
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0
+    hook_out = json.loads(proc.stdout)
+    assert hook_out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert hook_out["hookSpecificOutput"]["permissionDecisionReason"] == reason
 
 
 def test_file_lease_self_block_identifies_same_session_prior_edit(
@@ -942,3 +971,208 @@ def test_file_lease_corrupt_integrity_oversized_record_and_expired_deadline_pres
     assert rc == 2
     err = capsys.readouterr().err
     assert "BLOCKED: file lease held by another agent" in err
+
+
+def test_file_lease_agy_host_and_pending_acquires_self_block_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_FILE_LEASES", "1")
+    token = "test-lease-token-agy-pending"
+    target = tmp_path / "module.py"
+    target.write_text("z = 3\n", encoding="utf-8")
+    surface_id = file_lease_hook._surface_id(str(target), tmp_path)
+    near_expiry = (
+        datetime.now(timezone.utc) + timedelta(seconds=20)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Antigravity (host="agy") stores state under file-leases-agy-... (#511);
+    #    _find_own_session_blocking_lease and _cmd_pre_edit_locked must locate it
+    #    for host="agy" while isolating it from other hosts.
+    agy_slot = "conv-agy-lease-1"
+    agy_prior_tid = "agy-edit-1"
+    agy_retry_tid = "agy-edit-2"
+    agy_prior_event = file_lease_hook.EditHookEvent(
+        host="agy",
+        session_id=agy_slot,
+        tool_name="edit_file",
+        tool_use_id=agy_prior_tid,
+        paths=(str(target),),
+    )
+    agy_holder = file_lease_hook._holder_uuid(tmp_path, agy_prior_event, {})
+    agy_lease_id = "lease-agy-own-001"
+    agy_state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": agy_slot,
+        "workspace": str(tmp_path.resolve()),
+        "tool_use_id": agy_prior_tid,
+        "holder_uuid": agy_holder,
+        "host": "agy",
+        "leases": {
+            surface_id: {
+                "lease_id": agy_lease_id,
+                "path": str(target),
+                "surface_id": surface_id,
+                "requested_surface_id": surface_id,
+                "expires_at": near_expiry,
+                "acquired_at": time.time(),
+                "idempotent": False,
+                "holder_uuid": agy_holder,
+                "tool_use_id": agy_prior_tid,
+                "host": "agy",
+            }
+        },
+    }
+    file_lease_hook._save_state(
+        tmp_path, agy_slot, agy_state, agy_prior_tid, token=token, host="agy"
+    )
+    saved_agy_path = file_lease_hook._state_path(
+        tmp_path, agy_slot, agy_prior_tid, host="agy"
+    )
+    assert saved_agy_path.name.startswith("file-leases-agy-")
+    assert saved_agy_path.is_file()
+
+    found_agy = file_lease_hook._find_own_session_blocking_lease(
+        tmp_path,
+        agy_slot,
+        blocking_lease_id=agy_lease_id,
+        held_by_uuid=agy_holder,
+        current_tool_use_id=agy_retry_tid,
+        token=token,
+        host="agy",
+    )
+    assert found_agy is not None
+    assert found_agy["tool_use_id"] == agy_prior_tid
+    assert found_agy["lease_id"] == agy_lease_id
+    assert found_agy["host"] == "agy"
+
+    # Non-agy host with a colliding slot ID must NOT match agy's state file.
+    assert (
+        file_lease_hook._find_own_session_blocking_lease(
+            tmp_path,
+            agy_slot,
+            blocking_lease_id=agy_lease_id,
+            held_by_uuid=agy_holder,
+            current_tool_use_id=agy_retry_tid,
+            token=token,
+            host="codex",
+        )
+        is None
+    )
+
+    agy_retry_event = file_lease_hook.EditHookEvent(
+        host="agy",
+        session_id=agy_slot,
+        tool_name="edit_file",
+        tool_use_id=agy_retry_tid,
+        paths=(str(target),),
+    )
+    agy_args = argparse.Namespace(workspace=str(tmp_path), host="agy")
+    with patch.object(
+        file_lease_hook, "_bearer_token_with_source", return_value=(token, "env")
+    ), patch.object(
+        file_lease_hook, "normalize_edit_hook", return_value=agy_retry_event
+    ), patch.object(
+        file_lease_hook,
+        "_http_json",
+        return_value={
+            "ok": False,
+            "error": "held_by_other",
+            "surface_id": surface_id,
+            "blocking_lease_id": agy_lease_id,
+            "held_by_uuid": agy_holder,
+            "expires_at": near_expiry,
+        },
+    ):
+        rc_agy = file_lease_hook._cmd_pre_edit_locked(agy_args, "{}")
+    assert rc_agy == 2
+    err_agy = capsys.readouterr().err
+    assert "earlier uncompleted or concurrent edit in this session" in err_agy
+    assert agy_prior_tid in err_agy
+
+    # 2. Timed-out acquire recorded under pending_acquires (#501, leases == {})
+    #    whose grant committed server-side must also be diagnosed as a self-block.
+    pending_slot = "codex-session-pending-1"
+    pending_prior_tid = "call-timeout-acquire-1"
+    pending_retry_tid = "call-after-timeout-2"
+    pending_prior_event = file_lease_hook.EditHookEvent(
+        host="codex",
+        session_id=pending_slot,
+        tool_name="apply_patch",
+        tool_use_id=pending_prior_tid,
+        paths=(str(target),),
+    )
+    pending_holder = file_lease_hook._holder_uuid(tmp_path, pending_prior_event, {})
+    late_lease_id = "lease-late-grant-501"
+    pending_state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": pending_slot,
+        "workspace": str(tmp_path.resolve()),
+        "tool_use_id": pending_prior_tid,
+        "holder_uuid": pending_holder,
+        "host": "codex",
+        "leases": {},
+        "pending_acquires": {
+            surface_id: {
+                "surface_id": surface_id,
+                "path": str(target),
+                "holder_uuid": pending_holder,
+                "tool_use_id": pending_prior_tid,
+                "host": "codex",
+                "requested_at": time.time(),
+            }
+        },
+    }
+    file_lease_hook._save_state(
+        tmp_path,
+        pending_slot,
+        pending_state,
+        pending_prior_tid,
+        token=token,
+        host="codex",
+    )
+
+    found_pending = file_lease_hook._find_own_session_blocking_lease(
+        tmp_path,
+        pending_slot,
+        blocking_lease_id=late_lease_id,
+        held_by_uuid=pending_holder,
+        current_tool_use_id=pending_retry_tid,
+        token=token,
+        host="codex",
+    )
+    assert found_pending is not None
+    assert found_pending["tool_use_id"] == pending_prior_tid
+    assert found_pending["holder_uuid"] == pending_holder
+    assert found_pending["lease_id"] == late_lease_id
+
+    pending_retry_event = file_lease_hook.EditHookEvent(
+        host="codex",
+        session_id=pending_slot,
+        tool_name="apply_patch",
+        tool_use_id=pending_retry_tid,
+        paths=(str(target),),
+    )
+    codex_args = argparse.Namespace(workspace=str(tmp_path), host="codex")
+    with patch.object(
+        file_lease_hook, "_bearer_token_with_source", return_value=(token, "env")
+    ), patch.object(
+        file_lease_hook, "normalize_edit_hook", return_value=pending_retry_event
+    ), patch.object(
+        file_lease_hook,
+        "_http_json",
+        return_value={
+            "ok": False,
+            "error": "held_by_other",
+            "surface_id": surface_id,
+            "blocking_lease_id": late_lease_id,
+            "held_by_uuid": pending_holder,
+            "expires_at": near_expiry,
+        },
+    ):
+        rc_pending = file_lease_hook._cmd_pre_edit_locked(codex_args, "{}")
+    assert rc_pending == 2
+    err_pending = capsys.readouterr().err
+    assert "earlier uncompleted or concurrent edit in this session" in err_pending
+    assert pending_prior_tid in err_pending
+    assert late_lease_id in err_pending

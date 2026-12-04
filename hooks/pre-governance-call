@@ -14,6 +14,8 @@
 # that). Never emit `auto_approve` here (#445).
 set -uo pipefail
 
+export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
+
 HOOK_HOST="claude"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -40,7 +42,7 @@ fi
 HELPER="${PLUGIN_ROOT}/scripts/governance_call_inject.py"
 if [[ "${HOOK_HOST}" == "agy" ]]; then
   if [[ -n "${HOOK_INPUT}" && -f "${HELPER}" ]]; then
-    AGY_OUT=$(printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host agy 2>/dev/null || true)
+    AGY_OUT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host agy 2>/dev/null || true)
     if [[ -n "${AGY_OUT}" ]]; then
       printf '%s\n' "${AGY_OUT}"
       exit 0
@@ -53,81 +55,457 @@ fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
 
-# A manual check-in acknowledges the milestone revision that existed before
-# its MCP call started. PostToolUse consumes this tool-scoped snapshot; edits
-# from concurrent subagents that land while the call is in flight survive.
-CHECKIN_TOOL_USE_ID=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
+# Classify the governance call FIRST via stdin (never passing HOOK_INPUT on argv,
+# and before `governance_call_inject.py` runs, matching `origin/master`):
+# - reads the authoritative HOME slot cache ONCE and passes `session_record`
+#   directly into `record_call_generation` so the pre-call digest and
+#   `used_cached_csid` always come from the exact same atomic read;
+# - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
+# - suppresses `kind = "identity"` on subagents (`agent_id` or
+#   `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
+# - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
+#   and `server_rejected` unparented `force_new` / `spawn_reason` guards.
+PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
+import os
 import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+host = sys.argv[2]
 
-from governance_tool_name import is_governance_tool
+from governance_tool_name import governance_tool_suffix, parse_mcp_tool_name
 
+INJECT_SUFFIXES = frozenset({
+    "process_agent_update", "sync_state",
+    "get_governance_metrics", "check_working_state",
+    "outcome_event", "record_result",
+    "knowledge", "search_shared_memory", "leave_note",
+    "store_finding", "update_finding",
+    "dialectic", "request_review",
+    "observe", "calibration", "export", "config",
+    "agent", "self_recovery", "archive_orphan_agents",
+    "list_tools", "describe_tool", "health_check",
+    "consult", "use_tool",
+})
+CODEX_REWRITE_SUFFIXES = frozenset({
+    "process_agent_update", "sync_state",
+    "get_governance_metrics", "check_working_state",
+    "list_tools", "describe_tool", "health_check",
+})
+DELIBERATE_SPAWN_REASONS = frozenset({
+    "explicit", "subagent", "dialectic_reviewer", "dispatch", "compaction",
+})
+PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+
+def _non_empty(mapping, key):
+    if not isinstance(mapping, dict) or key not in mapping:
+        return False, None
+    val = mapping.get(key)
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return False, None
+    return True, val
+
+def _has_proof_field(mapping):
+    return any(_non_empty(mapping, f)[0] for f in PROOF_FIELDS)
+
+def _env_anchor():
+    orch = os.environ.get("UNITARES_ORCHESTRATED", "").strip().lower()
+    if orch not in ("1", "true", "yes", "on"):
+        return ""
+    owner = os.environ.get("UNITARES_ORCHESTRATED_OWNER_PID", "").strip()
+    if not owner or owner != os.environ.get("UNITARES_HOOK_HOST_PID", "").strip():
+        return ""
+    return os.environ.get("UNITARES_CLIENT_SESSION_ID", "").strip()
+
+def _inline_flatten(args):
+    if not isinstance(args, dict):
+        return None
+    flat = {k: v for k, v in args.items() if k != "kwargs"}
+    layer = args
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return flat
+        w = layer["kwargs"]
+        if isinstance(w, str):
+            try:
+                w = json.loads(w)
+            except Exception:
+                w = None
+        if not isinstance(w, dict):
+            return None
+        for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+            ha, va = _non_empty(flat, pk)
+            hb, vb = _non_empty(w, pk)
+            if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
+                return None
+        flat.update({k: v for k, v in w.items() if k != "kwargs"})
+        layer = w
+    return None if "kwargs" in layer else flat
+
+def _inline_unwrap_use_tool(outer_flat):
+    raw_t = outer_flat.get("tool_name")
+    if not isinstance(raw_t, str):
+        return "", None
+    s = raw_t.strip()
+    p = parse_mcp_tool_name(s)
+    target = (p[1] if p else s).casefold()
+    if target.startswith("mcp_unitares_"):
+        target = target[len("mcp_unitares_"):]
+    if not target or target.startswith("mcp_") or target != target.strip() or len(target) > 100 or target == "use_tool":
+        return "", None
+    raw_nested = outer_flat.get("arguments")
+    if raw_nested is None:
+        inner_dict = {}
+    elif isinstance(raw_nested, dict):
+        inner_dict = raw_nested
+    elif isinstance(raw_nested, str) and raw_nested.strip().startswith("{"):
+        try:
+            inner_dict = json.loads(raw_nested)
+        except Exception:
+            return "", None
+        if not isinstance(inner_dict, dict):
+            return "", None
+    else:
+        return "", None
+    inner_flat = _inline_flatten(inner_dict)
+    if inner_flat is None:
+        return "", None
+    for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+        ha, va = _non_empty(outer_flat, pk)
+        hb, vb = _non_empty(inner_flat, pk)
+        if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
+            return "", None
+    merged = dict(inner_flat)
+    has_outer_csid, outer_csid = _non_empty(outer_flat, "client_session_id")
+    if "client_session_id" not in merged and has_outer_csid:
+        merged["client_session_id"] = outer_csid
+    return target, merged
+
+def _truthy(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+def _emit_deny(msg):
+    print("deny")
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": msg,
+        }
+    }))
+    sys.exit(0)
+
+raw_stdin = sys.stdin.read()
 try:
-    payload = json.loads(sys.argv[1])
+    payload = json.loads(raw_stdin)
 except Exception:
     payload = {}
-tool_name = str(payload.get("tool_name") or "")
-tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "")
-if is_governance_tool(
-    tool_name,
-    host=sys.argv[3],
-    suffixes={"process_agent_update", "sync_state"},
-):
-    print(tool_use_id)
-PY
-)
-IDENTITY_TOOL_USE_ID=$(python3 - "${HOOK_INPUT}" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" <<'PY' 2>/dev/null || true
-import json
-import sys
-
-sys.path.insert(0, sys.argv[2])
-
-from governance_tool_name import is_governance_tool
-
-try:
-    payload = json.loads(sys.argv[1])
-except Exception:
+if not isinstance(payload, dict):
     payload = {}
+
 tool_name = str(payload.get("tool_name") or "")
-tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "")
-if is_governance_tool(
-    tool_name,
-    host=sys.argv[3],
-    suffixes={"onboard", "start_session", "identity", "bind_session"},
-):
-    print(tool_use_id)
-PY
+tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip()
+suffix = governance_tool_suffix(tool_name, host=host)
+
+slot = ""
+if suffix is not None:
+    try:
+        from _slot_from_stdin import slot_from_payload
+        slot = str(slot_from_payload(raw_stdin) or "").strip()
+    except Exception:
+        slot = ""
+
+_flatten_fn = _inline_flatten
+_unwrap_use_tool_fn = _inline_unwrap_use_tool
+_anchor_fn = None
+_record_fn = None
+try:
+    from stale_binding import (
+        current_host_process_anchor as _sb_anchor,
+        flatten_kwargs as _sb_flatten,
+        record_call_generation as _sb_record,
+        unwrap_use_tool_arguments as _sb_unwrap,
+    )
+    def _safe_sb_flatten(d):
+        try:
+            return _sb_flatten(d, "tool_input")
+        except Exception:
+            return None
+    def _safe_sb_unwrap(d):
+        try:
+            return _sb_unwrap(d)
+        except Exception:
+            return "", None
+    _flatten_fn = _safe_sb_flatten
+    _unwrap_use_tool_fn = _safe_sb_unwrap
+    _anchor_fn = _sb_anchor
+    _record_fn = _sb_record
+except Exception:
+    pass
+
+is_subagent = (
+    bool(str(payload.get("agent_id") or "").strip())
+    or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
 )
-SESSION_CACHE_HELPER="${PLUGIN_ROOT}/scripts/session_cache.py"
-SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
-HOOK_SLOT=""
-if [[ ( -n "${CHECKIN_TOOL_USE_ID}" || -n "${IDENTITY_TOOL_USE_ID}" ) \
-      && -f "${SLOT_HELPER}" ]]; then
-  HOOK_SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 "${SLOT_HELPER}" 2>/dev/null || true)
+
+raw_input = payload.get("tool_input")
+raw_dict = raw_input if isinstance(raw_input, dict) else ({} if raw_input is None else None)
+flat_input = _flatten_fn(raw_dict) if isinstance(raw_dict, dict) else None
+
+effective_suffix = suffix
+effective_args = flat_input
+if suffix == "use_tool" and isinstance(flat_input, dict):
+    if "arguments" in flat_input or "tool_name" in flat_input:
+        inner_target, merged_args = _unwrap_use_tool_fn(flat_input)
+        if inner_target and isinstance(merged_args, dict):
+            effective_suffix = inner_target
+            effective_args = merged_args
+        else:
+            effective_args = None
+
+spawn_reason_pre = (
+    str(effective_args.get("spawn_reason") or "").strip().lower()
+    if isinstance(effective_args, dict)
+    else ""
+)
+
+kind = ""
+if suffix in ("process_agent_update", "sync_state"):
+    kind = "checkin"
+elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
+    if not is_subagent and spawn_reason_pre != "subagent":
+        kind = "identity"
+
+# Single authoritative read of the protected HOME slot binding.
+existing = {}
+proof_path = None
+if suffix is not None and slot:
+    try:
+        from _session_lookup import (
+            load_authoritative_session_for_hook,
+            resolve_proof_session_file,
+        )
+        existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
+        proof_path = resolve_proof_session_file(slot)
+    except Exception:
+        existing = {}
+        proof_path = None
+
+cached_uuid = str(existing.get("uuid") or "").strip() if isinstance(existing.get("uuid"), str) else ""
+cached_csid = str(existing.get("client_session_id") or "").strip() if isinstance(existing.get("client_session_id"), str) else ""
+cached_token = str(existing.get("continuity_token") or "").strip() if isinstance(existing.get("continuity_token"), str) else ""
+existing_usable = (
+    existing.get("prior_process") is not True
+    and bool(cached_uuid)
+    and bool(cached_csid)
+)
+
+# On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
+# pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
+# so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
+if (
+    suffix == "use_tool"
+    and effective_suffix == "identity"
+    and isinstance(effective_args, dict)
+    and existing_usable
+    and not _has_proof_field(effective_args)
+    and not (isinstance(effective_args.get("name"), str) and effective_args.get("name").strip())
+    and not _truthy(effective_args.get("force_new"))
+):
+    kind = ""
+
+if (
+    effective_suffix in ("onboard", "start_session")
+    and isinstance(effective_args, dict)
+    and not is_subagent
+):
+    parent_id = str(effective_args.get("parent_agent_id") or "").strip()
+    is_force_new = _truthy(effective_args.get("force_new"))
+
+    # 1. Live-slot progressive `use_tool` -> `onboard|start_session` duplicate-mint
+    # guard (`governance_call_inject.py` skips `use_tool`, so enforce the exact
+    # `_duplicate_mint_reason` contract here before reserving a snapshot).
+    if (
+        suffix == "use_tool"
+        and existing_usable
+        and is_force_new
+        and not parent_id
+        and spawn_reason_pre not in DELIBERATE_SPAWN_REASONS
+        and not _has_proof_field(effective_args)
+        and not _env_anchor()
+    ):
+        slot_idle = False
+        if proof_path is not None:
+            try:
+                from binding_activity import is_idle
+                slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
+            except Exception:
+                slot_idle = False
+        if not slot_idle:
+            origin = str(existing.get("onboard_origin") or "").strip() or "unknown"
+            if host == "codex":
+                rewritten = ", ".join(sorted(CODEX_REWRITE_SUFFIXES))
+                injection_note = (
+                    f"the hook adds its client_session_id ({cached_csid}) only to "
+                    f"{rewritten}; pass client_session_id={cached_csid} explicitly on "
+                    "every other governance call."
+                )
+            else:
+                injection_note = (
+                    f"the hook adds its client_session_id ({cached_csid}) to governance calls, "
+                    "so call check_working_state or sync_state directly."
+                )
+            _emit_deny(
+                f"This process is already bound to governance as agent_uuid {cached_uuid} "
+                f"(onboard_origin={origin}). force_new would mint a second identity for "
+                f"the same process. Keep using the bound one: {injection_note} "
+                "If you deliberately need a new identity here (a real spawn or handoff), "
+                'call again with parent_agent_id or spawn_reason="explicit".'
+            )
+
+    # 2. `server_rejected` slot unparented `force_new` guards: align PreToolUse
+    # with PostToolUse on both mismatched/unverified host-process anchors and
+    # non-allowlisted unparented `spawn_reason` values.
+    if (
+        is_force_new
+        and not parent_id
+        and spawn_reason_pre not in ("subagent", "dispatch", "dialectic_reviewer")
+        and existing.get("prior_process") is True
+        and str(existing.get("prior_process_reason") or "").strip() == "server_rejected"
+        and cached_uuid
+        and cached_csid
+    ):
+        current_anchor = _anchor_fn() if _anchor_fn is not None else ""
+        slot_matches_live_rejection = (
+            str(existing.get("rejected_binding") or "") == f"{cached_uuid}:{cached_csid}"
+            and bool(current_anchor)
+            and str(existing.get("rejected_host_proc") or "") == current_anchor
+        )
+        if not slot_matches_live_rejection:
+            _emit_deny(
+                f"Slot binding {cached_uuid} was marked server_rejected under a prior "
+                "or unverified host process, so an unparented force_new mint would not "
+                "be cached for this slot. Pass explicit lineage with "
+                f'start_session(force_new=true, parent_agent_id="{cached_uuid}", spawn_reason="explicit").'
+            )
+        if spawn_reason_pre not in ("", "new_session"):
+            _emit_deny(
+                f"Unparented force_new recovery on server_rejected slot {cached_uuid} "
+                f'does not accept spawn_reason="{spawn_reason_pre}" without parent_agent_id '
+                "(post-identity would refuse to cache it). Omit spawn_reason (or pass "
+                'spawn_reason="new_session"), or declare lineage with '
+                f'start_session(force_new=true, parent_agent_id="{cached_uuid}", spawn_reason="explicit").'
+            )
+
+def _args_match_slot(mapping):
+    if not isinstance(mapping, dict):
+        return False, False
+    hu, uv = _non_empty(mapping, "agent_uuid")
+    if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
+        return False, False
+    ht, tv = _non_empty(mapping, "continuity_token")
+    if ht and (not isinstance(tv, str) or tv.strip() != cached_token):
+        return False, False
+    hc, cv = _non_empty(mapping, "client_session_id")
+    if "client_session_id" in mapping and not hc:
+        return False, False
+    if hc:
+        if not isinstance(cv, str) or cv.strip() != cached_csid:
+            return False, False
+        return True, True
+    ha, _ = _non_empty(mapping, "agent_id")
+    if ha:
+        return False, False
+    return True, False
+
+def _will_auto_inject():
+    if raw_dict is None:
+        return False
+    if suffix not in INJECT_SUFFIXES:
+        return False
+    if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
+        return False
+    if _has_proof_field(raw_dict):
+        return False
+    if suffix == "use_tool":
+        t = raw_dict.get("tool_name")
+        if not isinstance(t, str):
+            return False
+        tn = t.strip().casefold()
+        if tn not in INJECT_SUFFIXES or tn == "use_tool":
+            return False
+        nested = raw_dict.get("arguments")
+        if nested is not None and not isinstance(nested, dict):
+            return False
+        if isinstance(nested, dict) and _has_proof_field(nested):
+            return False
+    return True
+
+used_cached_csid = False
+if existing_usable and isinstance(effective_args, dict):
+    outer_ok = True
+    if suffix == "use_tool":
+        outer_ok, _ = _args_match_slot(flat_input)
+    eff_ok, eff_has_csid = _args_match_slot(effective_args)
+    if outer_ok and eff_ok:
+        used_cached_csid = eff_has_csid or _will_auto_inject()
+
+if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
+    try:
+        _record_fn(
+            os.getcwd(),
+            slot,
+            tool_use_id,
+            used_cached_csid=used_cached_csid,
+            session_record=existing,
+        )
+    except Exception:
+        pass
+
+print(kind)
+print(tool_use_id)
+print(slot)
+PY
+)" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
+
+PRE_KIND=$(printf '%s\n' "${PRE_META}" | sed -n '1p')
+if [[ "${PRE_KIND}" == "deny" ]]; then
+  printf '%s\n' "${PRE_META}" | sed -n '2p'
+  exit 0
 fi
-if [[ -n "${CHECKIN_TOOL_USE_ID}" \
+PRE_EVENT_ID=$(printf '%s\n' "${PRE_META}" | sed -n '2p')
+HOOK_SLOT=$(printf '%s\n' "${PRE_META}" | sed -n '3p')
+
+SESSION_CACHE_HELPER="${PLUGIN_ROOT}/scripts/session_cache.py"
+
+if [[ "${PRE_KIND}" == "checkin" \
+      && -n "${PRE_EVENT_ID}" \
       && -n "${HOOK_SLOT}" \
       && -f "${SESSION_CACHE_HELPER}" ]]; then
-  if python3 "${SESSION_CACHE_HELPER}" snapshot-session \
+  if python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
       --workspace "${PWD}" \
-      --event-id "${CHECKIN_TOOL_USE_ID}" \
+      --event-id "${PRE_EVENT_ID}" \
       --slot "${HOOK_SLOT}" >/dev/null 2>&1; then
-    python3 "${SESSION_CACHE_HELPER}" snapshot-milestone \
+    python3 -I "${SESSION_CACHE_HELPER}" snapshot-milestone \
       --workspace "${PWD}" \
-      --event-id "${CHECKIN_TOOL_USE_ID}" \
+      --event-id "${PRE_EVENT_ID}" \
       --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
   fi
-fi
-if [[ -n "${IDENTITY_TOOL_USE_ID}" \
-      && -n "${HOOK_SLOT}" \
-      && -f "${SESSION_CACHE_HELPER}" ]]; then
-  python3 "${SESSION_CACHE_HELPER}" snapshot-session \
+elif [[ "${PRE_KIND}" == "identity" \
+        && -n "${PRE_EVENT_ID}" \
+        && -n "${HOOK_SLOT}" \
+        && -f "${SESSION_CACHE_HELPER}" ]]; then
+  python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
     --workspace "${PWD}" \
-    --event-id "${IDENTITY_TOOL_USE_ID}" \
+    --event-id "${PRE_EVENT_ID}" \
     --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
 fi
 
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" --host "${HOOK_HOST}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host "${HOOK_HOST}" 2>/dev/null || true
 exit 0

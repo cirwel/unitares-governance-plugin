@@ -127,7 +127,7 @@ FUNDAMENTALS_SKILL_MD="${PLUGIN_ROOT}/skills/governance-fundamentals/SKILL.md"
 LIFECYCLE_SKILL_MD="${PLUGIN_ROOT}/skills/governance-lifecycle/SKILL.md"
 if [[ "${FUNDAMENTALS_EXCERPT_MODE}" != "on" && -f "${FUNDAMENTALS_SKILL_MD}" && -f "${LIFECYCLE_SKILL_MD}" ]]; then
   if [[ "${HOOK_HOST}" == "claude" ]]; then
-    SKILL_POINTER="Before interpreting metrics or declaring lineage, invoke \`unitares-governance:governance-fundamentals\` (metric semantics) or \`unitares-governance:governance-lifecycle\` (identity ontology and lineage)."
+    SKILL_POINTER="Before interpreting metrics, invoke \`unitares-governance:governance-fundamentals\`; before declaring lineage, \`unitares-governance:governance-lifecycle\`."
   else
     SKILL_POINTER="Before interpreting metrics or declaring lineage, read ${FUNDAMENTALS_SKILL_MD} (\`unitares-governance:governance-fundamentals\`, metric semantics) or ${LIFECYCLE_SKILL_MD} (\`unitares-governance:governance-lifecycle\`, identity ontology and lineage)."
   fi
@@ -469,7 +469,16 @@ fi
 #     conversation) from a workspace match (this workspace's most recent
 #     prior session, but possibly a different harness invocation).
 # ---------------------------------------------------------------------------
-if [[ -z "${COMPACTION_CONTEXT}" && -n "${HOST_SESSION_ID}" && -z "${WORKSPACE_LINEAGE_HINT}" ]]; then
+# Off by default (operator decision 2026-11-28, "quiet everywhere"): the hint
+# names a co-located process that is not lineage, its advice is the default
+# (onboard fresh), and a surfaced sibling UUID invites a false parent_agent_id.
+# UNITARES_HOOK_SCAN_NEWEST_HINT=on brings it back for diagnosis.
+SCAN_NEWEST_HINT_MODE="$(printf '%s' "${UNITARES_HOOK_SCAN_NEWEST_HINT:-off}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+case "${SCAN_NEWEST_HINT_MODE}" in
+  1|on|true|yes) SCAN_NEWEST_HINT_MODE="on" ;;
+  *) SCAN_NEWEST_HINT_MODE="off" ;;
+esac
+if [[ "${SCAN_NEWEST_HINT_MODE}" == "on" && -z "${COMPACTION_CONTEXT}" && -n "${HOST_SESSION_ID}" && -z "${WORKSPACE_LINEAGE_HINT}" ]]; then
   SESSION_CACHE_HELPER=""
   for candidate in \
     "${PLUGIN_ROOT}/scripts/session_cache.py" \
@@ -974,22 +983,15 @@ exited predecessor; then pass parent_agent_id (or spawn_reason=\"explicit\")."
 \`start_session(force_new=true)\` (raw fallback: \`onboard(force_new=true)\`).
 SessionStart has not created an identity yet. ${AUTO_ONBOARD_NOTE}"
     fi
+    # Quiet by default (operator decision 2026-11-28, "quiet everywhere"):
+    # check-in etiquette, substrate attribution and reply-field reading live in
+    # the governance-lifecycle skill and the start_session reply. The one
+    # check-in clause stays because a plugin user may never load that skill.
     CONTEXT="UNITARES Governance: ONLINE
-
 ${IDENTITY_BLOCK}
 Declare \`parent_agent_id\` only for a real spawn or a handoff from an exited
-predecessor, never for co-location.
-
-Do not manufacture a check-in: use \`sync_state(...)\` only when there is
+predecessor, never for co-location. Use \`sync_state(...)\` only when there is
 meaningful state to report.
-Substrate hooks may record observations automatically; those, like any lazy
-onboarding, are harness-managed attribution for this ${HOOK_HOST} process, not
-agent-authored check-ins.
-
-After onboarding, read \`next_action\`, \`state_summary\`, \`risk_summary\`,
-\`memory_suggestions\` (optional retrieval prompts) and \`recovery_hint\` (the
-first recovery route when a tool reports degraded or paused state) when present.
-
 ${RECOVERY_GUIDANCE}"
   fi
 
@@ -1014,9 +1016,7 @@ ${WORKSPACE_LINEAGE_HINT}"
 ${SKILL_CONTENT}"
     elif [[ -n "${SKILL_POINTER}" ]]; then
       CONTEXT="${CONTEXT}
-
---- Governance Fundamentals (via skill) ---
-${SKILL_POINTER}"
+Governance Fundamentals: ${SKILL_POINTER}"
     fi
   fi
 fi

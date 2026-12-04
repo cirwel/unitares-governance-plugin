@@ -215,6 +215,9 @@ SKILL_POINTER_NAMES = (
 )
 
 
+POINTER_RE = re.compile(r"Governance Fundamentals(: | \(via skill\) ---)")
+
+
 @pytest.mark.parametrize("online", [True, False], ids=["online", "offline"])
 @pytest.mark.parametrize("host", ["claude", "codex"])
 def test_both_hosts_get_the_skill_pointer_not_the_excerpt(tmp_path, host, online):
@@ -223,7 +226,9 @@ def test_both_hosts_get_the_skill_pointer_not_the_excerpt(tmp_path, host, online
     path carries the pointer too."""
     rendered = _render(tmp_path, host=host, online=online,
                        session_id=f"golden-pointer-{host}-{online}")
-    assert "--- Governance Fundamentals (via skill) ---" in rendered
+    # Online, the pointer is one line (operator decision 2026-11-28, "quiet
+    # everywhere"); offline it keeps its section header.
+    assert POINTER_RE.search(rendered)
     for name in SKILL_POINTER_NAMES:
         assert name in rendered, f"{host} pointer no longer names {name}"
     assert "Governance Fundamentals (excerpt)" not in rendered
@@ -263,7 +268,7 @@ def test_a_plugin_without_the_skill_file_is_not_pointed_at_it(tmp_path):
     for host in ("claude", "codex"):
         rendered = _render(tmp_path, host=host, plugin_root=root,
                            session_id=f"golden-no-skill-{host}")
-        assert "Governance Fundamentals (via skill)" not in rendered, host
+        assert not POINTER_RE.search(rendered), host
         assert "SKILL.md" not in rendered, host
 
 
@@ -282,7 +287,7 @@ def test_a_plugin_missing_one_named_skill_gets_the_excerpt_not_the_pointer(tmp_p
     for host in ("claude", "codex"):
         rendered = _render(tmp_path, host=host, plugin_root=root,
                            session_id=f"golden-one-skill-{host}")
-        assert "Governance Fundamentals (via skill)" not in rendered, host
+        assert not POINTER_RE.search(rendered), host
         assert "governance-lifecycle/SKILL.md" not in rendered, host
         assert "--- Governance Fundamentals (excerpt)" in rendered, host
 

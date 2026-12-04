@@ -94,7 +94,9 @@ def test_codex_mcp_file_uses_concrete_supported_transport():
     assert "${" not in server["url"]
     assert "bearer_token_env_var" not in server
     assert server["startup_timeout_sec"] == 10
-    assert server["tool_timeout_sec"] == 60
+    # Covers the server's longest default tool budgets (consult and
+    # delegate_inference, 480 s each); Codex's 60 s default abandoned them.
+    assert server["tool_timeout_sec"] == 600
 
 
 def test_defaults_preserve_explicit_operator_environment():
@@ -556,9 +558,38 @@ def test_claude_separates_sync_lease_release_from_async_post_hooks():
         for event, _group, handler in _handlers(claude)
         if event in {"PostToolUse", "Stop"}
         and not _invokes(handler, "post-edit-release", host="claude")
+        and not _invokes(handler, "post-stale-binding", host="claude")
+        and not _invokes(handler, "post-identity", host="claude")
     ]
     assert claude_async_post_handlers
     assert all(handler.get("async") is True for handler in claude_async_post_handlers)
+    identity_handlers = [
+        handler
+        for event, _group, handler in _handlers(claude)
+        if event == "PostToolUse"
+        and _invokes(handler, "post-identity", host="claude")
+    ]
+    assert len(identity_handlers) == 1
+    assert all(
+        handler.get("async") is False and handler["timeout"] <= 5
+        for handler in identity_handlers
+    )
+    stale_binding_handlers = [
+        handler
+        for event, _group, handler in _handlers(claude)
+        if event == "PostToolUse"
+        and _invokes(handler, "post-stale-binding", host="claude")
+    ]
+    assert len(stale_binding_handlers) == 1
+    assert all(
+        handler.get("async") is False and handler["timeout"] <= 5
+        for handler in stale_binding_handlers
+    )
+    assert not any(
+        _invokes(handler, "post-stale-binding", host="claude")
+        for event, _group, handler in _handlers(claude)
+        if event == "PostToolUseFailure"
+    )
     release_handlers = [
         handler
         for event, _group, handler in _handlers(claude)

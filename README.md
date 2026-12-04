@@ -1,51 +1,54 @@
-# UNITARES for Claude Code, Codex, and ChatGPT
+# UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.42-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.64-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-Connect **Claude Code, Codex, and ChatGPT** to
-[UNITARES](https://github.com/cirwel/unitares), accountability infrastructure
-for long-running AI agents. Keep identity, findings, reviews, and outcomes in
-an attributed record that the operator and later agents can recover after a
-session ends.
+**Shared memory, structured review, and host integrations for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
 
-This plugin supplies the MCP connection, lifecycle hooks, skills, and client
-helpers. It connects to a **self-hosted, single-operator UNITARES server**;
-the server owns storage, review, and governance policy.
+Connect your existing coding agents to a self-hosted, single-operator
+[UNITARES](https://github.com/cirwel/unitares) server — accountability
+infrastructure for long-running AI agents. This plugin supplies lifecycle
+hooks, skills, and client helpers, with bundled MCP configs for Claude Code and
+Codex (Antigravity registers the MCP endpoint separately, and ChatGPT uses
+either an existing MCP endpoint or a generated direct hosted package); the
+server owns storage, review, coordination, and policy.
 
-## What it adds
+## What changes after install
 
-- **Identity and continuity:** bind work to a process, retain its session
-  context locally, and declare lineage for an actual dispatch or handoff.
-- **Shared findings:** search earlier work and preserve evidence, corrections,
-  and uncertainty outside the current conversation.
-- **Review and outcomes:** request structured review and record what actually
-  happened, so later work can recover both the claim and its result.
-- **Host integration:** lifecycle guidance, edit leases, check-in helpers, and
-  diagnostics for Claude Code and Codex. A sidecar supports other runners.
+- **Coordinate concurrent file edits (Claude Code & Codex):** before an
+  `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
+  modifies a file, hooks attempt to acquire a short-lived per-file edit lease
+  through the lease plane: a lease held by another cooperating session blocks
+  the edit, other tools and shell commands are not intercepted, and missing or
+  unreachable lease infrastructure (or an edit event carrying neither
+  `tool_use_id` nor `tool_call_id`) fails open unless
+  `UNITARES_FILE_LEASES_REQUIRED=1`.
+- **Shared findings across tools:** search earlier work and record findings,
+  corrections, and supersessions outside any single chat history so another
+  harness picks up the current conclusion.
+- **Hook-maintained session continuity:** once a fresh process binds (or uses
+  conditional opt-in `UNITARES_AUTO_ONBOARD=on`—see
+  [Configuration](#configuration)), host hooks retain slot-scoped context locally
+  and inject `client_session_id` on supported calls once cached (in Antigravity,
+  explicit binds are cached at `Stop`, so pass the returned `client_session_id`
+  explicitly on same-turn follow-up calls; see the
+  [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
+  for host-specific binding, injection scope, async cache timing, and anchored
+  startup rules; ChatGPT uses the hook-free portable skill package and explicit
+  lifecycle calls).
+- **Structured review and outcomes:** request review and record observed test
+  or task results so unresolved objections and outcomes survive restarts.
 
 ## Install
 
-### Prerequisites
-
-You need a running UNITARES server and a `python3` in the system path. Hooks
-reset `PATH` to `/usr/bin:/bin:/usr/sbin:/sbin` so a workspace directory can
-never supply an interpreter, which means a Python installed elsewhere (Homebrew,
-pyenv) is not the one they run. On macOS that is the Command Line Tools Python:
-if `/usr/bin/python3 --version` fails, run `xcode-select --install`. Windows
-also requires Git Bash from Git for Windows, and hooks run inside it with the
-same reset `PATH`: a Python from the standard Windows installer is outside it,
-so hooks find no `python3` unless one is reachable from Git Bash's `/usr/bin`.
-
-For a new server, follow the [verified-release Docker quickstart](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#21-docker-quickstart).
-The local stack exposes MCP at `http://localhost:8767/mcp/` and the dashboard
-at `http://localhost:8767/dashboard`. Server deployment and updates belong to
-that guide; installing this plugin does not start a server.
-
-The host contracts in this repository were tested with Claude Code 2.1.220
-and Codex CLI 0.146.0. See the [adapter reference](docs/adapters.md#host-hook-contract)
-for the tested payloads and host-specific behavior.
+You need a running UNITARES server (see the
+[verified-release Docker quickstart](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#21-docker-quickstart),
+which exposes MCP at `http://localhost:8767/mcp/` and the dashboard at
+`http://localhost:8767/dashboard`) and a `python3` on the hooks' reset `PATH`
+(`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
+for macOS Command Line Tools, Windows Git Bash, and tested host versions).
+Installing this plugin does not start a server.
 
 ### Claude Code
 
@@ -143,6 +146,22 @@ explicit lifecycle described by the server and skills. See the
 [ChatGPT package guide](docs/chatgpt.md) for both connection modes and server
 requirements.
 
+### Host prerequisites
+
+Hooks reset `PATH` to `/usr/bin:/bin:/usr/sbin:/sbin` so a workspace directory
+can never supply an interpreter, which means a Python installed elsewhere
+(Homebrew, pyenv) is not the one they run. On macOS that is the Command Line
+Tools Python: if `/usr/bin/python3 --version` fails, run
+`xcode-select --install`. Windows also requires Git Bash from Git for Windows,
+and hooks run inside it with the same reset `PATH`: a Python from the standard
+Windows installer is outside it, so hooks find no `python3` unless one is
+reachable from Git Bash's `/usr/bin`.
+
+The host contracts in this repository were tested with Claude Code 2.1.220
+and Codex CLI 0.146.0 (Antigravity hook contracts are not pinned to a specific
+host build). See the [adapter reference](docs/adapters.md#host-hook-contract)
+for the tested payloads and host-specific behavior.
+
 ## Core workflow
 
 Use the bundled [lifecycle skill](skills/governance-lifecycle/SKILL.md) for the
@@ -192,9 +211,13 @@ kill switch.
 
 ## Configuration
 
-Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` if
-you want the Stop hook to create a slot-scoped identity when none is bound.
-Otherwise an unbound session can produce identity-free observations.
+Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` to
+let hooks create a slot-scoped identity when none is bound (conditionally at
+`SessionStart` for eligible new Claude Code or Codex sessions while
+`UNITARES_EAGER_BIND` is `on`—the default—with `Stop` as fallback; dispatched
+children with `UNITARES_PARENT_AGENT_ID` bind explicitly or at `Stop`; see
+[Configuration](docs/configuration.md) for all skip conditions). Otherwise an
+unbound session can produce identity-free observations.
 
 Edit leases default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting

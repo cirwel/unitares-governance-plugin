@@ -290,9 +290,10 @@ class TestSessionStartContext:
         assert "invisible to governance" not in ctx
         assert "goes ungoverned" not in ctx
         assert "uninitialized, 0-update" not in ctx
-        assert "Do not manufacture a check-in" in ctx
-        assert "Substrate hooks may record observations automatically" in ctx
-        assert "harness-managed attribution" in ctx
+        # Quiet everywhere (operator decision 2026-11-28): one check-in clause
+        # stays, because a plugin user may never load the lifecycle skill.
+        assert "Use `sync_state(...)` only when there is" in ctx
+        assert "meaningful state to report" in ctx
 
     def test_online_context_instructs_force_new_on_fresh_onboard(self, tmp_path):
         """Regression guard: a bare `onboard()` / `start_session()` suggestion lets the server
@@ -327,19 +328,17 @@ class TestSessionStartContext:
         assert "identity(agent_uuid=" not in ctx
         assert "bind_session(agent_uuid=" not in ctx
 
-    def test_online_context_names_agent_experience_response_fields(self, tmp_path):
-        """The banner should teach agents what to inspect after the first
-        governance call, not only which call to make."""
+    def test_online_context_leaves_reply_fields_to_the_reply(self, tmp_path):
+        """Quiet everywhere (operator decision 2026-11-28): the start_session
+        reply carries next_action, recovery_hint and the rest itself, so the
+        fresh-session banner no longer lists them. Recovery stays."""
         stdout, _ = _serve_and_run(tmp_path)
         ctx = _context(stdout)
 
-        assert "next_action" in ctx
-        assert "state_summary" in ctx
-        assert "risk_summary" in ctx
-        assert "memory_suggestions" in ctx
-        assert "recovery_hint" in ctx
-        assert "retrieval prompts" in ctx
-        assert "first recovery route" in ctx
+        assert "state_summary" not in ctx
+        assert "risk_summary" not in ctx
+        assert "retrieval prompts" not in ctx
+        assert "Recovery: run /diagnose." in ctx
 
     def test_anchored_session_does_not_nudge_force_new(self, tmp_path):
         """When a stable resume anchor is set by an orchestrator — the Discord /
@@ -665,6 +664,15 @@ class TestWorkspaceLocalLineage:
         assert "To resume that identity" not in ctx
 
 
+def _serve_and_run_scan_newest(tmp_path, **run_kwargs):
+    """The scan-newest hint is off by default (operator decision 2026-11-28,
+    "quiet everywhere"); these tests pin its behaviour when it is turned on."""
+    extra = dict(run_kwargs.pop("extra_env", None) or {})
+    extra.setdefault("UNITARES_HOOK_SCAN_NEWEST_HINT", "on")
+    return _serve_and_run(tmp_path, extra_env=extra, **run_kwargs)
+
+
+
 class TestScanNewestLineageFallback:
     """S20.2 §3b: cross-`/clear` lineage discovery.
 
@@ -709,7 +717,7 @@ class TestScanNewestLineageFallback:
         }))
 
         # Fresh slot — slot-scoped cache does not exist for this session_id.
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -758,7 +766,7 @@ class TestScanNewestLineageFallback:
         }))
 
         env = {"UNITARES_HOOK_LINEAGE_MAX_AGE_DAYS": "30"}
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path,
             cwd=workspace,
             claude_session_id="post-clear-session",
@@ -792,7 +800,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=1),  # newer than slot match!
         }))
 
-        stdout, _ = _serve_and_run(tmp_path, cwd=workspace, claude_session_id=slot)
+        stdout, _ = _serve_and_run_scan_newest(tmp_path, cwd=workspace, claude_session_id=slot)
         ctx = _context(stdout)
 
         # Slot match surfaces.
@@ -806,7 +814,7 @@ class TestScanNewestLineageFallback:
         workspace.mkdir()
         (workspace / ".unitares").mkdir()  # empty dir
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -847,7 +855,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=2),
         }))
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -875,7 +883,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=2),
         }))
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -912,7 +920,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=3),
         }))
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -937,7 +945,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=1),
         }))
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -978,7 +986,7 @@ class TestScanNewestLineageFallback:
             "updated_at": self._now_iso(hours_ago=2),
         }))
 
-        stdout, _ = _serve_and_run(
+        stdout, _ = _serve_and_run_scan_newest(
             tmp_path, cwd=workspace, claude_session_id="post-clear-session"
         )
         ctx = _context(stdout)
@@ -991,6 +999,26 @@ class TestScanNewestLineageFallback:
         assert "bad`tick" not in ctx
         # Real predecessor wins — loop fell through.
         assert "aaaaaaaa-aaaa-bbbb-cccc-000000000aaa" in ctx
+
+
+class TestScanNewestHintDefaultOff:
+    def test_scan_newest_hint_is_off_by_default(self, tmp_path):
+        """Quiet everywhere (operator decision 2026-11-28): a co-located prior
+        slot is not lineage, so by default its UUID is never surfaced."""
+        workspace = tmp_path / "workspace"
+        (workspace / ".unitares").mkdir(parents=True)
+        from datetime import datetime, timezone
+        (workspace / ".unitares" / "session-other.json").write_text(json.dumps({
+            "uuid": "12121212-aaaa-bbbb-cccc-000000000012",
+            "agent_id": "Other_Session",
+            "client_session_id": "agent-other",
+            "schema_version": 2,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }))
+        stdout, _ = _serve_and_run(tmp_path, cwd=workspace, claude_session_id="fresh-slot")
+        ctx = _context(stdout)
+        assert "12121212-aaaa-bbbb-cccc-000000000012" not in ctx
+        assert "scan-newest" not in ctx.lower()
 
 
 class TestSkillInjection:
@@ -1199,10 +1227,9 @@ class TestCompactMode:
     }
 
     def test_compact_mode_substantially_reduces_context_size(self, tmp_path):
-        """The whole point of this mode — verify the compact path is
-        materially smaller. Both hosts' full paths now carry a skill
-        pointer instead of the 80-line excerpt, so the full prose is already
-        lean — require >=40% reduction."""
+        """The compact path must stay smaller than the full one. Since the
+        2026-11-28 "quiet everywhere" decision the full prose is itself a few
+        lines, so the bar is strictly smaller, not a fixed percentage."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         slot = "claude-size-slot"
@@ -1222,14 +1249,12 @@ class TestCompactMode:
         )
         full_len = len(_context(full_stdout))
 
-        assert compact_len < full_len * 0.6, (
-            f"compact={compact_len}, full={full_len} — expected >=40% reduction"
+        assert compact_len < full_len, (
+            f"compact={compact_len}, full={full_len} — expected compact to be smaller"
         )
 
     def test_compact_mode_reduction_codex(self, tmp_path):
-        """Codex full prose carries the same skill pointer as Claude's, so
-        it gets the same >=40% compact-reduction bar (it held >=60% while
-        the full path still inlined the ~4 KB excerpt)."""
+        """Codex gets the same bar as Claude: compact strictly smaller."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         slot = "codex-size-slot"
@@ -1250,8 +1275,8 @@ class TestCompactMode:
         )
         full_len = len(_context(full_stdout))
 
-        assert compact_len < full_len * 0.6, (
-            f"compact={compact_len}, full={full_len} — expected >=40% reduction"
+        assert compact_len < full_len, (
+            f"compact={compact_len}, full={full_len} — expected compact to be smaller"
         )
 
 
