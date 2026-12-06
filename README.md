@@ -8,24 +8,27 @@
 
 This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
 [UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
-accountability infrastructure for long-running AI agents. The server stores
-everything. The plugin adds the connection, skills, and hooks to each tool.
+accountability infrastructure for long-running AI agents. The server keeps the
+shared record. The plugin adds the connection and skills to each tool, plus
+lifecycle hooks in Claude Code, Codex, and Antigravity.
 
 ## What you get
 
 - **Edit leases (Claude Code and Codex).** Before an agent edits a file, a hook
   checks whether another cooperating session holds it, and a held file blocks
   the edit. Shell commands and other tools are not intercepted. If the lease
-  service cannot be reached, edits go ahead unless you set
-  `UNITARES_FILE_LEASES_REQUIRED=1`.
+  service cannot be reached, or an edit event carries no tool call ID, the edit
+  goes ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings.** Agents search earlier work and save findings and
   corrections outside any one chat, so the next session, in any tool, starts
   from the current conclusion.
 - **Session continuity.** Once a session has an identity (see
   [Configuration](#configuration)), hooks remember it locally and pass it on
-  supported calls. How this works in each tool: the
-  [adapter reference](docs/adapters.md) and the [Codex quickstart](CODEX_START.md).
-  ChatGPT uses a hook-free skill package and explicit calls instead.
+  supported calls when they can tell which session is calling. The
+  [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
+  say when you must pass it yourself, such as a same-turn call in Antigravity.
+  ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
+  on later calls.
 - **Review and outcomes.** Agents request review and record test or task
   results, so open objections and results survive restarts.
 
