@@ -4,41 +4,35 @@
 [![Version](https://img.shields.io/badge/version-0.4.67-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Shared memory, structured review, and host integrations for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
+**Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found, what is still under review, and which files another session is editing.**
 
-Connect your existing coding agents to a self-hosted, single-operator
-[UNITARES](https://github.com/cirwel/unitares) server — accountability
-infrastructure for long-running AI agents. This plugin supplies lifecycle
-hooks, skills, and client helpers, with bundled MCP configs for Claude Code and
-Codex (Antigravity registers the MCP endpoint separately, and ChatGPT uses
-either an existing MCP endpoint or a generated direct hosted package); the
-server owns storage, review, coordination, and policy.
+This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
+[UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
+accountability infrastructure for long-running AI agents. The server stores
+everything. The plugin adds the connection, skills, and hooks to each tool.
 
-## What changes after install
+## What you get
 
-- **Coordinate concurrent file edits (Claude Code & Codex):** before an
-  `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
-  modifies a file, hooks attempt to acquire a short-lived per-file edit lease
-  through the lease plane: a lease held by another cooperating session blocks
-  the edit, other tools and shell commands are not intercepted, and missing or
-  unreachable lease infrastructure (or an edit event carrying neither
-  `tool_use_id` nor `tool_call_id`) fails open unless
+- **Edit leases (Claude Code and Codex).** Before an agent edits a file, a hook
+  checks whether another cooperating session holds it, and a held file blocks
+  the edit. Shell commands and other tools are not intercepted. If the lease
+  service cannot be reached, edits go ahead unless you set
   `UNITARES_FILE_LEASES_REQUIRED=1`.
-- **Shared findings across tools:** search earlier work and record findings,
-  corrections, and supersessions outside any single chat history so another
-  harness picks up the current conclusion.
-- **Hook-maintained session continuity:** once a fresh process binds (or uses
-  conditional opt-in `UNITARES_AUTO_ONBOARD=on`—see
-  [Configuration](#configuration)), host hooks retain slot-scoped context locally
-  and inject `client_session_id` on supported calls once cached (in Antigravity,
-  explicit binds are cached at `Stop`, so pass the returned `client_session_id`
-  explicitly on same-turn follow-up calls; see the
-  [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  for host-specific binding, injection scope, async cache timing, and anchored
-  startup rules; ChatGPT uses the hook-free portable skill package and explicit
-  lifecycle calls).
-- **Structured review and outcomes:** request review and record observed test
-  or task results so unresolved objections and outcomes survive restarts.
+- **Shared findings.** Agents search earlier work and save findings and
+  corrections outside any one chat, so the next session, in any tool, starts
+  from the current conclusion.
+- **Session continuity.** Once a session has an identity (see
+  [Configuration](#configuration)), hooks remember it locally and pass it on
+  supported calls. How this works in each tool: the
+  [adapter reference](docs/adapters.md) and the [Codex quickstart](CODEX_START.md).
+  ChatGPT uses a hook-free skill package and explicit calls instead.
+- **Review and outcomes.** Agents request review and record test or task
+  results, so open objections and results survive restarts.
+
+Want to see UNITARES before running a server? The
+[UNITARES README](https://github.com/cirwel/unitares#install) has a one-command
+trial for Claude Code, Codex, and other MCP clients. The plugin itself needs a
+running server, as described below.
 
 ## Install
 
