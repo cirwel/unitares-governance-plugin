@@ -225,7 +225,7 @@ class TestInjection:
         "tool,args",
         [
             ("search_shared_memory", {"query": "prior fix"}),
-            ("search_shared_memory", {"query": "prior fix", "agent_id": "author-uuid-1"}),
+            ("search_shared_memory", {"query": "prior fix", "agent_id_filter": "author-uuid-1"}),
             ("record_result", {"outcome_type": "test_passed"}),
             ("outcome_event", {"outcome_type": "test_passed"}),
         ],
@@ -585,19 +585,24 @@ class TestExclusions:
         assert result.stdout.strip() == ""
 
     @pytest.mark.parametrize(
-        "args",
+        "tool,args",
         [
-            {"query": "x", "action": "store"},
-            {"query": "x", "action": ""},
-            {"query": "x", "kwargs": {"action": "store"}},
+            ("search_shared_memory", {"query": "x", "action": "store"}),
+            ("search_shared_memory", {"query": "x", "action": ""}),
+            ("search_shared_memory", {"query": "x", "kwargs": {"action": "store"}}),
+            ("search_shared_memory", {"query": "x", "agent_id": "other-author-uuid"}),
+            ("record_result", {"outcome_type": "test_passed", "kwargs": {"client_session_id": "agent-other"}}),
+            ("outcome_event", {"outcome_type": "test_passed", "kwargs": {"client_session_id": "agent-other"}}),
+            ("record_result", {"outcome_type": "test_passed", "session_id": "other-session-id"}),
+            ("outcome_event", {"outcome_type": "test_passed", "session_id": "other-session-id"}),
         ],
     )
-    def test_codex_search_shared_memory_with_action_or_kwargs_is_not_rewritten(
-        self, tmp_path, args
+    def test_codex_rewritten_tools_skip_unsafe_wrapper_or_session_overrides(
+        self, tmp_path, tool, args
     ):
         _write_cache(tmp_path)
         result = _run(
-            _hook_input("mcp__unitares-governance__search_shared_memory", args),
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
             tmp_path,
             host="codex",
         )
@@ -631,6 +636,39 @@ class TestExclusions:
         result = _run(payload, tmp_path, host="codex", extra_env=extra_env)
         assert result.returncode == 0
         assert result.stdout.strip() == ""
+
+    def test_codex_subagent_checkin_does_not_reserve_parent_milestone_snapshot(
+        self, tmp_path
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(
+                "mcp__unitares-governance__sync_state",
+                {"response_text": "child milestone"},
+            ),
+            "tool_use_id": "call-codex-subagent-checkin-1",
+            "agent_id": "subagent-child-1",
+        }
+        result = _run(
+            payload,
+            tmp_path,
+            host="codex",
+            extra_env={"HOME": str(tmp_path)},
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+        assert list((tmp_path / ".unitares" / "session-snapshots").glob("*.json")) == []
+
+    def test_claude_payload_agent_id_keeps_existing_driver_slot_injection(self, tmp_path):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input("mcp__unitares-governance__sync_state", {}),
+            "agent_id": "in-process-agent",
+        }
+        result = _run(payload, tmp_path, host="claude")
+        updated = _updated_input(result)
+        assert updated is not None
+        assert updated["client_session_id"] == SID
 
     def test_never_injects_into_onboard(self, tmp_path):
         # Explicit force_new keeps its fresh-mint semantics even when the

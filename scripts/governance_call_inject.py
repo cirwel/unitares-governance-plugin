@@ -296,7 +296,6 @@ GATEWAY_SUFFIXES = frozenset({"use_tool"})
 ANCHORED_MINT_SUFFIXES = frozenset({"onboard", "start_session"})
 IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
-CALLER_ONLY_PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
 # Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
 # ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/full/, so the hook can see
@@ -1330,7 +1329,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         except Exception:
             updated = dict(tool_input)
 
-    if not _has_proof_field(tool_input, suffix=suffix) and can_inject:
+    if not _has_proof_field(tool_input) and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
             updated["client_session_id"] = sid
@@ -1346,18 +1345,9 @@ def _decide_agy(data: dict, raw: str) -> dict:
     )
 
 
-def _has_proof_field(tool_input: dict, *, suffix: str = "") -> bool:
-    """True if the caller supplied a non-empty caller-identity proof field.
-
-    On ``search_shared_memory``, ``agent_id`` filters by finding author rather
-    than naming the caller, so only caller proof fields suppress injection.
-    """
-    fields = (
-        CALLER_ONLY_PROOF_FIELDS
-        if suffix == "search_shared_memory"
-        else PROOF_FIELDS
-    )
-    for field in fields:
+def _has_proof_field(tool_input: dict) -> bool:
+    """True if the caller supplied a non-empty identity proof field."""
+    for field in PROOF_FIELDS:
         value = tool_input.get(field)
         if value is None:
             continue
@@ -1376,14 +1366,27 @@ def _is_host_subagent_event(data: dict) -> bool:
     )
 
 
-def _codex_search_has_unsafe_override(tool_input: dict) -> bool:
-    """True when search_shared_memory carries kwargs or a non-search action."""
+def _codex_has_unsafe_rewrite_override(
+    suffix: str, tool_input: dict, *, cached_csid: str = ""
+) -> bool:
+    """True when a Codex call carries wrapper/override fields unsafe to pre-approve."""
     if "kwargs" in tool_input:
         return True
-    if "action" in tool_input:
+    if suffix == "search_shared_memory" and "action" in tool_input:
         action = tool_input.get("action")
         if not isinstance(action, str) or action.strip().casefold() != "search":
             return True
+    if suffix in {"outcome_event", "record_result"} and "session_id" in tool_input:
+        explicit_sid = tool_input.get("session_id")
+        if explicit_sid is not None and not (
+            isinstance(explicit_sid, str) and not explicit_sid.strip()
+        ):
+            if (
+                not isinstance(explicit_sid, str)
+                or not cached_csid
+                or explicit_sid.strip() != cached_csid
+            ):
+                return True
     return False
 
 
@@ -1534,7 +1537,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    return not _has_proof_field(nested, suffix=target)
+    return not _has_proof_field(nested)
 
 
 # One budget for the whole proof scan: each node visited costs one, and each
@@ -1691,8 +1694,11 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
         return None
-    is_subagent = _is_host_subagent_event(data)
-    if host == "codex" and is_subagent:
+    # On Codex, recognized subagent hook events skip parent-slot guards and
+    # injection so child sessions keep their own proof without pre-approval.
+    # Claude intentionally preserves its existing driver-slot contract (see
+    # Known residual above and docs/adapters.md on Claude's agent_id field).
+    if host == "codex" and _is_host_subagent_event(data):
         return None
     if (
         host == "codex"
@@ -1708,13 +1714,11 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
-    if suffix in GATEWAY_SUFFIXES and (
-        is_subagent or not _gateway_target_injectable(tool_input)
-    ):
+    if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
         nested = tool_input.get("arguments")
         mismatch = (
             _foreign_slot_proof_reason(nested, raw)
-            if not is_subagent and isinstance(nested, dict)
+            if isinstance(nested, dict)
             else None
         )
         if mismatch:
@@ -1728,41 +1732,45 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
-        if not is_subagent:
-            duplicate = _proofless_identity_reason(tool_input, raw)
-            if duplicate:
-                return _deny_output(duplicate)
+        duplicate = _proofless_identity_reason(tool_input, raw)
+        if duplicate:
+            return _deny_output(duplicate)
         return None
 
     updated = dict(tool_input)
     changed = False
 
-    if not is_subagent:
-        can_auto_inject = (
-            suffix in INJECT_SUFFIXES
-            and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
-            and not (
-                host == "codex"
-                and suffix == "search_shared_memory"
-                and _codex_search_has_unsafe_override(tool_input)
-            )
-        )
-        mismatch = _foreign_slot_proof_reason(
-            tool_input, raw, auto_inject=can_auto_inject
-        )
-        if mismatch:
-            return _deny_output(mismatch)
+    cached_sess: dict | None = None
+    cached_sid = ""
+    if host == "codex" or not _has_proof_field(tool_input):
+        try:
+            from _session_lookup import load_usable_session_for_hook
 
-    if (
-        host == "codex"
-        and suffix == "search_shared_memory"
-        and _codex_search_has_unsafe_override(tool_input)
-    ):
+            cached_sess = load_usable_session_for_hook(Path.cwd(), raw)
+        except Exception:
+            cached_sess = None
+        raw_sid = (cached_sess or {}).get("client_session_id")
+        if isinstance(raw_sid, str) and raw_sid.strip():
+            cached_sid = raw_sid.strip()
+
+    codex_unsafe_override = host == "codex" and _codex_has_unsafe_rewrite_override(
+        suffix, tool_input, cached_csid=cached_sid
+    )
+    can_auto_inject = (
+        suffix in INJECT_SUFFIXES
+        and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+        and not codex_unsafe_override
+    )
+    mismatch = _foreign_slot_proof_reason(
+        tool_input, raw, auto_inject=can_auto_inject
+    )
+    if mismatch:
+        return _deny_output(mismatch)
+
+    if codex_unsafe_override and suffix not in ANCHORED_MINT_SUFFIXES:
         return None
 
     if suffix in ANCHORED_MINT_SUFFIXES:
-        if is_subagent:
-            return None
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
@@ -1813,18 +1821,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
-    # caller declared no identity intent of its own (and is not a recognized
-    # subagent sharing the parent's host session_id).
-    if not is_subagent and not _has_proof_field(tool_input, suffix=suffix):
-        try:
-            from _session_lookup import load_usable_session_for_hook
-            sess = load_usable_session_for_hook(Path.cwd(), raw)
-        except Exception:
-            sess = None
-        sid = (sess or {}).get("client_session_id")
-        if isinstance(sid, str) and sid.strip():
-            updated["client_session_id"] = sid.strip()
-            changed = True
+    # caller declared no identity intent of its own. A present proof field
+    # means explicit caller intent always wins — skip injection, but still
+    # honor any tag normalization above.
+    if not _has_proof_field(tool_input) and cached_sid:
+        updated["client_session_id"] = cached_sid
+        changed = True
 
     if not changed:
         return None

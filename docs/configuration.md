@@ -13,13 +13,15 @@ export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/full/
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
 ```
 
-Claude Code's bundled `.mcp.json` targets `/mcp/full/` (requires a server with
-the `/mcp/full/` mount from UNITARES 4.1.0+) because Claude Code defers MCP
-tool schemas via on-demand tool search, whereas Codex's `.codex-mcp.json` stays
-on progressive `/mcp/` because Codex loads advertised tool schemas eagerly into
-prompt context. If a reverse proxy in front of a remote deployment allows only
-`/mcp/`, either forward `/mcp/full/` as well or disable the bundled entry and
-register a server URL ending in `/mcp/?mode=full`.
+Claude Code's bundled `.mcp.json` targets `/mcp/full/` (requires a server build
+carrying the `/mcp/full/` mount introduced after `v4.1.0` in
+`cirwel/unitares#3446`) because Claude Code defers MCP tool schemas via
+on-demand tool search, whereas Codex's `.codex-mcp.json` stays on progressive
+`/mcp/` because Codex loads advertised tool schemas eagerly into prompt
+context. Against an older `v4.1.0` server or a reverse proxy that forwards only
+`/mcp/`, disable the bundled entry and register an explicit `unitares-governance`
+server URL ending in `/mcp/` (or `/mcp/?mode=full` on newer builds behind an
+exact-path proxy).
 
 Claude's bundled transport is deliberately unauthenticated so a bearer can
 never be attached to an operator-supplied cleartext URL. For an authenticated
