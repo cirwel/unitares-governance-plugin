@@ -4,41 +4,45 @@
 [![Version](https://img.shields.io/badge/version-0.4.67-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Shared memory, structured review, and host integrations for Claude Code, Codex, Antigravity, and ChatGPT—with per-file edit leases in Claude Code and Codex.**
+**Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
 
-Connect your existing coding agents to a self-hosted, single-operator
-[UNITARES](https://github.com/cirwel/unitares) server — accountability
-infrastructure for long-running AI agents. This plugin supplies lifecycle
-hooks, skills, and client helpers, with bundled MCP configs for Claude Code and
-Codex (Antigravity registers the MCP endpoint separately, and ChatGPT uses
-either an existing MCP endpoint or a generated direct hosted package); the
-server owns storage, review, coordination, and policy.
+This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
+[UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
+accountability infrastructure for long-running AI agents. The server keeps the
+shared record. The plugin adds lifecycle hooks in Claude Code, Codex, and
+Antigravity, skills for Claude Code, Codex, and ChatGPT, and a bundled MCP
+connection for Claude Code and Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
+uses an existing endpoint or a generated package (see [Install](#install)).
 
-## What changes after install
+## What you get
 
-- **Coordinate concurrent file edits (Claude Code & Codex):** before an
-  `Edit`/`Write`/`MultiEdit` (Claude Code) or `apply_patch` (Codex) tool call
-  modifies a file, hooks attempt to acquire a short-lived per-file edit lease
-  through the lease plane: a lease held by another cooperating session blocks
-  the edit, other tools and shell commands are not intercepted, and missing or
-  unreachable lease infrastructure (or an edit event carrying neither
-  `tool_use_id` nor `tool_call_id`) fails open unless
-  `UNITARES_FILE_LEASES_REQUIRED=1`.
-- **Shared findings across tools:** search earlier work and record findings,
-  corrections, and supersessions outside any single chat history so another
-  harness picks up the current conclusion.
-- **Hook-maintained session continuity:** once a fresh process binds (or uses
-  conditional opt-in `UNITARES_AUTO_ONBOARD=on`—see
-  [Configuration](#configuration)), host hooks retain slot-scoped context locally
-  and inject `client_session_id` on supported calls once cached (in Antigravity,
-  explicit binds are cached at `Stop`, so pass the returned `client_session_id`
-  explicitly on same-turn follow-up calls; see the
+- **Edit leases (Claude Code, Codex, and Antigravity).** Before an agent edits a
+  file with a covered edit tool (`Edit`, `Write`, and `MultiEdit` in Claude
+  Code, `apply_patch` in Codex, and the file-edit tools in Antigravity), a hook
+  checks whether another cooperating session holds it, and a held file blocks
+  the edit. Other tools and shell commands take no lease. If the lease service
+  cannot be reached, or the edit carries no usable identifier, the edit goes
+  ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
+- **Shared findings.** Agents search earlier work and save findings and
+  corrections outside any one chat, so the next session, in any tool, starts
+  from the current conclusion.
+- **Session continuity.** Once a session has an identity (see
+  [Configuration](#configuration)), hooks remember it locally and pass it on
+  supported calls when they can tell which session is calling. The
   [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  for host-specific binding, injection scope, async cache timing, and anchored
-  startup rules; ChatGPT uses the hook-free portable skill package and explicit
-  lifecycle calls).
-- **Structured review and outcomes:** request review and record observed test
-  or task results so unresolved objections and outcomes survive restarts.
+  say when a hook cannot, and what to do then. In Antigravity, an explicit bind
+  is cached when the turn ends, so pass the `client_session_id` that
+  `start_session` returned on follow-up calls in the same turn.
+  ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
+  on later calls.
+- **Review and outcomes.** Agents request review and record test or task
+  results, so open objections and results survive restarts.
+
+Want to see UNITARES before running a server? Watch the
+[recorded example](https://cirwel.github.io/unitares/demo.html), or add the
+one-command trial server from the
+[UNITARES README](https://github.com/cirwel/unitares#install) to Claude Code or
+Codex. The plugin itself needs a running server, as described below.
 
 ## Install
 
