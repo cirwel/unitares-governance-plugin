@@ -4,19 +4,22 @@
 [![Version](https://img.shields.io/badge/version-0.4.67-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found, what is still under review, and which files another session is editing.**
+**Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
 
 This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
 [UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
 accountability infrastructure for long-running AI agents. The server keeps the
-shared record. The plugin adds the connection and skills to each tool, plus
-lifecycle hooks in Claude Code, Codex, and Antigravity.
+shared record. The plugin adds skills to each tool, lifecycle hooks in Claude
+Code, Codex, and Antigravity, and a bundled MCP connection for Claude Code and
+Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
+uses an existing endpoint or a generated package (see [Install](#install)).
 
 ## What you get
 
-- **Edit leases (Claude Code and Codex).** Before an agent edits a file, a hook
-  checks whether another cooperating session holds it, and a held file blocks
-  the edit. Shell commands and other tools are not intercepted. If the lease
+- **Edit leases (Claude Code, Codex, and Antigravity).** Before an agent edits a
+  file with the tool's edit commands, a hook checks whether another cooperating
+  session holds it, and a held file blocks the edit. Shell commands and other
+  tools are not intercepted, so a file written from the shell takes no lease. If the lease
   service cannot be reached, or an edit event carries no tool call ID, the edit
   goes ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings.** Agents search earlier work and save findings and
@@ -26,7 +29,7 @@ lifecycle hooks in Claude Code, Codex, and Antigravity.
   [Configuration](#configuration)), hooks remember it locally and pass it on
   supported calls when they can tell which session is calling. The
   [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  say when you must pass it yourself, such as a same-turn call in Antigravity.
+  say when a hook cannot and you must pass it yourself.
   ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
   on later calls.
 - **Review and outcomes.** Agents request review and record test or task
