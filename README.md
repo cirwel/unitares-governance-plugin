@@ -30,7 +30,9 @@ uses an existing endpoint or a generated package (see [Install](#install)).
   [Configuration](#configuration)), hooks remember it locally and pass it on
   supported calls when they can tell which session is calling. The
   [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  say when a hook cannot, and what to do then.
+  say when a hook cannot, and what to do then. In Antigravity, an explicit bind
+  is cached when the turn ends, so pass the `client_session_id` that
+  `start_session` returned on follow-up calls in the same turn.
   ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
   on later calls.
 - **Review and outcomes.** Agents request review and record test or task
