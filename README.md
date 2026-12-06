@@ -9,19 +9,20 @@
 This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
 [UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
 accountability infrastructure for long-running AI agents. The server keeps the
-shared record. The plugin adds skills to each tool, lifecycle hooks in Claude
-Code, Codex, and Antigravity, and a bundled MCP connection for Claude Code and
-Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
+shared record. The plugin adds lifecycle hooks in Claude Code, Codex, and
+Antigravity, skills for Claude Code, Codex, and ChatGPT, and a bundled MCP
+connection for Claude Code and Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
 uses an existing endpoint or a generated package (see [Install](#install)).
 
 ## What you get
 
 - **Edit leases (Claude Code, Codex, and Antigravity).** Before an agent edits a
-  file with the tool's edit commands, a hook checks whether another cooperating
-  session holds it, and a held file blocks the edit. Shell commands and other
-  tools are not intercepted, so a file written from the shell takes no lease. If the lease
-  service cannot be reached, or an edit event carries no tool call ID, the edit
-  goes ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
+  file with a covered edit tool (`Edit`, `Write`, and `MultiEdit` in Claude
+  Code, `apply_patch` in Codex, and the file-edit tools in Antigravity), a hook
+  checks whether another cooperating session holds it, and a held file blocks
+  the edit. Other tools and shell commands take no lease. If the lease service
+  cannot be reached, or the edit carries no usable identifier, the edit goes
+  ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
 - **Shared findings.** Agents search earlier work and save findings and
   corrections outside any one chat, so the next session, in any tool, starts
   from the current conclusion.
@@ -29,16 +30,17 @@ uses an existing endpoint or a generated package (see [Install](#install)).
   [Configuration](#configuration)), hooks remember it locally and pass it on
   supported calls when they can tell which session is calling. The
   [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  say when a hook cannot and you must pass it yourself.
+  say when a hook cannot, and what to do then.
   ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
   on later calls.
 - **Review and outcomes.** Agents request review and record test or task
   results, so open objections and results survive restarts.
 
-Want to see UNITARES before running a server? The
-[UNITARES README](https://github.com/cirwel/unitares#install) has a one-command
-trial for Claude Code, Codex, and other MCP clients. The plugin itself needs a
-running server, as described below.
+Want to see UNITARES before running a server? Watch the
+[recorded example](https://cirwel.github.io/unitares/demo.html), or add the
+one-command trial server from the
+[UNITARES README](https://github.com/cirwel/unitares#install) to Claude Code or
+Codex. The plugin itself needs a running server, as described below.
 
 ## Install
 
