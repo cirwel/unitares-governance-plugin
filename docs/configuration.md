@@ -6,10 +6,10 @@ remote server connections and the plugin environment settings.
 ## Server connections
 
 For Claude Code on a different host or port, set `UNITARES_SERVER_URL` to the
-**base** URL (no `/mcp/` suffix; the plugin appends it):
+**base** URL (no `/mcp/` or `/mcp/full/` suffix; the plugin appends `/mcp/full/`):
 
 ```bash
-export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/
+export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/full/
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
 ```
 

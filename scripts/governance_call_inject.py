@@ -61,8 +61,9 @@ Contract:
 - Claude emits hookSpecificOutput.updatedInput without a permission decision,
   so its normal permission flow is unchanged. Codex requires
   permissionDecision="allow" whenever updatedInput is returned. Codex rewrites
-  only anchored lifecycle, check-in, and read-only diagnostic calls; admin-
-  capable tools keep their normal permission flow and require explicit proof.
+  only anchored lifecycle, check-in/outcome, and read-only diagnostic/search
+  calls; admin-capable and durable shared-memory write tools keep their normal
+  permission flow and require explicit proof.
 - Denies, for Claude's bundled server only (matched by its tool-name
   prefix), any call whose input names a proof field anywhere (injected or
   agent-supplied, as a key, a value, text, or inside a string holding JSON)
@@ -269,14 +270,18 @@ INJECT_SUFFIXES = frozenset({
 })
 
 # Codex can only apply updatedInput by also allowing the tool call. Keep that
-# implicit approval narrowly scoped to lifecycle/check-in and read-only
-# diagnostics. Administrative and multi-action tools must carry identity
-# explicitly so their normal permission flow remains intact. Shared-memory
-# writes (knowledge, leave_note, store_finding, update_finding) stay out for
-# the same reason: rewriting them would pre-approve a durable write.
+# implicit approval narrowly scoped to lifecycle/check-in, check-in outcome
+# grading (outcome_event, record_result), and read-only diagnostics / single-
+# action search (search_shared_memory). Administrative and multi-action tools
+# must carry identity explicitly so their normal permission flow remains
+# intact. Durable shared-memory writes (knowledge, leave_note, store_finding,
+# update_finding) stay out for the same reason: rewriting them would
+# pre-approve a durable write.
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
+    "outcome_event", "record_result",
+    "search_shared_memory",
     "list_tools", "describe_tool", "health_check",
 })
 
@@ -290,8 +295,9 @@ IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
 # Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
-# ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/, so the hook can see the
-# transport it uses. Other aliases are registered elsewhere and stay unchecked.
+# ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/full/, so the hook can see
+# the transport it uses. Other aliases are registered elsewhere and stay
+# unchecked.
 BUNDLED_CLAUDE_SERVER_ALIAS = "plugin_unitares-governance_unitares-governance"
 BUNDLED_CLAUDE_DEFAULT_SERVER_URL = "http://localhost:8767"
 # spawn_reason values that declare a deliberate new identity inside an already
@@ -1626,7 +1632,7 @@ def _bundled_transport_is_secure() -> bool:
     """Whether Claude's bundled server URL, as .mcp.json expands it, is safe."""
     url = os.environ.get("UNITARES_SERVER_URL") or BUNDLED_CLAUDE_DEFAULT_SERVER_URL
     try:
-        return is_secure_governance_url(f"{url}/mcp/")
+        return is_secure_governance_url(f"{url}/mcp/full/")
     except Exception:
         return False
 

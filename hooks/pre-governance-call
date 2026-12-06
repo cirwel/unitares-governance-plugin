@@ -90,6 +90,8 @@ INJECT_SUFFIXES = frozenset({
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
+    "outcome_event", "record_result",
+    "search_shared_memory",
     "list_tools", "describe_tool", "health_check",
 })
 DELIBERATE_SPAWN_REASONS = frozenset({

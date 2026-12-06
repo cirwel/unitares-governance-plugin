@@ -1,9 +1,9 @@
 """The bundled `.mcp.json` is what makes install seamless: Claude Code
 auto-registers the governance MCP server from it, so a new adopter never
 hand-edits a `mcpServers` block. These tests pin the shape Claude Code expects
-and the one design subtlety that is easy to get wrong — the `/mcp/` suffix must
-sit OUTSIDE the `${UNITARES_SERVER_URL:-...}` interpolation, so that overriding
-the base URL still yields a `/mcp/`-suffixed endpoint.
+and the one design subtlety that is easy to get wrong — the `/mcp/full/` suffix
+must sit OUTSIDE the `${UNITARES_SERVER_URL:-...}` interpolation, so that
+overriding the base URL still yields a `/mcp/full/`-suffixed endpoint.
 """
 
 from __future__ import annotations
@@ -42,16 +42,16 @@ def test_mcp_json_is_valid_and_declares_governance_http_server():
 def test_default_url_targets_local_governance_mcp_endpoint():
     url = _load_mcp()["mcpServers"]["unitares-governance"]["url"]
     expanded = _expand(url, env={})  # UNITARES_SERVER_URL unset -> default
-    assert expanded == "http://localhost:8767/mcp/"
+    assert expanded == "http://localhost:8767/mcp/full/"
 
 
 def test_override_base_url_still_gets_mcp_suffix():
-    # The whole point of putting `/mcp/` outside the interpolation: an operator
-    # who sets the *base* URL (the documented UNITARES_SERVER_URL convention)
-    # must still end up with a `/mcp/` endpoint.
+    # The whole point of putting `/mcp/full/` outside the interpolation: an
+    # operator who sets the *base* URL (the documented UNITARES_SERVER_URL
+    # convention) must still end up with a `/mcp/full/` endpoint.
     url = _load_mcp()["mcpServers"]["unitares-governance"]["url"]
     expanded = _expand(url, env={"UNITARES_SERVER_URL": "https://gov.example.org"})
-    assert expanded == "https://gov.example.org/mcp/"
+    assert expanded == "https://gov.example.org/mcp/full/"
 
 
 def test_claude_mcp_timeout_outlasts_the_slowest_governance_tool():

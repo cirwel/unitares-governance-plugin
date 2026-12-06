@@ -213,6 +213,27 @@ class TestInjection:
         assert payload["permissionDecision"] == "allow"
         assert payload["updatedInput"]["client_session_id"] == SID
 
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("search_shared_memory", {"query": "prior fix"}),
+            ("record_result", {"outcome": "passed"}),
+            ("outcome_event", {"outcome_type": "test_passed"}),
+        ],
+    )
+    def test_codex_injects_into_search_and_outcome_tools(self, tmp_path, tool, args):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
+            tmp_path,
+            host="codex",
+        )
+        payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
+        assert payload["permissionDecision"] == "allow"
+        updated = payload["updatedInput"]
+        assert updated["client_session_id"] == SID
+        assert {k: updated[k] for k in args} == args
+
     def test_codex_legacy_alias_is_not_rewritten_or_preapproved(self, tmp_path):
         _write_cache(tmp_path)
         result = _run(
@@ -304,6 +325,51 @@ class TestTagNormalization:
         assert updated is not None
         assert updated["tags"] == ["Postgres"]  # not normalized
         assert updated["client_session_id"] == SID
+
+    def test_codex_search_shared_memory_normalizes_tags_and_injects_identity(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"query": "db", "tags": ["PostgreSQL", "DB_Pool", "postgres"]},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
+        assert payload["permissionDecision"] == "allow"
+        updated = payload["updatedInput"]
+        assert updated["tags"] == ["postgres", "db-pool"]
+        assert updated["client_session_id"] == SID
+        assert updated["query"] == "db"
+
+    def test_codex_search_shared_memory_normalizes_tags_without_cache(self, tmp_path):
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"tags": ["Foo_Bar", "foo-bar"]},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
+        assert payload["permissionDecision"] == "allow"
+        updated = payload["updatedInput"]
+        assert updated["tags"] == ["foo-bar"]
+        assert "client_session_id" not in updated
+
+    def test_codex_search_shared_memory_canonical_tags_and_proof_emits_nothing(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"tags": ["postgres"], "client_session_id": SID},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
 
 
 class TestAnchoredMintingTools:
@@ -486,17 +552,25 @@ class TestExclusions:
         assert result.stdout.strip() == ""
 
     @pytest.mark.parametrize(
-        "tool", ["knowledge", "leave_note", "store_finding", "update_finding"]
+        "tool,args",
+        [
+            ("knowledge", {"summary": "found it", "tags": ["Postgres"]}),
+            ("knowledge", {"action": "search", "tags": ["Postgres"]}),
+            ("leave_note", {"summary": "found it", "tags": ["Postgres"]}),
+            ("store_finding", {"summary": "found it", "tags": ["Postgres"]}),
+            ("update_finding", {"summary": "found it", "tags": ["Postgres"]}),
+        ],
     )
-    def test_codex_does_not_rewrite_shared_memory_writes(self, tmp_path, tool):
+    def test_codex_does_not_rewrite_shared_memory_writes(self, tmp_path, tool, args):
         # A Codex rewrite must carry permissionDecision=allow, so rewriting a
-        # durable shared-memory write would pre-approve it. These calls keep
-        # the normal permission flow and must carry identity explicitly.
+        # durable shared-memory write or multi-action knowledge call would
+        # pre-approve it. These calls keep the normal permission flow and must
+        # carry identity explicitly.
         _write_cache(tmp_path)
         result = _run(
             _hook_input(
                 f"mcp__unitares-governance__{tool}",
-                {"summary": "found it", "tags": ["Postgres"]},
+                args,
             ),
             tmp_path,
             host="codex",
@@ -1231,6 +1305,16 @@ class TestWorkflowAliasCoverage:
 
     def test_codex_rewrite_scope_is_a_subset_of_injection(self):
         assert CODEX_REWRITE_SUFFIXES <= INJECT_SUFFIXES
+
+    def test_pre_governance_call_hook_codex_allowlist_matches_injector(self):
+        hook_text = HOOK.read_text(encoding="utf-8")
+        match = re.search(
+            r"CODEX_REWRITE_SUFFIXES\s*=\s*frozenset\(\{([^}]*)\}\)",
+            hook_text,
+        )
+        assert match is not None, "CODEX_REWRITE_SUFFIXES missing from hooks/pre-governance-call"
+        hook_suffixes = set(re.findall(r'"([^"]+)"', match.group(1)))
+        assert hook_suffixes == CODEX_REWRITE_SUFFIXES
 
     @pytest.mark.parametrize(
         "relative,host",
