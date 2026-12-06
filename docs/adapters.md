@@ -31,7 +31,7 @@ to be present.
 | Edit matcher | `Edit\|Write\|MultiEdit` | canonical `^apply_patch$` |
 | Edit input | scalar `tool_input.file_path` (or legacy `path`) | patch envelope in `tool_input.command` |
 | Edit identity | required `tool_use_id`; uncorrelatable legacy events do not lease | required `tool_use_id`; subagents can share the parent `session_id` |
-| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, check-in/outcome, and read-only diagnostics/search |
+| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, session check-in/outcome telemetry, read-only diagnostics, and single-action shared-memory search |
 | Configuration precedence | explicit environment, then `defaults.env` fallback | explicit environment, then `defaults.env` fallback |
 | Post-edit policy | synchronous lease release alongside asynchronous local milestone plus optional watcher/auto-checkin | synchronous and bounded; lease cleanup plus local milestone only |
 | Long-turn liveness | Stop and edit-threshold lifecycle signals | every completed PostToolUse receipt updates a local, identity-free slot ledger |

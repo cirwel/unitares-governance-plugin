@@ -61,9 +61,10 @@ Contract:
 - Claude emits hookSpecificOutput.updatedInput without a permission decision,
   so its normal permission flow is unchanged. Codex requires
   permissionDecision="allow" whenever updatedInput is returned. Codex rewrites
-  only anchored lifecycle, check-in/outcome, and read-only diagnostic/search
-  calls; admin-capable and durable shared-memory write tools keep their normal
-  permission flow and require explicit proof.
+  only anchored lifecycle, session check-in/outcome telemetry, read-only
+  diagnostics, and single-action shared-memory search calls; admin-capable and
+  durable shared-memory write tools keep their normal permission flow and
+  require explicit proof.
 - Denies, for Claude's bundled server only (matched by its tool-name
   prefix), any call whose input names a proof field anywhere (injected or
   agent-supplied, as a key, a value, text, or inside a string holding JSON)
@@ -270,13 +271,15 @@ INJECT_SUFFIXES = frozenset({
 })
 
 # Codex can only apply updatedInput by also allowing the tool call. Keep that
-# implicit approval narrowly scoped to lifecycle/check-in, check-in outcome
-# grading (outcome_event, record_result), and read-only diagnostics / single-
-# action search (search_shared_memory). Administrative and multi-action tools
-# must carry identity explicitly so their normal permission flow remains
-# intact. Durable shared-memory writes (knowledge, leave_note, store_finding,
-# update_finding) stay out for the same reason: rewriting them would
-# pre-approve a durable write.
+# implicit approval narrowly scoped to per-session trajectory/calibration
+# telemetry (process_agent_update, sync_state, outcome_event, record_result),
+# read-only diagnostics, and single-action shared-memory search
+# (search_shared_memory, which appends a knowledge_read audit row rather than a
+# finding). Administrative and multi-action tools must carry identity
+# explicitly so their normal permission flow remains intact. Cross-agent
+# shared-memory writes (knowledge, leave_note, store_finding, update_finding)
+# stay out because they mutate shared federation state rather than the caller's
+# own session trajectory.
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
@@ -293,6 +296,7 @@ GATEWAY_SUFFIXES = frozenset({"use_tool"})
 ANCHORED_MINT_SUFFIXES = frozenset({"onboard", "start_session"})
 IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+CALLER_ONLY_PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
 # Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
 # ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/full/, so the hook can see
@@ -1326,7 +1330,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         except Exception:
             updated = dict(tool_input)
 
-    if not _has_proof_field(tool_input) and can_inject:
+    if not _has_proof_field(tool_input, suffix=suffix) and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
             updated["client_session_id"] = sid
@@ -1342,9 +1346,18 @@ def _decide_agy(data: dict, raw: str) -> dict:
     )
 
 
-def _has_proof_field(tool_input: dict) -> bool:
-    """True if the caller supplied a non-empty identity proof field."""
-    for field in PROOF_FIELDS:
+def _has_proof_field(tool_input: dict, *, suffix: str = "") -> bool:
+    """True if the caller supplied a non-empty caller-identity proof field.
+
+    On ``search_shared_memory``, ``agent_id`` filters by finding author rather
+    than naming the caller, so only caller proof fields suppress injection.
+    """
+    fields = (
+        CALLER_ONLY_PROOF_FIELDS
+        if suffix == "search_shared_memory"
+        else PROOF_FIELDS
+    )
+    for field in fields:
         value = tool_input.get(field)
         if value is None:
             continue
@@ -1352,6 +1365,25 @@ def _has_proof_field(tool_input: dict) -> bool:
             continue
         # Any non-empty proof field: the caller declared identity intent.
         return True
+    return False
+
+
+def _is_host_subagent_event(data: dict) -> bool:
+    """True when the host hook payload marks a subagent sharing the driver slot."""
+    return (
+        bool(str(data.get("agent_id") or "").strip())
+        or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+    )
+
+
+def _codex_search_has_unsafe_override(tool_input: dict) -> bool:
+    """True when search_shared_memory carries kwargs or a non-search action."""
+    if "kwargs" in tool_input:
+        return True
+    if "action" in tool_input:
+        action = tool_input.get("action")
+        if not isinstance(action, str) or action.strip().casefold() != "search":
+            return True
     return False
 
 
@@ -1502,7 +1534,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    return not _has_proof_field(nested)
+    return not _has_proof_field(nested, suffix=target)
 
 
 # One budget for the whole proof scan: each node visited costs one, and each
@@ -1659,6 +1691,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
         return None
+    is_subagent = _is_host_subagent_event(data)
+    if host == "codex" and is_subagent:
+        return None
     if (
         host == "codex"
         and suffix not in CODEX_REWRITE_SUFFIXES
@@ -1673,11 +1708,13 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
-    if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
+    if suffix in GATEWAY_SUFFIXES and (
+        is_subagent or not _gateway_target_injectable(tool_input)
+    ):
         nested = tool_input.get("arguments")
         mismatch = (
             _foreign_slot_proof_reason(nested, raw)
-            if isinstance(nested, dict)
+            if not is_subagent and isinstance(nested, dict)
             else None
         )
         if mismatch:
@@ -1691,24 +1728,41 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
-        duplicate = _proofless_identity_reason(tool_input, raw)
-        if duplicate:
-            return _deny_output(duplicate)
+        if not is_subagent:
+            duplicate = _proofless_identity_reason(tool_input, raw)
+            if duplicate:
+                return _deny_output(duplicate)
         return None
 
     updated = dict(tool_input)
     changed = False
 
-    can_auto_inject = suffix in INJECT_SUFFIXES and (
-        host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
-    )
-    mismatch = _foreign_slot_proof_reason(
-        tool_input, raw, auto_inject=can_auto_inject
-    )
-    if mismatch:
-        return _deny_output(mismatch)
+    if not is_subagent:
+        can_auto_inject = (
+            suffix in INJECT_SUFFIXES
+            and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+            and not (
+                host == "codex"
+                and suffix == "search_shared_memory"
+                and _codex_search_has_unsafe_override(tool_input)
+            )
+        )
+        mismatch = _foreign_slot_proof_reason(
+            tool_input, raw, auto_inject=can_auto_inject
+        )
+        if mismatch:
+            return _deny_output(mismatch)
+
+    if (
+        host == "codex"
+        and suffix == "search_shared_memory"
+        and _codex_search_has_unsafe_override(tool_input)
+    ):
+        return None
 
     if suffix in ANCHORED_MINT_SUFFIXES:
+        if is_subagent:
+            return None
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
@@ -1737,11 +1791,13 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             return None
         return _hook_output(updated, host)
 
-    # Tag normalization runs independently of identity injection: it applies
-    # whenever a tag-bearing knowledge call carries a `tags` list, regardless
-    # of cache state or proof fields. Failures are swallowed and the partial
-    # edit discarded so the identity path below is never affected.
-    if suffix in TAG_BEARING_SUFFIXES:
+    # Tag normalization runs independently of identity injection on hosts whose
+    # PreToolUse rewrite does not also pre-approve the call. On Codex, any
+    # updatedInput requires permissionDecision="allow", so search calls are
+    # never rewritten for tag formatting alone (preserving Codex's permission
+    # prompt on unbound searches and keeping punctuation-only filters intact
+    # for server validation).
+    if host != "codex" and suffix in TAG_BEARING_SUFFIXES:
         try:
             if normalize_call_tags(updated):
                 changed = True
@@ -1757,10 +1813,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
-    # caller declared no identity intent of its own. A present proof field
-    # means explicit caller intent always wins — skip injection, but still
-    # honor any tag normalization above.
-    if not _has_proof_field(tool_input):
+    # caller declared no identity intent of its own (and is not a recognized
+    # subagent sharing the parent's host session_id).
+    if not is_subagent and not _has_proof_field(tool_input, suffix=suffix):
         try:
             from _session_lookup import load_usable_session_for_hook
             sess = load_usable_session_for_hook(Path.cwd(), raw)

@@ -98,6 +98,7 @@ DELIBERATE_SPAWN_REASONS = frozenset({
     "explicit", "subagent", "dialectic_reviewer", "dispatch", "compaction",
 })
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+CALLER_ONLY_PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid")
 
 def _non_empty(mapping, key):
     if not isinstance(mapping, dict) or key not in mapping:
@@ -107,8 +108,9 @@ def _non_empty(mapping, key):
         return False, None
     return True, val
 
-def _has_proof_field(mapping):
-    return any(_non_empty(mapping, f)[0] for f in PROOF_FIELDS)
+def _has_proof_field(mapping, tool_suffix=""):
+    fields = CALLER_ONLY_PROOF_FIELDS if tool_suffix == "search_shared_memory" else PROOF_FIELDS
+    return any(_non_empty(mapping, f)[0] for f in fields)
 
 def _env_anchor():
     orch = os.environ.get("UNITARES_ORCHESTRATED", "").strip().lower()
@@ -405,7 +407,7 @@ if (
                 f'start_session(force_new=true, parent_agent_id="{cached_uuid}", spawn_reason="explicit").'
             )
 
-def _args_match_slot(mapping):
+def _args_match_slot(mapping, tool_suffix=""):
     if not isinstance(mapping, dict):
         return False, False
     hu, uv = _non_empty(mapping, "agent_uuid")
@@ -421,19 +423,27 @@ def _args_match_slot(mapping):
         if not isinstance(cv, str) or cv.strip() != cached_csid:
             return False, False
         return True, True
-    ha, _ = _non_empty(mapping, "agent_id")
-    if ha:
-        return False, False
+    if tool_suffix != "search_shared_memory":
+        ha, _ = _non_empty(mapping, "agent_id")
+        if ha:
+            return False, False
     return True, False
 
 def _will_auto_inject():
-    if raw_dict is None:
+    if is_subagent or raw_dict is None:
         return False
     if suffix not in INJECT_SUFFIXES:
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
-    if _has_proof_field(raw_dict):
+    if host == "codex" and suffix == "search_shared_memory":
+        if "kwargs" in raw_dict:
+            return False
+        if "action" in raw_dict:
+            act = raw_dict.get("action")
+            if not isinstance(act, str) or act.strip().casefold() != "search":
+                return False
+    if _has_proof_field(raw_dict, suffix or ""):
         return False
     if suffix == "use_tool":
         t = raw_dict.get("tool_name")
@@ -445,16 +455,16 @@ def _will_auto_inject():
         nested = raw_dict.get("arguments")
         if nested is not None and not isinstance(nested, dict):
             return False
-        if isinstance(nested, dict) and _has_proof_field(nested):
+        if isinstance(nested, dict) and _has_proof_field(nested, tn):
             return False
     return True
 
 used_cached_csid = False
-if existing_usable and isinstance(effective_args, dict):
+if existing_usable and not is_subagent and isinstance(effective_args, dict):
     outer_ok = True
     if suffix == "use_tool":
-        outer_ok, _ = _args_match_slot(flat_input)
-    eff_ok, eff_has_csid = _args_match_slot(effective_args)
+        outer_ok, _ = _args_match_slot(flat_input, "use_tool")
+    eff_ok, eff_has_csid = _args_match_slot(effective_args, effective_suffix or "")
     if outer_ok and eff_ok:
         used_cached_csid = eff_has_csid or _will_auto_inject()
 
