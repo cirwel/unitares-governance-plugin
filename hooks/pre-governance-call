@@ -62,7 +62,8 @@ fi
 #   `used_cached_csid` always come from the exact same atomic read;
 # - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
 # - suppresses `kind = "identity"` on subagents (`agent_id` or
-#   `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
+#   `UNITARES_ORCHESTRATED_SUBAGENT=1`), and suppresses `kind = "checkin"` on
+#   Codex subagents while keeping `kind = "checkin"` on Claude;
 # - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
 #   and `server_rejected` unparented `force_new` / `spawn_reason` guards.
 PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
@@ -442,9 +443,10 @@ def _will_auto_inject():
             if not isinstance(act, str) or act.strip().casefold() != "search":
                 return False
         if suffix in ("outcome_event", "record_result") and "session_id" in raw_dict:
-            hs, sv = _non_empty(raw_dict, "session_id")
-            if hs and (not isinstance(sv, str) or sv.strip() != cached_csid):
-                return False
+            sv = raw_dict.get("session_id")
+            if sv is not None and sv != "":
+                if not isinstance(sv, str) or not cached_csid or sv != cached_csid:
+                    return False
     if _has_proof_field(raw_dict):
         return False
     if suffix == "use_tool":

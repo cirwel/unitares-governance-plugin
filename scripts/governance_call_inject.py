@@ -1366,6 +1366,26 @@ def _is_host_subagent_event(data: dict) -> bool:
     )
 
 
+def _shallow_unwrap_kwargs(tool_input: dict) -> dict | None:
+    """Unwrap up to two dict/JSON-string kwargs layers, or None if malformed."""
+    flat = {k: v for k, v in tool_input.items() if k != "kwargs"}
+    layer: object = tool_input
+    for _ in range(2):
+        if not isinstance(layer, dict) or "kwargs" not in layer:
+            return flat
+        inner = layer["kwargs"]
+        if isinstance(inner, str):
+            try:
+                inner = json.loads(inner)
+            except Exception:
+                return None
+        if not isinstance(inner, dict):
+            return None
+        flat.update({k: v for k, v in inner.items() if k != "kwargs"})
+        layer = inner
+    return None if isinstance(layer, dict) and "kwargs" in layer else flat
+
+
 def _codex_has_unsafe_rewrite_override(
     suffix: str, tool_input: dict, *, cached_csid: str = ""
 ) -> bool:
@@ -1378,13 +1398,11 @@ def _codex_has_unsafe_rewrite_override(
             return True
     if suffix in {"outcome_event", "record_result"} and "session_id" in tool_input:
         explicit_sid = tool_input.get("session_id")
-        if explicit_sid is not None and not (
-            isinstance(explicit_sid, str) and not explicit_sid.strip()
-        ):
+        if explicit_sid is not None and explicit_sid != "":
             if (
                 not isinstance(explicit_sid, str)
                 or not cached_csid
-                or explicit_sid.strip() != cached_csid
+                or explicit_sid != cached_csid
             ):
                 return True
     return False
@@ -1694,11 +1712,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
         return None
-    # On Codex, recognized subagent hook events skip parent-slot guards and
-    # injection so child sessions keep their own proof without pre-approval.
-    # Claude intentionally preserves its existing driver-slot contract (see
-    # Known residual above and docs/adapters.md on Claude's agent_id field).
-    if host == "codex" and _is_host_subagent_event(data):
+    # On Codex, recognized subagent hook events skip parent-slot injection and
+    # foreign-proof rejection on INJECT_SUFFIXES so child sessions keep their
+    # own proof without pre-approval, while keeping bare-identity and
+    # unparented-force_new guards active on mint/identity suffixes. Claude
+    # intentionally preserves its existing driver-slot contract (see Known
+    # residual above and docs/adapters.md on Claude's agent_id field).
+    is_codex_subagent = host == "codex" and _is_host_subagent_event(data)
+    if is_codex_subagent and suffix in INJECT_SUFFIXES:
         return None
     if (
         host == "codex"
@@ -1732,7 +1753,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
-        duplicate = _proofless_identity_reason(tool_input, raw)
+        unwrapped_id = _shallow_unwrap_kwargs(tool_input)
+        id_check_input = unwrapped_id if unwrapped_id is not None else tool_input
+        duplicate = _proofless_identity_reason(id_check_input, raw)
         if duplicate:
             return _deny_output(duplicate)
         return None
@@ -1740,18 +1763,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     updated = dict(tool_input)
     changed = False
 
-    cached_sess: dict | None = None
-    cached_sid = ""
-    if host == "codex" or not _has_proof_field(tool_input):
-        try:
-            from _session_lookup import load_usable_session_for_hook
+    try:
+        from _session_lookup import load_usable_session_for_hook
 
-            cached_sess = load_usable_session_for_hook(Path.cwd(), raw)
-        except Exception:
-            cached_sess = None
-        raw_sid = (cached_sess or {}).get("client_session_id")
-        if isinstance(raw_sid, str) and raw_sid.strip():
-            cached_sid = raw_sid.strip()
+        cached_sess = load_usable_session_for_hook(Path.cwd(), raw) or {}
+    except Exception:
+        cached_sess = {}
+    raw_sid = cached_sess.get("client_session_id")
+    cached_sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
 
     codex_unsafe_override = host == "codex" and _codex_has_unsafe_rewrite_override(
         suffix, tool_input, cached_csid=cached_sid
@@ -1761,11 +1780,15 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
         and not codex_unsafe_override
     )
-    mismatch = _foreign_slot_proof_reason(
-        tool_input, raw, auto_inject=can_auto_inject
-    )
-    if mismatch:
-        return _deny_output(mismatch)
+    if not is_codex_subagent:
+        mismatch = _foreign_slot_proof_reason(
+            tool_input,
+            raw,
+            auto_inject=can_auto_inject,
+            binding=cached_sess,
+        )
+        if mismatch:
+            return _deny_output(mismatch)
 
     if codex_unsafe_override and suffix not in ANCHORED_MINT_SUFFIXES:
         return None
@@ -1775,14 +1798,17 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
         # onboarding path. The exception is intentionally narrow: if the agent
-        # explicitly names force_new or any proof field, pass the call through.
-        anchor = _env_anchor()
-        if not anchor and not _has_proof_field(tool_input):
-            duplicate = _duplicate_mint_reason(tool_input, raw, host=host)
+        # explicitly names force_new, kwargs, or any proof field, pass or guard.
+        unwrapped_mint = _shallow_unwrap_kwargs(tool_input)
+        mint_check_input = unwrapped_mint if unwrapped_mint is not None else tool_input
+        anchor = "" if is_codex_subagent else _env_anchor()
+        if (not anchor or "kwargs" in tool_input) and not _has_proof_field(mint_check_input):
+            duplicate = _duplicate_mint_reason(mint_check_input, raw, host=host)
             if duplicate:
                 return _deny_output(duplicate)
         if (
             anchor
+            and "kwargs" not in tool_input
             and not _truthy(tool_input.get("force_new"))
             and not _has_proof_field(tool_input)
             and not tool_input.get("parent_agent_id")
