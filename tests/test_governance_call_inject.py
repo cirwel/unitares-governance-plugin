@@ -679,6 +679,70 @@ class TestExclusions:
         result = _run(payload, tmp_path, host="codex")
         decision = json.loads(result.stdout)["hookSpecificOutput"]
         assert decision["permissionDecision"] == "deny"
+        assert SID not in decision["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("host", ["claude", "codex"])
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("identity", {"kwargs": {"client_session_id": SID}}),
+            ("identity", {"kwargs": {"name": "wrapped-name"}}),
+            ("start_session", {"force_new": True, "kwargs": {"spawn_reason": "subagent"}}),
+            ("start_session", {"kwargs": {"force_new": True}}),
+        ],
+    )
+    def test_kwargs_only_proof_or_lineage_does_not_bypass_identity_or_mint_guards(
+        self, tmp_path, host, tool, args
+    ):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
+            tmp_path,
+            host=host,
+        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+
+    def test_codex_wrapped_checkin_does_not_reserve_parent_milestone_snapshot(
+        self, tmp_path
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(
+                "mcp__unitares-governance__sync_state",
+                {"kwargs": {"response_text": "wrapped call"}},
+            ),
+            "tool_use_id": "call-codex-wrapped-checkin-1",
+        }
+        result = _run(
+            payload,
+            tmp_path,
+            host="codex",
+            extra_env={"HOME": str(tmp_path)},
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+        assert list((tmp_path / ".unitares" / "session-snapshots").glob("*.json")) == []
+
+    def test_anchored_claude_start_session_with_empty_kwargs_still_injects_anchor(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("UNITARES_CLIENT_SESSION_ID", "agent:/thread-123")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED", "1")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED_OWNER_PID", "12345")
+        monkeypatch.setenv("UNITARES_HOOK_HOST_PID", "12345")
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__start_session",
+                {"kwargs": {}},
+            ),
+            tmp_path,
+            host="claude",
+        )
+        updated = _updated_input(result)
+        assert updated is not None
+        assert updated["client_session_id"] == "agent:/thread-123"
+        assert updated["orchestrated"] is True
 
     def test_codex_subagent_allows_declared_subagent_mint_and_own_identity_proof(
         self, tmp_path

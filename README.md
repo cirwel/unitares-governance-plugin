@@ -64,10 +64,13 @@ Run inside Claude Code:
 ```
 
 Start a new session. The plugin registers its MCP client through
-[`.mcp.json`](.mcp.json) and loads [Claude hooks](hooks/claude-hooks.json).
+[`.mcp.json`](.mcp.json) (`/mcp/full/`, introduced after `v4.1.0` in
+`cirwel/unitares#3446`) and loads [Claude hooks](hooks/claude-hooks.json).
 The bundled transport is unauthenticated and defaults to
-`http://localhost:8767`. For a remote or authenticated deployment, disable it
-and register an HTTPS MCP server as described in
+`http://localhost:8767`. For a remote or authenticated deployment — or when
+connecting to an older `v4.1.0` server, `scripts/identity_sidecar.py`, or a
+proxy that forwards only `/mcp/` — disable it and register an explicit MCP
+server URL as described in
 [Server connections](docs/configuration.md#server-connections).
 
 If your local server is on another port (for example a Docker stack moved with
@@ -76,7 +79,7 @@ environment you start `claude` from. The MCP client and the hooks read
 `UNITARES_SERVER_URL`; the hooks alone read `LEASE_PLANE_BASE_URL`:
 
 ```sh
-export UNITARES_SERVER_URL=http://127.0.0.1:18767    # no /mcp/ suffix
+export UNITARES_SERVER_URL=http://127.0.0.1:18767    # no /mcp/ or /mcp/full/ suffix
 export LEASE_PLANE_BASE_URL=http://127.0.0.1:18788
 ```
 

@@ -352,7 +352,13 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
     return sess
 
 
-def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") -> str:
+def _duplicate_mint_reason(
+    tool_input: dict,
+    raw: str,
+    *,
+    host: str = "claude",
+    is_codex_subagent: bool = False,
+) -> str:
     """Why a force_new mint would split an already bound process, or "".
 
     A slot whose cache already names an identity belongs to one process. A
@@ -378,6 +384,15 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     if not uuid or not csid:
         return ""
     origin = str(sess.get("onboard_origin") or "").strip() or "unknown"
+    if is_codex_subagent:
+        return (
+            f"The parent Codex slot is already bound to governance as agent_uuid {uuid} "
+            f"(onboard_origin={origin}). An undeclared force_new call from a subagent "
+            "cannot reuse or overwrite the parent slot without explicit lineage. "
+            "Declare the child session with "
+            f'start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="subagent") '
+            'or start_session(force_new=true, spawn_reason="subagent").'
+        )
     if host == "codex":
         rewritten = ", ".join(sorted(CODEX_REWRITE_SUFFIXES))
         injection_note = (
@@ -400,7 +415,11 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
 
 
 def _proofless_identity_reason(
-    tool_input: dict, raw: str, *, binding: dict | None = None
+    tool_input: dict,
+    raw: str,
+    *,
+    binding: dict | None = None,
+    is_codex_subagent: bool = False,
 ) -> str:
     """Why bare identity() would silently replace this process's binding."""
     if _has_proof_field(tool_input):
@@ -415,6 +434,14 @@ def _proofless_identity_reason(
     csid = str(sess.get("client_session_id") or "").strip()
     if not uuid or not csid:
         return ""
+    if is_codex_subagent:
+        return (
+            f"The parent Codex slot is already bound to governance as agent_uuid {uuid}. "
+            "Bare identity() has no read-only meaning: the server treats it as "
+            "force_new=true. Onboard a child session first with "
+            f'start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="subagent") '
+            "and pass this subagent's own client_session_id."
+        )
     return (
         f"This process is already bound to governance as agent_uuid {uuid}. "
         "Bare identity() has no read-only meaning: the server treats it as "
@@ -1366,24 +1393,39 @@ def _is_host_subagent_event(data: dict) -> bool:
     )
 
 
-def _shallow_unwrap_kwargs(tool_input: dict) -> dict | None:
-    """Unwrap up to two dict/JSON-string kwargs layers, or None if malformed."""
-    flat = {k: v for k, v in tool_input.items() if k != "kwargs"}
+def _inspect_nested_kwargs(tool_input: dict) -> tuple[bool, bool]:
+    """Return (has_nonempty_or_invalid_kwargs, nested_force_new).
+
+    Direct HTTP MCP schemas for identity/start_session discard kwargs, while
+    stdio/progressive gateways can flatten kwargs. Never trust proof or lineage
+    declarations hidden inside kwargs, but still detect nested force_new=true
+    so wrapped duplicate mints are denied. Empty kwargs={} is harmless on Claude.
+    """
+    if "kwargs" not in tool_input:
+        return False, False
+    has_nonempty = False
+    nested_force_new = False
     layer: object = tool_input
     for _ in range(2):
         if not isinstance(layer, dict) or "kwargs" not in layer:
-            return flat
+            return has_nonempty, nested_force_new
         inner = layer["kwargs"]
         if isinstance(inner, str):
             try:
                 inner = json.loads(inner)
             except Exception:
-                return None
+                return True, nested_force_new
         if not isinstance(inner, dict):
-            return None
-        flat.update({k: v for k, v in inner.items() if k != "kwargs"})
+            return True, nested_force_new
+        non_kw = {k: v for k, v in inner.items() if k != "kwargs"}
+        if non_kw:
+            has_nonempty = True
+            if _truthy(non_kw.get("force_new")):
+                nested_force_new = True
         layer = inner
-    return None if isinstance(layer, dict) and "kwargs" in layer else flat
+    if isinstance(layer, dict) and "kwargs" in layer:
+        return True, nested_force_new
+    return has_nonempty, nested_force_new
 
 
 def _codex_has_unsafe_rewrite_override(
@@ -1753,11 +1795,11 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
-        unwrapped_id = _shallow_unwrap_kwargs(tool_input)
-        id_check_input = unwrapped_id if unwrapped_id is not None else tool_input
-        duplicate = _proofless_identity_reason(id_check_input, raw)
+        duplicate = _proofless_identity_reason(
+            tool_input, raw, is_codex_subagent=is_codex_subagent
+        )
         if duplicate:
-            return _deny_output(duplicate)
+            return _deny_output(duplicate, host=host)
         return None
 
     updated = dict(tool_input)
@@ -1797,18 +1839,27 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
-        # onboarding path. The exception is intentionally narrow: if the agent
-        # explicitly names force_new, kwargs, or any proof field, pass or guard.
-        unwrapped_mint = _shallow_unwrap_kwargs(tool_input)
-        mint_check_input = unwrapped_mint if unwrapped_mint is not None else tool_input
+        # onboarding path. Direct HTTP MCP schemas drop kwargs on start_session,
+        # so never trust proof or lineage fields supplied only inside kwargs,
+        # while still treating nested force_new=true as a duplicate-mint attempt.
+        has_nonempty_kwargs, nested_force_new = _inspect_nested_kwargs(tool_input)
+        mint_check_input = (
+            {**tool_input, "force_new": True} if nested_force_new else tool_input
+        )
         anchor = "" if is_codex_subagent else _env_anchor()
-        if (not anchor or "kwargs" in tool_input) and not _has_proof_field(mint_check_input):
-            duplicate = _duplicate_mint_reason(mint_check_input, raw, host=host)
+        if (not anchor or has_nonempty_kwargs) and not _has_proof_field(tool_input):
+            duplicate = _duplicate_mint_reason(
+                mint_check_input,
+                raw,
+                host=host,
+                is_codex_subagent=is_codex_subagent,
+            )
             if duplicate:
-                return _deny_output(duplicate)
+                return _deny_output(duplicate, host=host)
         if (
             anchor
-            and "kwargs" not in tool_input
+            and not has_nonempty_kwargs
+            and not (host == "codex" and "kwargs" in tool_input)
             and not _truthy(tool_input.get("force_new"))
             and not _has_proof_field(tool_input)
             and not tool_input.get("parent_agent_id")

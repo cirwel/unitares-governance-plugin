@@ -310,6 +310,26 @@ existing_usable = (
     and bool(cached_csid)
 )
 
+# On Codex, wrapped check-in calls (`kwargs` present) skip auto-injection, so
+# never reserve the driver slot's check-in/milestone snapshot unless top-level
+# `client_session_id` explicitly matches the bound driver slot.
+if (
+    kind == "checkin"
+    and host == "codex"
+    and (
+        raw_dict is None
+        or (
+            "kwargs" in raw_dict
+            and not (
+                cached_csid
+                and isinstance(raw_dict.get("client_session_id"), str)
+                and raw_dict.get("client_session_id").strip() == cached_csid
+            )
+        )
+    )
+):
+    kind = ""
+
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
 # so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
