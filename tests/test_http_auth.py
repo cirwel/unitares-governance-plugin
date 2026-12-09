@@ -58,10 +58,13 @@ def test_governance_request_rejects_non_loopback_cleartext_without_bearer(
     ("url", "secure"),
     [
         ("https://gov.example.test/mcp/", True),
+        ("https://gov.example.test/mcp/full/", True),
         ("http://localhost:8767/mcp/", True),
+        ("http://localhost:8767/mcp/full/", True),
         ("http://127.0.0.1:8767/mcp/", True),
         ("http://[::1]:8767/mcp/", True),
         ("http://gov.example.test/mcp/", False),
+        ("http://gov.example.test/mcp/full/", False),
         ("http://192.0.2.1:8767/mcp/", False),
         ("ftp://localhost/mcp/", False),
         ("not a url", False),

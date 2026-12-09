@@ -58,8 +58,10 @@ def _clamp_timeout(timeout: float) -> float:
 
 def _strip_mcp_suffix(path: str) -> str:
     trimmed = path.rstrip("/")
-    if trimmed.endswith("/mcp"):
-        trimmed = trimmed[:-4].rstrip("/")
+    for suffix in ("/mcp/full", "/mcp/progressive", "/mcp"):
+        if trimmed.endswith(suffix):
+            trimmed = trimmed[: -len(suffix)].rstrip("/")
+            break
     return trimmed
 
 

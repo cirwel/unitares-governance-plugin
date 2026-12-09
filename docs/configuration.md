@@ -6,12 +6,23 @@ remote server connections and the plugin environment settings.
 ## Server connections
 
 For Claude Code on a different host or port, set `UNITARES_SERVER_URL` to the
-**base** URL (no `/mcp/` suffix; the plugin appends it):
+**base** URL (no `/mcp/` or `/mcp/full/` suffix; the plugin appends `/mcp/full/`):
 
 ```bash
-export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/
+export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/full/
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
 ```
+
+Claude Code's bundled `.mcp.json` targets `/mcp/full/` (requires a server build
+carrying the `/mcp/full/` mount introduced after `v4.1.0` in
+`cirwel/unitares#3446`) because Claude Code defers MCP tool schemas via
+on-demand tool search, whereas Codex's `.codex-mcp.json` stays on progressive
+`/mcp/` because Codex loads advertised tool schemas eagerly into prompt
+context. Against an older `v4.1.0` server, `scripts/identity_sidecar.py`
+(which serves `/mcp` and `/mcp/`), or a reverse proxy that forwards only
+`/mcp/`, disable the bundled entry and register an explicit `unitares-governance`
+server URL ending in `/mcp/` (or `/mcp/?mode=full` on newer builds behind an
+exact-path proxy).
 
 Claude's bundled transport is deliberately unauthenticated so a bearer can
 never be attached to an operator-supplied cleartext URL. For an authenticated

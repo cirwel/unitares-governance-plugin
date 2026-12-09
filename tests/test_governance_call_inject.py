@@ -48,10 +48,17 @@ def _write_cache(workspace: Path, slot: str = SLOT, sid: str = SID) -> None:
         path.chmod(0o600)
 
 
-def _run(hook_input: dict, workspace: Path, *, host: str | None = None):
+def _run(
+    hook_input: dict,
+    workspace: Path,
+    *,
+    host: str | None = None,
+    extra_env: dict[str, str] | None = None,
+):
     command = [str(HOOK)]
     if host is not None:
         command.extend(("--host", host))
+    env = {**os.environ, **extra_env} if extra_env else None
     return subprocess.run(
         command,
         input=json.dumps(hook_input),
@@ -59,6 +66,7 @@ def _run(hook_input: dict, workspace: Path, *, host: str | None = None):
         capture_output=True,
         timeout=10,
         cwd=str(workspace),
+        env=env,
     )
 
 
@@ -213,6 +221,28 @@ class TestInjection:
         assert payload["permissionDecision"] == "allow"
         assert payload["updatedInput"]["client_session_id"] == SID
 
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("search_shared_memory", {"query": "prior fix"}),
+            ("search_shared_memory", {"query": "prior fix", "agent_id_filter": "author-uuid-1"}),
+            ("record_result", {"outcome_type": "test_passed"}),
+            ("outcome_event", {"outcome_type": "test_passed"}),
+        ],
+    )
+    def test_codex_injects_into_search_and_outcome_tools(self, tmp_path, tool, args):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
+            tmp_path,
+            host="codex",
+        )
+        payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
+        assert payload["permissionDecision"] == "allow"
+        updated = payload["updatedInput"]
+        assert updated["client_session_id"] == SID
+        assert {k: updated[k] for k in args} == args
+
     def test_codex_legacy_alias_is_not_rewritten_or_preapproved(self, tmp_path):
         _write_cache(tmp_path)
         result = _run(
@@ -304,6 +334,48 @@ class TestTagNormalization:
         assert updated is not None
         assert updated["tags"] == ["Postgres"]  # not normalized
         assert updated["client_session_id"] == SID
+
+    def test_codex_search_shared_memory_injects_identity_without_mutating_tags(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"query": "db", "tags": ["PostgreSQL", "---"]},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
+        assert payload["permissionDecision"] == "allow"
+        updated = payload["updatedInput"]
+        assert updated["tags"] == ["PostgreSQL", "---"]
+        assert updated["client_session_id"] == SID
+        assert updated["query"] == "db"
+
+    def test_codex_search_shared_memory_without_cache_does_not_preapprove_for_tags(self, tmp_path):
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"tags": ["Foo_Bar", "foo-bar"]},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+
+    def test_codex_search_shared_memory_with_explicit_proof_emits_nothing(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__search_shared_memory",
+                {"tags": ["PostgreSQL"], "client_session_id": SID},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
 
 
 class TestAnchoredMintingTools:
@@ -486,23 +558,236 @@ class TestExclusions:
         assert result.stdout.strip() == ""
 
     @pytest.mark.parametrize(
-        "tool", ["knowledge", "leave_note", "store_finding", "update_finding"]
+        "tool,args",
+        [
+            ("knowledge", {"summary": "found it", "tags": ["Postgres"]}),
+            ("knowledge", {"action": "search", "tags": ["Postgres"]}),
+            ("leave_note", {"summary": "found it", "tags": ["Postgres"]}),
+            ("store_finding", {"summary": "found it", "tags": ["Postgres"]}),
+            ("update_finding", {"summary": "found it", "tags": ["Postgres"]}),
+        ],
     )
-    def test_codex_does_not_rewrite_shared_memory_writes(self, tmp_path, tool):
+    def test_codex_does_not_rewrite_shared_memory_writes(self, tmp_path, tool, args):
         # A Codex rewrite must carry permissionDecision=allow, so rewriting a
-        # durable shared-memory write would pre-approve it. These calls keep
-        # the normal permission flow and must carry identity explicitly.
+        # durable shared-memory write or multi-action knowledge call would
+        # pre-approve it. These calls keep the normal permission flow and must
+        # carry identity explicitly.
         _write_cache(tmp_path)
         result = _run(
             _hook_input(
                 f"mcp__unitares-governance__{tool}",
-                {"summary": "found it", "tags": ["Postgres"]},
+                args,
             ),
             tmp_path,
             host="codex",
         )
         assert result.returncode == 0
         assert result.stdout.strip() == ""
+
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("search_shared_memory", {"query": "x", "action": "store"}),
+            ("search_shared_memory", {"query": "x", "action": ""}),
+            ("search_shared_memory", {"query": "x", "kwargs": {"action": "store"}}),
+            ("search_shared_memory", {"query": "x", "agent_id": "other-author-uuid"}),
+            ("record_result", {"outcome_type": "test_passed", "kwargs": {"client_session_id": "agent-other"}}),
+            ("outcome_event", {"outcome_type": "test_passed", "kwargs": {"client_session_id": "agent-other"}}),
+            ("record_result", {"outcome_type": "test_passed", "session_id": "other-session-id"}),
+            ("record_result", {"outcome_type": "test_passed", "session_id": "   "}),
+            ("record_result", {"outcome_type": "test_passed", "session_id": f" {SID} "}),
+            ("outcome_event", {"outcome_type": "test_passed", "session_id": "other-session-id"}),
+        ],
+    )
+    def test_codex_rewritten_tools_skip_unsafe_wrapper_or_session_overrides(
+        self, tmp_path, tool, args
+    ):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+
+    @pytest.mark.parametrize(
+        "extra_payload,extra_env",
+        [
+            ({"agent_id": "subagent-child-1"}, None),
+            ({}, {"UNITARES_ORCHESTRATED_SUBAGENT": "1"}),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "tool,tool_input",
+        [
+            ("record_result", {"outcome_type": "test_passed"}),
+            ("record_result", {"outcome_type": "test_passed", "client_session_id": "agent-subagent-own"}),
+            ("outcome_event", {"outcome_type": "test_passed", "client_session_id": "agent-subagent-own"}),
+            ("search_shared_memory", {"query": "x", "client_session_id": "agent-subagent-own"}),
+        ],
+    )
+    def test_codex_subagent_event_preserves_own_proof_and_skips_parent_injection(
+        self, tmp_path, extra_payload, extra_env, tool, tool_input
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(f"mcp__unitares-governance__{tool}", tool_input),
+            **extra_payload,
+        }
+        result = _run(payload, tmp_path, host="codex", extra_env=extra_env)
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+
+    def test_codex_subagent_checkin_does_not_reserve_parent_milestone_snapshot(
+        self, tmp_path
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(
+                "mcp__unitares-governance__sync_state",
+                {"response_text": "child milestone"},
+            ),
+            "tool_use_id": "call-codex-subagent-checkin-1",
+            "agent_id": "subagent-child-1",
+        }
+        result = _run(
+            payload,
+            tmp_path,
+            host="codex",
+            extra_env={"HOME": str(tmp_path)},
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+        assert list((tmp_path / ".unitares" / "session-snapshots").glob("*.json")) == []
+
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("identity", {}),
+            ("start_session", {"force_new": True}),
+        ],
+    )
+    def test_codex_subagent_still_denies_bare_identity_and_undeclared_force_new(
+        self, tmp_path, tool, args
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(f"mcp__unitares-governance__{tool}", args),
+            "agent_id": "subagent-child-1",
+        }
+        result = _run(payload, tmp_path, host="codex")
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+        assert SID not in decision["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("host", ["claude", "codex"])
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("identity", {"kwargs": {"client_session_id": SID}}),
+            ("identity", {"kwargs": {"name": "wrapped-name"}}),
+            ("start_session", {"force_new": True, "kwargs": {"spawn_reason": "subagent"}}),
+            ("start_session", {"kwargs": {"force_new": True}}),
+        ],
+    )
+    def test_kwargs_only_proof_or_lineage_does_not_bypass_identity_or_mint_guards(
+        self, tmp_path, host, tool, args
+    ):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(f"mcp__unitares-governance__{tool}", args),
+            tmp_path,
+            host=host,
+        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+
+    def test_codex_wrapped_checkin_does_not_reserve_parent_milestone_snapshot(
+        self, tmp_path
+    ):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input(
+                "mcp__unitares-governance__sync_state",
+                {"kwargs": {"response_text": "wrapped call"}},
+            ),
+            "tool_use_id": "call-codex-wrapped-checkin-1",
+        }
+        result = _run(
+            payload,
+            tmp_path,
+            host="codex",
+            extra_env={"HOME": str(tmp_path)},
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+        assert list((tmp_path / ".unitares" / "session-snapshots").glob("*.json")) == []
+
+    def test_anchored_claude_start_session_with_empty_kwargs_still_injects_anchor(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("UNITARES_CLIENT_SESSION_ID", "agent:/thread-123")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED", "1")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED_OWNER_PID", "12345")
+        monkeypatch.setenv("UNITARES_HOOK_HOST_PID", "12345")
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__start_session",
+                {"kwargs": {}},
+            ),
+            tmp_path,
+            host="claude",
+        )
+        updated = _updated_input(result)
+        assert updated is not None
+        assert updated["client_session_id"] == "agent:/thread-123"
+        assert updated["orchestrated"] is True
+
+    def test_codex_subagent_allows_declared_subagent_mint_and_own_identity_proof(
+        self, tmp_path
+    ):
+        _write_cache(tmp_path)
+        for tool, args in (
+            ("start_session", {"force_new": True, "spawn_reason": "subagent"}),
+            ("identity", {"client_session_id": "agent-subagent-own"}),
+        ):
+            payload = {
+                **_hook_input(f"mcp__unitares-governance__{tool}", args),
+                "agent_id": "subagent-child-1",
+            }
+            result = _run(payload, tmp_path, host="codex")
+            assert result.returncode == 0
+            assert result.stdout.strip() == ""
+
+    def test_anchored_start_session_with_kwargs_skips_anchor_injection(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("UNITARES_CLIENT_SESSION_ID", "agent:/thread-123")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED", "1")
+        monkeypatch.setenv("UNITARES_ORCHESTRATED_OWNER_PID", "12345")
+        monkeypatch.setenv("UNITARES_HOOK_HOST_PID", "12345")
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__start_session",
+                {"kwargs": {"force_new": True, "spawn_reason": "subagent"}},
+            ),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+
+    def test_claude_payload_agent_id_keeps_existing_driver_slot_injection(self, tmp_path):
+        _write_cache(tmp_path)
+        payload = {
+            **_hook_input("mcp__unitares-governance__sync_state", {}),
+            "agent_id": "in-process-agent",
+        }
+        result = _run(payload, tmp_path, host="claude")
+        updated = _updated_input(result)
+        assert updated is not None
+        assert updated["client_session_id"] == SID
 
     def test_never_injects_into_onboard(self, tmp_path):
         # Explicit force_new keeps its fresh-mint semantics even when the
@@ -580,6 +865,25 @@ class TestProofFieldsRespectSlotAuthority:
         result = _run(_hook_input(
             "mcp__unitares-governance__process_agent_update",
             {"client_session_id": "agent-foreign-111"}), tmp_path)
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+        assert "protected current-slot identity" in decision["permissionDecisionReason"]
+
+    @pytest.mark.parametrize(
+        "tool", ["search_shared_memory", "record_result", "outcome_event"]
+    )
+    def test_codex_foreign_client_session_id_on_rewritten_tools_is_denied(
+        self, tmp_path, tool
+    ):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                f"mcp__unitares-governance__{tool}",
+                {"client_session_id": "agent-foreign-codex-999"},
+            ),
+            tmp_path,
+            host="codex",
+        )
         decision = json.loads(result.stdout)["hookSpecificOutput"]
         assert decision["permissionDecision"] == "deny"
         assert "protected current-slot identity" in decision["permissionDecisionReason"]
@@ -1231,6 +1535,16 @@ class TestWorkflowAliasCoverage:
 
     def test_codex_rewrite_scope_is_a_subset_of_injection(self):
         assert CODEX_REWRITE_SUFFIXES <= INJECT_SUFFIXES
+
+    def test_pre_governance_call_hook_codex_allowlist_matches_injector(self):
+        hook_text = HOOK.read_text(encoding="utf-8")
+        match = re.search(
+            r"CODEX_REWRITE_SUFFIXES\s*=\s*frozenset\(\{([^}]*)\}\)",
+            hook_text,
+        )
+        assert match is not None, "CODEX_REWRITE_SUFFIXES missing from hooks/pre-governance-call"
+        hook_suffixes = set(re.findall(r'"([^"]+)"', match.group(1)))
+        assert hook_suffixes == CODEX_REWRITE_SUFFIXES
 
     @pytest.mark.parametrize(
         "relative,host",
