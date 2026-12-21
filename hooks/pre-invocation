@@ -6,8 +6,8 @@
 # Turn-2+ blind spot where the agent calls start_session(force_new=true) only
 # to be denied by pre-governance-call.
 #
-# Fast path: when no pending-notice files exist under ~/.unitares/, drains
-# stdin and emits {} in pure bash without spawning Python.
+# Fast path: when no pending notice exists for this conversationId under
+# ~/.unitares/, drains stdin and emits {} in pure bash without spawning Python.
 set -uo pipefail
 
 HOOK_HOST="agy"
@@ -31,22 +31,37 @@ _agy_pre_inv_emit_neutral() {
 }
 trap _agy_pre_inv_emit_neutral EXIT
 
-# Pure-bash fast path: no pending notices -> no Python spawn.
+# Pure-bash fast path 1: no pending notices at all -> no Python spawn.
 if ! compgen -G "${HOME}/.unitares/.agy-pending-notice-*.json" >/dev/null; then
-  cat >/dev/null 2>&1 || true
-  exit 0
-fi
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-HELPER="${PLUGIN_ROOT}/scripts/agy_pre_invocation.py"
-if [[ ! -f "${HELPER}" ]]; then
   cat >/dev/null 2>&1 || true
   exit 0
 fi
 
 PAYLOAD="$(cat 2>/dev/null || echo '{}')"
 [[ -z "${PAYLOAD}" ]] && PAYLOAD='{}'
+
+# Pure-bash fast path 2: when "conversationId" appears exactly once with an
+# unescaped identifier, check only that conversation's notice prefix so an
+# orphan notice from another conversation never triggers Python startup here.
+_CID_REST="${PAYLOAD#*\"conversationId\"}"
+if [[ "${_CID_REST}" != "${PAYLOAD}" && "${_CID_REST}" != *'"conversationId"'* ]]; then
+  _CID_RE='"conversationId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._:@/-]{1,200})"'
+  if [[ "${PAYLOAD}" =~ $_CID_RE ]]; then
+    _CID_RAW="${BASH_REMATCH[1]}"
+    _CID_SAFE="${_CID_RAW//[^A-Za-z0-9_-]/_}"
+    _CID_SAFE="${_CID_SAFE:0:48}"
+    if ! compgen -G "${HOME}/.unitares/.agy-pending-notice-${_CID_SAFE}-*.json" >/dev/null; then
+      exit 0
+    fi
+  fi
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+HELPER="${PLUGIN_ROOT}/scripts/agy_pre_invocation.py"
+if [[ ! -f "${HELPER}" ]]; then
+  exit 0
+fi
 
 OUT="$(printf '%s' "${PAYLOAD}" | python3 -I "${HELPER}" 2>/dev/null || true)"
 if [[ -n "${OUT}" && "${OUT}" == \{* ]]; then

@@ -120,8 +120,10 @@ rather than `hooks/hooks.json` so it never collides with Claude Code's automatic
 discovery of `hooks/hooks.json` alongside [`hooks/claude-hooks.json`](hooks/claude-hooks.json).
 
 Install or sync the `"unitares-governance"` hook group (`SessionStart`,
-`PreToolUse` on `call_mcp_tool`, and `Stop`) into `~/.gemini/config/hooks.json`
-without disturbing other hook groups:
+`PreInvocation`, `PreToolUse` on `call_mcp_tool` and file edits, `PostToolUse`
+lease release, and `Stop`) into `~/.gemini/config/hooks.json` without
+disturbing other hook groups (rerun after updating this checkout, keeping
+`--auto-onboard` if you opted into it):
 
 ```bash
 python3 scripts/install_agy_hooks.py

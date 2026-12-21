@@ -432,7 +432,9 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
         && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
     if [[ -n "${RAW_SLOT:-}" && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
       python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
-        --clear-pending --slot "${RAW_SLOT}" >/dev/null 2>&1 || true
+        --clear-pending \
+        --slot "${RAW_SLOT}" \
+        --conversation-id "${STOP_HOST_SESSION_ID:-}" >/dev/null 2>&1 || true
     fi
     trap - EXIT
     printf '{"injectSteps":[{"systemMessage":{"systemMessage":"UNITARES governance session is already bound for this slot (uuid=%s, client_session_id=%s). Reuse client_session_id=%s on governance calls and do NOT call start_session(force_new=true) unless explicitly switching lineage with parent_agent_id and spawn_reason."}}]}\n' \
@@ -452,7 +454,9 @@ if [[ "${HOOK_HOST}" == "agy" \
       && -n "${RAW_SLOT:-}" \
       && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
   python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
-    --write-pending --slot "${RAW_SLOT}" >/dev/null 2>&1 || true
+    --write-pending \
+    --slot "${RAW_SLOT}" \
+    --conversation-id "${STOP_HOST_SESSION_ID:-}" >/dev/null 2>&1 || true
 fi
 
 # The opt-in continuity question asked at a compaction is answered at the end
