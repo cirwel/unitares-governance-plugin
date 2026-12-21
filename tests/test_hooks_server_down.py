@@ -15,6 +15,7 @@ HOOKS = [
     "session-start",
     "post-stop",
     "pre-edit",
+    "pre-invocation",
     "pre-push",
     "pre-governance-call",
     "user-prompt-submit",

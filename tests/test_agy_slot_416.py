@@ -843,6 +843,10 @@ def test_agy_hooks_manifest_matches_antigravity_schema_and_avoids_local_paths():
     assert isinstance(entry["SessionStart"], list) and len(entry["SessionStart"]) == 1
     assert "post-stop --host agy --session-start" in entry["SessionStart"][0]["command"]
 
+    # PreInvocation is flat list of handler objects
+    assert isinstance(entry["PreInvocation"], list) and len(entry["PreInvocation"]) == 1
+    assert "pre-invocation --host agy" in entry["PreInvocation"][0]["command"]
+
     # PreToolUse[0] is pre-governance-call under the derived matcher;
     # PreToolUse[1] is pre-edit for Antigravity file-edit tools.
     assert isinstance(entry["PreToolUse"], list) and len(entry["PreToolUse"]) == 2

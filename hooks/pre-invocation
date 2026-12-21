@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# UNITARES Governance Plugin — Antigravity PreInvocation hook
+#
+# Surfaces a one-time systemMessage when a prior Turn-1 Stop hook lazily
+# auto-onboarded this slot (onboard_origin=harness_backstop), eliminating the
+# Turn-2+ blind spot where the agent calls start_session(force_new=true) only
+# to be denied by pre-governance-call.
+#
+# Fast path: when no pending-notice files exist under ~/.unitares/, drains
+# stdin and emits {} in pure bash without spawning Python.
+set -uo pipefail
+
+HOOK_HOST="agy"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host)
+      [[ $# -ge 2 ]] || exit 0
+      HOOK_HOST="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+[[ "${HOOK_HOST}" == "agy" ]] || exit 0
+
+_agy_pre_inv_emit_neutral() {
+  printf '{}\n'
+}
+trap _agy_pre_inv_emit_neutral EXIT
+
+# Pure-bash fast path: no pending notices -> no Python spawn.
+if ! compgen -G "${HOME}/.unitares/.agy-pending-notice-*.json" >/dev/null; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+HELPER="${PLUGIN_ROOT}/scripts/agy_pre_invocation.py"
+if [[ ! -f "${HELPER}" ]]; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+
+PAYLOAD="$(cat 2>/dev/null || echo '{}')"
+[[ -z "${PAYLOAD}" ]] && PAYLOAD='{}'
+
+OUT="$(printf '%s' "${PAYLOAD}" | python3 -I "${HELPER}" 2>/dev/null || true)"
+if [[ -n "${OUT}" && "${OUT}" == \{* ]]; then
+  trap - EXIT
+  printf '%s\n' "${OUT}"
+fi
+exit 0
