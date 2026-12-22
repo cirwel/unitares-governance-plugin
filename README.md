@@ -39,17 +39,16 @@ uses an existing endpoint or a generated package (see [Install](#install)).
   results, so open objections and results survive restarts.
 
 Want to see UNITARES before running a server? Watch the
-[recorded example](https://cirwel.github.io/unitares/demo.html), or add the
-one-command trial server from the
-[UNITARES README](https://github.com/cirwel/unitares#install) to Claude Code or
-Codex. The plugin itself needs a running server, as described below.
+[recorded example](https://cirwel.github.io/unitares/demo.html).
 
 ## Install
 
-You need a running UNITARES server (see the
-[verified-release Docker quickstart](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#21-docker-quickstart),
-which exposes MCP at `http://localhost:8767/mcp/` and the dashboard at
-`http://localhost:8767/dashboard`) and a `python3` on the hooks' reset `PATH`
+You need a running UNITARES server: `uvx unitares`
+[on your own machine](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-your-own-machine),
+or [Docker](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-a-server)
+for a server other machines connect to. Either exposes MCP at
+`http://localhost:8767/mcp/` and the dashboard at
+`http://localhost:8767/dashboard`. You also need a `python3` on the hooks' reset `PATH`
 (`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
 for macOS Command Line Tools, Windows Git Bash, and tested host versions).
 Installing this plugin does not start a server.
