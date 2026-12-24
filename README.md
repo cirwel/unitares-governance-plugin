@@ -71,15 +71,24 @@ and register an HTTPS MCP server as described in
 
 Claude Code names this plugin's tools
 `mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
-prompts, add this rule to `permissions.allow` in `~/.claude/settings.json`:
+prompts for all of them, add this rule to `permissions.allow` in
+`~/.claude/settings.json`:
 
 ```json
 "mcp__plugin_unitares-governance_unitares-governance__*"
 ```
 
+That rule approves every tool on this server in every project, including the
+ones that write (check-ins, findings, review requests). For narrower access,
+list tools one at a time, for example
+`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+put the rule in one project's `.claude/settings.json`.
+
 A rule written for a server you added yourself (for example
-`mcp__unitares__*`) does not match the plugin's tools, so remove that server
-and its rule when you install the plugin.
+`mcp__unitares__*`) does not match the plugin's tools. If that entry points at
+the same server as the bundled connection, remove the entry and its rule: with
+both, every tool appears twice. Keep it if you disabled the bundled connection
+for a remote or authenticated server, as described above.
 
 If your local server is on another port (for example a Docker stack moved with
 `GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the
