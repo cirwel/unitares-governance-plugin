@@ -69,6 +69,40 @@ The bundled transport is unauthenticated and defaults to
 and register an HTTPS MCP server as described in
 [Server connections](docs/configuration.md#server-connections).
 
+Claude Code names this plugin's tools
+`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+prompts for all of them, add this rule to `permissions.allow` in
+`~/.claude/settings.json`:
+
+```json
+"mcp__plugin_unitares-governance_unitares-governance__*"
+```
+
+That rule approves every tool on this server in every project, including the
+ones that write (check-ins, findings, review requests). For narrower access,
+list tools one at a time, for example
+`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+put the rule in one project's `.claude/settings.json`.
+
+A rule written for a server you added yourself (for example
+`mcp__unitares__*`) does not match the plugin's tools. With both your own entry
+and the plugin installed, [Claude Code compares the two endpoints](https://code.claude.com/docs/en/mcp#scope-hierarchy-and-precedence):
+
+- **Same URL as the bundled connection** (`http://localhost:8767/mcp/`, with or
+  without the trailing slash): Claude
+  Code connects once, using your entry. Tools keep your entry's name, so your
+  rule applies and the plugin rule above matches nothing.
+- **A different endpoint for the same server** (another host such as
+  `http://127.0.0.1:8767/mcp/`, or the `uvx unitares` command): both
+  connect, and every tool appears twice, once under each name.
+
+Keep your own entry if it carries authentication or settings the bundled
+connection lacks, and name it `unitares` or `unitares-governance`: the plugin's
+hooks act only on server names they recognize, and under an unrecognized name
+they skip session threading for its calls. Otherwise remove it and its rule. A `uvx unitares` entry was
+also starting the server, and the plugin does not start one: after removing it,
+type `uvx unitares` in a terminal, and again after the computer restarts.
+
 If your local server is on another port (for example a Docker stack moved with
 `GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the
 environment you start `claude` from. The MCP client and the hooks read
