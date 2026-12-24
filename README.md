@@ -97,7 +97,9 @@ and the plugin installed, [Claude Code compares the two endpoints](https://code.
   connect, and every tool appears twice, once under each name.
 
 Keep your own entry if it carries authentication or settings the bundled
-connection lacks. Otherwise remove it and its rule. A `uvx unitares` entry was
+connection lacks, and name it `unitares` or `unitares-governance`: the plugin's
+hooks act only on server names they recognize, and under any other name they
+skip session threading for its calls. Otherwise remove it and its rule. A `uvx unitares` entry was
 also starting the server, and the plugin does not start one: after removing it,
 type `uvx unitares` in a terminal, and again after the computer restarts.
 
