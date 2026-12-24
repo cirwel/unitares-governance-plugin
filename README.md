@@ -88,15 +88,18 @@ A rule written for a server you added yourself (for example
 `mcp__unitares__*`) does not match the plugin's tools. With both your own entry
 and the plugin installed, [Claude Code compares the two endpoints](https://code.claude.com/docs/en/mcp#scope-hierarchy-and-precedence):
 
-- **Same URL as the bundled connection** (`http://localhost:8767/mcp/`): Claude
+- **Same URL as the bundled connection** (`http://localhost:8767/mcp/`, with or
+  without the trailing slash): Claude
   Code connects once, using your entry. Tools keep your entry's name, so your
   rule applies and the plugin rule above matches nothing.
-- **Anything else that reaches the same server** (a different host spelling
-  such as `http://127.0.0.1:8767/mcp/`, or the `uvx unitares` command): both
+- **A different endpoint for the same server** (another host such as
+  `http://127.0.0.1:8767/mcp/`, or the `uvx unitares` command): both
   connect, and every tool appears twice, once under each name.
 
 Keep your own entry if it carries authentication or settings the bundled
-connection lacks. Otherwise remove it and its rule.
+connection lacks. Otherwise remove it and its rule. A `uvx unitares` entry was
+also starting the server, and the plugin does not start one: after removing it,
+type `uvx unitares` in a terminal, and again after the computer restarts.
 
 If your local server is on another port (for example a Docker stack moved with
 `GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the
