@@ -69,6 +69,18 @@ The bundled transport is unauthenticated and defaults to
 and register an HTTPS MCP server as described in
 [Server connections](docs/configuration.md#server-connections).
 
+Claude Code names this plugin's tools
+`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+prompts, add this rule to `permissions.allow` in `~/.claude/settings.json`:
+
+```json
+"mcp__plugin_unitares-governance_unitares-governance__*"
+```
+
+A rule written for a server you added yourself (for example
+`mcp__unitares__*`) does not match the plugin's tools, so remove that server
+and its rule when you install the plugin.
+
 If your local server is on another port (for example a Docker stack moved with
 `GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the
 environment you start `claude` from. The MCP client and the hooks read
