@@ -19,6 +19,6 @@ If this conversation has no identity yet, call `start_session()` with no
 arguments to bind it; otherwise it stays identity-free. Declare
 `parent_agent_id` only for a real spawn/handoff, never
 for the turn-to-turn flow of this conversation.
-Use `sync_state(...)` only for meaningful state worth reporting; do not
-manufacture a check-in to satisfy this note.
+Work normally; check in with `sync_state(...)` when a belief changes,
+something is materially uncertain, or you hand off.
 Recovery: run /diagnose.
