@@ -1789,22 +1789,33 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if duplicate:
                 return _deny_output(duplicate, host="agy")
             return allow
-        if not _gateway_target_injectable(tool_input):
+        if inner_args is None or merged_inner is None:
             if isinstance(inner_args, dict) and merged_inner is None:
                 return _deny_output(
                     "Refusing use_tool call with conflicting outer and inner identity proof.",
                     host="agy",
                 )
-            target_for_proof = merged_inner if isinstance(merged_inner, dict) else tool_input
-            if binding_unresolved:
-                trunc_err = _truncated_proof_reason(target_for_proof, binding=binding)
-                if trunc_err:
-                    return _deny_output(trunc_err, host="agy")
-            mismatch = _foreign_slot_proof_reason(
-                target_for_proof, raw, binding=proof_binding, binding_idle=binding_idle
-            )
-            if mismatch:
-                return _deny_output(mismatch, host="agy")
+            if _carries_proof(tool_input):
+                return _deny_output(
+                    "Refusing use_tool call with unparseable or conflicting identity arguments.",
+                    host="agy",
+                )
+            return allow
+        gw_injectable = _gateway_target_injectable(tool_input)
+        if binding_unresolved:
+            trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
+            if trunc_err:
+                return _deny_output(trunc_err, host="agy")
+        mismatch = _foreign_slot_proof_reason(
+            merged_inner,
+            raw,
+            auto_inject=(can_inject and gw_injectable),
+            binding=proof_binding,
+            binding_idle=binding_idle,
+        )
+        if mismatch:
+            return _deny_output(mismatch, host="agy")
+        if not gw_injectable:
             return allow
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
@@ -2083,6 +2094,8 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     bypassed through the gateway) and its nested arguments declare no
     identity of their own.
     """
+    if "kwargs" in tool_input:
+        return False
     target = tool_input.get("tool_name")
     if not isinstance(target, str):
         return False
@@ -2265,22 +2278,50 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
-    if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
-        nested = tool_input.get("arguments")
-        mismatch = (
-            _foreign_slot_proof_reason(nested, raw)
-            if isinstance(nested, dict)
+    if suffix in GATEWAY_SUFFIXES:
+        gw_inner_c, _, _ = _parse_agy_gateway_args(tool_input)
+        gw_merged_c = (
+            _merge_agy_gateway_inner_args(tool_input, gw_inner_c)
+            if isinstance(gw_inner_c, dict)
             else None
         )
-        if mismatch:
-            return _deny_output(mismatch)
-        # No session to inject, but a row-creating write is still stamped
-        # with its model (and stripped of any model the caller supplied).
-        if host == "claude":
-            stamped = dict(tool_input)
-            if _stamp_model(data, suffix, stamped):
-                return _hook_output(stamped, host)
-        return None
+        if gw_inner_c is None or gw_merged_c is None:
+            try:
+                from _session_lookup import load_usable_session_for_hook
+
+                gw_bound_sess = load_usable_session_for_hook(Path.cwd(), raw)
+            except Exception:
+                gw_bound_sess = None
+            if gw_bound_sess and (
+                host != "claude"
+                or not _is_bundled_claude_tool(data.get("tool_name"))
+                or _bundled_transport_is_secure()
+            ):
+                if isinstance(gw_inner_c, dict) and gw_merged_c is None:
+                    return _deny_output(
+                        "Refusing use_tool call with conflicting outer and inner identity proof."
+                    )
+                if _carries_proof(tool_input):
+                    return _deny_output(
+                        "Refusing use_tool call with unparseable or conflicting identity arguments."
+                    )
+        else:
+            gw_can_inj = _gateway_target_injectable(tool_input) and (
+                host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
+            )
+            gw_mismatch = _foreign_slot_proof_reason(
+                gw_merged_c, raw, auto_inject=gw_can_inj
+            )
+            if gw_mismatch:
+                return _deny_output(gw_mismatch)
+        if not _gateway_target_injectable(tool_input):
+            # No session to inject, but a row-creating write is still stamped
+            # with its model (and stripped of any model the caller supplied).
+            if host == "claude":
+                stamped = dict(tool_input)
+                if _stamp_model(data, suffix, stamped):
+                    return _hook_output(stamped, host)
+            return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
         duplicate = _proofless_identity_reason(tool_input, raw)

@@ -446,28 +446,20 @@ def run_onboard(
     """
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
-    initial_generation: CacheGenerationToken | None = None
-    if native_cache_io:
-        cache, initial_generation = _read_cache_snapshot(workspace, slot)
-    else:
-        cache = read_cache(workspace, slot)
-
     clean_req_hsid = (host_session_id or "").strip()
-    cached_hsid = (
-        str(cache.get("host_session_id") or "").strip()
-        if isinstance(cache, dict)
-        else ""
-    )
-    if (
-        cached_hsid
-        and clean_req_hsid
-        and cached_hsid != clean_req_hsid
-        and isinstance(cache, dict)
-        and cache.get("prior_process") is not True
-        and str(cache.get("uuid") or "").strip()
-        and str(cache.get("client_session_id") or "").strip()
-    ):
-        collision_idle = False
+
+    def _is_active_slot_collision(cur_cache: Any) -> str:
+        if not isinstance(cur_cache, dict) or not clean_req_hsid:
+            return ""
+        cur_hsid = str(cur_cache.get("host_session_id") or "").strip()
+        if (
+            not cur_hsid
+            or cur_hsid == clean_req_hsid
+            or cur_cache.get("prior_process") is True
+            or not str(cur_cache.get("uuid") or "").strip()
+            or not str(cur_cache.get("client_session_id") or "").strip()
+        ):
+            return ""
         if slot:
             try:
                 from _session_lookup import resolve_proof_session_file
@@ -477,17 +469,37 @@ def run_onboard(
                 if proof_p is not None and is_idle(
                     proof_p,
                     slot,
-                    str(cache.get("uuid") or "").strip(),
-                    str(cache.get("client_session_id") or "").strip(),
+                    str(cur_cache.get("uuid") or "").strip(),
+                    str(cur_cache.get("client_session_id") or "").strip(),
                 ):
-                    collision_idle = True
+                    return ""
             except Exception:
-                collision_idle = False
-        if not collision_idle:
+                pass
+        return cur_hsid
+
+    if native_cache_io and clean_req_hsid:
+        peek_cache, _ = _update_cache_transaction(
+            workspace, lambda _cur: None, slot
+        )
+        colliding_hsid = _is_active_slot_collision(peek_cache)
+        if colliding_hsid:
             return {
                 "status": "slot_collision",
-                "error": f"sanitized slot {slot!r} is owned by active conversation {cached_hsid!r}",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
             }
+
+    initial_generation: CacheGenerationToken | None = None
+    if native_cache_io:
+        cache, initial_generation = _read_cache_snapshot(workspace, slot)
+    else:
+        cache = read_cache(workspace, slot)
+
+    colliding_hsid = _is_active_slot_collision(cache)
+    if colliding_hsid:
+        return {
+            "status": "slot_collision",
+            "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
+        }
 
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT

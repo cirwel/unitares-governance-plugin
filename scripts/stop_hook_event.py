@@ -1419,6 +1419,24 @@ def _mapping_has_agy_proof_field(args_map: Mapping[str, Any]) -> bool:
     return False
 
 
+def _normalize_agy_gateway_tool_name(raw_name: Any) -> str:
+    """Normalize ``use_tool``'s ``tool_name`` (stripping ``mcp__<server>__`` / ``mcp_<server>_`` prefixes)."""
+    s = str(_unwrap_agy_arg_string(raw_name) or "").strip().casefold()
+    if not s:
+        return ""
+    for prefix in ("mcp__", "mcp_"):
+        if s.startswith(prefix):
+            rest = s[len(prefix) :]
+            for server in sorted(_AGY_GOVERNANCE_SERVERS, key=len, reverse=True):
+                for sep in ("__", "_"):
+                    tag = f"{server}{sep}"
+                    if rest.startswith(tag):
+                        cand = rest[len(tag) :]
+                        if cand:
+                            return cand
+    return s
+
+
 def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, bool]:
     """Return ``(is_governance_call, explicit_sent_csid, auto_injects_csid)``."""
     name = _strict_str_id(call.get("name"))
@@ -1471,11 +1489,11 @@ def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, 
         )
         inner_flat = _flatten_onboard_tool_args(inner_raw) if isinstance(inner_raw, dict) else {}
         inner_csid = _strict_str_id((inner_flat or {}).get("client_session_id"))
-        raw_target = unwrapped_args.get("tool_name")
-        target_tool = raw_target.strip().casefold() if isinstance(raw_target, str) else ""
+        target_tool = _normalize_agy_gateway_tool_name(unwrapped_args.get("tool_name"))
         raw_nested = unwrapped_args.get("arguments")
         auto_injects = bool(
-            target_tool in _AGY_AUTO_INJECT_TOOLS
+            "kwargs" not in unwrapped_args
+            and target_tool in _AGY_AUTO_INJECT_TOOLS
             and not _mapping_has_agy_proof_field(unwrapped_args)
             and not _mapping_has_agy_proof_field(flat)
             and (
@@ -2043,8 +2061,10 @@ def _agy_extract_planner_gov_tool_suffix(call: Mapping[str, Any]) -> str:
             else None
         )
         if isinstance(flat, Mapping):
-            inner = str(flat.get("tool_name") or flat.get("name") or "").strip().casefold()
-            if inner:
+            inner = _normalize_agy_gateway_tool_name(
+                flat.get("tool_name") or flat.get("name")
+            )
+            if inner and inner != "use_tool":
                 return inner
     return matched_tool
 
@@ -2076,9 +2096,9 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                 elif tool == "use_tool" and isinstance(unwrapped_args, dict):
                     outer_flat = _flatten_onboard_tool_args(unwrapped_args)
                     if outer_flat is not None:
-                        inner_tool = str(
-                            outer_flat.get("tool_name") or outer_flat.get("name") or ""
-                        ).strip().casefold()
+                        inner_tool = _normalize_agy_gateway_tool_name(
+                            outer_flat.get("tool_name") or outer_flat.get("name")
+                        )
                         if inner_tool in _AGY_ONBOARD_TOOLS:
                             matched_tool = inner_tool
                             inner_raw = _unwrap_agy_arg_string(
@@ -2112,11 +2132,10 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                             if suffix_cand == "use_tool":
                                 outer_flat = _flatten_onboard_tool_args(args)
                                 if outer_flat is not None:
-                                    inner_tool = str(
+                                    inner_tool = _normalize_agy_gateway_tool_name(
                                         outer_flat.get("tool_name")
                                         or outer_flat.get("name")
-                                        or ""
-                                    ).strip().casefold()
+                                    )
                                     if inner_tool in _AGY_ONBOARD_TOOLS:
                                         matched_tool = inner_tool
                                         inner_raw = _unwrap_agy_arg_string(
@@ -2800,8 +2819,7 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir: Path, *, now: float) -> No
                     name = dent.name
                     is_json = name.startswith("inj-") and name.endswith(".json")
                     is_tmp = name.startswith(".tmp-inj-") and name.endswith(".tmp")
-                    is_lock = name.startswith("inj-") and name.endswith(".json.lock")
-                    if not (is_json or is_tmp or is_lock):
+                    if not (is_json or is_tmp):
                         continue
                     matched_count += 1
                     try:
@@ -2813,9 +2831,6 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir: Path, *, now: float) -> No
                         age_s = now - float(st.st_mtime)
                         if is_tmp:
                             if age_s > 3600.0:
-                                os.unlink(dent.path)
-                        elif is_lock:
-                            if age_s > _AGY_PRETOOL_INJECT_PINNED_TTL_S:
                                 os.unlink(dent.path)
                         elif age_s > _AGY_PRETOOL_INJECT_PINNED_TTL_S:
                             os.unlink(dent.path)
@@ -3000,6 +3015,10 @@ def _open_agy_pretool_lock_fd(path: Path) -> int | None:
         if (st.st_mode & 0o077) != 0:
             os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.utime(fd, None)
+        except OSError:
+            pass
         return fd
     except OSError:
         try:
