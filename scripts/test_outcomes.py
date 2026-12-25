@@ -81,6 +81,7 @@ from activity_observer import (  # noqa: E402
     _truthy,
     _write_state,
 )
+from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES  # noqa: E402
 from stop_hook_event import (  # noqa: E402
     _AGY_GOVERNANCE_SERVERS,
     _AGY_ONBOARD_TOOLS,
@@ -128,10 +129,7 @@ SPILLED_TAIL_BYTES = 32768
 HEADER_BOUND_BYTES = 1024 * 1024
 
 _AFFIRMATIVE_VALUES = frozenset({"1", "true", "yes", "on"})
-_CODEX_GOVERNANCE_SERVERS = _AGY_GOVERNANCE_SERVERS | frozenset({
-    "plugin_unitares-governance_unitares-governance",
-    "plugin_unitares_governance_unitares_governance",
-})
+_CODEX_GOVERNANCE_SERVERS = CODEX_GOVERNANCE_SERVER_ALIASES
 _UNTRUSTED_ENV_KEYS = frozenset({
     "PATH",
     "PYTHONPATH",
@@ -2898,6 +2896,12 @@ def classify_test_command(
         result.pop("_scope_keys", None)
         return result
 
+    if code_int == 5:
+        result["suppress_reason"] = "pytest_no_tests_collected"
+        result["kind"] = "no_run"
+        result.pop("_scope_keys", None)
+        return result
+
     if not is_failed:
         if code_int == 5 or _NO_TESTS_RAN_RE.search(clean_output):
             result["suppress_reason"] = "pytest_no_tests_collected"
@@ -4579,6 +4583,7 @@ def collect_codex_commands(
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
                 "excluded_turn_ids": excluded_turn_ids,
+                "disabled_turn_ids": disabled_turn_ids,
                 "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
                 "awaiting_in_delta_bind": awaiting_in_delta_bind,
                 "active_in_flight_ids": active_in_flight_ids,
@@ -4603,6 +4608,7 @@ def collect_codex_commands(
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
                 "excluded_turn_ids": excluded_turn_ids,
+                "disabled_turn_ids": disabled_turn_ids,
                 "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
                 "awaiting_in_delta_bind": False,
                 "active_in_flight_ids": active_in_flight_ids,
@@ -4777,6 +4783,7 @@ def collect_codex_commands(
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
                 "excluded_turn_ids": excluded_turn_ids,
+                "disabled_turn_ids": disabled_turn_ids,
                 "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
                 "awaiting_in_delta_bind": False,
                 "active_in_flight_ids": active_in_flight_ids,
@@ -4805,6 +4812,7 @@ def collect_codex_commands(
                     "completed": completed,
                     "known_turn_ids": known_turn_ids,
                     "excluded_turn_ids": excluded_turn_ids,
+                    "disabled_turn_ids": disabled_turn_ids,
                     "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
                     "awaiting_in_delta_bind": False,
                     "active_in_flight_ids": active_in_flight_ids,
@@ -6842,10 +6850,7 @@ def run(
             pass
 
     if not enabled(host):
-        checkins_killed = (
-            os.environ.get("UNITARES_CHECKINS", "on").strip().lower() == "off"
-        )
-        _record_skip_watermark_if_bound(require_existing_cursor=checkins_killed)
+        _record_skip_watermark_if_bound()
         return "skip_disabled"
     if not agent_uuid or not client_session_id or not slot:
         return "skip_unbound"

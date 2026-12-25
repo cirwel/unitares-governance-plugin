@@ -569,6 +569,7 @@ def _agy_claim_turn_mint_guard(
     """
     turn_boundary_step: int | None = None
     last_transcript_step: int | None = None
+    candidates: list[tuple[dict, dict[str, str]]] = []
     failed_attempts: list[dict] = []
     try:
         try:
@@ -606,8 +607,13 @@ def _agy_claim_turn_mint_guard(
                 candidates,
                 current=prior_for_guard,
                 inherited=True,
+                refusal_steps=inspection.refusal_steps,
             )
-            active_cand = chosen
+            active_cand = (
+                None
+                if (chosen is not None and chosen.get("prior_process") is True)
+                else chosen
+            )
             if active_cand is None and (
                 inspection.corrupt_or_gapped
                 or inspection.has_partial_eof_write
@@ -696,6 +702,12 @@ def _agy_claim_turn_mint_guard(
             return ""
         fcntl.flock(fd, fcntl.LOCK_EX)
         os.lseek(fd, 0, os.SEEK_SET)
+        superseded_count = sum(
+            1
+            for _c, _m in candidates
+            if _c.get("_superseded_by_in_turn_eviction")
+            and _m.get("tool") in ANCHORED_MINT_SUFFIXES
+        )
         raw_existing = os.read(fd, 8192).decode("utf-8", errors="replace").strip()
         if raw_existing:
             try:
@@ -751,12 +763,6 @@ def _agy_claim_turn_mint_guard(
                     and _m.get("tool") in ANCHORED_MINT_SUFFIXES
                     and _m.get("call_id")
                 }
-                superseded_count = sum(
-                    1
-                    for _c, _m in candidates
-                    if _c.get("_superseded_by_in_turn_eviction")
-                    and _m.get("tool") in ANCHORED_MINT_SUFFIXES
-                )
                 if prev_call_id:
                     # When the pending marker has a call ID, require the failed
                     # or in-turn-evicted mint attempt in the transcript to match
@@ -775,8 +781,13 @@ def _agy_claim_turn_mint_guard(
                         "call's client_session_id, or pass spawn_reason=\"subagent\" only "
                         "when spawning a separate subagent."
                     )
-        mint_failed_count = sum(
-            1 for item in failed_attempts if item.get("tool") in ANCHORED_MINT_SUFFIXES
+        mint_failed_count = (
+            sum(
+                1
+                for item in failed_attempts
+                if item.get("tool") in ANCHORED_MINT_SUFFIXES
+            )
+            + superseded_count
         )
         step_candidates = [
             s
@@ -1126,18 +1137,22 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                     return cached, "truncated_idle"
                 return {}, "truncated"
             candidates = inspection.candidates
+            refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
                 # On a live slot, a declared lineage switch, same-UUID CSID
-                # rotation, or exact cache match visible inside the 2 MiB tail
-                # window is authoritative (matching Stop's recovery rules).
-                if is_live_cache and cached and candidates:
+                # rotation, in-turn eviction, or exact cache match visible
+                # inside the 2 MiB tail window is authoritative.
+                if is_live_cache and cached and (candidates or refusal_steps):
                     chosen, matched = resolve_agy_turn_candidates(
                         candidates,
                         current=cached,
                         inherited=False,
                         slot=slot,
                         truncated_without_start=True,
+                        refusal_steps=refusal_steps,
                     )
+                    if chosen and chosen.get("prior_process") is True:
+                        return {}, "none"
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()
@@ -1151,7 +1166,7 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                 if is_idle_cache and cached:
                     return cached, "truncated_idle"
                 return {}, "truncated"
-            if candidates:
+            if candidates or (is_live_cache and refusal_steps):
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
                     current=(
@@ -1161,7 +1176,10 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                     ),
                     inherited=not is_live_cache,
                     slot=slot,
+                    refusal_steps=refusal_steps,
                 )
+                if chosen and chosen.get("prior_process") is True:
+                    return {}, "none"
                 if (
                     chosen
                     and str(chosen.get("uuid") or "").strip()
