@@ -89,10 +89,12 @@ from stop_hook_event import (  # noqa: E402
     _UUID_RE,
     _agy_current_turn_slice_detailed,
     _agy_driver_onboard_call_meta,
+    _agy_governance_call_sent_csid,
     _agy_transcript_candidates,
     _dir_is_safe_owned,
     _extract_onboard_response_from_generic,
     _extract_top_level_json_dicts,
+    _filter_dead_binding_candidate_objs,
     _has_conflicting_agy_slot_ids,
     _is_agy_stop_hook_block,
     _open_regular_transcript_fd,
@@ -3176,33 +3178,67 @@ def _codex_driver_onboard_call_meta(
     return {"tool": matched_tool, "requested_csid": req_csid}
 
 
-def _extract_codex_tool_response_text(obj: Any) -> str:
+def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
+    if _depth > 4:
+        return obj if isinstance(obj, str) else ""
     if isinstance(obj, str):
+        stripped = obj.strip()
+        if stripped and stripped[0] in ("{", "["):
+            try:
+                decoded = json.loads(stripped)
+            except (ValueError, RecursionError):
+                return obj
+            if isinstance(decoded, list):
+                unwrapped_l = _extract_codex_tool_response_text(decoded, _depth + 1)
+                return unwrapped_l if unwrapped_l else obj
+            if isinstance(decoded, Mapping):
+                if (
+                    decoded.get("isError") is True
+                    or decoded.get("is_error") is True
+                    or "Err" in decoded
+                ):
+                    return ""
+                if any(
+                    k in decoded
+                    for k in ("content", "structuredContent", "output", "result", "text")
+                ) and not any(
+                    k in decoded
+                    for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
+                ):
+                    unwrapped_d = _extract_codex_tool_response_text(decoded, _depth + 1)
+                    return unwrapped_d if unwrapped_d else obj
         return obj
     if isinstance(obj, Mapping):
         if obj.get("isError") is True or obj.get("is_error") is True or "Err" in obj:
             return ""
+        if isinstance(obj.get("structuredContent"), (Mapping, list, str)):
+            unwrapped_sc = _extract_codex_tool_response_text(
+                obj["structuredContent"], _depth + 1
+            )
+            if unwrapped_sc:
+                return unwrapped_sc
         content = obj.get("content")
         if isinstance(content, list):
             parts = [
-                str(it.get("text"))
+                _extract_codex_tool_response_text(it.get("text"), _depth + 1)
                 for it in content
                 if isinstance(it, Mapping) and isinstance(it.get("text"), str)
             ]
-            if parts:
-                return "\n".join(parts)
+            non_empty = [p for p in parts if p]
+            if non_empty:
+                return "\n".join(non_empty)
         for key in ("output", "result", "text"):
             val = obj.get(key)
             if isinstance(val, str):
-                return val
+                return _extract_codex_tool_response_text(val, _depth + 1)
             if isinstance(val, (Mapping, list)):
-                return _extract_codex_tool_response_text(val)
+                return _extract_codex_tool_response_text(val, _depth + 1)
         try:
             return json.dumps(dict(obj))
         except (TypeError, ValueError):
             return ""
     if isinstance(obj, list):
-        parts = [_extract_codex_tool_response_text(x) for x in obj]
+        parts = [_extract_codex_tool_response_text(x, _depth + 1) for x in obj]
         return "\n".join(p for p in parts if p)
     return ""
 
@@ -4245,6 +4281,11 @@ def collect_codex_commands(
     )
     for dtid in disabled_turn_ids:
         _append_bounded_unique(excluded_turn_ids, dtid, MAX_EXCLUDED_TURNS)
+    if skip_watermark_only or prev_dis_pending_eof:
+        for open_tid in known_turn_ids:
+            _append_bounded_unique(disabled_turn_ids, open_tid, MAX_EXCLUDED_TURNS)
+            _append_bounded_unique(excluded_turn_ids, open_tid, MAX_EXCLUDED_TURNS)
+        known_turn_ids = []
     awaiting_post_rebind_turn = bool(
         same and previous.get("awaiting_post_rebind_turn") is True
     )
@@ -5026,6 +5067,20 @@ def collect_codex_commands(
             continue
 
         ptype = p.get("type")
+        if skip_watermark_only or entry_start < disabled_skip_until:
+            raw_dis_tid = p.get("turn_id")
+            if isinstance(raw_dis_tid, str) and raw_dis_tid.strip():
+                clean_dis_tid = raw_dis_tid.strip()
+                disabled_turn_set.add(clean_dis_tid)
+                _append_bounded_unique(
+                    disabled_turn_ids, clean_dis_tid, MAX_EXCLUDED_TURNS
+                )
+                excluded_set.add(clean_dis_tid)
+                _append_bounded_unique(
+                    excluded_turn_ids, clean_dis_tid, MAX_EXCLUDED_TURNS
+                )
+                if clean_dis_tid in known_turn_ids:
+                    known_turn_ids.remove(clean_dis_tid)
         if ptype == "task_started":
             tid = p.get("turn_id")
             clean_tid = tid.strip() if isinstance(tid, str) and tid.strip() else ""
@@ -6164,6 +6219,7 @@ def collect_agy_commands(
     invocations: list[dict[str, Any]] = []
     pending_batch: dict[str, dict[str, Any]] = {}
     pending_onboard_batch: dict[str, dict[str, str]] = {}
+    pending_gov_batch: dict[str, tuple[str, bool]] = {}
     effective_agy_floor = prev_offset if established_cursor else 0
     init_cursor_floor = (
         prev_offset
@@ -6206,6 +6262,7 @@ def collect_agy_commands(
                 pending_tasks.clear()
             pending_batch = {}
             pending_onboard_batch = {}
+            pending_gov_batch = {}
             generic_idx = 0
             prev_batch_step = None
             expect_stepless_batch = False
@@ -6223,7 +6280,13 @@ def collect_agy_commands(
             for ob_idx, ob_meta in onboard_map.items():
                 pending_onboard_batch[str(ob_idx)] = ob_meta
             raw_calls = entry.get("tool_calls")
-            has_tracked_call = bool(pending_onboard_batch)
+            if isinstance(raw_calls, list) and target_client_session_id:
+                for g_i, g_call in enumerate(raw_calls):
+                    if isinstance(g_call, Mapping):
+                        is_g, sent_c, auto_c = _agy_governance_call_sent_csid(g_call)
+                        if is_g:
+                            pending_gov_batch[str(g_i)] = (sent_c, auto_c)
+            has_tracked_call = bool(pending_onboard_batch or pending_gov_batch)
             if isinstance(raw_calls, list):
                 for idx, call in enumerate(raw_calls):
                     if (
@@ -6260,6 +6323,7 @@ def collect_agy_commands(
                         pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
+                    pending_gov_batch = {}
             if (
                 not pending_batch
                 and not _has_binding_ob(pending_onboard_batch)
@@ -6271,6 +6335,7 @@ def collect_agy_commands(
         if (
             pending_batch
             or pending_onboard_batch
+            or pending_gov_batch
             or prev_batch_step is not None
             or expect_stepless_batch
         ) and step_type in ("GENERIC", "SYSTEM_MESSAGE"):
@@ -6283,6 +6348,7 @@ def collect_agy_commands(
                         pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
+                    pending_gov_batch = {}
             elif prev_batch_step is None or curr_step != prev_batch_step + 1:
                 if _has_binding_ob(pending_onboard_batch):
                     foreign_tainted = True
@@ -6290,6 +6356,7 @@ def collect_agy_commands(
                     pending_tasks.clear()
                 pending_batch = {}
                 pending_onboard_batch = {}
+                pending_gov_batch = {}
                 prev_batch_step = None
             else:
                 prev_batch_step = curr_step
@@ -6297,10 +6364,48 @@ def collect_agy_commands(
         if step_type == "GENERIC":
             slot_key_str = str(generic_idx)
             onboard_meta = pending_onboard_batch.pop(slot_key_str, None)
+            gov_meta = pending_gov_batch.pop(slot_key_str, None)
             cmd_meta = pending_batch.pop(slot_key_str, None)
             generic_idx += 1
             if abs_end <= effective_agy_floor:
                 continue
+            if (
+                gov_meta is not None
+                and onboard_meta is None
+                and target_client_session_id
+                and not foreign_tainted
+                and entry.get("status") not in {"RUNNING", "ERROR"}
+                and not entry.get("error")
+            ):
+                dead_agy_objs = _filter_dead_binding_candidate_objs(
+                    _extract_top_level_json_dicts(entry.get("content"))
+                )
+                if dead_agy_objs:
+                    try:
+                        from stale_binding import (
+                            classify_dead_binding_response as _agy_cls_dead,
+                        )
+                    except Exception:
+                        _agy_cls_dead = None  # type: ignore[assignment]
+                    if _agy_cls_dead is not None:
+                        exp_c, auto_c = gov_meta
+                        in_match = (
+                            (exp_c == target_client_session_id)
+                            if exp_c
+                            else bool(auto_c)
+                        )
+                        for d_obj in dead_agy_objs:
+                            if (
+                                _agy_cls_dead(
+                                    d_obj,
+                                    cached_csid=target_client_session_id,
+                                    input_matches_cached_csid=in_match,
+                                )
+                                is not None
+                            ):
+                                foreign_tainted = True
+                                pending_tasks.clear()
+                                break
             if onboard_meta is not None:
                 if entry.get("status") == "RUNNING":
                     if onboard_meta.get("readonly_lookup") != "1":
@@ -7123,17 +7228,35 @@ def _probe_disabled_transcript_fingerprint(
 
 def _write_disabled_sidecar(
     c_path: Path, fp: tuple[int, int, int, str] | None
-) -> None:
+) -> str:
     """Atomically persist a lock-free disabled opt-out marker before `_state_lock`."""
     m_path = _disabled_marker_path(c_path)
-    record: dict[str, Any] = {"active": True}
+    marker_id = f"{os.getpid()}:{time.monotonic_ns()}"
+    record: dict[str, Any] = {"active": True, "marker_id": marker_id}
     if fp is not None:
+        eff_size = fp[2]
+        eff_sha = fp[3]
+        try:
+            if m_path.is_file():
+                prev_m = json.loads(m_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(prev_m, dict)
+                    and prev_m.get("inode") == fp[0]
+                    and prev_m.get("device") == fp[1]
+                    and isinstance(prev_m.get("size"), int)
+                    and not isinstance(prev_m.get("size"), bool)
+                    and prev_m["size"] > eff_size
+                ):
+                    eff_size = prev_m["size"]
+                    eff_sha = str(prev_m.get("tail_sha256") or "")
+        except (OSError, ValueError):
+            pass
         record.update(
             {
                 "inode": fp[0],
                 "device": fp[1],
-                "size": fp[2],
-                "tail_sha256": fp[3],
+                "size": eff_size,
+                "tail_sha256": eff_sha,
                 "unprobed": False,
             }
         )
@@ -7152,19 +7275,33 @@ def _write_disabled_sidecar(
         os.replace(str(tmp_path), str(m_path))
     except OSError:
         pass
+    return marker_id
 
 
 def _unlink_disabled_sidecar_if_complete(
-    c_path: Path, next_state: Mapping[str, Any]
+    c_path: Path,
+    next_state: Mapping[str, Any],
+    *,
+    expected_marker_id: str,
 ) -> None:
+    if not expected_marker_id:
+        return
     if (
         next_state.get("disabled_scan_incomplete") is True
         or next_state.get("disabled_pending_eof") is True
     ):
         return
+    m_path = _disabled_marker_path(c_path)
     try:
-        _disabled_marker_path(c_path).unlink(missing_ok=True)
-    except OSError:
+        if not m_path.is_file():
+            return
+        cur_m = json.loads(m_path.read_text(encoding="utf-8"))
+        if not isinstance(cur_m, dict):
+            return
+        if str(cur_m.get("marker_id") or "") != expected_marker_id:
+            return
+        m_path.unlink(missing_ok=True)
+    except (OSError, ValueError):
         pass
 
 
@@ -7173,18 +7310,19 @@ def _fold_disabled_sidecar_into_state(
     state: Mapping[str, Any] | None,
     *,
     slot_hash: str = "",
-) -> dict[str, Any]:
-    """Fold any uncommitted lock-free `<cursor>.disabled` marker into `state`."""
+) -> tuple[dict[str, Any], str]:
+    """Fold any uncommitted `<cursor>.disabled` marker -> ``(merged_state, marker_id)``."""
     merged = dict(state or {})
     m_path = _disabled_marker_path(c_path)
     try:
         if not m_path.is_file():
-            return merged
+            return merged, ""
         raw_m = json.loads(m_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return merged
+        return merged, ""
     if not isinstance(raw_m, dict):
-        return merged
+        return merged, ""
+    marker_id = str(raw_m.get("marker_id") or "legacy")
     if slot_hash and "slot_hash" not in merged:
         merged["slot_hash"] = slot_hash
         merged.setdefault("schema_version", SCHEMA_VERSION)
@@ -7202,6 +7340,25 @@ def _fold_disabled_sidecar_into_state(
         and not isinstance(m_size, bool)
         and m_size >= 0
     )
+    prev_known = merged.get("known_turn_ids")
+    if isinstance(prev_known, list) and prev_known:
+        dis_tids = (
+            [str(x) for x in merged.get("disabled_turn_ids", []) if isinstance(x, str) and x]
+            if isinstance(merged.get("disabled_turn_ids"), list)
+            else []
+        )
+        exc_tids = (
+            [str(x) for x in merged.get("excluded_turn_ids", []) if isinstance(x, str) and x]
+            if isinstance(merged.get("excluded_turn_ids"), list)
+            else []
+        )
+        for ktid in prev_known:
+            if isinstance(ktid, str) and ktid:
+                _append_bounded_unique(dis_tids, ktid, MAX_EXCLUDED_TURNS)
+                _append_bounded_unique(exc_tids, ktid, MAX_EXCLUDED_TURNS)
+        merged["disabled_turn_ids"] = dis_tids
+        merged["excluded_turn_ids"] = exc_tids
+        merged["known_turn_ids"] = []
     if has_fp:
         cur_ino = merged.get("inode")
         cur_dev = merged.get("device")
@@ -7221,25 +7378,6 @@ def _fold_disabled_sidecar_into_state(
     else:
         merged["disabled_pending_eof"] = True
         merged["disabled_scan_incomplete"] = True
-        prev_known = merged.get("known_turn_ids")
-        if isinstance(prev_known, list) and prev_known:
-            dis_tids = (
-                [str(x) for x in merged.get("disabled_turn_ids", []) if isinstance(x, str) and x]
-                if isinstance(merged.get("disabled_turn_ids"), list)
-                else []
-            )
-            exc_tids = (
-                [str(x) for x in merged.get("excluded_turn_ids", []) if isinstance(x, str) and x]
-                if isinstance(merged.get("excluded_turn_ids"), list)
-                else []
-            )
-            for ktid in prev_known:
-                if isinstance(ktid, str) and ktid:
-                    _append_bounded_unique(dis_tids, ktid, MAX_EXCLUDED_TURNS)
-                    _append_bounded_unique(exc_tids, ktid, MAX_EXCLUDED_TURNS)
-            merged["disabled_turn_ids"] = dis_tids
-            merged["excluded_turn_ids"] = exc_tids
-            merged["known_turn_ids"] = []
     prev_inflight = merged.get("active_in_flight_ids")
     if isinstance(prev_inflight, list) and prev_inflight:
         tainted_list = (
@@ -7252,7 +7390,7 @@ def _fold_disabled_sidecar_into_state(
                 _append_bounded_unique(tainted_list, cid, 128)
         merged["tainted_call_ids"] = tainted_list
         merged["active_in_flight_ids"] = []
-    return merged
+    return merged, marker_id
 
 
 def run(
@@ -7298,7 +7436,7 @@ def run(
         slot_digest_for_sidecar = _slot_hash(f"{host}:{slot}")
         try:
             with _state_lock(w_path, timeout_s=w_wait):
-                w_state = _fold_disabled_sidecar_into_state(
+                w_state, w_marker_id = _fold_disabled_sidecar_into_state(
                     w_path,
                     _read_state(w_path),
                     slot_hash=slot_digest_for_sidecar,
@@ -7317,7 +7455,11 @@ def run(
                 if w_plan is not None and "next_state" in w_plan:
                     _disarm_itimer()
                     _write_state(w_path, w_plan["next_state"])
-                    _unlink_disabled_sidecar_if_complete(w_path, w_plan["next_state"])
+                    _unlink_disabled_sidecar_if_complete(
+                        w_path,
+                        w_plan["next_state"],
+                        expected_marker_id=w_marker_id,
+                    )
         except (TimeoutError, OSError):
             pass
 
@@ -7350,7 +7492,7 @@ def run(
     slot_digest_main = _slot_hash(f"{host}:{slot}")
     try:
         with _state_lock(path, timeout_s=lock_wait):
-            state = _fold_disabled_sidecar_into_state(
+            state, consumed_marker_id = _fold_disabled_sidecar_into_state(
                 path,
                 _read_state(path),
                 slot_hash=slot_digest_main,
@@ -7381,12 +7523,20 @@ def run(
             if not emittable and not withheld and not budget_hit:
                 _disarm_itimer()
                 _write_state(path, base_next_state)
-                _unlink_disabled_sidecar_if_complete(path, base_next_state)
+                _unlink_disabled_sidecar_if_complete(
+                    path,
+                    base_next_state,
+                    expected_marker_id=consumed_marker_id,
+                )
                 return "skip_nothing_new"
             if not emittable:
                 _disarm_itimer()
                 _write_state(path, base_next_state)
-                _unlink_disabled_sidecar_if_complete(path, base_next_state)
+                _unlink_disabled_sidecar_if_complete(
+                    path,
+                    base_next_state,
+                    expected_marker_id=consumed_marker_id,
+                )
                 if budget_hit:
                     return "budget_exhausted"
                 return "withheld" if withheld > 0 else "skip_nothing_new"
@@ -7626,7 +7776,11 @@ def run(
                 next_state = _build_cursor_state(rollback_from_idx, logged_failures)
                 _write_state(path, next_state)
                 if rollback_from_idx is None:
-                    _unlink_disabled_sidecar_if_complete(path, next_state)
+                    _unlink_disabled_sidecar_if_complete(
+                        path,
+                        next_state,
+                        expected_marker_id=consumed_marker_id,
+                    )
                 if ledger_dirty and committed_ledger != plan["initial_ledger"]:
                     _save_resolution_ledger(plan["ledger_path"], committed_ledger)
     except _HelperBudgetTimeout:

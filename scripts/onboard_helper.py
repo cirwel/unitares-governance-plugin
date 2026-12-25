@@ -533,11 +533,13 @@ def run_onboard(
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
     }
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_cache["cache_bound_at"] = now_iso
     if parsed.get("is_new") is not False and effective_origin not in {
         HARNESS_BACKSTOP_ORIGIN,
         ORCHESTRATED_RESUME_ORIGIN,
     }:
-        new_cache["bound_at"] = datetime.now(timezone.utc).isoformat()
+        new_cache["bound_at"] = now_iso
     if origin_str:
         # Cache only what the server reports, not what this helper requested.
         # The marker is descriptive observability, never an identity proof.

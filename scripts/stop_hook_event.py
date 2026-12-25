@@ -1463,11 +1463,89 @@ def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, 
     return True, outer_csid, auto_injects
 
 
-def _extract_top_level_json_dicts(content: Any) -> list[dict[str, Any]]:
-    """Extract top-level JSON object dicts (compact or multiline) in reverse order."""
-    if not isinstance(content, str) or "{" not in content:
+def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
+    if _depth > 4:
+        return []
+    if isinstance(val, dict):
+        if any(
+            k in val
+            for k in (
+                "agent_uuid",
+                "uuid",
+                "bound_identity",
+                "raw_governance",
+                "refused",
+                "resume_failed",
+                "error",
+                "error_code",
+                "unbound_reason",
+                "surface_context",
+            )
+        ):
+            return [val]
+        if isinstance(val.get("structuredContent"), (dict, list, str)):
+            sub = _unwrap_json_text_blocks(val["structuredContent"], _depth + 1)
+            if sub:
+                return sub
+        if isinstance(val.get("content"), list):
+            acc: list[dict[str, Any]] = []
+            for item in val["content"]:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    acc.extend(
+                        reversed(
+                            _extract_top_level_json_dicts(
+                                item["text"], _depth=_depth + 1
+                            )
+                        )
+                    )
+            if acc:
+                acc.reverse()
+                return acc
+        for key in ("result", "output", "text"):
+            if key in val and isinstance(val[key], (dict, list, str)):
+                sub = _unwrap_json_text_blocks(val[key], _depth + 1)
+                if sub:
+                    return sub
+        return [val]
+    if isinstance(val, list):
+        acc_l: list[dict[str, Any]] = []
+        for item in val:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                acc_l.extend(
+                    reversed(
+                        _extract_top_level_json_dicts(item["text"], _depth=_depth + 1)
+                    )
+                )
+            elif isinstance(item, (dict, list)):
+                acc_l.extend(reversed(_unwrap_json_text_blocks(item, _depth + 1)))
+        acc_l.reverse()
+        return acc_l
+    if isinstance(val, str):
+        return _extract_top_level_json_dicts(val, _depth=_depth + 1)
+    return []
+
+
+def _extract_top_level_json_dicts(
+    content: Any, *, _depth: int = 0
+) -> list[dict[str, Any]]:
+    """Extract top-level JSON object dicts (compact, multiline, or MCP blocks) in reverse order."""
+    if _depth > 4:
+        return []
+    if not isinstance(content, str) or ("{" not in content and "[" not in content):
         return []
     text = content if len(content) <= 524288 else content[-524288:]
+    stripped_all = text.strip()
+    if stripped_all.startswith("[") and stripped_all.endswith("]"):
+        try:
+            arr = json.loads(stripped_all)
+        except (ValueError, RecursionError):
+            arr = None
+        if isinstance(arr, list):
+            unwrapped_arr = _unwrap_json_text_blocks(arr, _depth + 1)
+            if unwrapped_arr:
+                return unwrapped_arr
+    if "{" not in text:
+        return []
     decoder = json.JSONDecoder()
     objs: list[dict[str, Any]] = []
     pos = 0
@@ -1490,12 +1568,14 @@ def _extract_top_level_json_dicts(content: Any) -> list[dict[str, Any]]:
                         except (ValueError, RecursionError):
                             continue
                         if isinstance(l_obj, dict):
-                            objs.append(l_obj)
+                            objs.extend(
+                                reversed(_unwrap_json_text_blocks(l_obj, _depth + 1))
+                            )
                 break
             pos = brace + 1
             continue
         if isinstance(parsed, dict):
-            objs.append(parsed)
+            objs.extend(reversed(_unwrap_json_text_blocks(parsed, _depth + 1)))
             pos = max(end_pos, brace + 1)
         else:
             pos = brace + 1
@@ -1511,31 +1591,56 @@ def _extract_json_dict_lines(content: Any) -> list[dict[str, Any]]:
 def _filter_dead_binding_candidate_objs(
     objs: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Keep only failure/unbound JSON envelopes capable of evicting a session binding."""
+    """Keep only JSON envelopes that satisfy ``classify_dead_binding_response``."""
     if not objs:
         return []
     try:
         try:
             from stale_binding import (
-                _has_transient_or_outage_signal,
-                _is_failure_or_unbound_envelope,
                 _unwrap_mcp_envelope,
+                classify_dead_binding_response,
             )
         except ModuleNotFoundError:
             from scripts.stale_binding import (
-                _has_transient_or_outage_signal,
-                _is_failure_or_unbound_envelope,
                 _unwrap_mcp_envelope,
+                classify_dead_binding_response,
             )
     except Exception:
         return list(objs)
     kept: list[dict[str, Any]] = []
     for obj in objs:
         unwrapped = _unwrap_mcp_envelope(obj)
+        if not isinstance(unwrapped, dict):
+            continue
+        surf = (
+            unwrapped.get("surface_context")
+            if isinstance(unwrapped.get("surface_context"), dict)
+            else {}
+        )
+        unb = (
+            unwrapped.get("unbound_reason")
+            if isinstance(unwrapped.get("unbound_reason"), dict)
+            else {}
+        )
+        probe_csid = "__dead_binding_probe__"
+        for raw_ec in (
+            unwrapped.get("session_key"),
+            unwrapped.get("client_session_id"),
+            surf.get("session_key"),
+            surf.get("client_session_id"),
+            unb.get("session_key"),
+            unb.get("client_session_id"),
+        ):
+            if isinstance(raw_ec, str) and raw_ec.strip():
+                probe_csid = raw_ec.strip()
+                break
         if (
-            isinstance(unwrapped, dict)
-            and _is_failure_or_unbound_envelope(unwrapped)
-            and not _has_transient_or_outage_signal(unwrapped)
+            classify_dead_binding_response(
+                unwrapped,
+                cached_csid=probe_csid,
+                input_matches_cached_csid=True,
+            )
+            is not None
         ):
             kept.append(obj)
     return kept
@@ -2424,7 +2529,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidates,
                         current={},
                         slot=session_id,
-                        refusal_steps=refusal_steps,
+                        _ignore_attached_refusals=True,
                     )
                     active_csid_cache = (
                         ""
@@ -2474,7 +2579,6 @@ def _inspect_current_turn_agy_onboards_internal(
                         "step_at": _extract_agy_step_timestamp_iso(entry),
                     }
                 )
-                active_csid_dirty = True
             if call_meta is not None:
                 tool_kind = call_meta.get("tool")
                 needs_slot_bound = tool_kind == "bind_session" or (
@@ -2573,6 +2677,7 @@ def resolve_agy_turn_candidates(
     slot: str = "",
     truncated_without_start: bool = False,
     refusal_steps: Sequence[Mapping[str, Any]] = (),
+    _ignore_attached_refusals: bool = False,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Apply chronological agy slot-binding rules to current-turn candidates.
 
@@ -2592,11 +2697,18 @@ def resolve_agy_turn_candidates(
         and state.get("prior_process") is not True
     )
     initial_bound_ts = (
-        _parse_iso_timestamp_s(state.get("bound_at")) if initial_was_live else None
+        _parse_iso_timestamp_s(state.get("bound_at") or state.get("cache_bound_at"))
+        if initial_was_live
+        else None
+    )
+    initial_is_auto_origin = bool(
+        initial_was_live
+        and _strict_str_id(state.get("onboard_origin"))
+        in ("harness_backstop", "orchestrated_resume")
     )
 
     effective_refusals: Sequence[Mapping[str, Any]] = refusal_steps
-    if not effective_refusals:
+    if not effective_refusals and not _ignore_attached_refusals:
         for cand_item, _ in candidates:
             attached_refs = cand_item.get("_turn_refusal_steps")
             if isinstance(attached_refs, (list, tuple)) and attached_refs:
@@ -2615,7 +2727,7 @@ def resolve_agy_turn_candidates(
             ):
                 continue
             init_tool = _strict_str_id(init_meta.get("tool"))
-            if init_tool == "bind_session" and init_cand.get("_slot_bound_transcript", True) is not True:
+            if init_tool == "bind_session":
                 continue
             if (
                 init_tool == "identity"
@@ -2624,11 +2736,9 @@ def resolve_agy_turn_candidates(
             ):
                 continue
             init_parent = _strict_str_id(init_meta.get("parent_agent_id"))
-            is_proven_establishment = bool(
+            is_fresh_creation = bool(
                 init_cand.get("_positive_mint") is True
                 or init_cand.get("_identity_status") == "created"
-                or init_cand.get("_server_proven_identity") is True
-                or (init_tool == "bind_session" and init_cand.get("_bound_ok") is True)
                 or (
                     init_tool in ("onboard", "start_session")
                     and init_cand.get("_is_new") is not False
@@ -2637,7 +2747,7 @@ def resolve_agy_turn_candidates(
                     and init_meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
                 )
             )
-            if not is_proven_establishment:
+            if not is_fresh_creation:
                 continue
             if (
                 _strict_str_id(init_cand.get("uuid")) == state_uuid
@@ -2756,7 +2866,17 @@ def resolve_agy_turn_candidates(
                     else 0
                 )
                 same_batch = bool(state_batch_id > 0 and ref_batch == state_batch_id)
-                input_matches = bool(ref_step.get("auto_injects_csid") and not same_batch)
+                unverifiable_auto_origin = bool(
+                    not mutated
+                    and initial_is_auto_origin
+                    and initial_state_seq == 0
+                    and initial_bound_ts is None
+                )
+                input_matches = bool(
+                    ref_step.get("auto_injects_csid")
+                    and not same_batch
+                    and not unverifiable_auto_origin
+                )
             objs = ref_step.get("objs")
             if not isinstance(objs, list):
                 continue
@@ -2959,6 +3079,7 @@ def resolve_agy_turn_candidates(
                 "rejected_binding",
                 "rejected_host_proc",
                 "rejected_at",
+                "cache_bound_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:
@@ -3060,6 +3181,7 @@ def resolve_agy_turn_candidates(
                 "rejected_binding",
                 "rejected_host_proc",
                 "rejected_at",
+                "cache_bound_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:
@@ -3090,6 +3212,7 @@ def resolve_agy_turn_candidates(
                 "rejected_binding",
                 "rejected_host_proc",
                 "rejected_at",
+                "cache_bound_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:

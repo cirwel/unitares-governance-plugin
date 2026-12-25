@@ -921,19 +921,29 @@ def _agy_duplicate_mint_reason(
             and rej_uuid
             and rej_csid
         ):
-            if has_parent and parent != rej_uuid:
-                return (
-                    f"Slot binding {rej_uuid} is marked server_rejected, so "
-                    f"parent_agent_id={parent} does not match the evicted slot "
-                    f'owner. Pass parent_agent_id="{rej_uuid}" with '
-                    'spawn_reason="explicit", or pass spawn_reason="subagent" '
-                    "only when spawning a separate subagent."
-                )
-            if not has_parent and reason not in (
-                "subagent",
-                "dispatch",
-                "dialectic_reviewer",
-            ):
+            if has_parent:
+                if parent != rej_uuid:
+                    return (
+                        f"Slot binding {rej_uuid} is marked server_rejected, so "
+                        f"parent_agent_id={parent} does not match the evicted slot "
+                        f'owner. Pass parent_agent_id="{rej_uuid}" with '
+                        'spawn_reason="explicit", or pass spawn_reason="subagent" '
+                        "only when spawning a separate subagent."
+                    )
+                if reason not in (
+                    "explicit",
+                    "compaction",
+                    "dispatch",
+                    "dialectic_reviewer",
+                ):
+                    return (
+                        f"Recovery on server_rejected slot {rej_uuid} with "
+                        f'parent_agent_id="{rej_uuid}" requires an explicit '
+                        'lineage spawn_reason ("explicit", "compaction", '
+                        '"dispatch", or "dialectic_reviewer") so Stop caches '
+                        "the successor binding."
+                    )
+            else:
                 if not in_turn_evicted:
                     try:
                         try:
