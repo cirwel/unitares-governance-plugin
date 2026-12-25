@@ -9672,3 +9672,537 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     assert len(fl_info.candidates) == 1
     assert fl_info.refusal_steps == ()
     assert elapsed_fl < 0.8
+
+
+def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_lineage_append_only_sidecar_parallel_batch_refusal_retryable_post_after_optout_repeated_pkg_opts_and_unsafe_mode_stop_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "56565656-1111-4222-8333-565656565656"
+    uuid_unrelated = "78787878-1111-4222-8333-787878787878"
+    csid_b = "agent-r32-b"
+
+    # 1) Codex P1 #1: Failed outer MCP response envelopes (`isError: True`, `is_error: True`, `success: False`, `Err`)
+    #    wrapping nested identity data MUST NOT establish a binding on Antigravity or Codex!
+    nested_id = {"agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}
+    for failed_env in (
+        {"isError": True, "content": [{"type": "text", "text": json.dumps(nested_id)}]},
+        {"is_error": True, "structuredContent": nested_id},
+        {"success": False, "result": nested_id},
+        {"Err": {"content": [{"type": "text", "text": json.dumps(nested_id)}]}},
+    ):
+        raw_env = json.dumps(failed_env)
+        assert she._parse_onboard_json_lines(raw_env) is None
+        assert to._parse_valid_binding_json_lines(raw_env) is None
+        assert to._extract_codex_tool_response_text(failed_env) == ""
+        assert to._extract_codex_tool_response_text(raw_env) == ""
+
+    fe_slot = f"{SLOT}-r32-failed-env"
+    fe_ws = tmp_path / "fe_ws"
+    fe_ws.mkdir()
+    fe_brain, fe_tr = _trusted_agy_paths(tmp_path, monkeypatch, fe_slot)
+    _append(
+        fe_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-err", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {"isError": True, "content": [{"type": "text", "text": json.dumps(nested_id)}]}
+            ),
+        },
+    )
+    fe_base = {"conversationId": fe_slot, "artifactDirectoryPath": str(fe_brain)}
+    assert gci._agy_effective_binding(fe_base, json.dumps(fe_base)) == ({}, "none")
+    assert she._recover_agy_identity_with_status(fe_base, workspace=fe_ws, slot=fe_slot) == she._RECOVER_NONE
+
+    # 2) Codex P1 #2: Rejected `identity(client_session_id=CSID)`, followed by pytest and a SAME-SECOND
+    #    rebind to the SAME `(UUID, CSID)`, suppresses the pytest run while evicted (Antigravity AND Codex)!
+    id_ev_slot = f"{SLOT}-r32-id-evict-agy"
+    _seed_home_slot_cache(tmp_path, id_ev_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    id_ev_brain, id_ev_tr = _trusted_agy_paths(tmp_path, monkeypatch, id_ev_slot)
+    _append(
+        id_ev_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "id-rej", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "p-ev", "name": "run_command", "args": {"CommandLine": "pytest tests/test_while_id_evicted.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "bs-same-sec", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+        },
+        {
+            "step_index": 8,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "p-after", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_same_sec_rebind.py -q"}}],
+        },
+        {
+            "step_index": 9,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    id_ev_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": id_ev_slot, "artifactDirectoryPath": str(id_ev_brain), "workspacePaths": ["/workspace"]}),
+            slot=id_ev_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (id_ev_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in id_ev_posts] == [["tests/test_after_same_sec_rebind.py"]]
+
+    # Codex parity for rejected `identity(client_session_id=CSID)` -> pytest while evicted -> same-second rebind:
+    cdx_ev_slot = f"{SLOT}-r32-id-evict-codex"
+    _seed_home_slot_cache(tmp_path, cdx_ev_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    cdx_ev_tr = _codex_rollout_path(tmp_path, "rollout-r32-id-evict.jsonl")
+    cdx_c_ev = _codex_cmd("ce-1", "pytest tests/test_codex_while_evicted.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cdx_ev_slot, timestamp=t2_iso)
+    cdx_c_ev["payload"]["turn_id"] = "t-ce-1"
+    cdx_c_ok = _codex_cmd("ce-2", "pytest tests/test_codex_after_rebind.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cdx_ev_slot, timestamp=t2_iso)
+    cdx_c_ok["payload"]["turn_id"] = "t-ce-1"
+    _append(
+        cdx_ev_tr,
+        {"type": "session_meta", "payload": {"id": cdx_ev_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ce-1"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-id-rej",
+                "name": "mcp__unitares-governance__identity",
+                "arguments": json.dumps({"client_session_id": CSID}),
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "fc-id-rej",
+                "output": json.dumps(
+                    {
+                        "refused": True,
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                        "reason": "no_such_agent",
+                    }
+                ),
+            },
+        },
+        cdx_c_ev,
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "call_id": "fc-bs-ok",
+                "name": "mcp__unitares-governance__bind_session",
+                "arguments": json.dumps({"client_session_id": CSID}),
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "fc-bs-ok",
+                "output": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+            },
+        },
+        cdx_c_ok,
+    )
+    cdx_ev_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": cdx_ev_slot, "transcript_path": str(cdx_ev_tr)}),
+            slot=cdx_ev_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (cdx_ev_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in cdx_ev_posts] == [["tests/test_codex_after_rebind.py"]]
+
+    # 3) Codex P1 #3: Turn-1 eviction on an initially unbound Antigravity slot preserves the lineage guard
+    #    in PreToolUse so an unrelated `parent_agent_id` is denied (preventing an orphaned identity)!
+    t1_slot = f"{SLOT}-r32-turn1-evict"
+    t1_brain, t1_tr = _trusted_agy_paths(tmp_path, monkeypatch, t1_slot)
+    _append(
+        t1_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-t1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-t1-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    t1_base = {"conversationId": t1_slot, "artifactDirectoryPath": str(t1_brain)}
+    t1_unrelated = {
+        **t1_base,
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": uuid_unrelated, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(t1_unrelated, json.dumps(t1_unrelated))["decision"] == "deny"
+    t1_valid_parent = {
+        **t1_base,
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(t1_valid_parent, json.dumps(t1_valid_parent)) == {"decision": "allow"}
+
+    # 4) Codex P1 #4 + Codex P2 #6 + Claude #1:
+    #    - Append-only `.disabled` sidecar NEVER deletes concurrent markers (even if the disabled writer
+    #      appends after `_fold_disabled_sidecar_into_state` and times out acquiring `_state_lock`).
+    #    - Retryable delivery failure (`503` / `"retryable_failure"`) after folding a `.disabled` marker
+    #      does NOT re-fold that marker into the newly enabled turn on the next Stop, so retry delivers `"sent"`!
+    rb_slot = f"{SLOT}-r32-sidecar-rollback"
+    _seed_home_slot_cache(tmp_path, rb_slot, uuid=UUID, csid=CSID)
+    rb_tr = _codex_rollout_path(tmp_path, "rollout-r32-rb.jsonl")
+    rb_dis_cmd = _codex_cmd("rb-dis", "pytest tests/test_rb_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t1_iso)
+    rb_dis_cmd["payload"]["turn_id"] = "t-rb-dis"
+    _append(
+        rb_tr,
+        {"type": "session_meta", "payload": {"id": rb_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis"}},
+        rb_dis_cmd,
+    )
+    rb_payload = json.dumps({"session_id": rb_slot, "transcript_path": str(rb_tr)})
+    real_state_lock = to._state_lock
+
+    @contextmanager
+    def _failing_lock(*_a, **_kw):
+        raise TimeoutError("simulated lock timeout")
+        yield
+
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _failing_lock)
+    assert (
+        to.run(
+            rb_payload,
+            slot=rb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setattr(to, "_state_lock", real_state_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    rb_en_cmd = _codex_cmd("rb-en", "pytest tests/test_rb_enabled_after_optout.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t2_iso)
+    rb_en_cmd["payload"]["turn_id"] = "t-rb-en"
+    _append(
+        rb_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-en"}},
+        rb_en_cmd,
+    )
+    # First enabled Stop hits retryable 503 failure:
+    assert (
+        to.run(
+            rb_payload,
+            slot=rb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: "retryable_failure",
+        )
+        == "post_failed"
+    )
+    # Next enabled Stop retries and MUST deliver `tests/test_rb_enabled_after_optout.py` (never `test_rb_disabled.py`)!
+    rb_posts: list[dict] = []
+    assert (
+        to.run(
+            rb_payload,
+            slot=rb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rb_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in rb_posts] == [["tests/test_rb_enabled_after_optout.py"]]
+
+    # Now append a second disabled turn while `_state_lock` times out: append-only `.disabled` records it without
+    # losing it to any prior unlink!
+    rb_dis2 = _codex_cmd("rb-dis-2", "pytest tests/test_rb_disabled_2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t3_iso)
+    rb_dis2["payload"]["turn_id"] = "t-rb-dis-2"
+    _append(
+        rb_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis-2"}},
+        rb_dis2,
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _failing_lock)
+    assert (
+        to.run(
+            rb_payload,
+            slot=rb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setattr(to, "_state_lock", real_state_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    rb_posts2: list[dict] = []
+    assert (
+        to.run(
+            rb_payload,
+            slot=rb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rb_posts2.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert rb_posts2 == []
+
+    # 5) Codex P2 #5: Parallel governance calls in the same `PLANNER_RESPONSE` batch (lineage switch to B
+    #    alongside an auto-injectable refusal intended for A) MUST NOT suppress B's subsequent pytest!
+    pb_slot = f"{SLOT}-r32-parallel-batch"
+    _seed_home_slot_cache(tmp_path, pb_slot, uuid=uuid_b, csid=csid_b, bound_at=t1_iso)
+    pb_brain, pb_tr = _trusted_agy_paths(tmp_path, monkeypatch, pb_slot)
+    _append(
+        pb_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "switch and test"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "sw-b",
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                },
+                {
+                    "id": "sy-a",
+                    "name": "mcp_unitares-governance_sync_state",
+                    "args": {},
+                },
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "pb-t", "name": "run_command", "args": {"CommandLine": "pytest tests/test_b_after_parallel_switch.py -q"}}],
+        },
+        {
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    pb_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": pb_slot, "artifactDirectoryPath": str(pb_brain), "workspacePaths": ["/workspace"]}),
+            slot=pb_slot,
+            agent_uuid=uuid_b,
+            client_session_id=csid_b,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (pb_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in pb_posts] == [["tests/test_b_after_parallel_switch.py"]]
+
+    # 6) Codex P2 #7: Repeated package-manager options (`uv run --group db --group test pytest` vs
+    #    `uv run --group web --group test pytest`) produce distinct scope keys and never cross-resolve!
+    m_db = to.extract_command_metadata(
+        "uv run --group db --group test pytest tests/test_pkg_groups.py",
+        cwd="/workspace",
+        require_cwd_for_scope=True,
+    )
+    m_web = to.extract_command_metadata(
+        "uv run --group web --group test pytest tests/test_pkg_groups.py",
+        cwd="/workspace",
+        require_cwd_for_scope=True,
+    )
+    assert m_db["scope_keys"] and m_web["scope_keys"]
+    assert set(m_db["scope_keys"]).isdisjoint(set(m_web["scope_keys"]))
+    v_fail_db = to.classify_test_command(
+        command=m_db,
+        output="FAILED tests/test_pkg_groups.py::test_one - assert 0\n1 failed in 0.2s\n",
+        exit_code="1",
+        slot="codex:r32:pkggroup",
+        home=tmp_path,
+        now=1000.0,
+    )
+    assert v_fail_db["emit"] == "test_failed"
+    v_pass_web = to.classify_test_command(
+        command=m_web,
+        output="1 passed in 0.2s\n",
+        exit_code="0",
+        slot="codex:r32:pkggroup",
+        home=tmp_path,
+        now=1015.0,
+    )
+    assert v_pass_web["emit"] == "test_passed"
+    assert v_pass_web["resolved_after_s"] is None
+    v_pass_db = to.classify_test_command(
+        command=m_db,
+        output="1 passed in 0.2s\n",
+        exit_code="0",
+        slot="codex:r32:pkggroup",
+        home=tmp_path,
+        now=1025.0,
+    )
+    assert v_pass_db["emit"] == "test_passed"
+    assert v_pass_db["resolved_after_s"] == 25.0
+
+    # 7) Claude #2: Write-bit-unsafe (`0666`) transcript with no pending Turn-1 mint marker refuses
+    #    untrusted transcript identity recovery cleanly at Stop (`_RECOVER_NONE`, not `_RECOVER_INCONCLUSIVE`,
+    #    so `UNITARES_AUTO_ONBOARD` is not blocked) while PreToolUse remains fail-closed!
+    um_slot = f"{SLOT}-r32-unsafe-mode"
+    um_ws = tmp_path / "um_ws"
+    um_ws.mkdir()
+    um_brain, um_tr = _trusted_agy_paths(tmp_path, monkeypatch, um_slot)
+    _append(
+        um_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "hi"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-um", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
+        },
+    )
+    um_tr.chmod(0o666)
+    try:
+        um_payload = {"conversationId": um_slot, "artifactDirectoryPath": str(um_brain)}
+        assert gci._agy_effective_binding(um_payload, json.dumps(um_payload)) == ({}, "truncated")
+        assert she._recover_agy_identity_with_status(um_payload, workspace=um_ws, slot=um_slot) == she._RECOVER_NONE
+    finally:
+        um_tr.chmod(0o600)

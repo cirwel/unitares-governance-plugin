@@ -369,8 +369,6 @@ def _is_group_writable_to_others(st: os.stat_result) -> bool:
     """Return True when ``S_IWGRP`` exposes write access beyond the owner's exclusive UPG."""
     if not (st.st_mode & stat.S_IWGRP):
         return False
-    if st.st_gid != st.st_uid:
-        return True
     try:
         import grp
         import pwd
@@ -665,18 +663,38 @@ def _tail_missing_is_inconclusive(
     session_id: str,
     *,
     require_slot_bound: bool = False,
+    workspace: str | Path | None = None,
 ) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
+    _ = workspace
+    has_pending_turn_mint = bool(
+        session_id and _agy_turn_mint_marker_path(session_id).exists()
+    )
     for cand in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
         try:
-            os.lstat(cand)
-            return True
+            st = os.lstat(cand)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             return True
+        if (
+            stat.S_ISREG(st.st_mode)
+            and not require_slot_bound
+            and not has_pending_turn_mint
+        ):
+            probe_fd = _open_regular_transcript_fd(cand, check_write_bits=False)
+            if probe_fd is not None:
+                try:
+                    os.close(probe_fd)
+                except OSError:
+                    pass
+                # Regular file owned by current UID that failed only `check_write_bits=True`
+                # with no pending Turn-1 mint marker: refuse untrusted identity recovery
+                # cleanly (`_RECOVER_NONE`) without blocking `UNITARES_AUTO_ONBOARD`.
+                continue
+        return True
     return False
 
 
@@ -1467,6 +1485,34 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
     if _depth > 4:
         return []
     if isinstance(val, dict):
+        val_canon = (
+            val.get("raw_governance")
+            if isinstance(val.get("raw_governance"), Mapping)
+            else {}
+        )
+        outer_failed = bool(
+            val.get("_outer_envelope_failed") is True
+            or _onboard_json_is_refused(val, val_canon)
+            or "Err" in val
+        )
+
+        def _mark_failed(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if not outer_failed:
+                return items
+            return [{**d, "_outer_envelope_failed": True} for d in items]
+
+        has_wrapper_children = any(
+            k in val
+            for k in (
+                "structuredContent",
+                "content",
+                "result",
+                "output",
+                "text",
+                "Ok",
+                "Err",
+            )
+        )
         if any(
             k in val
             for k in (
@@ -1476,17 +1522,15 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
                 "raw_governance",
                 "refused",
                 "resume_failed",
-                "error",
-                "error_code",
                 "unbound_reason",
                 "surface_context",
             )
-        ):
-            return [val]
+        ) or ("error_code" in val and not has_wrapper_children):
+            return _mark_failed([val])
         if isinstance(val.get("structuredContent"), (dict, list, str)):
             sub = _unwrap_json_text_blocks(val["structuredContent"], _depth + 1)
             if sub:
-                return sub
+                return _mark_failed(sub)
         if isinstance(val.get("content"), list):
             acc: list[dict[str, Any]] = []
             for item in val["content"]:
@@ -1500,13 +1544,13 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
                     )
             if acc:
                 acc.reverse()
-                return acc
-        for key in ("result", "output", "text"):
+                return _mark_failed(acc)
+        for key in ("result", "output", "text", "Ok", "Err"):
             if key in val and isinstance(val[key], (dict, list, str)):
                 sub = _unwrap_json_text_blocks(val[key], _depth + 1)
                 if sub:
-                    return sub
-        return [val]
+                    return _mark_failed(sub)
+        return _mark_failed([val])
     if isinstance(val, list):
         acc_l: list[dict[str, Any]] = []
         for item in val:
@@ -1941,7 +1985,9 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
         else {}
     )
     if (
-        resp.get("refused") is True
+        resp.get("_outer_envelope_failed") is True
+        or canonical.get("_outer_envelope_failed") is True
+        or resp.get("refused") is True
         or canonical.get("refused") is True
         or resp.get("resume_failed") is True
         or canonical.get("resume_failed") is True
@@ -2378,7 +2424,10 @@ def _inspect_current_turn_agy_onboards_internal(
     )
     if tail is None:
         missing_inconc = _tail_missing_is_inconclusive(
-            payload, session_id, require_slot_bound=require_slot_bound
+            payload,
+            session_id,
+            require_slot_bound=require_slot_bound,
+            workspace=workspace,
         )
         return _AgyTurnOnboardInspection(
             candidates=[],
@@ -2677,6 +2726,7 @@ def resolve_agy_turn_candidates(
     slot: str = "",
     truncated_without_start: bool = False,
     refusal_steps: Sequence[Mapping[str, Any]] = (),
+    return_in_turn_eviction: bool = False,
     _ignore_attached_refusals: bool = False,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Apply chronological agy slot-binding rules to current-turn candidates.
@@ -2789,7 +2839,13 @@ def resolve_agy_turn_candidates(
         return cached_host_anchor
 
     def _abort_on_truncation() -> tuple[dict[str, Any] | None, bool]:
-        if initial_was_live and mutated and state.get("prior_process") is True:
+        if (
+            (initial_was_live or return_in_turn_eviction)
+            and mutated
+            and state.get("prior_process") is True
+            and bool(state_uuid)
+            and bool(state_csid)
+        ):
             if (
                 state.get("prior_process_reason") == "server_rejected"
                 and _parse_iso_timestamp_s(state.get("rejected_at")) is None
@@ -3283,7 +3339,11 @@ def resolve_agy_turn_candidates(
             mutated = True
     _advance_refusals_until(None)
     if mutated and state.get("prior_process") is True:
-        if not initial_was_live:
+        if (
+            (not initial_was_live and not return_in_turn_eviction)
+            or not state_uuid
+            or not state_csid
+        ):
             return None, False
         if (
             state.get("prior_process_reason") == "server_rejected"

@@ -1262,6 +1262,7 @@ def _agy_effective_binding_with_eviction(
                     inherited=not is_live_cache,
                     slot=slot,
                     refusal_steps=refusal_steps,
+                    return_in_turn_eviction=True,
                 )
                 if chosen and chosen.get("prior_process") is True:
                     return {}, "none", chosen
