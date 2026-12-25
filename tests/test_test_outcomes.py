@@ -6560,3 +6560,482 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert [x["command"]["targets"] for x in inv_mc2] == [["tests/test_mc_big.py"]]
     assert st_mc2["cold_gap_scan"] is False
+
+
+def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_cold_gap_test_spans_agy_large_tail_consistency_var_redirect_rejected_coincidental_mint_and_started_at_ms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stale_binding as sb  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    host_anchor = sb.current_host_process_anchor()
+    assert host_anchor.startswith(f"pid:{os.getpid()}:")
+
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_dt = now_dt - timedelta(seconds=45)
+    t2_dt = now_dt - timedelta(seconds=30)
+    t3_dt = now_dt - timedelta(seconds=15)
+    t4_dt = now_dt - timedelta(seconds=5)
+    t1_iso = t1_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = t2_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = t3_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t4_iso = t4_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "99999999-1111-4222-8333-999999999999"
+
+    # 1) EXEC 8a & 8b:
+    #    - `declared_successor` on a `server_rejected` slot rejects weak omitted-`is_new`
+    #      or `resumed=True` responses!
+    #    - Stale replay of the exact `rejected_binding` (`UUID:CSID`) with `is_new=True` /
+    #      `identity_status="created"` (or on a mismatched `rejected_host_proc`) CANNOT
+    #      reactivate a `server_rejected` slot!
+    rej_base = {
+        "uuid": UUID,
+        "client_session_id": CSID,
+        "prior_process": True,
+        "prior_process_reason": "server_rejected",
+        "rejected_binding": f"{UUID}:{CSID}",
+        "rejected_host_proc": host_anchor,
+        "schema_version": 2,
+        "slot": SLOT,
+    }
+    weak_succ = she._parse_onboard_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": foreign_uuid,
+                "client_session_id": "agent-weak-succ",
+                "identity_assurance": {"caller_proven": False, "tier": "weak"},
+            }
+        )
+    )
+    assert weak_succ is not None
+    res_ws, _ = she.resolve_agy_turn_candidates(
+        [(weak_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})],
+        current=rej_base,
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_ws is None
+
+    resumed_succ = she._parse_onboard_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": foreign_uuid,
+                "client_session_id": "agent-resumed-succ",
+                "resumed": True,
+            }
+        )
+    )
+    assert resumed_succ is not None
+    res_rs, _ = she.resolve_agy_turn_candidates(
+        [(resumed_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})],
+        current=rej_base,
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_rs is None
+
+    stale_mint_replay = she._parse_onboard_json_lines(
+        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
+    )
+    assert stale_mint_replay is not None
+    res_replay_same_host, _ = she.resolve_agy_turn_candidates(
+        [(stale_mint_replay, {"tool": "start_session"})],
+        current=rej_base,
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_replay_same_host is None
+    res_replay_other_host, _ = she.resolve_agy_turn_candidates(
+        [(stale_mint_replay, {"tool": "start_session"})],
+        current={**rej_base, "rejected_host_proc": "pid:999999:other"},
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_replay_other_host is None
+
+    # 2) EXEC 8c: Background task launched while `UNITARES_TEST_OUTCOMES=off` is NEVER
+    #    persisted in `pending_tasks` or uploaded after re-enabling `UNITARES_TEST_OUTCOMES=on`:
+    bg_off_slot = f"{SLOT}-r23-bg-off"
+    _seed_home_slot_cache(tmp_path, bg_off_slot, uuid=UUID, csid=CSID)
+    bg_off_brain, bg_off_tr = _trusted_agy_paths(tmp_path, monkeypatch, bg_off_slot)
+    _append(bg_off_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1 on"})
+    bg_posts: list[dict] = []
+    bg_payload = json.dumps(
+        {"conversationId": bg_off_slot, "artifactDirectoryPath": str(bg_off_brain), "workspacePaths": ["/workspace"]}
+    )
+    assert (
+        to.run(
+            bg_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=bg_off_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    _append(
+        bg_off_tr,
+        {"step_index": 2, "type": "USER_INPUT", "user_input": "turn 2 off launch bg"},
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "bg-off-1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_secret_bg_off.py -q"}}],
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand is running in the background with task ID {bg_off_slot}/task-77.\n",
+        },
+    )
+    assert (
+        to.run(
+            bg_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=bg_off_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    _append(
+        bg_off_tr,
+        {
+            "step_index": 5,
+            "type": "SYSTEM_MESSAGE",
+            "content": (
+                f"<MESSAGE>\nsender: {bg_off_slot}/task-77\n"
+                "content: Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n</MESSAGE>"
+            ),
+        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "response": "done"},
+    )
+    assert (
+        to.run(
+            bg_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=bg_off_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert bg_posts == []
+
+    # 3) EXEC 10a: Multi-Stop cold Codex scan (`> MAX_GAP_BIND_SCAN_BYTES`) preserves
+    #    `item_completed` test runs inside `[0, gap_scanned_end)` when no newer `task_started` supersedes it:
+    mc_early_slot = f"{SLOT}-r23-mc-early"
+    mc_early_tr = _codex_rollout_path(tmp_path, "rollout-r23-mc-early.jsonl")
+    mc_early_cmd = _codex_cmd(
+        "mc-early-1",
+        "pytest tests/test_early_in_cold_gap.py -q",
+        code=0,
+        output="1 passed in 0.1s\n",
+        thread_id=mc_early_slot,
+        timestamp=t2_iso,
+    )
+    mc_early_cmd["payload"]["turn_id"] = "t-mc-early"
+    _append(
+        mc_early_tr,
+        {"type": "session_meta", "payload": {"id": mc_early_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-mc-early"}},
+        mc_early_cmd,
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}},
+    )
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024)
+    monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
+    inv_mce1, st_mce1 = to.collect_codex_commands(
+        str(mc_early_tr),
+        {},
+        slot=mc_early_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=512,
+    )
+    assert inv_mce1 == [] and st_mce1["cold_gap_scan"] is True
+    assert len(st_mce1["cold_test_spans"]) == 1
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
+    inv_mce2, st_mce2 = to.collect_codex_commands(
+        str(mc_early_tr),
+        st_mce1,
+        slot=mc_early_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=512,
+    )
+    assert [x["command"]["targets"] for x in inv_mce2] == [["tests/test_early_in_cold_gap.py"]]
+    assert st_mce2["cold_gap_scan"] is False
+
+    # 4) EXEC 10b, 10c, & 10d:
+    #    - Huge final Antigravity `PLANNER_RESPONSE` (`> read_bound`, leaving `data == b""`) still collects
+    #      earlier test commands from `gap_agy_entries`!
+    #    - `read_bound=1024` matches `read_bound=8192` chronologically across both `test_before -> foreign_mint -> test_after`
+    #      AND `identity_changed=True` (`test_before -> bind_session(target) -> test_after`)!
+    ag_huge_slot = f"{SLOT}-r23-huge-eof"
+    ag_huge_brain, ag_huge_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_huge_slot)
+    _append(
+        ag_huge_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-he", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_huge_planner.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "response": "x" * 3000},
+    )
+    inv_he_small, _ = to.collect_agy_commands(
+        {"conversationId": ag_huge_slot, "artifactDirectoryPath": str(ag_huge_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_huge_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert [x["command"]["targets"] for x in inv_he_small] == [["tests/test_before_huge_planner.py"]]
+
+    ag_ord1_slot = f"{SLOT}-r23-ord-taint"
+    ag_ord1_brain, ag_ord1_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ord1_slot)
+    _append(
+        ag_ord1_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-b1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_foreign.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ob-f1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-23", "is_new": True}),
+        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "response": "p" * 2048},
+        {
+            "step_index": 7,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-a1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_foreign.py -q"}}],
+        },
+        {
+            "step_index": 8,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    inv_ord1_1k, st_ord1_1k = to.collect_agy_commands(
+        {"conversationId": ag_ord1_slot, "artifactDirectoryPath": str(ag_ord1_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_ord1_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    inv_ord1_8k, st_ord1_8k = to.collect_agy_commands(
+        {"conversationId": ag_ord1_slot, "artifactDirectoryPath": str(ag_ord1_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_ord1_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=8192,
+    )
+    assert [x["command"]["targets"] for x in inv_ord1_1k] == [x["command"]["targets"] for x in inv_ord1_8k] == [["tests/test_before_foreign.py"]]
+    assert st_ord1_1k["foreign_tainted"] is True and st_ord1_8k["foreign_tainted"] is True
+
+    ag_ord2_slot = f"{SLOT}-r23-ord-rebind"
+    ag_ord2_brain, ag_ord2_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ord2_slot)
+    _append(ag_ord2_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "t1"})
+    ord2_p0 = ag_ord2_tr.stat().st_size
+    _append(
+        ag_ord2_tr,
+        {"step_index": 2, "type": "USER_INPUT", "user_input": "t2"},
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-b2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_rebind.py -q"}}],
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "bs-t2", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID}),
+        },
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "response": "q" * 2048},
+        {
+            "step_index": 8,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-a2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rebind.py -q"}}],
+        },
+        {
+            "step_index": 9,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    ord2_init = {"schema_version": to.SCHEMA_VERSION, "inode": ag_ord2_tr.stat().st_ino, "device": ag_ord2_tr.stat().st_dev, "offset": ord2_p0}
+    inv_ord2_1k, _ = to.collect_agy_commands(
+        {"conversationId": ag_ord2_slot, "artifactDirectoryPath": str(ag_ord2_brain), "workspacePaths": ["/workspace"]},
+        ord2_init,
+        slot=ag_ord2_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        identity_changed=True,
+        read_bound=1024,
+    )
+    inv_ord2_8k, _ = to.collect_agy_commands(
+        {"conversationId": ag_ord2_slot, "artifactDirectoryPath": str(ag_ord2_brain), "workspacePaths": ["/workspace"]},
+        ord2_init,
+        slot=ag_ord2_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        identity_changed=True,
+        read_bound=8192,
+    )
+    assert [x["command"]["targets"] for x in inv_ord2_1k] == [x["command"]["targets"] for x in inv_ord2_8k] == [["tests/test_after_rebind.py"]]
+
+    # 5) EXEC 14: Variable/glob redirect destinations (`dest=tests/test_helper.py; pytest -q 2>"$dest"`)
+    #    fail closed (`emit == "none"`):
+    for redir_cmd in (
+        'dest=tests/test_helper.py; pytest -q 2>"$dest"',
+        "dest=tests/test_helper.py; pytest -q >$dest",
+        "pytest -q >tests/test_*.py",
+    ):
+        v_rd = to.classify_test_command(
+            command=redir_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r23:redir",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_rd["emit"] == "none", f"falsely emitted {redir_cmd}: {v_rd}"
+
+    # 6) EXEC 17a: Initial Turn-1 `start_session` mint with `is_new=True, lineage_state="rejected_coincidental"`
+    #    clears pre-mint `test_before.py` while keeping `prior_tainted=True` locked:
+    rc_mint_resp = to._parse_valid_binding_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": UUID,
+                "client_session_id": CSID,
+                "is_new": True,
+                "lineage_state": "rejected_coincidental",
+            }
+        )
+    )
+    assert rc_mint_resp is not None
+    clr_rc, tnt_rc, seen_rc, conf_rc = to._apply_slot_binding_event(
+        rc_mint_resp,
+        tool="start_session",
+        prior_seen_uuid="",
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=False,
+    )
+    assert clr_rc is True and tnt_rc is False and conf_rc is True and seen_rc == f"{UUID}:{CSID}"
+    # On an already foreign-tainted slot, `_lineage_rejected` still refuses to untaint:
+    clr_rc_t, tnt_rc_t, _, conf_rc_t = to._apply_slot_binding_event(
+        rc_mint_resp,
+        tool="start_session",
+        prior_seen_uuid=f"{foreign_uuid}:agent-b",
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=True,
+    )
+    assert clr_rc_t is False and tnt_rc_t is True and conf_rc_t is False
+
+    # 7) EXEC 17b: Codex `item_started` carrying `payload.started_at_ms` (< `bind_ts`) without
+    #    `item.started_at` or `entry.timestamp` marks the in-flight command tainted:
+    ms_slot = f"{SLOT}-r23-started-ms"
+    ms_tr = _codex_rollout_path(tmp_path, "rollout-r23-ms.jsonl")
+    t1_ms = int(t1_dt.timestamp() * 1000)
+    t4_ms = int(t4_dt.timestamp() * 1000)
+    _append(
+        ms_tr,
+        {"type": "session_meta", "payload": {"id": ms_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ms-1"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_started",
+                "thread_id": ms_slot,
+                "turn_id": "t-ms-1",
+                "started_at_ms": t1_ms,
+                "item": {"id": "call-pre-bind-ms", "type": "CommandExecution", "command": "pytest tests/test_pre_bind_ms.py -q"},
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ms_slot,
+                "turn_id": "t-ms-1",
+                "completed_at_ms": t4_ms,
+                "item": {
+                    "id": "call-pre-bind-ms",
+                    "type": "CommandExecution",
+                    "command": "pytest tests/test_pre_bind_ms.py -q",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+    )
+    inv_ms, _ = to.collect_codex_commands(
+        str(ms_tr),
+        {},
+        slot=ms_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        bind_ts=t2_dt.timestamp(),
+    )
+    assert inv_ms == []

@@ -1606,8 +1606,15 @@ def _parse_onboard_json_lines(
             credentials_withheld or archived_resp or resumed_false
         )
         is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
-        if is_new_val is None and identity_status == "created" and not non_binding_resp:
-            is_new_val = True
+        if is_new_val is None and not non_binding_resp:
+            if identity_status == "created":
+                is_new_val = True
+            elif (
+                resp.get("resumed") is True
+                or canonical.get("resumed") is True
+                or identity_status == "resumed"
+            ):
+                is_new_val = False
         positive_mint = bool(not non_binding_resp and raw_is_created)
         # Note: fresh mints report `identity_assurance: {tier: "weak", caller_proven: false,
         # proof_origin: "server_inferred"}` by construction on the server (`envelope_helpers.py`),
@@ -2134,17 +2141,25 @@ def resolve_agy_turn_candidates(
             if (
                 candidate.get("_trusted_transcript", True) is not True
                 or candidate.get("_non_binding")
+                or candidate.get("_explicitly_unproven")
             ):
                 continue
+            rejected_pair = str(state.get("rejected_binding") or "").strip()
+            cand_pair = f"{cand_uuid}:{cand_csid}"
             if cand_uuid == state_uuid:
                 creates_new_identity = (
-                    (
-                        tool_name in ("onboard", "start_session")
-                        and candidate.get("_positive_mint") is True
-                    )
-                    or (
-                        tool_name == "identity"
-                        and candidate.get("_identity_status") == "created"
+                    slot_is_server_rejected
+                    and not lineage_rejected
+                    and cand_pair != rejected_pair
+                    and (
+                        (
+                            tool_name in ("onboard", "start_session")
+                            and candidate.get("_positive_mint") is True
+                        )
+                        or (
+                            tool_name == "identity"
+                            and candidate.get("_identity_status") == "created"
+                        )
                     )
                 )
                 proven_rebind = (
@@ -2175,12 +2190,14 @@ def resolve_agy_turn_candidates(
                     tool_name == "identity"
                     and candidate.get("_identity_status") == "created"
                     and not lineage_rejected
+                    and cand_pair != rejected_pair
                 )
                 declared_successor = (
                     bool(state_uuid)
                     and tool_name in ("onboard", "start_session")
                     and is_new is not False
                     and not lineage_rejected
+                    and cand_pair != rejected_pair
                     and meta.get("parent_agent_id") == state_uuid
                     and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
                 )
@@ -2189,6 +2206,7 @@ def resolve_agy_turn_candidates(
                     and tool_name in ("onboard", "start_session")
                     and candidate.get("_positive_mint") is True
                     and not lineage_rejected
+                    and cand_pair != rejected_pair
                     and not meta.get("parent_agent_id")
                     and meta.get("spawn_reason", "") in ("", "new_session")
                 )
