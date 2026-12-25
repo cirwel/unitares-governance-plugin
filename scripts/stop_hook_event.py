@@ -1495,12 +1495,26 @@ def _parse_onboard_json_lines(
             or canonical.get("uuid")
             or ""
         ).strip()
-        csid_val = str(
+        raw_csid = str(
             resp.get("client_session_id")
             or canonical.get("client_session_id")
-            or fallback_csid
             or ""
         ).strip()
+        used_fallback_csid = False
+        if raw_csid:
+            csid_val = raw_csid
+        elif fallback_csid and (
+            resp.get("bound") is True
+            or canonical.get("bound") is True
+            or resp.get("rebound") is True
+            or canonical.get("rebound") is True
+            or resp.get("success") is True
+            or canonical.get("success") is True
+        ):
+            csid_val = fallback_csid.strip()
+            used_fallback_csid = True
+        else:
+            csid_val = ""
         if not _UUID_RE.fullmatch(uuid_val) or not csid_val:
             continue
         summary = resp.get("state_summary") if isinstance(resp.get("state_summary"), dict) else {}
@@ -1533,6 +1547,8 @@ def _parse_onboard_json_lines(
                 ).strip()
             )
         )
+        if used_fallback_csid and lineage_rejected:
+            continue
         return {
             "uuid": uuid_val,
             "agent_id": str(resp.get("agent_id") or canonical.get("agent_id") or "").strip(),
@@ -1586,6 +1602,8 @@ def _extract_onboard_response_from_generic(
     fallback_csid: str = "",
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
+    if entry.get("status") in ("RUNNING", "ERROR") or entry.get("error"):
+        return None
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
@@ -1598,12 +1616,12 @@ def _extract_onboard_response_from_generic(
     if transcript_path and "file://" in content:
         match = _SPILLED_FILE_RE.search(content)
         if match:
-            spilled_path = match.group(1)
+            spilled_path = match.group(1).rstrip(".,;:)")
             try:
                 steps_root = Path(os.path.realpath(transcript_path)).parent.parent / "steps"
                 spilled_real = Path(os.path.realpath(spilled_path))
                 if steps_root in spilled_real.parents and ".." not in Path(spilled_path).parts:
-                    fd = _open_regular_transcript_fd(spilled_path)
+                    fd = _open_regular_transcript_fd(str(spilled_real))
                     if fd is not None:
                         try:
                             spilled_text = os.read(fd, _TRANSCRIPT_TAIL_BYTES).decode(
@@ -1910,6 +1928,8 @@ def resolve_agy_turn_candidates(
         if step_bound_at:
             entry_cache["bound_at"] = step_bound_at
         if not state_uuid or not state_csid or state_inherited:
+            if lineage_rejected:
+                continue
             if truncated_without_start:
                 # First-mint-wins on an unbound/idle slot requires seeing
                 # from the turn start; stay inconclusive on >2 MB tails.
@@ -1923,6 +1943,8 @@ def resolve_agy_turn_candidates(
             mutated = True
             continue
         if cand_uuid == state_uuid:
+            if lineage_rejected:
+                continue
             if cand_csid == state_csid:
                 matched_existing = True
                 continue

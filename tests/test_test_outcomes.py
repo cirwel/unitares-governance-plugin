@@ -4236,6 +4236,379 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
         assert v_sh["emit"] == "none", f"falsely emitted {bad_shell_cmd}: {v_sh}"
 
 
+def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and_doctest_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "66666666-1111-4222-8333-444444444444"
+
+    # 1) Ordinary `function_call_output` in the skipped Codex gap (with `task_started` ALSO in the gap!)
+    #    does NOT crash with `UnboundLocalError`, does NOT exclude the open turn, and advances cursor cleanly:
+    fc_slot = f"{SLOT}-r16-gap-fco"
+    fc_tr = _codex_rollout_path(tmp_path, "rollout-r16-gap-fco.jsonl")
+    fc_cmd = _codex_cmd("fco-test-1", "pytest tests/test_gap_fco.py -q", code=0, output="2 passed in 0.1s\n", thread_id=fc_slot, timestamp=t2_iso)
+    fc_cmd["payload"]["turn_id"] = "t-fco"
+    _append(
+        fc_tr,
+        {"type": "session_meta", "payload": {"id": fc_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fco"}},
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "ord-1", "name": "shell", "arguments": "{}"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "ord-1", "output": "ok"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "a" * 3000}},
+        fc_cmd,
+    )
+    inv_fc1, st_fc1 = to.collect_codex_commands(
+        str(fc_tr),
+        {},
+        slot=fc_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert len(inv_fc1) == 1
+    assert inv_fc1[0]["command"]["targets"] == ["tests/test_gap_fco.py"]
+    assert st_fc1["offset"] == fc_tr.stat().st_size
+    # Second Stop confirms cursor advanced cleanly with zero duplicate emissions:
+    inv_fc2, st_fc2 = to.collect_codex_commands(
+        str(fc_tr),
+        st_fc1,
+        slot=fc_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert inv_fc2 == []
+    assert st_fc2["offset"] == fc_tr.stat().st_size
+
+    # Foreign bind INSIDE the skipped Codex gap `[0, start)` DOES taint the slot!
+    fg_slot = f"{SLOT}-r16-gap-fbind"
+    fg_tr = _codex_rollout_path(tmp_path, "rollout-r16-gap-fbind.jsonl")
+    fg_cmd = _codex_cmd("fg-test-1", "pytest tests/test_gap_foreign.py -q", code=0, output="1 passed in 0.1s\n", thread_id=fg_slot, timestamp=t2_iso)
+    fg_cmd["payload"]["turn_id"] = "t-fg"
+    _append(
+        fg_tr,
+        {"type": "session_meta", "payload": {"id": fg_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fg"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": fg_slot,
+                "turn_id": "t-fg",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
+                },
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "b" * 3000}},
+        fg_cmd,
+    )
+    inv_fg, st_fg = to.collect_codex_commands(
+        str(fg_tr),
+        {},
+        slot=fg_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert inv_fg == []
+    assert st_fg["foreign_tainted"] is True
+
+    # 2) Incomplete gap scan (`scan_incomplete=True`) drops the uncertain window ONLY and recovers
+    #    on the next clean `task_started` turn, AND cold first-sight `harness_backstop` session
+    #    ignores an old prior-turn `start_session` before the current turn!
+    inc_gap_slot = f"{SLOT}-r16-inc-rec"
+    inc_gap_tr = _codex_rollout_path(tmp_path, "rollout-r16-inc-rec.jsonl")
+    _append(
+        inc_gap_tr,
+        {"type": "session_meta", "payload": {"id": inc_gap_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-old"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "c" * 3000}},
+    )
+    # Force gap scan deadline expiry (`deadline=0.0`) on Stop 1:
+    inv_ig1, st_ig1 = to.collect_codex_commands(
+        str(inc_gap_tr),
+        {},
+        slot=inc_gap_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+        deadline=0.0,
+    )
+    assert inv_ig1 == []
+    assert st_ig1["scan_incomplete"] is True
+    assert st_ig1["foreign_tainted"] is False
+    # Next turn (`task_started` "t-fresh") clears `scan_incomplete` and collects normally!
+    ig_next = _codex_cmd("ig-2", "pytest tests/test_recovered_turn.py -q", code=0, output="1 passed in 0.1s\n", thread_id=inc_gap_slot, timestamp=t3_iso)
+    ig_next["payload"]["turn_id"] = "t-fresh"
+    _append(
+        inc_gap_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fresh"}},
+        ig_next,
+    )
+    inv_ig2, st_ig2 = to.collect_codex_commands(
+        str(inc_gap_tr),
+        st_ig1,
+        slot=inc_gap_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert st_ig2["scan_incomplete"] is False
+    assert len(inv_ig2) == 1
+    assert inv_ig2[0]["command"]["targets"] == ["tests/test_recovered_turn.py"]
+
+    # Resumed Codex session on cold first sight under `harness_backstop` (no `bound_at`):
+    res_hb_slot = f"{SLOT}-r16-resumed-hb"
+    _seed_home_slot_cache(tmp_path, res_hb_slot, uuid=UUID, csid=CSID, extra={"onboard_origin": "harness_backstop"})
+    res_hb_tr = _codex_rollout_path(tmp_path, "rollout-r16-resumed-hb.jsonl")
+    res_cur_cmd = _codex_cmd("rhb-cur", "pytest tests/test_resumed_hb_cur.py -q", code=0, output="1 passed in 0.1s\n", thread_id=res_hb_slot, timestamp=t3_iso)
+    res_cur_cmd["payload"]["turn_id"] = "t-cur"
+    _append(
+        res_hb_tr,
+        {"type": "session_meta", "payload": {"id": res_hb_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ancient"}},
+        {
+            "type": "event_msg",
+            "timestamp": t0_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": res_hb_slot,
+                "turn_id": "t-ancient",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-ancient", "is_new": True}),
+                },
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cur"}},
+        res_cur_cmd,
+    )
+    rhb_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": res_hb_slot, "transcript_path": str(res_hb_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=res_hb_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rhb_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in rhb_posts] == [["tests/test_resumed_hb_cur.py"]]
+
+    # 3) Truncated Codex rebind scan (`identity_changed=True`, no `bound_at`, historical `task_started`
+    #    in skipped region) MUST NOT attribute previous owner's test to new identity!
+    trb_slot = f"{SLOT}-r16-trunc-rebind"
+    _seed_home_slot_cache(tmp_path, trb_slot, uuid=UUID, csid=CSID)
+    trb_tr = _codex_rollout_path(tmp_path, "rollout-r16-trunc-rebind.jsonl")
+    _append(
+        trb_tr,
+        {"type": "session_meta", "payload": {"id": trb_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+    )
+    # Establish initial cursor under owner A (`UUID`):
+    assert (
+        to.run(
+            json.dumps({"session_id": trb_slot, "transcript_path": str(trb_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=trb_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda *_a, **_kw: "ok",
+        )
+        == "skip_nothing_new"
+    )
+    # Owner A starts `t-2` + oversized output + runs `test_owner_a_trunc.py`, then slot rebinds out-of-band to B (no `bound_at`):
+    old_a_cmd = _codex_cmd("trb-a", "pytest tests/test_owner_a_trunc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=trb_slot)
+    old_a_cmd["payload"]["turn_id"] = "t-2"
+    _append(
+        trb_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-2"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "z" * 3000}},
+        old_a_cmd,
+    )
+    inv_trb, _ = to.collect_codex_commands(
+        str(trb_tr),
+        json.loads(to.cursor_path(tmp_path, trb_slot, "codex").read_text(encoding="utf-8")),
+        slot=trb_slot,
+        home=tmp_path,
+        target_agent_uuid=foreign_uuid,
+        target_client_session_id="agent-b-new",
+        identity_changed=True,
+        read_bound=1024,
+    )
+    assert inv_trb == []
+
+    # 4) Failed Antigravity `ERROR` step / error payload on `bind_session` does NOT overwrite live slot,
+    #    AND spilled Antigravity foreign mint with trailing period (`output.txt.`) IS detected!
+    err_slot = f"{SLOT}-r16-err-bind"
+    err_brain, err_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=err_slot)
+    err_ws = tmp_path / "err-ws"
+    err_ws.mkdir()
+    _seed_home_slot_cache(tmp_path, err_slot, uuid=UUID, csid=CSID)
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    ws_err_cache = err_ws / ".unitares" / _slot_filename(err_slot)
+    ws_err_cache.parent.mkdir(parents=True, exist_ok=True)
+    ws_err_cache.write_text(
+        json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": err_slot, "schema_version": 2}),
+        encoding="utf-8",
+    )
+    os.chmod(ws_err_cache, 0o600)
+    _append(
+        err_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "bad bind"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "ERROR",
+            "content": json.dumps({"agent_uuid": UUID, "error": "session rejected"}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid2"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"agent_uuid": UUID, "error": "invalid session key"}),
+        },
+    )
+    she._recover_agy_identity_with_status(
+        {"conversationId": err_slot, "artifactDirectoryPath": str(err_brain), "workspacePaths": [str(err_ws)]},
+        workspace=err_ws,
+        slot=err_slot,
+    )
+    assert json.loads(ws_err_cache.read_text(encoding="utf-8"))["client_session_id"] == CSID
+
+    # Spilled foreign `start_session` ending with trailing sentence period `output.txt.` taints slot:
+    dot_slot = f"{SLOT}-r16-spilled-dot"
+    _seed_home_slot_cache(tmp_path, dot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    dot_brain, dot_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=dot_slot)
+    dot_spill = dot_brain / ".system_generated" / "steps" / "3" / "output.txt"
+    dot_spill.parent.mkdir(parents=True, exist_ok=True)
+    dot_spill.write_text(
+        json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-dot-f", "is_new": True}) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(dot_spill, 0o600)
+    _append(
+        dot_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "spilled mint with period"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{dot_spill}.\n",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dot_spill.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    dot_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": dot_slot, "artifactDirectoryPath": str(dot_brain), "workspacePaths": ["/workspace"]}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=dot_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (dot_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert dot_posts == []
+
+    # 5) Semicolon-chained `cd` (`cd /tmp; cd /nonexistent; python3 -m pytest`) fails closed,
+    #    AND `--doctest-modules` produces a distinct resolution `scope_key`:
+    for bad_cd_semi in (
+        "cd /tmp; cd /nonexistent; python3 -m pytest tests/test_a.py",
+        "cd /tmp; cd /workspace; .venv/bin/pytest tests/test_a.py",
+    ):
+        v_semi = to.classify_test_command(
+            command=bad_cd_semi,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r16:semi",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_semi["emit"] == "none"
+
+    to.classify_test_command(
+        command="pytest --doctest-modules tests/test_dt.py -q",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r16:dt",
+        home=tmp_path,
+        cwd="/workspace",
+        now=9000.0,
+    )
+    v_no_dt = to.classify_test_command(
+        command="pytest tests/test_dt.py -q",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r16:dt",
+        home=tmp_path,
+        cwd="/workspace",
+        now=9010.0,
+    )
+    assert v_no_dt["emit"] == "test_passed"
+    assert v_no_dt["resolved_after_s"] is None
+
+
+
 
 
 
