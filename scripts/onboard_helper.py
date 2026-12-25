@@ -518,6 +518,9 @@ def run_onboard(
     # cached token. The fields stay in the in-process return value so a
     # caller can use them transiently within the same process if needed.
     # S20.3 — mirrors the v2 cache schema enforced by session_cache.py.
+    reported_origin = parsed.get("onboard_origin")
+    origin_str = reported_origin.strip() if isinstance(reported_origin, str) else ""
+    effective_origin = origin_str or str(arguments.get("onboard_origin") or "").strip()
     new_cache = {
         "server_url": server_url,
         "agent_name": agent_name,
@@ -529,13 +532,16 @@ def run_onboard(
         "client_session_id": parsed.get("client_session_id", ""),
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
-        "bound_at": datetime.now(timezone.utc).isoformat(),
     }
-    reported_origin = parsed.get("onboard_origin")
-    if isinstance(reported_origin, str) and reported_origin.strip():
+    if parsed.get("is_new") is not False and effective_origin not in {
+        HARNESS_BACKSTOP_ORIGIN,
+        ORCHESTRATED_RESUME_ORIGIN,
+    }:
+        new_cache["bound_at"] = datetime.now(timezone.utc).isoformat()
+    if origin_str:
         # Cache only what the server reports, not what this helper requested.
         # The marker is descriptive observability, never an identity proof.
-        new_cache["onboard_origin"] = reported_origin.strip()
+        new_cache["onboard_origin"] = origin_str
         reported_origin_basis = parsed.get("onboard_origin_basis")
         if isinstance(reported_origin_basis, str) and reported_origin_basis.strip():
             new_cache["onboard_origin_basis"] = reported_origin_basis.strip()
