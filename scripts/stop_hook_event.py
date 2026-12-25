@@ -1593,8 +1593,14 @@ def _parse_onboard_json_lines(
             or canonical.get("archived")
             or identity_status == "archived"
         )
+        raw_is_created = bool(
+            resp.get("is_new") is True
+            or canonical.get("is_new") is True
+            or identity_status == "created"
+        )
         resumed_false = bool(
-            resp.get("resumed") is False or canonical.get("resumed") is False
+            (resp.get("resumed") is False or canonical.get("resumed") is False)
+            and not raw_is_created
         )
         non_binding_resp = bool(
             credentials_withheld or archived_resp or resumed_false
@@ -1602,14 +1608,7 @@ def _parse_onboard_json_lines(
         is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
         if is_new_val is None and identity_status == "created" and not non_binding_resp:
             is_new_val = True
-        positive_mint = bool(
-            not non_binding_resp
-            and (
-                resp.get("is_new") is True
-                or canonical.get("is_new") is True
-                or identity_status == "created"
-            )
-        )
+        positive_mint = bool(not non_binding_resp and raw_is_created)
         # Note: fresh mints report `identity_assurance: {tier: "weak", caller_proven: false,
         # proof_origin: "server_inferred"}` by construction on the server (`envelope_helpers.py`),
         # so weak assurance disqualifies only non-mint resumes/rebinds, never `positive_mint`.
@@ -1942,7 +1941,10 @@ def _inspect_current_turn_agy_onboards_internal(
             if call_meta is not None:
                 if entry.get("status") == "RUNNING":
                     batch_discontinuity = True
-                elif call_meta.get("bare_identity") == "1" and not is_trusted_tx:
+                elif (
+                    call_meta.get("tool") in ("identity", "bind_session")
+                    and not is_trusted_tx
+                ):
                     pass
                 else:
                     fb_csid = (
@@ -2085,6 +2087,11 @@ def resolve_agy_turn_candidates(
             and str(state.get("rejected_host_proc") or "") == host_anchor
         )
         tool_name = str(meta.get("tool") or "").strip()
+        if (
+            tool_name in ("identity", "bind_session")
+            and candidate.get("_trusted_transcript", True) is not True
+        ):
+            continue
         if used_fallback_csid:
             if not (
                 candidate.get("_trusted_transcript", True) is True
@@ -2274,8 +2281,10 @@ def resolve_agy_turn_candidates(
             meta.get("tool") in ("onboard", "start_session")
             and meta.get("parent_agent_id") == state_uuid
             and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+            and is_new is not False
             and not lineage_rejected
             and not candidate.get("_non_binding")
+            and not candidate.get("_explicitly_unproven")
         )
         if declared_switch:
             state = {**state, **entry_cache}

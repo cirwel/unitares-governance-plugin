@@ -5036,7 +5036,7 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
                     "tool": "identity",
                     "arguments": {"force_new": True},
                     "status": "completed",
-                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-b", "identity_status": "created"}),
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-b", "identity_status": "created", "resumed": False}),
                 },
             },
         },
@@ -5100,7 +5100,7 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-agy", "identity_status": "created"}),
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-agy", "identity_status": "created", "resumed": False}),
         },
         {
             "step_index": 6,
@@ -5432,7 +5432,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
                     "tool": "identity",
                     "arguments": {"force_new": True},
                     "status": "completed",
-                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "identity_status": "created"}),
+                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "identity_status": "created", "resumed": False}),
                 },
             },
         },
@@ -5790,7 +5790,7 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
                     "tool": "identity",
                     "arguments": {},
                     "status": "completed",
-                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-bare-b", "identity_status": "created"}),
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-bare-b", "identity_status": "created", "resumed": False}),
                 },
             },
         },
@@ -6220,3 +6220,343 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     )
     assert inv_int == []
     assert st_int["foreign_tainted"] is True
+
+
+def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_is_new_disabled_watermark_large_agy_and_set_noexec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "88888888-1111-4222-8333-888888888888"
+
+    # 1) Claude #1: Fresh `identity()` mint returning `identity_status: "created"` + `resumed: False`
+    #    binds unbound Antigravity slots AND taints foreign slots!
+    real_id_created = json.dumps(
+        {
+            "success": True,
+            "agent_uuid": UUID,
+            "client_session_id": CSID,
+            "identity_status": "created",
+            "resumed": False,
+        }
+    )
+    id_cr_cand = she._parse_onboard_json_lines(real_id_created)
+    assert id_cr_cand is not None
+    assert id_cr_cand["_positive_mint"] is True
+    assert id_cr_cand["_non_binding"] is False
+    assert id_cr_cand["_explicitly_unproven"] is False
+    res_id_cr, _ = she.resolve_agy_turn_candidates(
+        [(id_cr_cand, {"tool": "identity"})],
+        current={},
+        inherited=False,
+        slot=SLOT,
+    )
+    assert res_id_cr is not None and res_id_cr["uuid"] == UUID
+
+    # 2) Codex #1 + #2 + #3:
+    #    - Untrusted workspace `transcriptPath` with `identity(name="foo")` or `identity(agent_uuid=...)`
+    #      cannot establish an unbound Antigravity slot
+    #    - Weak `start_session` omitting `is_new` (`caller_proven=False`) cannot clear `foreign_tainted`
+    #    - Live-slot `declared_switch` rejects `is_new=False` or weak omitted-`is_new` resumes!
+    untr_named_tx = tmp_path / "untrusted_named_identity.jsonl"
+    _append(
+        untr_named_tx,
+        {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ni-1", "name": "mcp_unitares-governance_identity", "args": {"name": "forged-agent"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged-2", "identity_status": "created", "resumed": False}),
+        },
+    )
+    assert (
+        she.recover_agy_identity_from_transcript(
+            {"conversationId": "conv-untr-named", "transcriptPath": str(untr_named_tx)},
+            workspace=tmp_path,
+            slot="conv-untr-named",
+        )
+        is False
+    )
+
+    weak_omitted_is_new = to._parse_valid_binding_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": UUID,
+                "client_session_id": CSID,
+                "identity_assurance": {"caller_proven": False, "tier": "weak"},
+            }
+        )
+    )
+    assert weak_omitted_is_new is not None
+    _cw, taint_w, _sw, conf_w = to._apply_slot_binding_event(
+        weak_omitted_is_new,
+        tool="start_session",
+        prior_seen_uuid=f"{foreign_uuid}:agent-b",
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=True,
+    )
+    assert taint_w is True and conf_w is False
+
+    weak_sw_cand = she._parse_onboard_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": foreign_uuid,
+                "client_session_id": "agent-sw-resume",
+                "is_new": False,
+            }
+        )
+    )
+    assert weak_sw_cand is not None
+    res_sw_resume, _ = she.resolve_agy_turn_candidates(
+        [(weak_sw_cand, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "compaction"})],
+        current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT},
+        inherited=False,
+        slot=SLOT,
+    )
+    assert res_sw_resume is None
+
+    # 3) Codex #4: Incomplete onboarding planner at EOF during `awaiting_in_delta_bind` (`identity_changed=True`)
+    #    holds cursor BEFORE `PLANNER_RESPONSE` and keeps `awaiting_in_delta_bind=True` so foreign mint
+    #    completing on the next Stop taints subsequent tests:
+    ag_hold_slot = f"{SLOT}-r22-hold-ob"
+    _seed_home_slot_cache(tmp_path, ag_hold_slot, uuid=UUID, csid=CSID)
+    ag_hold_brain, ag_hold_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_hold_slot)
+    _append(ag_hold_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"})
+    p_before_pl = ag_hold_tr.stat().st_size
+    _append(
+        ag_hold_tr,
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ob-eof", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+    )
+    inv_h1, st_h1 = to.collect_agy_commands(
+        {"conversationId": ag_hold_slot, "artifactDirectoryPath": str(ag_hold_brain), "workspacePaths": ["/workspace"]},
+        {"schema_version": to.SCHEMA_VERSION, "inode": ag_hold_tr.stat().st_ino, "device": ag_hold_tr.stat().st_dev, "offset": p_before_pl},
+        slot=ag_hold_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        identity_changed=True,
+    )
+    assert inv_h1 == []
+    assert st_h1["offset"] == p_before_pl
+    assert st_h1["awaiting_in_delta_bind"] is True
+    _append(
+        ag_hold_tr,
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-h", "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-h", "name": "run_command", "args": {"CommandLine": "pytest tests/test_for_h.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    inv_h2, st_h2 = to.collect_agy_commands(
+        {"conversationId": ag_hold_slot, "artifactDirectoryPath": str(ag_hold_brain), "workspacePaths": ["/workspace"]},
+        st_h1,
+        slot=ag_hold_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_h2 == []
+    assert st_h2["foreign_tainted"] is True
+
+    # 4) Codex #5: `on -> off -> on` sequence establishes a skip watermark during the disabled turn
+    #    and NEVER uploads tests executed while disabled:
+    dis_slot = f"{SLOT}-r22-disabled-wm"
+    _seed_home_slot_cache(tmp_path, dis_slot, uuid=UUID, csid=CSID)
+    dis_tr = _codex_rollout_path(tmp_path, "rollout-r22-dis.jsonl")
+    c_t1 = _codex_cmd("dis-1", "pytest tests/test_on_1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_slot, timestamp=t1_iso)
+    c_t1["payload"]["turn_id"] = "t-on-1"
+    _append(
+        dis_tr,
+        {"type": "session_meta", "payload": {"id": dis_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-1"}},
+        c_t1,
+    )
+    dis_posts: list[dict] = []
+    dis_payload = json.dumps({"session_id": dis_slot, "transcript_path": str(dis_tr)})
+    assert (
+        to.run(
+            dis_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=dis_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
+
+    # Disabled turn 2:
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    c_t2 = _codex_cmd("dis-2", "pytest tests/test_secret_off.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_slot, timestamp=t2_iso)
+    c_t2["payload"]["turn_id"] = "t-off-2"
+    _append(
+        dis_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-off-2"}},
+        c_t2,
+    )
+    assert (
+        to.run(
+            dis_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=dis_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
+        )
+        == "skip_disabled"
+    )
+
+    # Re-enabled turn 3 (no new tests): must NOT upload `tests/test_secret_off.py`!
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    _append(
+        dis_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-3"}},
+    )
+    assert (
+        to.run(
+            dis_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=dis_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
+
+    # 5) Codex #6: Large Antigravity turn (`> read_bound`) collects completed pytest runs
+    #    on both existing cursor and cold start:
+    ag_lg_slot = f"{SLOT}-r22-large-agy"
+    _seed_home_slot_cache(tmp_path, ag_lg_slot, uuid=UUID, csid=CSID)
+    ag_lg_brain, ag_lg_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_lg_slot)
+    _append(ag_lg_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"})
+    p_lg0 = ag_lg_tr.stat().st_size
+    _append(
+        ag_lg_tr,
+        {"step_index": 2, "type": "USER_INPUT", "user_input": "turn 2 large"},
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "response": "r" * 4096},
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-lg", "name": "run_command", "args": {"CommandLine": "pytest tests/test_large_agy.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
+        },
+    )
+    inv_lg_cur, _ = to.collect_agy_commands(
+        {"conversationId": ag_lg_slot, "artifactDirectoryPath": str(ag_lg_brain), "workspacePaths": ["/workspace"]},
+        {"schema_version": to.SCHEMA_VERSION, "inode": ag_lg_tr.stat().st_ino, "device": ag_lg_tr.stat().st_dev, "offset": p_lg0},
+        slot=ag_lg_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert [x["command"]["targets"] for x in inv_lg_cur] == [["tests/test_large_agy.py"]]
+    inv_lg_cold, _ = to.collect_agy_commands(
+        {"conversationId": ag_lg_slot, "artifactDirectoryPath": str(ag_lg_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_lg_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert [x["command"]["targets"] for x in inv_lg_cold] == [["tests/test_large_agy.py"]]
+
+    # 6) Codex #7 + Claude #2:
+    #    - Shell `set -n`, `set -v`, `set -nv`, `set -o noexec`, `set -o verbose`, and bare `set`
+    #      fail closed (`emit == "none"`), while safe `set -euo pipefail` continues to work!
+    #    - Multi-Stop cold Codex scan (`> MAX_GAP_BIND_SCAN_BYTES`) does NOT exclude the newest turn!
+    for unsafe_set_cmd in (
+        "set -nv && pytest tests/test_a.py -q",
+        "set -n && pytest tests/test_a.py -q",
+        "set -v && pytest tests/test_a.py -q",
+        "set -o noexec && pytest tests/test_a.py -q",
+        "set -o verbose && pytest tests/test_a.py -q",
+        "set && pytest tests/test_a.py -q",
+    ):
+        v_us = to.classify_test_command(
+            command=unsafe_set_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r22:set",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_us["emit"] == "none", f"falsely emitted {unsafe_set_cmd}: {v_us}"
+    v_safe_set = to.classify_test_command(
+        command="set -euo pipefail && pytest tests/test_safe_set.py -q",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r22:safeset",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_safe_set["emit"] == "test_passed"
+
+    mc_slot = f"{SLOT}-r22-multistop-cold"
+    mc_tr = _codex_rollout_path(tmp_path, "rollout-r22-mc.jsonl")
+    mc_cmd = _codex_cmd("mc-1", "pytest tests/test_mc_big.py -q", code=0, output="1 passed in 0.1s\n", thread_id=mc_slot, timestamp=t3_iso)
+    mc_cmd["payload"]["turn_id"] = "t-mc-cur"
+    _append(
+        mc_tr,
+        {"type": "session_meta", "payload": {"id": mc_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-mc-old"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-mc-cur"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "z" * 4096}},
+        mc_cmd,
+    )
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024)
+    monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
+    inv_mc1, st_mc1 = to.collect_codex_commands(
+        str(mc_tr), {}, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
+    )
+    assert inv_mc1 == [] and st_mc1["cold_gap_scan"] is True
+    assert "t-mc-old" in st_mc1["excluded_turn_ids"]
+    assert "t-mc-cur" not in st_mc1["excluded_turn_ids"]
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
+    inv_mc2, st_mc2 = to.collect_codex_commands(
+        str(mc_tr), st_mc1, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
+    )
+    assert [x["command"]["targets"] for x in inv_mc2] == [["tests/test_mc_big.py"]]
+    assert st_mc2["cold_gap_scan"] is False
