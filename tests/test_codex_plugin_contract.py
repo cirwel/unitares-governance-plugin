@@ -314,9 +314,24 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         r'^CODEX_CHECKIN_TIMEOUT_CAP="(\d+)"$', hook_text, re.MULTILINE
     )
     assert onboard_match and checkin_match
-    assert "UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S:-0.5" in hook_text
+    assert 'TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"' in hook_text
+    probe = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source config/defaults.env; UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S=4.0; '
+            'eval "$(sed -n \'/_timeout_at_most()/,/^}/p\' hooks/post-stop)"; '
+            '_timeout_at_most "${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S}" "0.5"',
+        ],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    effective_lock_s = float(probe.stdout.strip())
+    assert effective_lock_s <= 0.5
     continuity_budget_s = 3.0
-    tool_outcomes_budget_s = 2.5
+    tool_outcomes_budget_s = 2.0 + effective_lock_s
     test_outcomes_budget_s = 2.0
     assert (
         int(onboard_match.group(1))

@@ -16,7 +16,6 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple
 
@@ -1532,6 +1531,21 @@ def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _extract_agy_step_timestamp_iso(entry: Mapping[str, Any]) -> str:
+    for key in ("completed_at", "created_at", "timestamp"):
+        raw = entry.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    content = entry.get("content")
+    if isinstance(content, str) and content:
+        head = content[:512]
+        for label in ("Completed At:", "Created At:"):
+            match = re.search(rf"^\s*{re.escape(label)}\s*(\S+)", head, re.MULTILINE)
+            if match:
+                return match.group(1).strip()
+    return ""
+
+
 def _extract_onboard_response_from_generic(
     entry: Mapping[str, Any], transcript_path: str = ""
 ) -> dict[str, Any] | None:
@@ -1539,8 +1553,11 @@ def _extract_onboard_response_from_generic(
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
+    step_ts = _extract_agy_step_timestamp_iso(entry)
     inline = _parse_onboard_json_lines(content)
     if inline is not None:
+        if step_ts:
+            inline["_step_bound_at"] = step_ts
         return inline
     if transcript_path and "file://" in content:
         match = _SPILLED_FILE_RE.search(content)
@@ -1561,7 +1578,10 @@ def _extract_onboard_response_from_generic(
                                 os.close(fd)
                             except OSError:
                                 pass
-                        return _parse_onboard_json_lines(spilled_text)
+                        parsed_spill = _parse_onboard_json_lines(spilled_text)
+                        if parsed_spill is not None and step_ts:
+                            parsed_spill["_step_bound_at"] = step_ts
+                        return parsed_spill
             except OSError:
                 return None
     return None
@@ -1835,6 +1855,7 @@ def resolve_agy_turn_candidates(
             continue
         is_new = candidate.get("_is_new")
         lineage_rejected = bool(candidate.get("_lineage_rejected"))
+        step_bound_at = str(candidate.get("_step_bound_at") or "").strip()
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
             **public_fields,
@@ -1842,8 +1863,9 @@ def resolve_agy_turn_candidates(
             "prior_process": False,
             "schema_version": 2,
             "slot": slot,
-            "bound_at": datetime.now(timezone.utc).isoformat(),
         }
+        if step_bound_at:
+            entry_cache["bound_at"] = step_bound_at
         if not state_uuid or not state_csid or state_inherited:
             if truncated_without_start:
                 # First-mint-wins on an unbound/idle slot requires seeing

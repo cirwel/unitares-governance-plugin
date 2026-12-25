@@ -39,12 +39,14 @@ Privacy & trust boundary:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import inspect
 import json
 import os
 import re
 import signal
+import socket
 import stat
 import sys
 import time
@@ -97,8 +99,8 @@ from tool_outcomes import (  # noqa: E402
     _slot_hash,
 )
 
-SCHEMA_VERSION = 6
-CLASSIFIER_VERSION = "v7-2026-12-25"
+SCHEMA_VERSION = 7
+CLASSIFIER_VERSION = "v8-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
 MAX_PENDING_TASKS = 16
@@ -163,7 +165,7 @@ _PYTEST_FAILURE_EVIDENCE = re.compile(
     r"|Interrupted:\s+\d+\s+errors?\s+during\s+collection|Fatal Python error:)",
     re.MULTILINE,
 )
-_TEST_PREFILTER = re.compile(r"\bpy\.?test\b|test-cache\.sh")
+_TEST_PREFILTER = re.compile(r"(?:\b|-[A-Za-z]*m)py\.?test\b|test-cache\.sh")
 _CLEAN_TARGET_RE = re.compile(
     r"^([A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\.py(?:::[A-Za-z_][A-Za-z0-9_:]*)?)(\[.*\])?$"
 )
@@ -258,6 +260,7 @@ _KNOWN_VALUE_PYTEST_FLAGS = frozenset({
     "-m",
     "-c",
     "-o",
+    "--override-ini",
     "-p",
     "-r",
     "-W",
@@ -291,6 +294,8 @@ _SELECTION_VALUE_FLAGS = frozenset({
     "-k",
     "-m",
     "-c",
+    "-o",
+    "--override-ini",
     "--rootdir",
     "--confcutdir",
     "--deselect",
@@ -311,6 +316,9 @@ _SELECTION_BOOL_FLAGS = frozenset({
     "--sw",
     "--stepwise",
     "--stepwise-skip",
+    "--quick",
+    "--full",
+    "--fresh",
 })
 
 _NON_EXECUTING_PYTEST_FLAGS = frozenset({
@@ -443,34 +451,37 @@ def _read_private_file_text(path: Path, *, max_bytes: int = 65536) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _slot_explicit_bind_timestamp(
+def _slot_home_binding_metadata(
     *,
     home: Path,
     slot: str,
     agent_uuid: str,
-) -> float | None:
-    """Read ``bound_at`` ONLY from the protected HOME primary slot cache.
+) -> tuple[float | None, str]:
+    """Read ``(bound_at_ts, incarnation_tag)`` ONLY from the protected HOME primary slot cache.
 
     Never consults workspace ``.unitares/`` (which is not an authority boundary)
     and never falls back to ``updated_at`` (which refreshes on every check-in).
     """
     if not slot or not agent_uuid:
-        return None
+        return None, ""
     home_cand = home / ".unitares" / _slot_filename(slot)
     if not home_session_mirror_is_valid(home_cand):
-        return None
+        return None, ""
     raw = _read_private_file_text(home_cand)
     if not raw:
-        return None
+        return None, ""
     try:
         data = json.loads(raw)
     except ValueError:
-        return None
+        return None, ""
     if not isinstance(data, dict) or str(data.get("uuid") or "") != agent_uuid:
-        return None
+        return None, ""
+    incarnation = str(data.get("binding_incarnation") or "").strip()
+    rebind_seq = str(data.get("rebind_seq") or "").strip()
+    inc_tag = f"{incarnation}:{rebind_seq}" if (incarnation or rebind_seq) else ""
     if str(data.get("onboard_origin") or "") == "harness_backstop":
-        return None
-    return _parse_entry_timestamp(data.get("bound_at"))
+        return None, inc_tag
+    return _parse_entry_timestamp(data.get("bound_at")), inc_tag
 
 
 def _parse_token_from_env_text(text: str, *, allow_bare: bool = False) -> str:
@@ -591,8 +602,8 @@ def _find_unquoted_heredoc(line: str) -> tuple[int, str] | None:
             if idx + 2 < n and line[idx + 2] == "<":
                 idx += 3
                 continue
-            prev_non_ws = line[:idx].rstrip()
-            if prev_non_ws and (prev_non_ws[-1].isdigit() or prev_non_ws.endswith("((")):
+            prefix_before = line[:idx]
+            if prefix_before.count("((") > prefix_before.count("))"):
                 idx += 2
                 continue
             match = _HEREDOC_DELIM_RE.match(line[idx:])
@@ -1144,11 +1155,21 @@ def _inspect_clause(
         )
 
     while pos < n:
-        base = tokens[pos].rsplit("/", 1)[-1]
-        if base in {"command", "builtin", "time", "nohup"}:
+        w_head = tokens[pos]
+        base = w_head.rsplit("/", 1)[-1]
+        if base in {"command", "builtin"}:
+            if "/" in w_head:
+                untrusted_env = True
+            pos += 1
+            continue
+        if base in {"time", "nohup"}:
+            if not _runner_path_is_trusted(w_head, base):
+                untrusted_env = True
             pos += 1
             continue
         if base == "env":
+            if not _runner_path_is_trusted(w_head, base):
+                untrusted_env = True
             pos += 1
             while pos < n:
                 tok = tokens[pos]
@@ -1176,11 +1197,15 @@ def _inspect_clause(
                         break
             continue
         if base == "nice":
+            if not _runner_path_is_trusted(w_head, base):
+                untrusted_env = True
             pos += 1
             if pos + 1 < n and tokens[pos] == "-n":
                 pos += 2
             continue
         if base == "timeout":
+            if not _runner_path_is_trusted(w_head, base):
+                untrusted_env = True
             pos += 1
             while pos < n and tokens[pos].startswith("-"):
                 if tokens[pos] in {"-k", "-s", "--kill-after", "--signal"} and pos + 1 < n:
@@ -1191,6 +1216,8 @@ def _inspect_clause(
                 pos += 1
             continue
         if base == "unitares-github":
+            if not _runner_path_is_trusted(w_head, base):
+                untrusted_env = True
             if "--" in tokens[pos + 1 :]:
                 pos = tokens.index("--", pos + 1) + 1
                 continue
@@ -1376,7 +1403,23 @@ def _inspect_clause(
         )
 
     if base in {"sh", "bash", "zsh", "dash", "ksh"}:
+        sh_trusted = _runner_path_is_trusted(head, base)
         if len(rest) >= 2 and rest[0] in {"-c", "-lc"} and depth < 2:
+            if not sh_trusted:
+                return (
+                    {"test"},
+                    None,
+                    1,
+                    [],
+                    [],
+                    False,
+                    True,
+                    set(),
+                    working_cwd,
+                    cwd_unknown,
+                    persisted_addopts,
+                    addopts_ambiguous,
+                )
             sub_clauses, sub_ops, sub_redirs = _split_shell_clauses_with_redirects(rest[1])
             kinds: set[str] = set()
             runner: str | None = None
@@ -1439,7 +1482,7 @@ def _inspect_clause(
         for idx, arg in enumerate(rest):
             if not arg.startswith("-"):
                 if arg.rsplit("/", 1)[-1] == "test-cache.sh":
-                    if not _runner_path_is_trusted(arg, "test-cache.sh"):
+                    if not sh_trusted or not _runner_path_is_trusted(arg, "test-cache.sh"):
                         return (
                             {"test"},
                             "test-cache.sh",
@@ -1519,7 +1562,23 @@ def _inspect_clause(
         )
 
     if base in {"uv", "poetry", "pipenv", "pdm", "hatch"}:
+        pkg_trusted = _runner_path_is_trusted(head, base)
         if rest and rest[0] == "run" and depth < 2:
+            if not pkg_trusted:
+                return (
+                    {"test"},
+                    None,
+                    1,
+                    [],
+                    [],
+                    False,
+                    True,
+                    set(),
+                    working_cwd,
+                    cwd_unknown,
+                    persisted_addopts,
+                    addopts_ambiguous,
+                )
             idx = 1
             while idx < len(rest) and rest[idx].startswith("-"):
                 if (
@@ -1650,6 +1709,22 @@ def extract_command_metadata(
             and raw_command[1] in {"-c", "-lc"}
             and raw_command[0].rsplit("/", 1)[-1] in {"sh", "bash", "zsh", "dash", "ksh"}
         ):
+            sh_base = raw_command[0].rsplit("/", 1)[-1]
+            if not _runner_path_is_trusted(raw_command[0], sh_base):
+                return {
+                    "has_test_cmd": True,
+                    "test_clause_count": 1,
+                    "has_other_cmd": False,
+                    "ambiguous_shell": True,
+                    "non_executing_flag": False,
+                    "pytest_only_in_heredoc": False,
+                    "runner": None,
+                    "targets": [],
+                    "scope_keys": [],
+                    "wrote_test": False,
+                    "tree_modified": False,
+                    "induced": False,
+                }
             return extract_command_metadata(
                 raw_command[2],
                 cwd=norm_cwd,
@@ -2252,6 +2327,8 @@ def _codex_raw_command_passes_prefilter(raw_cmd: Any) -> str | list[str] | None:
             and raw_cmd[1] in {"-c", "-lc"}
             and raw_cmd[0].rsplit("/", 1)[-1] in {"sh", "bash", "zsh", "dash", "ksh"}
         ):
+            if not _runner_path_is_trusted(raw_cmd[0], raw_cmd[0].rsplit("/", 1)[-1]):
+                return list(raw_cmd)
             return (
                 raw_cmd[2]
                 if _TEST_PREFILTER.search(raw_cmd[2][:MAX_HEREDOC_INPUT_CHARS])
@@ -3009,8 +3086,13 @@ def collect_agy_commands(
             if has_tracked_call:
                 if curr_step is not None:
                     prev_batch_step = curr_step
-                else:
+                elif isinstance(raw_calls, list) and len(raw_calls) == 1:
                     expect_stepless_batch = True
+                else:
+                    # Stepless multi-call batches cannot establish completeness
+                    # without `step_index` progression; fail closed.
+                    pending_batch = {}
+                    pending_onboard_batch = {}
             if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
                 processed_end = abs_end
             continue
@@ -3022,10 +3104,10 @@ def collect_agy_commands(
             or expect_stepless_batch
         ) and step_type in ("GENERIC", "SYSTEM_MESSAGE"):
             if expect_stepless_batch:
-                if curr_step is not None:
+                expect_stepless_batch = False
+                if step_type != "GENERIC" or curr_step is not None:
                     pending_batch = {}
                     pending_onboard_batch = {}
-                    expect_stepless_batch = False
             elif prev_batch_step is None or curr_step != prev_batch_step + 1:
                 pending_batch = {}
                 pending_onboard_batch = {}
@@ -3219,8 +3301,13 @@ def _collect_and_classify_unlocked(
     deadline: float | None = None,
     apply_ledger_immediately: bool = False,
 ) -> dict[str, Any] | None:
+    bind_ts, inc_tag = _slot_home_binding_metadata(
+        home=home,
+        slot=slot,
+        agent_uuid=agent_uuid,
+    )
     slot_digest = _slot_hash(f"{host}:{slot}")
-    identity_digest = _slot_hash(f"{agent_uuid}:{client_session_id}")
+    identity_digest = _slot_hash(f"{agent_uuid}:{client_session_id}:{inc_tag}")
     had_prior_cursor = bool(state.get("slot_hash") == slot_digest)
     identity_changed = False
     logged_post_failures = (
@@ -3260,6 +3347,11 @@ def _collect_and_classify_unlocked(
     else:
         clean_state = dict(state)
 
+    prev_bind_ts = clean_state.get("bind_ts")
+    if isinstance(prev_bind_ts, (int, float)) and not isinstance(prev_bind_ts, bool):
+        if bind_ts is None or float(prev_bind_ts) > bind_ts:
+            bind_ts = float(prev_bind_ts)
+
     prev_offset = int(clean_state.get("offset", 0) or 0)
     if host == "codex":
         collected = collect_codex_commands(
@@ -3282,14 +3374,8 @@ def _collect_and_classify_unlocked(
     if collected is None:
         return None
     invocations, next_state = collected
-
-    bind_ts: float | None = None
-    if not had_prior_cursor or identity_changed:
-        bind_ts = _slot_explicit_bind_timestamp(
-            home=home,
-            slot=slot,
-            agent_uuid=agent_uuid,
-        )
+    if bind_ts is not None:
+        next_state["bind_ts"] = bind_ts
 
     ledger_scope = f"{host}:{slot}:{agent_uuid}:{client_session_id}"
     analysis_root = _analysis_dir(home)
@@ -3406,6 +3492,25 @@ def advance_and_classify(
     return list(plan["emittable"]), int(plan["withheld"]), bool(plan["budget_hit"])
 
 
+def _is_provable_pre_send_connect_error(exc: BaseException) -> bool:
+    """Return True ONLY when the TCP connection/DNS failed before bytes reached the server."""
+    if isinstance(exc, (ConnectionRefusedError, socket.gaierror)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, BaseException):
+            return _is_provable_pre_send_connect_error(reason)
+        return False
+    if isinstance(exc, OSError):
+        return getattr(exc, "errno", None) in {
+            errno.ECONNREFUSED,
+            errno.EHOSTUNREACH,
+            errno.ENETUNREACH,
+            errno.EADDRNOTAVAIL,
+        }
+    return False
+
+
 def post_harness_outcome_detailed(
     server_url: str,
     operator_token: str,
@@ -3426,27 +3531,28 @@ def post_harness_outcome_detailed(
     try:
         with authorization_safe_urlopen(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 200))
-            read_limited_response(resp, max_bytes=65536)
+            try:
+                read_limited_response(resp, max_bytes=65536)
+            except Exception:
+                if 200 <= status < 300:
+                    return "ok"
+                return "uncertain_timeout"
             if 200 <= status < 300:
                 return "ok"
             if 400 <= status < 500 and status not in {408, 429}:
                 return "permanent_failure"
-            return "retryable_failure"
+            return "uncertain_timeout"
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 500) or 500)
         if 400 <= code < 500 and code not in {408, 429}:
             return "permanent_failure"
-        return "retryable_failure"
+        return "uncertain_timeout"
     except (InsecureBearerTransportError, ValueError):
         return "permanent_failure"
-    except TimeoutError:
+    except Exception as exc:
+        if _is_provable_pre_send_connect_error(exc):
+            return "retryable_failure"
         return "uncertain_timeout"
-    except urllib.error.URLError as exc:
-        if isinstance(getattr(exc, "reason", None), TimeoutError):
-            return "uncertain_timeout"
-        return "retryable_failure"
-    except OSError:
-        return "retryable_failure"
 
 
 def post_harness_outcome(
@@ -3659,14 +3765,13 @@ def run(
                         else:
                             outcome_status = "ok" if bool(raw_res) else "retryable_failure"
                     except _HelperBudgetTimeout:
-                        # Request was already initiated; treat as uncertain post-send
-                        # timeout (at-most-once for idx, roll back unsent idx + 1..).
                         budget_hit = True
                         outcome_status = "uncertain_timeout"
-                    except TimeoutError:
-                        outcome_status = "uncertain_timeout"
-                    except Exception:
-                        outcome_status = "retryable_failure"
+                    except Exception as exc:
+                        if _is_provable_pre_send_connect_error(exc):
+                            outcome_status = "retryable_failure"
+                        else:
+                            outcome_status = "uncertain_timeout"
 
                     ck = str(inv.get("call_key") or "")
                     if outcome_status == "ok":

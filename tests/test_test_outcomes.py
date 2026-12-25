@@ -1356,3 +1356,282 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         == "skip_nothing_new"
     )
 
+
+def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_multicall_and_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import http.client
+    from datetime import datetime, timedelta, timezone
+    from _session_lookup import _slot_filename  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # 1) Real Antigravity `--recover-agy-identity` followed immediately by `to.run()`
+    #    at Turn-1 Stop MUST NOT drop post-bind foreground pytest results!
+    r9_slot = f"{SLOT}-r9-rec"
+    brain_slot, agy_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=r9_slot)
+    now_dt = datetime.now(timezone.utc)
+    t0_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _append(
+        agy_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "bind and test"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_before_bind.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t0_iso}\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t1_iso}\n"
+            + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -mpytest tests/test_after_bind.py -q"}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n",
+        },
+    )
+    agy_payload = {
+        "conversationId": r9_slot,
+        "artifactDirectoryPath": str(brain_slot),
+        "workspacePaths": [str(tmp_path)],
+    }
+    assert (
+        she._recover_agy_identity_with_status(
+            agy_payload, workspace=tmp_path, slot=r9_slot
+        )
+        == she._RECOVER_COMMITTED
+    )
+    rec_delivered: list[dict] = []
+    assert (
+        to.run(
+            json.dumps(agy_payload),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=r9_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rec_delivered.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(rec_delivered) == 1
+    assert rec_delivered[0]["outcome_type"] == "test_passed"
+    assert rec_delivered[0]["detail"]["targets"] == ["tests/test_after_bind.py"]
+
+    # 2) Stepless multi-call Antigravity batch fails closed (never misattributes `cat` output to `pytest`):
+    mc_slot = f"{SLOT}-r9-mc"
+    mc_brain, mc_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=mc_slot)
+    _append(
+        mc_tr,
+        {"type": "USER_INPUT", "content": "multi"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_mc.py"}},
+                {"name": "run_command", "args": {"CommandLine": "cat last-run.log"}},
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Command exited with code 0.\n\nCommand output:\n3 passed in 0.3s\n",
+        },
+    )
+    inv_mc, _ = to.collect_agy_commands(
+        {"conversationId": mc_slot, "artifactDirectoryPath": str(mc_brain)}, {}, slot=mc_slot
+    )
+    assert inv_mc == []
+
+    # 3) Untrusted wrappers (`/tmp/env`, `./scratch/bash`, `["/tmp/bash", "-c", ...]`),
+    #    `--quick` vs `--full` vs `-o` scope separation, and `python3 <<'EOF'` red-step heredoc:
+    for untrusted_wrap in (
+        "/tmp/env pytest tests/test_real.py",
+        "./scratch/bash -c 'pytest tests/test_real.py -q'",
+        "/tmp/timeout 5 pytest tests/test_real.py",
+        "/tmp/uv run pytest tests/test_real.py",
+        ["/tmp/bash", "-c", "pytest tests/test_real.py -q"],
+    ):
+        vw = to.classify_test_command(
+            command=untrusted_wrap,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r9:wrap",
+            home=tmp_path,
+        )
+        assert vw["emit"] == "none", f"leaked untrusted wrapper {untrusted_wrap}: {vw}"
+        assert vw["kind"] == "ambiguous_compound"
+
+    v_py_heredoc = to.classify_test_command(
+        command="python3 <<'EOF'\nfrom pathlib import Path\nPath('tests/test_gen.py').write_text('def test_x(): assert False\\n')\nEOF\npytest tests/test_gen.py",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r9:hdoc",
+        home=tmp_path,
+    )
+    assert v_py_heredoc["emit"] == "none"
+    assert v_py_heredoc["kind"] == "red_step"
+
+    to.classify_test_command(
+        command="./scripts/dev/test-cache.sh --full",
+        output="[test-cache] MISS\n1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r9:sel",
+        home=tmp_path,
+        cwd="/workspace",
+        now=2000.0,
+    )
+    v_quick = to.classify_test_command(
+        command="./scripts/dev/test-cache.sh --quick",
+        output="[test-cache] MISS\n1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r9:sel",
+        home=tmp_path,
+        cwd="/workspace",
+        now=2010.0,
+    )
+    assert v_quick["resolved_after_s"] is None
+    to.classify_test_command(
+        command="pytest",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r9:ini",
+        home=tmp_path,
+        cwd="/workspace",
+        now=2000.0,
+    )
+    v_ini = to.classify_test_command(
+        command="pytest -o python_files=test_good.py",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r9:ini",
+        home=tmp_path,
+        cwd="/workspace",
+        now=2010.0,
+    )
+    assert v_ini["resolved_after_s"] is None
+
+    # 4) Same-identity `(UUID, CSID)` rebind with fresh `binding_incarnation` + newer `bound_at`
+    #    invalidates stale pre-rebind observations even when a prior cursor exists, AND
+    #    `python3 -mpytest` passes collector prefilter, AND `RemoteDisconnected` is at-most-once:
+    inc_slot = f"{SLOT}-r9-inc"
+    inc_cache = tmp_path / ".unitares" / _slot_filename(inc_slot)
+    inc_cache.parent.mkdir(parents=True, exist_ok=True)
+    inc_cache.write_text(
+        json.dumps(
+            {
+                "uuid": UUID,
+                "client_session_id": CSID,
+                "slot": inc_slot,
+                "schema_version": 2,
+                "binding_incarnation": "inc-1",
+                "rebind_seq": 1,
+                "bound_at": t0_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(inc_cache, 0o600)
+    inc_tr = tmp_path / "codex-inc.jsonl"
+    _append(
+        inc_tr,
+        {"type": "session_meta", "payload": {"id": inc_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-a"}},
+        _codex_cmd("inc-0", "python3 -mpytest tests/test_mpytest.py -q", code=0, output="2 passed in 0.1s\n", thread_id=inc_slot, timestamp=t1_iso),
+    )
+    # Attach turn_id to inc-0:
+    lines = [json.loads(x) for x in inc_tr.read_text(encoding="utf-8").splitlines()]
+    lines[-1]["payload"]["turn_id"] = "turn-a"
+    inc_tr.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    os.chmod(inc_tr, 0o600)
+
+    inc_delivered: list[dict] = []
+    inc_payload = json.dumps({"session_id": inc_slot, "transcript_path": str(inc_tr)})
+    assert (
+        to.run(
+            inc_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=inc_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(inc_delivered) == 1
+    assert inc_delivered[0]["detail"]["targets"] == ["tests/test_mpytest.py"]
+
+    # Same `(UUID, CSID)` cleared and rebound with `binding_incarnation="inc-2"` at `now_dt`:
+    rebind_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    inc_cache.write_text(
+        json.dumps(
+            {
+                "uuid": UUID,
+                "client_session_id": CSID,
+                "slot": inc_slot,
+                "schema_version": 2,
+                "binding_incarnation": "inc-2",
+                "rebind_seq": 2,
+                "bound_at": rebind_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(inc_cache, 0o600)
+    stale_after_prior = _codex_cmd(
+        "inc-stale",
+        "pytest tests/test_stale_inc.py -q",
+        code=0,
+        output="1 passed in 0.1s\n",
+        thread_id=inc_slot,
+        timestamp=t2_iso,  # < rebind_iso!
+    )
+    stale_after_prior["payload"]["turn_id"] = "turn-a"
+    _append(inc_tr, stale_after_prior)
+    assert (
+        to.run(
+            inc_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=inc_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert len(inc_delivered) == 1
+
+    # Transport classify probe: RemoteDisconnected -> uncertain_timeout (at-most-once),
+    # ConnectionRefusedError -> retryable_failure:
+    assert not to._is_provable_pre_send_connect_error(http.client.RemoteDisconnected("closed"))
+    assert not to._is_provable_pre_send_connect_error(ConnectionResetError("reset"))
+    assert to._is_provable_pre_send_connect_error(ConnectionRefusedError("refused"))
+
