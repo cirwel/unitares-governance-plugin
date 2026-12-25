@@ -105,8 +105,8 @@ from tool_outcomes import (  # noqa: E402
     _slot_hash,
 )
 
-SCHEMA_VERSION = 14
-CLASSIFIER_VERSION = "v16-2026-12-25"
+SCHEMA_VERSION = 15
+CLASSIFIER_VERSION = "v17-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
 MAX_PENDING_TASKS = 16
@@ -328,6 +328,9 @@ _SELECTION_VALUE_FLAGS = frozenset({
     "--ignore",
     "--ignore-glob",
     "--maxfail",
+    "--timeout",
+    "--timeout-method",
+    "--reruns",
 })
 
 _SELECTION_BOOL_FLAGS = frozenset({
@@ -346,6 +349,7 @@ _SELECTION_BOOL_FLAGS = frozenset({
     "--strict-config",
     "--strict",
     "--doctest-modules",
+    "--forked",
     "--runxfail",
     "--quick",
     "--full",
@@ -654,7 +658,6 @@ def _slot_home_binding_metadata(
         data.get("slot") != slot
         or data.get("schema_version") != 2
         or data.get("prior_process") is True
-        or data.get("server_rejected") is True
     ):
         return False, None, "", cache_gen
     if (
@@ -1569,15 +1572,19 @@ def _inspect_clause(
             clause_env_ambig,
         )
 
+    saw_exec_wrapper = False
     while pos < n:
         w_head = tokens[pos]
         base = w_head.rsplit("/", 1)[-1]
         if base in {"command", "builtin"}:
+            if "/" in w_head or base == "command":
+                saw_exec_wrapper = True
             if "/" in w_head:
                 untrusted_env = True
             pos += 1
             continue
         if base in {"time", "nohup"}:
+            saw_exec_wrapper = True
             if not _runner_path_is_trusted(
                 w_head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown
             ):
@@ -1585,6 +1592,7 @@ def _inspect_clause(
             pos += 1
             continue
         if base == "env":
+            saw_exec_wrapper = True
             if not _runner_path_is_trusted(
                 w_head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown
             ):
@@ -1616,6 +1624,7 @@ def _inspect_clause(
                         break
             continue
         if base == "nice":
+            saw_exec_wrapper = True
             if not _runner_path_is_trusted(
                 w_head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown
             ):
@@ -1625,6 +1634,7 @@ def _inspect_clause(
                 pos += 2
             continue
         if base == "timeout":
+            saw_exec_wrapper = True
             if not _runner_path_is_trusted(
                 w_head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown
             ):
@@ -1639,6 +1649,7 @@ def _inspect_clause(
                 pos += 1
             continue
         if base == "unitares-github":
+            saw_exec_wrapper = True
             if not _runner_path_is_trusted(
                 w_head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown
             ):
@@ -1681,8 +1692,24 @@ def _inspect_clause(
     head = tokens[pos]
     base = head.rsplit("/", 1)[-1]
     rest = tokens[pos + 1 :]
+    is_shell_builtin = "/" not in head and not saw_exec_wrapper
 
     if base == "cd":
+        if not is_shell_builtin:
+            return (
+                {"other"},
+                None,
+                0,
+                [],
+                [],
+                False,
+                untrusted_env,
+                set(),
+                working_cwd,
+                cwd_unknown,
+                base_env,
+                env_ambiguous,
+            )
         args_no_flags = [a for a in rest if not a.startswith("-")]
         if (
             not unconditional_seq
@@ -1721,6 +1748,21 @@ def _inspect_clause(
         )
 
     if base in {"pushd", "popd"}:
+        if not is_shell_builtin:
+            return (
+                {"other"},
+                None,
+                0,
+                [],
+                [],
+                False,
+                untrusted_env,
+                set(),
+                working_cwd,
+                cwd_unknown,
+                base_env,
+                env_ambiguous,
+            )
         return (
             {"setup"},
             None,
@@ -2744,6 +2786,8 @@ def _entries_with_spans(data: bytes) -> list[tuple[int, int, dict[str, Any]]]:
                 parsed = None
             if isinstance(parsed, dict):
                 out.append((pos, next_pos, parsed))
+            else:
+                out.append((pos, next_pos, {"__corrupt_jsonl__": True}))
         pos = next_pos
     return out
 
@@ -2861,6 +2905,7 @@ def _codex_driver_onboard_call_meta(
         return None
     if matched_tool == "identity" and not (
         args_obj.get("resume") is True
+        or bool(args_obj.get("force_new"))
         or args_obj.get("continuity_token")
         or args_obj.get("client_session_id")
         or args_obj.get("agent_uuid")
@@ -2945,6 +2990,7 @@ def _parse_valid_binding_json_lines(
     *,
     fallback_csid: str = "",
     allow_empty_csid: bool = False,
+    tool_hint: str = "",
 ) -> dict[str, Any] | None:
     if not text:
         return None
@@ -2989,16 +3035,29 @@ def _parse_valid_binding_json_lines(
             )
             if has_err:
                 continue
-            pos_ok = (
-                raw_obj.get("bound") is True
-                or canon.get("bound") is True
-                or raw_obj.get("rebound") is True
-                or canon.get("rebound") is True
-                or raw_obj.get("resumed") is True
-                or canon.get("resumed") is True
-                or raw_obj.get("success") is True
-                or canon.get("success") is True
-            )
+            id_status = str(
+                raw_obj.get("identity_status") or canon.get("identity_status") or ""
+            ).strip().lower()
+            if tool_hint == "bind_session":
+                pos_ok = (
+                    raw_obj.get("bound") is True
+                    or canon.get("bound") is True
+                    or raw_obj.get("rebound") is True
+                    or canon.get("rebound") is True
+                )
+            else:
+                pos_ok = (
+                    raw_obj.get("bound") is True
+                    or canon.get("bound") is True
+                    or raw_obj.get("rebound") is True
+                    or canon.get("rebound") is True
+                    or raw_obj.get("resumed") is True
+                    or canon.get("resumed") is True
+                    or raw_obj.get("is_new") is True
+                    or canon.get("is_new") is True
+                    or bool(bound_id)
+                    or id_status in {"created", "resumed", "bound"}
+                )
             if not pos_ok:
                 continue
             u_val = str(
@@ -3011,12 +3070,17 @@ def _parse_valid_binding_json_lines(
                 or ""
             ).strip()
             if _UUID_RE.fullmatch(u_val):
+                is_new_v = (
+                    raw_obj.get("is_new")
+                    if "is_new" in raw_obj
+                    else canon.get("is_new")
+                )
+                if is_new_v is None and id_status == "created":
+                    is_new_v = True
                 return {
                     "uuid": u_val,
-                    "client_session_id": "",
-                    "_is_new": raw_obj.get("is_new")
-                    if "is_new" in raw_obj
-                    else canon.get("is_new"),
+                    "client_session_id": fallback_csid.strip(),
+                    "_is_new": is_new_v,
                     "_lineage_rejected": False,
                 }
     return None
@@ -3028,6 +3092,7 @@ def _extract_valid_agy_binding_response(
     *,
     fallback_csid: str = "",
     allow_empty_csid: bool = False,
+    tool_hint: str = "",
 ) -> dict[str, Any] | None:
     if entry.get("status") in {"RUNNING", "ERROR"} or entry.get("error"):
         return None
@@ -3049,7 +3114,10 @@ def _extract_valid_agy_binding_response(
         return resp
     if allow_empty_csid and content:
         inline_empty = _parse_valid_binding_json_lines(
-            content, fallback_csid=fallback_csid, allow_empty_csid=True
+            content,
+            fallback_csid=fallback_csid,
+            allow_empty_csid=True,
+            tool_hint=tool_hint,
         )
         if inline_empty is not None:
             return inline_empty
@@ -3058,7 +3126,10 @@ def _extract_valid_agy_binding_response(
             spilled_comb = f"{head_sp}\n{tail_sp}" if (head_sp or tail_sp) else ""
             if spilled_comb:
                 return _parse_valid_binding_json_lines(
-                    spilled_comb, fallback_csid=fallback_csid, allow_empty_csid=True
+                    spilled_comb,
+                    fallback_csid=fallback_csid,
+                    allow_empty_csid=True,
+                    tool_hint=tool_hint,
                 )
     return None
 
@@ -3489,6 +3560,8 @@ def collect_codex_commands(
         tool_name: str,
         row_payload: Mapping[str, Any],
         evt_ts: float | None,
+        *,
+        allow_activate_turn: bool = True,
     ) -> None:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
         was_tainted = foreign_tainted
@@ -3515,26 +3588,31 @@ def collect_codex_commands(
         if confirmed:
             scan_incomplete = False
             awaiting_in_delta_bind = False
-            awaiting_post_rebind_turn = False
-            active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
-            if active_turn:
-                excluded_set.discard(active_turn)
-                if active_turn in excluded_turn_ids:
-                    excluded_turn_ids.remove(active_turn)
-                _append_bounded_unique(known_turn_ids, active_turn, MAX_TRACKED_TURNS)
+            if allow_activate_turn:
+                awaiting_post_rebind_turn = False
+                active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
+                if active_turn:
+                    excluded_set.discard(active_turn)
+                    if active_turn in excluded_turn_ids:
+                        excluded_turn_ids.remove(active_turn)
+                    _append_bounded_unique(known_turn_ids, active_turn, MAX_TRACKED_TURNS)
 
     def _parse_codex_bind_text(resp_text: str, cmeta: Mapping[str, str]) -> dict[str, Any] | None:
-        tool_n = cmeta.get("tool")
+        tool_n = str(cmeta.get("tool") or "")
         is_rebind = tool_n in {"bind_session", "identity"}
-        fb_csid = str(cmeta.get("requested_csid") or "").strip() if tool_n == "bind_session" else ""
+        fb_csid = str(cmeta.get("requested_csid") or "").strip() if is_rebind else ""
         return _parse_valid_binding_json_lines(
             resp_text,
             fallback_csid=fb_csid,
             allow_empty_csid=is_rebind,
+            tool_hint=tool_n,
         )
 
     def _process_codex_binding_record(
-        entry_obj: Mapping[str, Any], p_obj: Mapping[str, Any]
+        entry_obj: Mapping[str, Any],
+        p_obj: Mapping[str, Any],
+        *,
+        allow_activate_turn: bool = True,
     ) -> tuple[bool, bool]:
         etype_val = entry_obj.get("type")
         if etype_val == "response_item":
@@ -3564,7 +3642,13 @@ def collect_codex_commands(
                     evt_ts = _parse_entry_timestamp(
                         p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
                     )
-                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+                    _on_codex_binding_response(
+                        parsed_resp,
+                        cmeta["tool"],
+                        p_obj,
+                        evt_ts,
+                        allow_activate_turn=allow_activate_turn,
+                    )
                     return True, True
             return True, False
 
@@ -3598,7 +3682,13 @@ def collect_codex_commands(
                     evt_ts = _parse_entry_timestamp(
                         p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
                     )
-                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+                    _on_codex_binding_response(
+                        parsed_resp,
+                        cmeta["tool"],
+                        p_obj,
+                        evt_ts,
+                        allow_activate_turn=allow_activate_turn,
+                    )
                     return True, True
             return True, False
 
@@ -3619,7 +3709,13 @@ def collect_codex_commands(
                         or it_obj.get("completed_at")
                         or entry_obj.get("timestamp")
                     )
-                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+                    _on_codex_binding_response(
+                        parsed_resp,
+                        cmeta["tool"],
+                        p_obj,
+                        evt_ts,
+                        allow_activate_turn=allow_activate_turn,
+                    )
                     return True, True
                 return True, False
         return False, False
@@ -3691,7 +3787,9 @@ def collect_codex_commands(
                 continue
             if ignore_pre_turn_binds and in_prior_turn:
                 continue
-            _process_codex_binding_record(gap_row, gp)
+            _process_codex_binding_record(
+                gap_row, gp, allow_activate_turn=not in_prior_turn
+            )
         if gap_corrupt:
             for inflight_cid in active_in_flight_ids:
                 _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
@@ -3737,6 +3835,7 @@ def collect_codex_commands(
             "scan_incomplete": scan_incomplete,
         }
 
+    initial_processed_end = start
     if not continuous_cursor:
         if last_turn_idx is not None:
             if last_gap_turn_row is not None:
@@ -3747,6 +3846,13 @@ def collect_codex_commands(
                     excluded_set.add(c_lg)
                     _append_bounded_unique(excluded_turn_ids, c_lg, MAX_EXCLUDED_TURNS)
             for _rs, _re, row in entries[:last_turn_idx]:
+                if row.get("__corrupt_jsonl__") is True:
+                    if not ignore_pre_turn_binds:
+                        for inflight_cid in active_in_flight_ids:
+                            _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+                        active_in_flight_ids.clear()
+                        scan_incomplete = True
+                    continue
                 p = row.get("payload")
                 if not isinstance(p, dict):
                     continue
@@ -3757,7 +3863,9 @@ def collect_codex_commands(
                         cur_turn_id = clean_old_tid
                         excluded_set.add(clean_old_tid)
                         _append_bounded_unique(excluded_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS)
-                elif not ignore_pre_turn_binds and _process_codex_binding_record(row, p)[0]:
+                elif not ignore_pre_turn_binds and _process_codex_binding_record(
+                    row, p, allow_activate_turn=False
+                )[0]:
                     continue
                 elif (
                     row.get("type") == "event_msg"
@@ -3792,6 +3900,7 @@ def collect_codex_commands(
                         awaiting_in_delta_bind = False
                 elif not awaiting_in_delta_bind:
                     awaiting_post_rebind_turn = False
+            initial_processed_end = start + entries[last_turn_idx][1]
             entries = entries[last_turn_idx + 1 :]
         elif not gap_corrupt and last_gap_turn_row is not None:
             lg_p = last_gap_turn_row.get("payload", {})
@@ -3818,10 +3927,18 @@ def collect_codex_commands(
                     awaiting_post_rebind_turn = False
         else:
             for _rs, _re, row in entries:
+                if row.get("__corrupt_jsonl__") is True:
+                    for inflight_cid in active_in_flight_ids:
+                        _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+                    active_in_flight_ids.clear()
+                    scan_incomplete = True
+                    continue
                 p = row.get("payload")
                 if not isinstance(p, dict):
                     continue
-                if _process_codex_binding_record(row, p)[0]:
+                if _process_codex_binding_record(
+                    row, p, allow_activate_turn=False
+                )[0]:
                     continue
                 if (
                     row.get("type") == "event_msg"
@@ -3853,7 +3970,7 @@ def collect_codex_commands(
             }
 
     seen = set(completed)
-    processed_end = start
+    processed_end = initial_processed_end
     broke_on_deadline = False
 
     for rel_start, rel_end, entry in entries:
@@ -3862,6 +3979,13 @@ def collect_codex_commands(
             break
         entry_start = start + rel_start
         entry_end = start + rel_end
+        if entry.get("__corrupt_jsonl__") is True:
+            for inflight_cid in active_in_flight_ids:
+                _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+            active_in_flight_ids.clear()
+            scan_incomplete = True
+            processed_end = entry_end
+            continue
         etype = entry.get("type")
         p = entry.get("payload")
         if not isinstance(p, dict):
@@ -4311,14 +4435,15 @@ def collect_agy_commands(
         ob_meta: Mapping[str, str],
     ) -> None:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, last_target_bind_ts, awaiting_in_delta_bind
-        tool_n = ob_meta.get("tool")
+        tool_n = str(ob_meta.get("tool") or "")
         is_rebind = tool_n in {"bind_session", "identity"}
-        fb_csid = str(ob_meta.get("requested_csid") or "").strip() if tool_n == "bind_session" else ""
+        fb_csid = str(ob_meta.get("requested_csid") or "").strip() if is_rebind else ""
         resp_info = _extract_valid_agy_binding_response(
             ent,
             transcript_path,
             fallback_csid=fb_csid,
             allow_empty_csid=is_rebind,
+            tool_hint=tool_n,
         )
         was_agy_tainted = foreign_tainted
         changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
@@ -4707,11 +4832,11 @@ def collect_agy_commands(
                     invocations.clear()
                     pending_tasks.clear()
                 else:
-                    ob_tool = onboard_meta.get("tool")
+                    ob_tool = str(onboard_meta.get("tool") or "")
                     is_agy_rebind = ob_tool in {"bind_session", "identity"}
                     fb_agy_csid = (
                         str(onboard_meta.get("requested_csid") or "").strip()
-                        if ob_tool == "bind_session"
+                        if is_agy_rebind
                         else ""
                     )
                     resp_info = _extract_valid_agy_binding_response(
@@ -4719,6 +4844,7 @@ def collect_agy_commands(
                         transcript_path,
                         fallback_csid=fb_agy_csid,
                         allow_empty_csid=is_agy_rebind,
+                        tool_hint=ob_tool,
                     )
                     was_agy_tainted = foreign_tainted
                     changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
@@ -4745,7 +4871,11 @@ def collect_agy_commands(
                     if confirmed:
                         scan_incomplete = False
                         awaiting_in_delta_bind = False
-            if not cmd_meta or entry.get("status") == "RUNNING":
+            if (
+                not cmd_meta
+                or entry.get("status") in {"RUNNING", "ERROR"}
+                or entry.get("error")
+            ):
                 if (
                     not pending_batch
                     and not pending_onboard_batch

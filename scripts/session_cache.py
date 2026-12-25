@@ -364,10 +364,7 @@ def cmd_set(args: argparse.Namespace) -> int:
         prev_uuid = str(existing.get("uuid") or "").strip()
         prev_csid = str(existing.get("client_session_id") or "").strip()
         prev_bound_at = existing.get("bound_at")
-        prev_inactive = bool(
-            existing.get("prior_process") is True
-            or existing.get("server_rejected") is True
-        )
+        prev_inactive = bool(existing.get("prior_process") is True)
         incoming_has_bound_at = "bound_at" in payload
         if args.merge:
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
@@ -429,9 +426,7 @@ def cmd_set(args: argparse.Namespace) -> int:
                 or (new_csid and new_csid != prev_csid)
             )
             restored_from_inactive = bool(
-                prev_inactive
-                and payload.get("prior_process") is not True
-                and payload.get("server_rejected") is not True
+                prev_inactive and payload.get("prior_process") is not True
             )
             if not incoming_has_bound_at:
                 if identity_changed or restored_from_inactive:

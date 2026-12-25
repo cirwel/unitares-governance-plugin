@@ -3856,7 +3856,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
                 "slot": sc_slot,
                 "schema_version": 2,
                 "prior_process": True,
-                "server_rejected": True,
+                "prior_process_reason": "server_rejected",
                 "bound_at": old_bound_at,
             }
         ),
@@ -3882,7 +3882,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
                     "uuid": UUID,
                     "client_session_id": CSID,
                     "prior_process": False,
-                    "server_rejected": False,
                 }
             ),
         ],
@@ -4803,14 +4802,52 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         slot=SLOT,
     )
     assert res_live is None
-    # `server_rejected` same-UUID slot -> allowed!
-    res_rej, _ = she.resolve_agy_turn_candidates(
+    # Real `stale_binding.py` `prior_process_reason="server_rejected"` same-UUID slot -> allowed
+    # ONLY when `UNITARES_HOOK_HOST_PID` matches `rejected_host_proc`!
+    import stale_binding as sb  # noqa: E402
+
+    monkeypatch.delenv("UNITARES_HOOK_HOST_PID", raising=False)
+    res_no_pid, _ = she.resolve_agy_turn_candidates(
         [(fb_cand, {"tool": "bind_session"})],
-        current={"uuid": UUID, "client_session_id": CSID, "server_rejected": True, "schema_version": 2, "slot": SLOT},
-        inherited=False,
+        current={
+            "uuid": UUID,
+            "client_session_id": CSID,
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": "",
+            "schema_version": 2,
+            "slot": SLOT,
+        },
+        inherited=True,
         slot=SLOT,
     )
-    assert res_rej is not None and res_rej["client_session_id"] == "agent-fb-csid"
+    assert res_no_pid is None
+
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    cur_host_anchor = sb.current_host_process_anchor()
+    assert cur_host_anchor.startswith(f"pid:{os.getpid()}:")
+    res_rej, _ = she.resolve_agy_turn_candidates(
+        [(fb_cand, {"tool": "bind_session"})],
+        current={
+            "uuid": UUID,
+            "client_session_id": CSID,
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": cur_host_anchor,
+            "schema_version": 2,
+            "slot": SLOT,
+        },
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_rej is not None
+    assert res_rej["client_session_id"] == "agent-fb-csid"
+    assert res_rej["prior_process"] is False
+    assert "prior_process_reason" not in res_rej
+    assert "rejected_binding" not in res_rej
+    assert "rejected_host_proc" not in res_rej
 
     # 3) `use_tool` outer `client_session_id` inheritance + `identity(agent_uuid=...)` without `resume=True`
     #    + `item_started` in truncated Codex gap + corrupt gap NOT cleared by mere `task_started`:
@@ -4929,3 +4966,272 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         cwd="/workspace",
     )
     assert v_bash_s["emit"] == "none"
+
+
+def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt_window_and_timeout_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "44444444-1111-4222-8333-444444444444"
+
+    # 1) Unbound Antigravity slot STILL binds a valid new identity whose parent edge was
+    #    `rejected_coincidental`, while rejecting responses carrying an actual `"error"`!
+    rej_cand = she._parse_onboard_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": UUID,
+                "client_session_id": CSID,
+                "is_new": True,
+                "lineage_state": "rejected_coincidental",
+            }
+        )
+    )
+    assert rej_cand is not None and rej_cand["_lineage_rejected"] is True
+    bound_unbound, _ = she.resolve_agy_turn_candidates(
+        [(rej_cand, {"tool": "start_session", "parent_agent_id": foreign_uuid, "spawn_reason": "explicit"})],
+        current={},
+        inherited=False,
+        slot=SLOT,
+    )
+    assert bound_unbound is not None and bound_unbound["uuid"] == UUID and bound_unbound["client_session_id"] == CSID
+    assert (
+        she._parse_onboard_json_lines(
+            json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "error": "failed"})
+        )
+        is None
+    )
+
+    # 2) `identity(force_new=True)` foreign mints are detected on BOTH Codex and Antigravity,
+    #    AND `bind_session(client_session_id="sibling")` returning `{"success": True, "agent_uuid": UUID}`
+    #    (omitting response CSID and lacking `bound: True`) does NOT clear foreign taint!
+    id_fn_slot = f"{SLOT}-r18-id-fn"
+    _seed_home_slot_cache(tmp_path, id_fn_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    id_fn_tr = _codex_rollout_path(tmp_path, "rollout-r18-id-fn.jsonl")
+    post_fn_cmd = _codex_cmd("id-fn-c1", "pytest tests/test_after_id_fn.py -q", code=0, output="1 passed in 0.1s\n", thread_id=id_fn_slot, timestamp=t3_iso)
+    post_fn_cmd["payload"]["turn_id"] = "t-fn"
+    _append(
+        id_fn_tr,
+        {"type": "session_meta", "payload": {"id": id_fn_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fn"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": id_fn_slot,
+                "turn_id": "t-fn",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "identity",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-b", "identity_status": "created"}),
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": id_fn_slot,
+                "turn_id": "t-fn",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"client_session_id": "agent-sibling-csid"},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": UUID}),
+                },
+            },
+        },
+        post_fn_cmd,
+    )
+    assert (
+        to.run(
+            json.dumps({"session_id": id_fn_slot, "transcript_path": str(id_fn_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=id_fn_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda *_a, **_kw: "ok",
+        )
+        == "skip_nothing_new"
+    )
+
+    ag_fn_slot = f"{SLOT}-r18-agy-idfn"
+    _seed_home_slot_cache(tmp_path, ag_fn_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    ag_fn_brain, ag_fn_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_fn_slot)
+    _append(
+        ag_fn_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "force_new identity and ERROR test step"},
+        # Antigravity `GENERIC` command step with `status="ERROR"` is NOT collected even if content has code 0!
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_error_step.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "ERROR",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_identity", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-agy", "identity_status": "created"}),
+        },
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_agy_idfn.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    assert (
+        to.run(
+            json.dumps({"conversationId": ag_fn_slot, "artifactDirectoryPath": str(ag_fn_brain), "workspacePaths": ["/workspace"]}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag_fn_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda *_a, **_kw: "ok",
+        )
+        == "skip_nothing_new"
+    )
+
+    # 3) Corrupt JSON line inside the normal Codex window sets `scan_incomplete=True` (fails closed!),
+    #    AND historical turn with a target bind stays in `excluded_turn_ids` on cold scan:
+    cw_slot = f"{SLOT}-r18-corrupt-win"
+    cw_tr = _codex_rollout_path(tmp_path, "rollout-r18-corrupt-win.jsonl")
+    _append(
+        cw_tr,
+        {"type": "session_meta", "payload": {"id": cw_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cw"}},
+    )
+    with cw_tr.open("a", encoding="utf-8") as fh:
+        fh.write("{corrupt start_session row in normal window\n")
+    cw_cmd = _codex_cmd("cw-1", "pytest tests/test_after_win_corrupt.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cw_slot, timestamp=t3_iso)
+    cw_cmd["payload"]["turn_id"] = "t-cw"
+    _append(cw_tr, cw_cmd)
+    inv_cw, st_cw = to.collect_codex_commands(
+        str(cw_tr),
+        {},
+        slot=cw_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_cw == []
+    assert st_cw["scan_incomplete"] is True
+
+    hist_slot = f"{SLOT}-r18-hist-turn"
+    hist_tr = _codex_rollout_path(tmp_path, "rollout-r18-hist-turn.jsonl")
+    late_hist_cmd = _codex_cmd("late-hist", "pytest tests/test_late_hist.py -q", code=0, output="1 passed in 0.1s\n", thread_id=hist_slot, timestamp=t3_iso)
+    late_hist_cmd["payload"]["turn_id"] = "turn-hist-0"
+    cur_hist_cmd = _codex_cmd("cur-hist", "pytest tests/test_cur_hist.py -q", code=0, output="2 passed in 0.1s\n", thread_id=hist_slot, timestamp=t3_iso)
+    cur_hist_cmd["payload"]["turn_id"] = "turn-cur-1"
+    _append(
+        hist_tr,
+        {"type": "session_meta", "payload": {"id": hist_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-hist-0"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": hist_slot,
+                "turn_id": "turn-hist-0",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+                },
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-cur-1"}},
+        late_hist_cmd,
+        cur_hist_cmd,
+    )
+    inv_ht, _ = to.collect_codex_commands(
+        str(hist_tr),
+        {},
+        slot=hist_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert [x["command"]["targets"] for x in inv_ht] == [["tests/test_cur_hist.py"]]
+
+    # 4) External `/usr/bin/cd` is NOT treated as shell builtin `cd`, AND `--timeout` / `--reruns`
+    #    produce distinct resolution `scope_keys`:
+    for ext_cd_cmd in (
+        "cd /tmp && /usr/bin/cd / && python3 -m pytest tests/test_a.py",
+        "cd /tmp && env cd / && python3 -m pytest tests/test_a.py",
+        "cd /tmp && command cd / && python3 -m pytest tests/test_a.py",
+    ):
+        v_ext_cd = to.classify_test_command(
+            command=ext_cd_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r18:extcd",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_ext_cd["emit"] == "none", f"falsely emitted {ext_cd_cmd}: {v_ext_cd}"
+
+    for fail_t, pass_t, sl_t in (
+        ("pytest --timeout=1 tests/test_to.py -q", "pytest --timeout=600 tests/test_to.py -q", "codex:r18:to"),
+        ("pytest tests/test_rr.py -q", "pytest --reruns=10 tests/test_rr.py -q", "codex:r18:rr"),
+    ):
+        to.classify_test_command(
+            command=fail_t,
+            output="1 failed in 0.1s\n",
+            exit_code="1",
+            slot=sl_t,
+            home=tmp_path,
+            cwd="/workspace",
+            now=9500.0,
+        )
+        vp_t = to.classify_test_command(
+            command=pass_t,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot=sl_t,
+            home=tmp_path,
+            cwd="/workspace",
+            now=9510.0,
+        )
+        assert vp_t["emit"] == "test_passed"
+        assert vp_t["resolved_after_s"] is None

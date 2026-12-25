@@ -1413,6 +1413,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             continue
         if matched_tool == "identity" and not (
             tool_args.get("resume") is True
+            or bool(tool_args.get("force_new"))
             or tool_args.get("continuity_token")
             or tool_args.get("client_session_id")
             or tool_args.get("agent_uuid")
@@ -1457,6 +1458,15 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
         or resp.get("is_error") is True
         or canonical.get("isError") is True
         or canonical.get("is_error") is True
+        or bool(
+            str(
+                resp.get("error")
+                or canonical.get("error")
+                or resp.get("lineage_error")
+                or canonical.get("lineage_error")
+                or ""
+            ).strip()
+        )
     ):
         return True
     refused_statuses = {
@@ -1550,15 +1560,6 @@ def _parse_onboard_json_lines(
             lineage_state.startswith("rejected")
             or lineage_state in ("denied", "invalid", "failed", "error")
             or bool(resp.get("lineage_rejected") or canonical.get("lineage_rejected"))
-            or bool(
-                str(
-                    resp.get("error")
-                    or canonical.get("error")
-                    or resp.get("lineage_error")
-                    or canonical.get("lineage_error")
-                    or ""
-                ).strip()
-            )
         )
         if used_fallback_csid and lineage_rejected:
             continue
@@ -1942,21 +1943,66 @@ def resolve_agy_turn_candidates(
         }
         if step_bound_at:
             entry_cache["bound_at"] = step_bound_at
-        if not state_uuid or not state_csid or state_inherited:
-            if lineage_rejected:
-                continue
-            if used_fallback_csid and not (
+        prior_reason = str(state.get("prior_process_reason") or "").strip()
+        host_anchor = ""
+        if prior_reason == "server_rejected":
+            try:
+                try:
+                    from stale_binding import (
+                        current_host_process_anchor as _agy_host_anchor,
+                    )
+                except ModuleNotFoundError:
+                    from scripts.stale_binding import (
+                        current_host_process_anchor as _agy_host_anchor,
+                    )
+                host_anchor = _agy_host_anchor()
+            except Exception:
+                host_anchor = ""
+        slot_is_server_rejected = (
+            state.get("prior_process") is True
+            and prior_reason == "server_rejected"
+            and bool(state_uuid)
+            and bool(state_csid)
+            and str(state.get("rejected_binding") or "") == f"{state_uuid}:{state_csid}"
+            and bool(host_anchor)
+            and str(state.get("rejected_host_proc") or "") == host_anchor
+        )
+        if used_fallback_csid:
+            if not (
                 bool(state_uuid)
                 and cand_uuid == state_uuid
-                and not state_inherited
-                and (bool(state.get("server_rejected")) or not state_csid)
+                and not lineage_rejected
+                and (
+                    slot_is_server_rejected
+                    or (not state_inherited and not state_csid)
+                )
             ):
                 continue
+            state = {**state, **entry_cache}
+            for stale_key in (
+                "prior_process_reason",
+                "rejected_binding",
+                "rejected_host_proc",
+            ):
+                state.pop(stale_key, None)
+            if not step_bound_at:
+                state.pop("bound_at", None)
+            state_csid = cand_csid
+            state_inherited = False
+            mutated = True
+            continue
+        if not state_uuid or not state_csid or state_inherited:
             if truncated_without_start:
                 # First-mint-wins on an unbound/idle slot requires seeing
                 # from the turn start; stay inconclusive on >2 MB tails.
                 return None, False
             state = {**state, **entry_cache}
+            for stale_key in (
+                "prior_process_reason",
+                "rejected_binding",
+                "rejected_host_proc",
+            ):
+                state.pop(stale_key, None)
             if not step_bound_at:
                 state.pop("bound_at", None)
             state_uuid = cand_uuid
@@ -1969,8 +2015,6 @@ def resolve_agy_turn_candidates(
                 continue
             if cand_csid == state_csid:
                 matched_existing = True
-                continue
-            if used_fallback_csid and not bool(state.get("server_rejected")):
                 continue
             if meta.get("tool") in ("identity", "bind_session") or is_new is False:
                 if state.get("onboard_origin"):
