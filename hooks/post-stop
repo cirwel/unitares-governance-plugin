@@ -92,7 +92,6 @@ done
 SERVER_URL_OVERRIDE="${UNITARES_SERVER_URL-}"
 CHECKINS_OVERRIDE="${UNITARES_CHECKINS-}"
 TEST_OUTCOMES_OVERRIDE="${UNITARES_TEST_OUTCOMES-}"
-TEST_OUTCOMES_CLAUDE_OVERRIDE="${UNITARES_TEST_OUTCOMES_CLAUDE-}"
 ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE="${UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN-}"
 CHECKIN_LOG_OVERRIDE="${UNITARES_CHECKIN_LOG-}"
 AUTO_ONBOARD_OVERRIDE="${UNITARES_AUTO_ONBOARD-}"
@@ -113,9 +112,6 @@ if [[ -n "${CHECKINS_OVERRIDE}" ]]; then
 fi
 if [[ -n "${TEST_OUTCOMES_OVERRIDE}" ]]; then
   UNITARES_TEST_OUTCOMES="${TEST_OUTCOMES_OVERRIDE}"
-fi
-if [[ -n "${TEST_OUTCOMES_CLAUDE_OVERRIDE}" ]]; then
-  UNITARES_TEST_OUTCOMES_CLAUDE="${TEST_OUTCOMES_CLAUDE_OVERRIDE}"
 fi
 if [[ -n "${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}" ]]; then
   UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN="${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}"
@@ -512,11 +508,11 @@ if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGI
     >/dev/null 2>&1 || true
 fi
 
-# Verified external test outcomes (pytest / test-cache.sh) for Codex and
-# Antigravity (plus opt-in Claude via UNITARES_TEST_OUTCOMES_CLAUDE=on).
-# Requires an operator credential; skips cleanly with zero network I/O when
-# unconfigured or disabled via UNITARES_TEST_OUTCOMES=off.
-if [[ -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
+# Verified external test outcomes (pytest / test-cache.sh) for synchronous
+# Stop hosts (Codex and Antigravity). Requires an operator credential; skips
+# cleanly with zero network I/O when unconfigured or disabled via
+# UNITARES_TEST_OUTCOMES=off.
+if [[ ( "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ) && -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
   printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
