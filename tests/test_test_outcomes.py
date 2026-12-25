@@ -81,6 +81,34 @@ def _trusted_agy_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slot: st
     return brain_slot, transcript
 
 
+def _seed_home_slot_cache(
+    home: Path,
+    slot: str = SLOT,
+    *,
+    uuid: str = UUID,
+    csid: str = CSID,
+    bound_at: str | None = None,
+    extra: dict | None = None,
+) -> Path:
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    cache_file = home / ".unitares" / _slot_filename(slot)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict = {
+        "uuid": uuid,
+        "client_session_id": csid,
+        "slot": slot,
+        "schema_version": 2,
+    }
+    if bound_at is not None:
+        payload["bound_at"] = bound_at
+    if extra:
+        payload.update(extra)
+    cache_file.write_text(json.dumps(payload), encoding="utf-8")
+    os.chmod(cache_file, 0o600)
+    return cache_file
+
+
 def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(
     tmp_path: Path,
 ):
@@ -270,6 +298,7 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
     codex_transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-secret-token")
+    _seed_home_slot_cache(tmp_path, SLOT)
     _append(
         codex_transcript,
         _codex_cmd("c1", "pytest tests/test_a.py -q", code=0, output="2 passed in 0.1s\n"),
@@ -300,6 +329,7 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
     )
     new_uuid = "11111111-2222-4333-8444-555555555555"
     new_csid = "agent-11111111-222"
+    _seed_home_slot_cache(tmp_path, SLOT, uuid=new_uuid, csid=new_csid)
     assert (
         to.run(
             payload,
@@ -465,6 +495,7 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert f"{SLOT}/task-504" in st1["pending_tasks"]
 
     # Commit Turn 1 via advance_and_classify:
+    _seed_home_slot_cache(tmp_path, SLOT)
     emitted1, _, _ = to.advance_and_classify(
         payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID
     )
@@ -853,6 +884,7 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
         "artifactDirectoryPath": str(brain_slot),
         "workspacePaths": ["/workspace/proj"],
     }
+    _seed_home_slot_cache(tmp_path, SLOT)
     delivered: list[dict] = []
     status = to.run(
         json.dumps(payload_dict),
@@ -882,6 +914,7 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     )
     uuid2 = "22222222-3333-4444-8555-666666666666"
     csid2 = "agent-22222222-333"
+    _seed_home_slot_cache(tmp_path, SLOT, uuid=uuid2, csid=csid2)
     assert (
         to.run(
             json.dumps(payload_dict),
@@ -1276,6 +1309,7 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
             "workspacePaths": ["/project"],
         }
     )
+    _seed_home_slot_cache(tmp_path, f"{SLOT}-stepless")
     assert (
         to.run(
             agy_payload,
@@ -1296,6 +1330,7 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
     # 4) Cap-dropped 9th outcome (overflow failure #1 + 8 passing runs) does NOT contaminate `resolved_after_s`,
     #    and `uncertain_timeout` / `permanent_failure` commit cursor at-most-once without infinite retry:
     cap_tr = tmp_path / "codex-cap.jsonl"
+    _seed_home_slot_cache(tmp_path, SLOT)
     base_ts = time.time()
     cap_rows = [
         {"type": "session_meta", "payload": {"id": SLOT, "cwd": "/workspace"}},
@@ -1720,8 +1755,18 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     proof_slot = f"{SLOT}-r10-proof"
     ws_cache = tmp_path / "ws" / ".unitares" / _slot_filename(proof_slot)
     home_cache = tmp_path / ".unitares" / _slot_filename(proof_slot)
+    now_dt = datetime.now(timezone.utc)
+    t_bind1 = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_pf1 = (now_dt - timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
     proof_tr = tmp_path / "codex-proof.jsonl"
-    row_p = _codex_cmd("pf-1", "pytest tests/test_proof.py -q", code=0, output="2 passed in 0.1s\n", thread_id=proof_slot)
+    row_p = _codex_cmd(
+        "pf-1",
+        "pytest tests/test_proof.py -q",
+        code=0,
+        output="2 passed in 0.1s\n",
+        thread_id=proof_slot,
+        timestamp=t_pf1,
+    )
     row_p["payload"]["turn_id"] = "t-proof"
     _append(
         proof_tr,
@@ -1732,10 +1777,26 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     proof_payload = json.dumps({"session_id": proof_slot, "transcript_path": str(proof_tr)})
     proof_posts: list[dict] = []
 
+    # Missing HOME cache fails closed (no synthetic fail-open backdoor!):
+    assert (
+        to.run(
+            proof_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=proof_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
+        )
+        == "skip_stale_binding"
+    )
+
     for bad_cache in (
         {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "prior_process": True},
         {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 1},
         {"uuid": UUID, "client_session_id": "wrong-csid", "slot": proof_slot, "schema_version": 2},
+        {"uuid": UUID, "client_session_id": CSID, "schema_version": 2},  # missing embedded slot!
     ):
         replace_session_cache(ws_cache, bad_cache, home_path=home_cache)
         os.chmod(home_cache, 0o600)
@@ -1769,8 +1830,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert proof_posts == []
 
     # Valid HOME proof cache now allows `pf-1` (proving cursor never advanced during stale runs!):
-    now_dt = datetime.now(timezone.utc)
-    t_bind1 = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     replace_session_cache(
         ws_cache,
         {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind1},
@@ -2079,6 +2138,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
 
     # Uncertain timeout on `test_failed` must NOT create a phantom `resolved_after_s` on next `test_passed`:
     tmo_slot = f"{SLOT}-r10-tmo"
+    _seed_home_slot_cache(tmp_path, tmo_slot)
     tmo_tr = tmp_path / "codex-tmo-ledger.jsonl"
     f_row = _codex_cmd("tmo-f", "pytest tests/test_phantom.py -q", code=1, status="failed", output="1 failed in 0.1s\n", thread_id=tmo_slot, timestamp=str(4000.0))
     f_row["payload"]["turn_id"] = "t1"
@@ -2125,6 +2185,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
 
     # Multi-call Antigravity batch classification budget hit at idx=1 rewinds to `batch_planner_start`:
     bg_slot = f"{SLOT}-r10-batch-budget"
+    _seed_home_slot_cache(tmp_path, bg_slot)
     bg_brain, bg_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=bg_slot)
     _append(
         bg_tr,
@@ -2193,4 +2254,392 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert hit_b2 is False
     assert len(em2) == 1
     assert em2[0][1]["targets"] == ["tests/test_b2.py"]
+
+
+def test_round11_all_eleven_review_findings_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc)
+    t0 = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1 = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2 = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3 = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1) `uv run` option allowlist + `--python` path trust + `bash test-cache.sh` in `/tmp`
+    #    + `./.venv/bin/scratch/pytest` rejection:
+    for bad_cmd in (
+        "uv run --with pytest python report.py",
+        "uv run --python /tmp/x/python pytest tests/test_a.py",
+        "uv run --unknown-flag pytest tests/test_a.py",
+        "uv run --env-file .env pytest tests/test_a.py",
+        "cd /tmp/demo && bash test-cache.sh --quick",
+        "bash test-cache.sh --quick",
+        "./.venv/bin/scratch/pytest tests/test_a.py",
+        "/workspace/.venv/bin/scratch/pytest tests/test_a.py",
+    ):
+        vb = to.classify_test_command(
+            command=bad_cmd,
+            output="[test-cache] MISS\n1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r11:uv",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert vb["emit"] == "none", f"falsely emitted {bad_cmd}: {vb}"
+
+    v_uv_ok = to.classify_test_command(
+        command="uv run --frozen --python 3.12 pytest tests/test_uv_ok.py -q",
+        output="3 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r11:uv",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_uv_ok["emit"] == "test_passed"
+    assert v_uv_ok["targets"] == ["tests/test_uv_ok.py"]
+
+    # 2) `--runxfail`, `-W`, env assignments (`DB=postgres` vs `DB=sqlite`), unexpanded `$K`,
+    #    and absolute path target relativization (no `/Users/alice/...` privacy leak!):
+    to.classify_test_command(
+        command="pytest --runxfail tests/test_xf.py -q",
+        output="1 failed, 1 passed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r11:xf",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1000.0,
+    )
+    v_no_runxfail = to.classify_test_command(
+        command="pytest tests/test_xf.py -q",
+        output="1 passed, 1 xfailed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r11:xf",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1010.0,
+    )
+    assert v_no_runxfail["resolved_after_s"] is None
+
+    to.classify_test_command(
+        command="DB=postgres pytest tests/test_db.py -q",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r11:env",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1000.0,
+    )
+    v_sqlite = to.classify_test_command(
+        command="DB=sqlite pytest tests/test_db.py -q",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r11:env",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1010.0,
+    )
+    assert v_sqlite["resolved_after_s"] is None
+
+    to.classify_test_command(
+        command="K=login; pytest tests/test_u.py -k $K",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r11:var",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1000.0,
+    )
+    v_var2 = to.classify_test_command(
+        command="K=logout; pytest tests/test_u.py -k $K",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r11:var",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1010.0,
+    )
+    assert v_var2["resolved_after_s"] is None
+
+    v_abs = to.classify_test_command(
+        command="pytest /Users/alice/client-x/tests/test_priv.py::test_ok -q",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r11:priv",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_abs["emit"] == "test_passed"
+    assert v_abs["targets"] == ["tests/test_priv.py::test_ok"]
+
+    # 3) Codex `item_started` before mint (late `item_completed` after B's mint is NOT attributed to B!)
+    #    AND same-turn explicit rebind from existing cursor A -> B collects B's post-rebind test!
+    cx_slot = f"{SLOT}-r11-cx"
+    uuid_b = "77777777-6666-4555-8444-333333333333"
+    csid_b = "agent-77777777-666"
+    _seed_home_slot_cache(tmp_path, cx_slot, uuid=UUID, csid=CSID, bound_at=t0)
+    cx_tr = tmp_path / "codex-r11.jsonl"
+    r_a1 = _codex_cmd("a-1", "pytest tests/test_a1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cx_slot, timestamp=t1)
+    r_a1["payload"]["turn_id"] = "turn-1"
+    _append(
+        cx_tr,
+        {"type": "session_meta", "payload": {"id": cx_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+        r_a1,
+    )
+    cx_payload = json.dumps({"session_id": cx_slot, "transcript_path": str(cx_tr)})
+    cx_posts: list[dict] = []
+    assert (
+        to.run(
+            cx_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=cx_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in cx_posts] == [["tests/test_a1.py"]]
+
+    # Turn 2: `late-from-a` starts (`item_started`) BEFORE B's MCP `start_session`, completes AFTER B's mint,
+    # and `b-after-rebind` runs AFTER B's mint in the SAME turn -> ONLY `b-after-rebind` posts for B!
+    late_done = _codex_cmd("late-started-under-a", "pytest tests/test_late_inflight.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cx_slot, timestamp=t3)
+    late_done["payload"]["turn_id"] = "turn-2"
+    b_done = _codex_cmd("b-after-rebind", "pytest tests/test_b_post_rebind.py -q", code=0, output="2 passed in 0.1s\n", thread_id=cx_slot, timestamp=t3)
+    b_done["payload"]["turn_id"] = "turn-2"
+    _append(
+        cx_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-2"}, "timestamp": t1},
+        {
+            "type": "event_msg",
+            "timestamp": t1,
+            "payload": {
+                "type": "item_started",
+                "thread_id": cx_slot,
+                "turn_id": "turn-2",
+                "item": {"id": "late-started-under-a", "type": "CommandExecution", "command": "pytest tests/test_late_inflight.py -q"},
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t2,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": cx_slot,
+                "turn_id": "turn-2",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "compaction"},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
+                },
+            },
+        },
+        late_done,
+        b_done,
+    )
+    _seed_home_slot_cache(tmp_path, cx_slot, uuid=uuid_b, csid=csid_b, bound_at=t2)
+    assert (
+        to.run(
+            cx_payload,
+            agent_uuid=uuid_b,
+            client_session_id=csid_b,
+            slot=cx_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(cx_posts) == 2
+    assert cx_posts[1]["agent_uuid"] == uuid_b
+    assert cx_posts[1]["detail"]["targets"] == ["tests/test_b_post_rebind.py"]
+
+    # 4) Antigravity: top-level `completed_at` pre-bind rejection, `_lineage_rejected`
+    #    foreign mint (`rejected_coincidental`) taint persisting across Stops, and
+    #    retryable carryover preserved across `"Stop hook blocked termination"`:
+    ag_slot = f"{SLOT}-r11-ag"
+    ag_brain, ag_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_slot)
+    _seed_home_slot_cache(tmp_path, ag_slot, uuid=UUID, csid=CSID, bound_at=t2)
+    _append(
+        ag_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "start"},
+        # Pre-bind command with ONLY top-level `completed_at` (< t2) + missing-ts command -> BOTH dropped!
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_completed_at.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1,
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_missing_ts.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        # Post-bind valid command (`completed_at = t3 >= t2`) that first hits HTTP 503 retryable failure,
+        # followed by a Stop-hook block:
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_retry_across_block.py -q"}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t3,
+            "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n",
+        },
+    )
+    ag_payload = json.dumps({"conversationId": ag_slot, "artifactDirectoryPath": str(ag_brain), "workspacePaths": ["/workspace"]})
+    ag_posts: list[dict] = []
+    # First Stop fails with retryable failure:
+    assert (
+        to.run(
+            ag_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: "retryable_failure",
+        )
+        == "post_failed"
+    )
+    # Another Stop hook blocks termination, appending a Stop-hook block + final planner step:
+    _append(
+        ag_tr,
+        {
+            "step_index": 8,
+            "type": "SYSTEM_MESSAGE",
+            "content": "<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>",
+        },
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "content": "fixed"},
+    )
+    # Second Stop MUST retry `test_retry_across_block.py` from carryover despite the block marker!
+    assert (
+        to.run(
+            ag_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in ag_posts] == [["tests/test_retry_across_block.py"]]
+
+    # Foreign mint with `lineage_state="rejected_coincidental"` taints subsequent commands
+    # BOTH in the current Stop AND across the next Turn's Stop until target UUID is re-confirmed!
+    foreign_rej_uuid = "66666666-5555-4444-8333-222222222222"
+    _append(
+        ag_tr,
+        {"step_index": 10, "type": "USER_INPUT", "content": "bad lineage switch"},
+        {
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "compaction"},
+                }
+            ],
+        },
+        {
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t3,
+            "content": json.dumps(
+                {
+                    "success": True,
+                    "agent_uuid": foreign_rej_uuid,
+                    "client_session_id": "agent-666",
+                    "is_new": True,
+                    "lineage_state": "rejected_coincidental",
+                }
+            ),
+        },
+        {
+            "step_index": 13,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t1.py -q"}}],
+        },
+        {
+            "step_index": 14,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t3,
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    assert (
+        to.run(
+            ag_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    # Next turn STILL suppresses while `foreign_tainted` persists in cursor state:
+    _append(
+        ag_tr,
+        {"step_index": 15, "type": "USER_INPUT", "content": "next turn still tainted"},
+        {
+            "step_index": 16,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t2.py -q"}}],
+        },
+        {
+            "step_index": 17,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t3,
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    assert (
+        to.run(
+            ag_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert len(ag_posts) == 1
 

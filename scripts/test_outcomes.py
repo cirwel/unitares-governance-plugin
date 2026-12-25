@@ -67,11 +67,7 @@ from _http_auth import (  # noqa: E402
     governance_json_headers,
     read_limited_response,
 )
-from _session_cache_io import (  # noqa: E402
-    cache_authority_path,
-    cache_generation_path,
-    home_session_mirror_is_valid,
-)
+from _session_cache_io import home_session_mirror_is_valid  # noqa: E402
 from _session_lookup import _slot_filename  # noqa: E402
 from activity_observer import (  # noqa: E402
     _lock_timeout_s,
@@ -104,8 +100,8 @@ from tool_outcomes import (  # noqa: E402
     _slot_hash,
 )
 
-SCHEMA_VERSION = 7
-CLASSIFIER_VERSION = "v9-2026-12-25"
+SCHEMA_VERSION = 8
+CLASSIFIER_VERSION = "v10-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
 MAX_PENDING_TASKS = 16
@@ -300,6 +296,7 @@ _SELECTION_VALUE_FLAGS = frozenset({
     "-m",
     "-c",
     "-o",
+    "-W",
     "--override-ini",
     "--rootdir",
     "--confcutdir",
@@ -321,9 +318,39 @@ _SELECTION_BOOL_FLAGS = frozenset({
     "--sw",
     "--stepwise",
     "--stepwise-skip",
+    "--runxfail",
     "--quick",
     "--full",
     "--fresh",
+})
+
+_PKG_RUN_BOOL_FLAGS = frozenset({
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--frozen",
+    "--locked",
+    "--no-sync",
+    "--isolated",
+    "--no-project",
+    "--no-dev",
+    "--only-dev",
+    "--all-extras",
+    "--all-groups",
+    "--no-default-groups",
+    "--offline",
+    "--no-cache",
+})
+
+_PKG_RUN_VALUE_FLAGS = frozenset({
+    "--python",
+    "-p",
+    "--group",
+    "--extra",
+    "--package",
+    "--with",
+    "--with-requirements",
 })
 
 _NON_EXECUTING_PYTEST_FLAGS = frozenset({
@@ -463,32 +490,16 @@ def _slot_home_binding_metadata(
     agent_uuid: str,
     client_session_id: str,
 ) -> tuple[bool, float | None, str]:
-    """Validate and read ``(binding_valid, bound_at_ts, bind_tag)`` from HOME primary slot cache.
+    """Fail-closed validation of ``(binding_valid, bound_at_ts, bind_tag)`` from HOME primary slot cache.
 
-    Never consults workspace ``.unitares/`` (which is not an authority boundary),
-    never falls back to ``updated_at`` (which refreshes on every check-in), and
-    never hashes ``binding_incarnation`` / ``rebind_seq`` (which refresh on
-    read-only ``identity()`` lookups). When no HOME slot cache or authority /
-    generation sidecar exists on disk (synthetic direct unit-test calls), returns
-    ``(True, None, "")``; once any HOME slot artifact exists, requires a valid
-    mirror, mode-0600 owned JSON v2 payload, ``prior_process != True``, and exact
-    ``(uuid, client_session_id, slot)`` match.
+    Matches ``scripts/_session_lookup.py:load_usable_session_for_hook``: only the
+    protected HOME primary slot cache is authoritative. Missing, world-readable,
+    invalidated-mirror, v1, ``prior_process``, ``server_rejected``, or mismatched
+    ``(slot, uuid, client_session_id)`` records fail closed.
     """
     if not slot or not agent_uuid or not client_session_id:
         return False, None, ""
     home_cand = home / ".unitares" / _slot_filename(slot)
-    auth_cand = cache_authority_path(home_cand)
-    gen_cand = cache_generation_path(home_cand)
-    has_any_artifact = (
-        home_cand.is_symlink()
-        or home_cand.exists()
-        or auth_cand.is_symlink()
-        or auth_cand.exists()
-        or gen_cand.is_symlink()
-        or gen_cand.exists()
-    )
-    if not has_any_artifact:
-        return True, None, ""
     if not home_session_mirror_is_valid(home_cand):
         return False, None, ""
     raw = _read_private_file_text(home_cand)
@@ -500,15 +511,17 @@ def _slot_home_binding_metadata(
         return False, None, ""
     if not isinstance(data, dict):
         return False, None, ""
-    if data.get("schema_version") != 2 or data.get("prior_process") is True:
+    if (
+        data.get("slot") != slot
+        or data.get("schema_version") != 2
+        or data.get("prior_process") is True
+        or data.get("server_rejected") is True
+    ):
         return False, None, ""
     if (
         str(data.get("uuid") or "") != agent_uuid
         or str(data.get("client_session_id") or "") != client_session_id
     ):
-        return False, None, ""
-    cached_slot = str(data.get("slot") or "").strip()
-    if cached_slot and cached_slot != slot:
         return False, None, ""
     raw_bound_at = data.get("bound_at")
     bind_tag = (
@@ -518,7 +531,12 @@ def _slot_home_binding_metadata(
     )
     if str(data.get("onboard_origin") or "") == "harness_backstop":
         return True, None, bind_tag
-    return True, _parse_entry_timestamp(raw_bound_at), bind_tag
+    if "bound_at" in data and raw_bound_at not in (None, ""):
+        parsed_bind = _parse_entry_timestamp(raw_bound_at)
+        if parsed_bind is None:
+            return False, None, ""
+        return True, parsed_bind, bind_tag
+    return True, None, bind_tag
 
 
 def _parse_token_from_env_text(text: str, *, allow_bare: bool = False) -> str:
@@ -685,11 +703,13 @@ def _strip_heredocs(command: str) -> tuple[str, list[tuple[str, str]], bool]:
 
 def _split_shell_clauses_with_redirects(
     text: str,
-) -> tuple[list[list[str]], set[str], list[str]]:
-    """Lex shell text into ``(clauses, operators_seen, output_redirect_targets)``."""
+) -> tuple[list[list[str]], set[str], list[str], bool, bool]:
+    """Lex shell text into ``(clauses, operators, output_redirects, has_cmd_subst, has_var_expansion)``."""
     clauses: list[list[str]] = []
     operators: set[str] = set()
     output_redirects: list[str] = []
+    has_cmd_subst = False
+    has_var_expansion = False
     current_clause: list[str] = []
     buf: list[str] = []
     token_started = False
@@ -715,6 +735,7 @@ def _split_shell_clauses_with_redirects(
             current_clause = []
 
     def read_redirect_word(pos: int) -> tuple[str, int]:
+        nonlocal has_cmd_subst, has_var_expansion
         while pos < length and text[pos] in " \t\r":
             pos += 1
         rbuf: list[str] = []
@@ -737,6 +758,13 @@ def _split_shell_clauses_with_redirects(
                 if rc == '"':
                     r_double = False
                 else:
+                    if rc == "`":
+                        has_cmd_subst = True
+                    elif rc == "$" and pos + 1 < length:
+                        if text[pos + 1] == "(":
+                            has_cmd_subst = True
+                        elif not text[pos + 1].isspace() and text[pos + 1] != '"':
+                            has_var_expansion = True
                     rbuf.append(rc)
                 pos += 1
                 continue
@@ -755,6 +783,13 @@ def _split_shell_clauses_with_redirects(
                 continue
             if rc in " \t\r\n;()|&<>":
                 break
+            if rc == "`":
+                has_cmd_subst = True
+            elif rc == "$" and pos + 1 < length:
+                if text[pos + 1] == "(":
+                    has_cmd_subst = True
+                elif not text[pos + 1].isspace():
+                    has_var_expansion = True
             rbuf.append(rc)
             pos += 1
         return "".join(rbuf), pos
@@ -776,6 +811,13 @@ def _split_shell_clauses_with_redirects(
             if ch == '"':
                 in_double = False
             else:
+                if ch == "`":
+                    has_cmd_subst = True
+                elif ch == "$" and idx + 1 < length:
+                    if text[idx + 1] == "(":
+                        has_cmd_subst = True
+                    elif not text[idx + 1].isspace() and text[idx + 1] != '"':
+                        has_var_expansion = True
                 buf.append(ch)
             idx += 1
             continue
@@ -805,6 +847,13 @@ def _split_shell_clauses_with_redirects(
             flush_clause()
             idx = nl + 1
             continue
+        if ch == "`":
+            has_cmd_subst = True
+        elif ch == "$" and idx + 1 < length:
+            if text[idx + 1] == "(":
+                has_cmd_subst = True
+            elif not text[idx + 1].isspace():
+                has_var_expansion = True
         if ch in " \t\r":
             flush_token()
             idx += 1
@@ -860,11 +909,11 @@ def _split_shell_clauses_with_redirects(
         idx += 1
 
     flush_clause()
-    return clauses, operators, output_redirects
+    return clauses, operators, output_redirects, has_cmd_subst, has_var_expansion
 
 
 def _split_shell_clauses(text: str) -> tuple[list[list[str]], set[str]]:
-    clauses, operators, _ = _split_shell_clauses_with_redirects(text)
+    clauses, operators, _redirs, _cs, _ve = _split_shell_clauses_with_redirects(text)
     return clauses, operators
 
 
@@ -887,15 +936,13 @@ def _strip_agy_step_timestamps(text: str) -> str:
     return _AGY_STEP_META_PREFIX_RE.sub("", text, count=1)
 
 
-_TRUSTED_ABS_PREFIXES = (
-    "/usr/bin/",
-    "/bin/",
-    "/usr/local/bin/",
-    "/opt/homebrew/bin/",
-    "/opt/local/bin/",
-    "/Library/Frameworks/Python.framework/",
-    "/nix/store/",
-)
+_TRUSTED_SYSTEM_BIN_DIRS = frozenset({
+    "/usr/bin",
+    "/bin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/opt/local/bin",
+})
 _UNTRUSTED_TMP_ROOTS = ("/tmp", "/private/tmp", "/var/tmp")
 _UNTRUSTED_TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/tmp/", "/var/folders/")
 
@@ -918,7 +965,9 @@ def _runner_path_is_trusted(
     if not head:
         return False
     if "/" not in head:
-        return True
+        # `test-cache.sh` is a repository script (`scripts/dev/test-cache.sh`),
+        # never a bare `$PATH` binary (`bash test-cache.sh` in `/tmp` is untrusted).
+        return base != "test-cache.sh"
     if head.startswith("~") or ".." in Path(head).parts:
         return False
     norm = os.path.normpath(head)
@@ -931,9 +980,7 @@ def _runner_path_is_trusted(
         if base == "test-cache.sh":
             clean = head[2:] if head.startswith("./") else head
             return clean == "scripts/dev/test-cache.sh"
-        if head.startswith("./"):
-            return head.startswith(("./.venv/bin/", "./venv/bin/"))
-        return norm.startswith((".venv/bin/", "venv/bin/"))
+        return Path(norm).parts in {(".venv", "bin", base), ("venv", "bin", base)}
 
     if base == "test-cache.sh":
         if cwd_unknown or not effective_cwd or _is_untrusted_tmp_dir(effective_cwd):
@@ -941,13 +988,52 @@ def _runner_path_is_trusted(
         return norm == os.path.normpath(
             os.path.join(effective_cwd, "scripts/dev/test-cache.sh")
         )
-    if norm.startswith(_TRUSTED_ABS_PREFIXES) and Path(norm).parent.name == "bin":
+    if os.path.dirname(norm) in _TRUSTED_SYSTEM_BIN_DIRS and os.path.basename(norm) == base:
+        return True
+    parts = Path(norm).parts
+    if (
+        len(parts) == 8
+        and parts[:5] == ("/", "Library", "Frameworks", "Python.framework", "Versions")
+        and parts[6] == "bin"
+        and parts[7] == base
+    ):
+        return True
+    if (
+        len(parts) == 6
+        and parts[:3] == ("/", "nix", "store")
+        and parts[4] == "bin"
+        and parts[5] == base
+    ):
         return True
     if effective_cwd and not cwd_unknown and not _is_untrusted_tmp_dir(effective_cwd):
         norm_cwd = os.path.normpath(effective_cwd)
-        if norm.startswith((f"{norm_cwd}/.venv/bin/", f"{norm_cwd}/venv/bin/")):
-            return Path(norm).parent.name == "bin"
+        if norm in {
+            os.path.normpath(f"{norm_cwd}/.venv/bin/{base}"),
+            os.path.normpath(f"{norm_cwd}/venv/bin/{base}"),
+        }:
+            return True
     return False
+
+
+def _relativize_display_target(
+    target: str, effective_cwd: str | None
+) -> str | None:
+    """Keep `detail.targets` relative so operator/user absolute paths never leak."""
+    if not target.startswith("/"):
+        return target
+    file_part, sep, node_part = target.partition("::")
+    norm_fp = os.path.normpath(file_part)
+    if effective_cwd:
+        norm_cwd = os.path.normpath(effective_cwd)
+        if norm_fp.startswith(norm_cwd.rstrip("/") + "/"):
+            rel_fp = os.path.relpath(norm_fp, norm_cwd)
+            if ".." not in Path(rel_fp).parts:
+                return f"{rel_fp}{sep}{node_part}"
+    if "/tests/" in norm_fp:
+        rel_fp = "tests/" + norm_fp.split("/tests/", 1)[1]
+        if ".." not in Path(rel_fp).parts:
+            return f"{rel_fp}{sep}{node_part}"
+    return None
 
 
 def _parse_runner_args(
@@ -1000,6 +1086,10 @@ def _parse_runner_args(
             if _SHORT_REPORT_CLUSTER_RE.match(tok) or _SHORT_XDIST_CLUSTER_RE.match(tok):
                 idx += 1
                 continue
+            if tok.startswith("-W") and len(tok) > 2:
+                selectors.append(f"-W={tok[2:]}")
+                idx += 1
+                continue
             if tok in _KNOWN_VALUE_PYTEST_FLAGS:
                 if idx + 1 < n and not args[idx + 1].startswith("-"):
                     val = args[idx + 1]
@@ -1026,8 +1116,16 @@ def _parse_runner_args(
                 and ".." not in Path(file_part).parts
                 and _looks_like_test_path(file_part)
             ):
-                targets.append(target)
-                target_scopes.append((target, param_suffix))
+                disp_target = _relativize_display_target(target, effective_cwd)
+                if disp_target is not None:
+                    targets.append(disp_target)
+                norm_scope_target = (
+                    os.path.normpath(file_part)
+                    + ("::" + target.split("::", 1)[1] if "::" in target else "")
+                    if target.startswith("/")
+                    else target
+                )
+                target_scopes.append((norm_scope_target, param_suffix))
                 matched_target = True
         if not matched_target:
             if (
@@ -1177,6 +1275,17 @@ def _parse_python_interpreter_invocation(
     return {"other"}, None, 0, [], [], False, untrusted_env, set()
 
 
+def _build_env_selectors(env_map: Mapping[str, str]) -> list[str]:
+    out: list[str] = []
+    for key, val in sorted(env_map.items()):
+        if key == "PYTEST_ADDOPTS":
+            out.append(f"PYTEST_ADDOPTS={val}")
+        else:
+            digest = hashlib.sha256(val.encode("utf-8")).hexdigest()[:16]
+            out.append(f"env:{key}={digest}")
+    return out
+
+
 def _inspect_clause(
     tokens: list[str],
     *,
@@ -1185,8 +1294,8 @@ def _inspect_clause(
     working_cwd: str | None = None,
     cwd_unknown: bool = False,
     require_cwd_for_scope: bool = False,
-    persisted_addopts: str | None = None,
-    addopts_ambiguous: bool = False,
+    persisted_env: Mapping[str, str] | None = None,
+    env_ambiguous: bool = False,
 ) -> tuple[
     set[str],
     str | None,
@@ -1198,15 +1307,16 @@ def _inspect_clause(
     set[str],
     str | None,
     bool,
-    str | None,
+    dict[str, str],
     bool,
 ]:
-    """Inspect one clause, tracking runner trust, untrusted env vars, PYTEST_ADDOPTS, and ``cd``."""
+    """Inspect one clause, tracking runner trust, env vars, and ``cd``."""
     pos = 0
     n = len(tokens)
     untrusted_env = False
-    clause_addopts = persisted_addopts
-    clause_addopts_ambig = addopts_ambiguous
+    base_env = dict(persisted_env or {})
+    clause_env = dict(base_env)
+    clause_env_ambig = env_ambiguous
 
     while not is_argv and pos < n:
         env_match = _ENV_ASSIGN_TOKEN_RE.match(tokens[pos])
@@ -1215,8 +1325,8 @@ def _inspect_clause(
         k_name, k_val = env_match.group(1), env_match.group(2)
         if k_name in _UNTRUSTED_ENV_KEYS:
             untrusted_env = True
-        elif k_name == "PYTEST_ADDOPTS":
-            clause_addopts = k_val
+        else:
+            clause_env[k_name] = k_val
         pos += 1
     if pos >= n:
         # Standalone shell assignment persists into subsequent clauses of the command.
@@ -1231,8 +1341,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            clause_addopts,
-            clause_addopts_ambig,
+            clause_env,
+            clause_env_ambig,
         )
 
     while pos < n:
@@ -1266,8 +1376,8 @@ def _inspect_clause(
                     u_var = tokens[pos + 1]
                     if u_var in _UNTRUSTED_ENV_KEYS:
                         untrusted_env = True
-                    elif u_var == "PYTEST_ADDOPTS":
-                        clause_addopts = None
+                    else:
+                        clause_env.pop(u_var, None)
                     pos += 2
                 else:
                     env_match = _ENV_ASSIGN_TOKEN_RE.match(tok)
@@ -1275,8 +1385,8 @@ def _inspect_clause(
                         k_name, k_val = env_match.group(1), env_match.group(2)
                         if k_name in _UNTRUSTED_ENV_KEYS:
                             untrusted_env = True
-                        elif k_name == "PYTEST_ADDOPTS":
-                            clause_addopts = k_val
+                        else:
+                            clause_env[k_name] = k_val
                         pos += 1
                     else:
                         break
@@ -1323,8 +1433,8 @@ def _inspect_clause(
                 set(),
                 working_cwd,
                 cwd_unknown,
-                persisted_addopts,
-                addopts_ambiguous,
+                base_env,
+                env_ambiguous,
             )
         break
 
@@ -1340,8 +1450,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     head = tokens[pos]
@@ -1380,8 +1490,8 @@ def _inspect_clause(
             set(),
             next_cwd,
             next_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     if base in {"pushd", "popd"}:
@@ -1396,26 +1506,25 @@ def _inspect_clause(
             set(),
             None,
             True,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     if base in {"export", "unset"}:
-        next_addopts = persisted_addopts
-        next_addopts_ambig = addopts_ambiguous
+        next_env = dict(base_env)
+        next_env_ambig = env_ambiguous
         for arg in rest:
             if arg.startswith("-"):
                 continue
             var_name, has_eq, var_val = arg.partition("=")
             if var_name in _UNTRUSTED_ENV_KEYS:
                 untrusted_env = True
-            elif var_name == "PYTEST_ADDOPTS":
-                if base == "unset":
-                    next_addopts = None
-                elif has_eq:
-                    next_addopts = var_val
-                else:
-                    next_addopts_ambig = True
+            elif base == "unset":
+                next_env.pop(var_name, None)
+            elif has_eq:
+                next_env[var_name] = var_val
+            else:
+                next_env_ambig = True
         return (
             {"setup"},
             None,
@@ -1427,8 +1536,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            next_addopts,
-            next_addopts_ambig,
+            next_env,
+            next_env_ambig,
         )
 
     if base in {"set", "source", ".", "ulimit", "umask"}:
@@ -1445,15 +1554,13 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     eff_cwd = None if cwd_unknown else working_cwd
     eff_req_cwd = require_cwd_for_scope or cwd_unknown
-    env_selectors = (
-        [f"PYTEST_ADDOPTS={clause_addopts}"] if clause_addopts is not None else []
-    )
+    env_selectors = _build_env_selectors(clause_env)
 
     if base in {"pytest", "py.test", "test-cache.sh"}:
         if not _runner_path_is_trusted(
@@ -1470,15 +1577,15 @@ def _inspect_clause(
                 set(),
                 working_cwd,
                 cwd_unknown,
-                persisted_addopts,
-                addopts_ambiguous,
+                base_env,
+                env_ambiguous,
             )
         tgs, sks, non_exec = _parse_runner_args(
             rest,
             effective_cwd=eff_cwd,
             require_cwd_for_scope=eff_req_cwd,
             env_selectors=env_selectors,
-            scope_ambiguous=clause_addopts_ambig,
+            scope_ambiguous=clause_env_ambig,
         )
         return (
             {"test"},
@@ -1491,8 +1598,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     if base in {"sh", "bash", "zsh", "dash", "ksh"}:
@@ -1512,22 +1619,32 @@ def _inspect_clause(
                     set(),
                     working_cwd,
                     cwd_unknown,
-                    persisted_addopts,
-                    addopts_ambiguous,
+                    base_env,
+                    env_ambiguous,
                 )
-            sub_clauses, sub_ops, sub_redirs = _split_shell_clauses_with_redirects(rest[1])
+            (
+                sub_clauses,
+                sub_ops,
+                sub_redirs,
+                sub_cmd_subst,
+                sub_var_exp,
+            ) = _split_shell_clauses_with_redirects(rest[1])
             kinds: set[str] = set()
             runner: str | None = None
             t_count = 0
             targets: list[str] = []
             scopes: list[str] = []
             non_exec = False
-            inner_ambig = untrusted_env or bool(sub_ops & {"|", "||", "&"})
+            inner_ambig = (
+                untrusted_env
+                or sub_cmd_subst
+                or bool(sub_ops & {"|", "||", "&"})
+            )
             written: set[str] = set(sub_redirs)
             sub_cwd = working_cwd
             sub_unknown = cwd_unknown
-            sub_addopts = clause_addopts
-            sub_addopts_ambig = clause_addopts_ambig
+            sub_env = dict(clause_env)
+            sub_env_ambig = clause_env_ambig or sub_var_exp
             for sub in sub_clauses:
                 (
                     sk,
@@ -1540,16 +1657,16 @@ def _inspect_clause(
                     sw,
                     sub_cwd,
                     sub_unknown,
-                    sub_addopts,
-                    sub_addopts_ambig,
+                    sub_env,
+                    sub_env_ambig,
                 ) = _inspect_clause(
                     sub,
                     depth=depth + 1,
                     working_cwd=sub_cwd,
                     cwd_unknown=sub_unknown,
                     require_cwd_for_scope=require_cwd_for_scope,
-                    persisted_addopts=sub_addopts,
-                    addopts_ambiguous=sub_addopts_ambig,
+                    persisted_env=sub_env,
+                    env_ambiguous=sub_env_ambig,
                 )
                 kinds.update(sk)
                 t_count += stc
@@ -1565,14 +1682,14 @@ def _inspect_clause(
                 runner,
                 t_count,
                 targets,
-                scopes,
+                ([] if inner_ambig else scopes),
                 non_exec,
                 inner_ambig,
                 written,
                 working_cwd,
                 cwd_unknown,
-                persisted_addopts,
-                addopts_ambiguous,
+                base_env,
+                env_ambiguous,
             )
         for idx, arg in enumerate(rest):
             if not arg.startswith("-"):
@@ -1594,15 +1711,15 @@ def _inspect_clause(
                             set(),
                             working_cwd,
                             cwd_unknown,
-                            persisted_addopts,
-                            addopts_ambiguous,
+                            base_env,
+                            env_ambiguous,
                         )
                     tgs, sks, non_exec = _parse_runner_args(
                         rest[idx + 1 :],
                         effective_cwd=eff_cwd,
                         require_cwd_for_scope=eff_req_cwd,
                         env_selectors=env_selectors,
-                        scope_ambiguous=clause_addopts_ambig,
+                        scope_ambiguous=clause_env_ambig,
                     )
                     return (
                         {"test"},
@@ -1615,8 +1732,8 @@ def _inspect_clause(
                         set(),
                         working_cwd,
                         cwd_unknown,
-                        persisted_addopts,
-                        addopts_ambiguous,
+                        base_env,
+                        env_ambiguous,
                     )
                 break
         return (
@@ -1630,8 +1747,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     if _PYTHON_BIN_RE.match(base):
@@ -1646,7 +1763,7 @@ def _inspect_clause(
             eff_cwd=eff_cwd,
             eff_req_cwd=eff_req_cwd,
             env_selectors=env_selectors,
-            scope_ambiguous=clause_addopts_ambig,
+            scope_ambiguous=clause_env_ambig,
         )
         return (
             pk,
@@ -1659,8 +1776,8 @@ def _inspect_clause(
             pwr,
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     if base in {"uv", "poetry", "pipenv", "pdm", "hatch"}:
@@ -1680,20 +1797,63 @@ def _inspect_clause(
                     set(),
                     working_cwd,
                     cwd_unknown,
-                    persisted_addopts,
-                    addopts_ambiguous,
+                    base_env,
+                    env_ambiguous,
                 )
+            pkg_env = dict(clause_env)
+            pkg_bad = False
             idx = 1
             while idx < len(rest) and rest[idx].startswith("-"):
-                if (
-                    rest[idx] in {"--python", "-p", "--group", "--extra", "--package"}
-                    and idx + 1 < len(rest)
-                ):
+                ptok = rest[idx]
+                if ptok == "--":
+                    idx += 1
+                    break
+                pflag, phas_eq, peq_val = ptok.partition("=")
+                if phas_eq:
+                    if pflag not in _PKG_RUN_VALUE_FLAGS:
+                        pkg_bad = True
+                        break
+                    pval = peq_val
+                    idx += 1
+                elif ptok in _PKG_RUN_BOOL_FLAGS:
+                    pkg_env[f"_PKG_BOOL_{ptok}"] = "1"
+                    idx += 1
+                    continue
+                elif ptok in _PKG_RUN_VALUE_FLAGS and idx + 1 < len(rest):
+                    pflag = ptok
+                    pval = rest[idx + 1]
                     idx += 2
                 else:
-                    idx += 1
-            if idx < len(rest) and rest[idx] == "--":
-                idx += 1
+                    pkg_bad = True
+                    break
+                if pflag in {"--python", "-p"} and (
+                    "/" in pval or pval.startswith((".", "~"))
+                ):
+                    py_base = pval.rsplit("/", 1)[-1]
+                    if not _PYTHON_BIN_RE.match(py_base) or not _runner_path_is_trusted(
+                        pval,
+                        py_base,
+                        effective_cwd=working_cwd,
+                        cwd_unknown=cwd_unknown,
+                    ):
+                        pkg_bad = True
+                        break
+                pkg_env[f"_PKG_OPT_{pflag}"] = pval
+            if pkg_bad:
+                return (
+                    {"test"},
+                    None,
+                    1,
+                    [],
+                    [],
+                    False,
+                    True,
+                    set(),
+                    working_cwd,
+                    cwd_unknown,
+                    base_env,
+                    env_ambiguous,
+                )
             if idx < len(rest):
                 (
                     sk,
@@ -1715,8 +1875,8 @@ def _inspect_clause(
                     working_cwd=working_cwd,
                     cwd_unknown=cwd_unknown,
                     require_cwd_for_scope=require_cwd_for_scope,
-                    persisted_addopts=clause_addopts,
-                    addopts_ambiguous=clause_addopts_ambig,
+                    persisted_env=pkg_env,
+                    env_ambiguous=clause_env_ambig,
                 )
                 return (
                     sk,
@@ -1729,8 +1889,8 @@ def _inspect_clause(
                     sw,
                     ncwd,
                     nunk,
-                    persisted_addopts,
-                    addopts_ambiguous,
+                    base_env,
+                    env_ambiguous,
                 )
         return (
             {"other"},
@@ -1743,8 +1903,8 @@ def _inspect_clause(
             set(),
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            base_env,
+            env_ambiguous,
         )
 
     inline_written: set[str] = set()
@@ -1771,8 +1931,8 @@ def _inspect_clause(
         inline_written,
         working_cwd,
         cwd_unknown,
-        persisted_addopts,
-        addopts_ambiguous,
+        base_env,
+        env_ambiguous,
     )
 
 
@@ -1862,21 +2022,27 @@ def extract_command_metadata(
         }
 
     stripped, heredocs, oversized = _strip_heredocs(raw_command)
-    clauses, operators, lexed_redirects = _split_shell_clauses_with_redirects(stripped)
+    (
+        clauses,
+        operators,
+        lexed_redirects,
+        has_cmd_subst,
+        has_var_expansion,
+    ) = _split_shell_clauses_with_redirects(stripped)
     kinds: set[str] = set()
     runner: str | None = None
     test_clause_count = 0
     targets_accum: list[str] = []
     scopes_accum: list[str] = []
     non_exec = False
-    inner_ambig = False
+    inner_ambig = has_cmd_subst
     inline_written: set[str] = set()
     saw_test_clause = False
     clause_after_test = False
     working_cwd = norm_cwd
     cwd_unknown = False
-    persisted_addopts: str | None = None
-    addopts_ambiguous = False
+    persisted_env: dict[str, str] = {}
+    env_ambiguous = has_var_expansion
 
     for clause in clauses:
         (
@@ -1890,15 +2056,15 @@ def extract_command_metadata(
             cw,
             working_cwd,
             cwd_unknown,
-            persisted_addopts,
-            addopts_ambiguous,
+            persisted_env,
+            env_ambiguous,
         ) = _inspect_clause(
             clause,
             working_cwd=working_cwd,
             cwd_unknown=cwd_unknown,
             require_cwd_for_scope=require_cwd_for_scope,
-            persisted_addopts=persisted_addopts,
-            addopts_ambiguous=addopts_ambiguous,
+            persisted_env=persisted_env,
+            env_ambiguous=env_ambiguous,
         )
         if saw_test_clause and ck:
             clause_after_test = True
@@ -1932,7 +2098,7 @@ def extract_command_metadata(
 
     raw_redirects = list(lexed_redirects)
     for prefix, body in heredocs:
-        _, _, prefix_redirs = _split_shell_clauses_with_redirects(prefix)
+        _, _, prefix_redirs, _pcs, _pve = _split_shell_clauses_with_redirects(prefix)
         raw_redirects.extend(prefix_redirs)
         if _WRITE_CALL.search(body):
             raw_redirects.extend(_extract_py_paths_linear(body))
@@ -2414,29 +2580,36 @@ def _apply_slot_binding_event(
     prior_seen_uuid: str,
     target_agent_uuid: str = "",
     prior_tainted: bool = False,
-) -> tuple[bool, bool, str]:
-    """Return ``(clear_prior_invocations, foreign_tainted, next_seen_uuid)``."""
-    if resp_info is None or resp_info.get("_lineage_rejected"):
-        return False, prior_tainted, prior_seen_uuid
+) -> tuple[bool, bool, str, bool]:
+    """Return ``(clear_prior_invocations, foreign_tainted, next_seen_uuid, confirmed_target)``."""
+    if resp_info is None:
+        return False, prior_tainted, prior_seen_uuid, False
     cand_uuid = str(resp_info.get("uuid") or "").strip()
     if not _UUID_RE.fullmatch(cand_uuid):
-        return False, prior_tainted, prior_seen_uuid
+        return False, prior_tainted, prior_seen_uuid, False
+    if resp_info.get("_lineage_rejected"):
+        if target_agent_uuid and cand_uuid != target_agent_uuid:
+            return False, True, cand_uuid, False
+        return False, prior_tainted, prior_seen_uuid, False
     is_new = resp_info.get("_is_new")
     if target_agent_uuid:
         if cand_uuid != target_agent_uuid:
-            return False, True, cand_uuid
+            return False, True, cand_uuid, False
         if (
             (tool in {"onboard", "start_session"} and is_new is not False)
-            or (prior_seen_uuid and prior_seen_uuid != target_agent_uuid)
-            or prior_tainted
+            or (
+                prior_seen_uuid
+                and prior_seen_uuid != target_agent_uuid
+                and not prior_tainted
+            )
         ):
-            return True, False, cand_uuid
-        return False, False, cand_uuid
+            return True, False, cand_uuid, True
+        return False, False, cand_uuid, True
     if tool in {"onboard", "start_session"} and is_new is not False:
-        return True, False, cand_uuid
+        return True, False, cand_uuid, True
     if prior_seen_uuid and cand_uuid != prior_seen_uuid:
-        return True, False, cand_uuid
-    return False, False, (cand_uuid or prior_seen_uuid)
+        return True, False, cand_uuid, True
+    return False, False, (cand_uuid or prior_seen_uuid), True
 
 
 def _codex_raw_command_passes_prefilter(raw_cmd: Any) -> str | list[str] | None:
@@ -2489,6 +2662,7 @@ def collect_codex_commands(
     *,
     slot: str,
     target_agent_uuid: str = "",
+    bind_ts: float | None = None,
     identity_changed: bool = False,
     read_bound: int = READ_BOUND_BYTES,
     deadline: float | None = None,
@@ -2560,37 +2734,49 @@ def collect_codex_commands(
     awaiting_post_rebind_turn = bool(
         same and previous.get("awaiting_post_rebind_turn") is True
     )
+    active_in_flight_ids = (
+        [
+            str(x)
+            for x in previous.get("active_in_flight_ids", [])
+            if isinstance(x, str) and x
+        ][-64:]
+        if same and isinstance(previous.get("active_in_flight_ids"), list)
+        else []
+    )
+    tainted_call_ids = (
+        [
+            str(x)
+            for x in previous.get("tainted_call_ids", [])
+            if isinstance(x, str) and x
+        ][-128:]
+        if same and isinstance(previous.get("tainted_call_ids"), list)
+        else []
+    )
+    seen_bound_uuid = (
+        str(previous.get("seen_bound_uuid") or "")
+        if same and not identity_changed
+        else ""
+    )
+    foreign_tainted = (
+        bool(previous.get("foreign_tainted"))
+        if same and not identity_changed
+        else False
+    )
 
     last_nl = data.rfind(b"\n")
     end = (start + last_nl + 1) if last_nl >= 0 else start
     entries = _entries_with_spans(data) if last_nl >= 0 else []
 
-    # Process `identity_changed` BEFORE `last_nl < 0` so an empty-delta rebind
-    # still retires the prior identity's `known_turn_ids` and arms the
-    # `awaiting_post_rebind_turn` gate against late in-flight completions.
+    awaiting_in_delta_bind = False
     if identity_changed:
         for old_tid in known_turn_ids:
             _append_bounded_unique(excluded_turn_ids, old_tid, MAX_EXCLUDED_TURNS)
-        for _rs, _re, row in entries:
-            p = row.get("payload")
-            if (
-                row.get("type") == "event_msg"
-                and isinstance(p, dict)
-                and p.get("type") == "task_started"
-            ):
-                tid = p.get("turn_id")
-                if isinstance(tid, str) and tid.strip():
-                    _append_bounded_unique(excluded_turn_ids, tid.strip(), MAX_EXCLUDED_TURNS)
-        return [], {
-            "schema_version": SCHEMA_VERSION,
-            "inode": info.st_ino,
-            "device": info.st_dev,
-            "offset": end,
-            "completed": completed,
-            "known_turn_ids": [],
-            "excluded_turn_ids": excluded_turn_ids,
-            "awaiting_post_rebind_turn": True,
-        }
+        known_turn_ids = []
+        for inflight_cid in active_in_flight_ids:
+            _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+        active_in_flight_ids = []
+        awaiting_post_rebind_turn = True
+        awaiting_in_delta_bind = True
 
     if last_nl < 0:
         return [], {
@@ -2602,6 +2788,10 @@ def collect_codex_commands(
             "known_turn_ids": known_turn_ids,
             "excluded_turn_ids": excluded_turn_ids,
             "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
+            "active_in_flight_ids": active_in_flight_ids,
+            "tainted_call_ids": tainted_call_ids,
+            "seen_bound_uuid": seen_bound_uuid,
+            "foreign_tainted": foreign_tainted,
         }
 
     last_turn_idx: int | None = None
@@ -2617,26 +2807,47 @@ def collect_codex_commands(
             break
 
     continuous_cursor = bool(same and offset > 0 and start == offset)
+    cur_turn_id = known_turn_ids[-1] if known_turn_ids else ""
     if not continuous_cursor:
         if last_turn_idx is not None:
             for _rs, _re, row in entries[:last_turn_idx]:
                 p = row.get("payload")
-                if (
-                    row.get("type") == "event_msg"
-                    and isinstance(p, dict)
-                    and p.get("type") == "task_started"
-                ):
+                if not isinstance(p, dict):
+                    continue
+                if row.get("type") == "event_msg" and p.get("type") == "task_started":
                     tid = p.get("turn_id")
                     if isinstance(tid, str) and tid.strip():
                         _append_bounded_unique(excluded_turn_ids, tid.strip(), MAX_EXCLUDED_TURNS)
-            start_row_p = entries[last_turn_idx][2].get("payload", {})
+                elif (
+                    row.get("type") == "event_msg"
+                    and p.get("type") == "item_started"
+                    and p.get("thread_id") == slot
+                ):
+                    it_pre = p.get("item")
+                    if isinstance(it_pre, dict) and it_pre.get("type") == "CommandExecution":
+                        cid_pre = it_pre.get("id")
+                        if isinstance(cid_pre, str) and cid_pre:
+                            _append_bounded_unique(tainted_call_ids, cid_pre, 128)
+            start_row = entries[last_turn_idx][2]
+            start_row_p = start_row.get("payload", {})
             if isinstance(start_row_p, dict):
                 cur_tid = start_row_p.get("turn_id")
                 if isinstance(cur_tid, str) and cur_tid.strip():
                     clean_tid = cur_tid.strip()
-                    if clean_tid not in excluded_turn_ids:
+                    cur_turn_id = clean_tid
+                    start_turn_ts = _parse_entry_timestamp(
+                        start_row.get("timestamp") or start_row_p.get("timestamp")
+                    )
+                    if identity_changed and bind_ts is not None and (
+                        start_turn_ts is None or start_turn_ts < bind_ts
+                    ):
+                        _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
+                    elif clean_tid not in excluded_turn_ids:
                         _append_bounded_unique(known_turn_ids, clean_tid, MAX_TRACKED_TURNS)
-            awaiting_post_rebind_turn = False
+                        awaiting_post_rebind_turn = False
+                        awaiting_in_delta_bind = False
+                elif not identity_changed:
+                    awaiting_post_rebind_turn = False
             entries = entries[last_turn_idx + 1 :]
         else:
             return [], {
@@ -2648,16 +2859,45 @@ def collect_codex_commands(
                 "known_turn_ids": known_turn_ids,
                 "excluded_turn_ids": excluded_turn_ids,
                 "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
+                "active_in_flight_ids": active_in_flight_ids,
+                "tainted_call_ids": tainted_call_ids,
+                "seen_bound_uuid": seen_bound_uuid,
+                "foreign_tainted": foreign_tainted,
             }
 
     seen = set(completed)
     excluded_set = set(excluded_turn_ids)
     invocations: list[dict[str, Any]] = []
     pending_codex_id_calls: dict[str, dict[str, str]] = {}
-    seen_bound_uuid = ""
-    foreign_tainted = False
     processed_end = start
     broke_on_deadline = False
+
+    def _on_codex_binding_response(
+        parsed_resp: Mapping[str, Any] | None, tool_name: str, row_payload: Mapping[str, Any]
+    ) -> None:
+        nonlocal foreign_tainted, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind
+        changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
+            parsed_resp,
+            tool=tool_name,
+            prior_seen_uuid=seen_bound_uuid,
+            target_agent_uuid=target_agent_uuid,
+            prior_tainted=foreign_tainted,
+        )
+        if changed or foreign_tainted:
+            for inflight_cid in active_in_flight_ids:
+                _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+            active_in_flight_ids.clear()
+        if changed:
+            invocations.clear()
+        if confirmed:
+            awaiting_in_delta_bind = False
+            awaiting_post_rebind_turn = False
+            active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
+            if active_turn:
+                excluded_set.discard(active_turn)
+                if active_turn in excluded_turn_ids:
+                    excluded_turn_ids.remove(active_turn)
+                _append_bounded_unique(known_turn_ids, active_turn, MAX_TRACKED_TURNS)
 
     for rel_start, rel_end, entry in entries:
         if deadline is not None and time.monotonic() >= deadline:
@@ -2688,15 +2928,7 @@ def collect_codex_commands(
                 if cmeta is not None:
                     resp_text = _extract_codex_tool_response_text(p.get("output"))
                     parsed_resp = _parse_onboard_json_lines(resp_text) if resp_text else None
-                    changed, foreign_tainted, seen_bound_uuid = _apply_slot_binding_event(
-                        parsed_resp,
-                        tool=cmeta["tool"],
-                        prior_seen_uuid=seen_bound_uuid,
-                        target_agent_uuid=target_agent_uuid,
-                        prior_tainted=foreign_tainted,
-                    )
-                    if changed:
-                        invocations.clear()
+                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p)
             processed_end = entry_end
             continue
 
@@ -2706,11 +2938,21 @@ def collect_codex_commands(
 
         ptype = p.get("type")
         if ptype == "task_started":
-            awaiting_post_rebind_turn = False
             tid = p.get("turn_id")
-            if isinstance(tid, str) and tid.strip():
-                clean_tid = tid.strip()
-                if clean_tid not in excluded_set:
+            clean_tid = tid.strip() if isinstance(tid, str) and tid.strip() else ""
+            if clean_tid:
+                cur_turn_id = clean_tid
+            turn_ts = _parse_entry_timestamp(entry.get("timestamp") or p.get("timestamp"))
+            if awaiting_in_delta_bind and not (
+                bind_ts is not None and turn_ts is not None and turn_ts >= bind_ts
+            ):
+                if clean_tid:
+                    excluded_set.add(clean_tid)
+                    _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
+            else:
+                awaiting_post_rebind_turn = False
+                awaiting_in_delta_bind = False
+                if clean_tid and clean_tid not in excluded_set:
                     _append_bounded_unique(known_turn_ids, clean_tid, MAX_TRACKED_TURNS)
             processed_end = entry_end
             continue
@@ -2728,15 +2970,34 @@ def collect_codex_commands(
                     ok_res = res_obj.get("Ok") if isinstance(res_obj, Mapping) else res_obj
                     resp_text = _extract_codex_tool_response_text(ok_res)
                     parsed_resp = _parse_onboard_json_lines(resp_text) if resp_text else None
-                    changed, foreign_tainted, seen_bound_uuid = _apply_slot_binding_event(
-                        parsed_resp,
-                        tool=cmeta["tool"],
-                        prior_seen_uuid=seen_bound_uuid,
-                        target_agent_uuid=target_agent_uuid,
-                        prior_tainted=foreign_tainted,
+                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p)
+            processed_end = entry_end
+            continue
+
+        if ptype == "item_started" and p.get("thread_id") == slot:
+            s_item = p.get("item")
+            if isinstance(s_item, dict) and s_item.get("type") == "CommandExecution":
+                s_cid = s_item.get("id")
+                if isinstance(s_cid, str) and s_cid:
+                    s_ts = _parse_entry_timestamp(
+                        s_item.get("started_at") or entry.get("timestamp")
                     )
-                    if changed:
-                        invocations.clear()
+                    s_tid_raw = p.get("turn_id")
+                    s_tid = s_tid_raw.strip() if isinstance(s_tid_raw, str) else ""
+                    turn_blocked = bool(
+                        awaiting_post_rebind_turn
+                        or awaiting_in_delta_bind
+                        or (s_tid and s_tid in excluded_set)
+                        or ((known_turn_ids or excluded_set) and not s_tid)
+                    )
+                    if (
+                        foreign_tainted
+                        or turn_blocked
+                        or (bind_ts is not None and s_ts is not None and s_ts < bind_ts)
+                    ):
+                        _append_bounded_unique(tainted_call_ids, s_cid, 128)
+                    else:
+                        _append_bounded_unique(active_in_flight_ids, s_cid, 64)
             processed_end = entry_end
             continue
 
@@ -2754,19 +3015,11 @@ def collect_codex_commands(
             if cmeta is not None and item.get("status") == "completed" and not item.get("error"):
                 resp_text = _extract_codex_tool_response_text(item.get("result"))
                 parsed_resp = _parse_onboard_json_lines(resp_text) if resp_text else None
-                changed, foreign_tainted, seen_bound_uuid = _apply_slot_binding_event(
-                    parsed_resp,
-                    tool=cmeta["tool"],
-                    prior_seen_uuid=seen_bound_uuid,
-                    target_agent_uuid=target_agent_uuid,
-                    prior_tainted=foreign_tainted,
-                )
-                if changed:
-                    invocations.clear()
+                _on_codex_binding_response(parsed_resp, cmeta["tool"], p)
             processed_end = entry_end
             continue
 
-        if awaiting_post_rebind_turn:
+        if awaiting_post_rebind_turn or awaiting_in_delta_bind:
             processed_end = entry_end
             continue
 
@@ -2805,6 +3058,17 @@ def collect_codex_commands(
         if status == "failed" and raw_code == 0:
             processed_end = entry_end
             continue
+        if call_id in active_in_flight_ids:
+            active_in_flight_ids.remove(call_id)
+        was_tainted_start = call_id in tainted_call_ids
+        if was_tainted_start:
+            tainted_call_ids.remove(call_id)
+        item_started_ts = _parse_entry_timestamp(
+            item.get("started_at") or item.get("created_at")
+        )
+        if bind_ts is not None and item_started_ts is not None and item_started_ts < bind_ts:
+            was_tainted_start = True
+
         exit_code = str(raw_code)
         key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
         if key in seen:
@@ -2826,7 +3090,7 @@ def collect_codex_commands(
         seen.add(key)
         completed.append(key)
         processed_end = entry_end
-        if foreign_tainted:
+        if foreign_tainted or was_tainted_start:
             continue
         invocations.append({
             "command": extract_command_metadata(
@@ -2838,7 +3102,9 @@ def collect_codex_commands(
             "exit_code": exit_code,
             "cache_hit": cache_hit,
             "cache_miss": cache_miss,
-            "ts": _parse_entry_timestamp(entry.get("timestamp") or item.get("completed_at")),
+            "ts": _parse_entry_timestamp(
+                item.get("completed_at") or entry.get("timestamp")
+            ),
             "cursor_start": entry_start,
             "cursor_end": entry_end,
             "call_key": key,
@@ -2853,6 +3119,10 @@ def collect_codex_commands(
         "known_turn_ids": known_turn_ids[-MAX_TRACKED_TURNS:],
         "excluded_turn_ids": excluded_turn_ids[-MAX_EXCLUDED_TURNS:],
         "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
+        "active_in_flight_ids": active_in_flight_ids[-64:],
+        "tainted_call_ids": tainted_call_ids[-128:],
+        "seen_bound_uuid": seen_bound_uuid,
+        "foreign_tainted": foreign_tainted,
     }
 
 
@@ -2989,6 +3259,7 @@ def collect_agy_commands(
     *,
     slot: str,
     target_agent_uuid: str = "",
+    bind_ts: float | None = None,
     identity_changed: bool = False,
     read_bound: int = _AGY_TRANSCRIPT_TAIL_BYTES,
     deadline: float | None = None,
@@ -3054,17 +3325,20 @@ def collect_agy_commands(
         else {}
     )
 
+    seen_bound_uuid = (
+        str(previous.get("seen_bound_uuid") or "")
+        if same and not identity_changed
+        else ""
+    )
+    foreign_tainted = (
+        bool(previous.get("foreign_tainted"))
+        if same and not identity_changed
+        else False
+    )
+    awaiting_in_delta_bind = bool(identity_changed)
+
     last_nl = data.rfind(b"\n")
     end = (win_start + last_nl + 1) if last_nl >= 0 else (prev_offset if same else win_start)
-    if identity_changed:
-        return [], {
-            "schema_version": SCHEMA_VERSION,
-            "inode": info.st_ino,
-            "device": info.st_dev,
-            "offset": end,
-            "completed": completed,
-            "pending_tasks": {},
-        }
 
     if last_nl < 0:
         return [], {
@@ -3074,6 +3348,8 @@ def collect_agy_commands(
             "offset": prev_offset if same else win_start,
             "completed": completed,
             "pending_tasks": pending_tasks,
+            "seen_bound_uuid": seen_bound_uuid,
+            "foreign_tainted": foreign_tainted,
         }
 
     complete_bytes = data[: last_nl + 1]
@@ -3085,6 +3361,8 @@ def collect_agy_commands(
             "offset": prev_offset,
             "completed": completed,
             "pending_tasks": pending_tasks,
+            "seen_bound_uuid": seen_bound_uuid,
+            "foreign_tainted": foreign_tainted,
         }
 
     raw_lines = complete_bytes.split(b"\n")[:-1]
@@ -3127,6 +3405,8 @@ def collect_agy_commands(
                 "offset": end,
                 "completed": completed,
                 "pending_tasks": pending_tasks,
+                "seen_bound_uuid": seen_bound_uuid,
+                "foreign_tainted": foreign_tainted,
             }
         return None
     if last_block_pos is not None:
@@ -3148,23 +3428,20 @@ def collect_agy_commands(
         carryover = [
             item
             for item in all_decoded_with_spans
-            if item[1] > prev_offset and item[0] < first_cur_start
+            if item[1] > prev_offset
+            and item[0] < first_cur_start
+            and not (
+                item[2].get("type") == "SYSTEM_MESSAGE"
+                and _is_agy_stop_hook_block(item[2])
+            )
         ]
         if carryover:
-            carry_block: int | None = None
-            for idx, (_as, _ae, ent) in enumerate(carryover):
-                if ent.get("type") == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(ent):
-                    carry_block = idx
-            if carry_block is not None:
-                carryover = carryover[carry_block + 1 :]
             decoded_with_spans = carryover + decoded_with_spans
 
     seen = set(completed)
     invocations: list[dict[str, Any]] = []
     pending_batch: dict[str, dict[str, Any]] = {}
     pending_onboard_batch: dict[str, dict[str, str]] = {}
-    seen_bound_uuid = ""
-    foreign_tainted = False
     batch_planner_start = prev_offset if same else win_start
     generic_idx = 0
     prev_batch_step: int | None = None
@@ -3255,7 +3532,7 @@ def collect_agy_commands(
                 continue
             if onboard_meta is not None and entry.get("status") != "RUNNING":
                 resp_info = _extract_onboard_response_from_generic(entry, transcript_path)
-                changed, foreign_tainted, seen_bound_uuid = _apply_slot_binding_event(
+                changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
                     resp_info,
                     tool=onboard_meta["tool"],
                     prior_seen_uuid=seen_bound_uuid,
@@ -3265,6 +3542,8 @@ def collect_agy_commands(
                 if changed:
                     invocations.clear()
                     pending_tasks.clear()
+                if confirmed:
+                    awaiting_in_delta_bind = False
             if not cmd_meta or entry.get("status") == "RUNNING":
                 if (
                     not pending_batch
@@ -3274,10 +3553,30 @@ def collect_agy_commands(
                     processed_end = abs_end
                 continue
             content = str(entry.get("content") or "")
+            step_ts = (
+                _parse_entry_timestamp(
+                    entry.get("completed_at")
+                    or entry.get("created_at")
+                    or entry.get("timestamp")
+                )
+                or _extract_agy_content_timestamp(content)
+            )
+            post_bind_proven = (
+                not awaiting_in_delta_bind
+                or (
+                    bind_ts is not None
+                    and step_ts is not None
+                    and step_ts >= bind_ts
+                )
+            )
             bg_match = _AGY_BG_TASK_RE.match(_strip_agy_step_timestamps(content))
             if bg_match:
                 task_id = bg_match.group(1).rstrip(".,;:)")
-                if not foreign_tainted and task_id.startswith(f"{slot}/task-"):
+                if (
+                    not foreign_tainted
+                    and post_bind_proven
+                    and task_id.startswith(f"{slot}/task-")
+                ):
                     pending_tasks[task_id] = cmd_meta
                     while len(pending_tasks) > MAX_PENDING_TASKS:
                         pending_tasks.pop(next(iter(pending_tasks)))
@@ -3317,12 +3616,8 @@ def collect_agy_commands(
             output, exit_code, cache_hit, cache_miss = parsed
             if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
                 processed_end = abs_end
-            if foreign_tainted:
+            if foreign_tainted or not post_bind_proven:
                 continue
-            step_ts = (
-                _parse_entry_timestamp(entry.get("created_at") or entry.get("timestamp"))
-                or _extract_agy_content_timestamp(content)
-            )
             invocations.append({
                 "command": cmd_meta,
                 "output": output,
@@ -3382,12 +3677,24 @@ def collect_agy_commands(
             output, exit_code, cache_hit, cache_miss = parsed
             if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
                 processed_end = abs_end
-            if foreign_tainted:
-                continue
             msg_ts = (
-                _parse_entry_timestamp(entry.get("created_at") or entry.get("timestamp"))
+                _parse_entry_timestamp(
+                    entry.get("completed_at")
+                    or entry.get("created_at")
+                    or entry.get("timestamp")
+                )
                 or _extract_agy_content_timestamp(content)
             )
+            msg_post_bind = (
+                not awaiting_in_delta_bind
+                or (
+                    bind_ts is not None
+                    and msg_ts is not None
+                    and msg_ts >= bind_ts
+                )
+            )
+            if foreign_tainted or not msg_post_bind:
+                continue
             invocations.append({
                 "command": cmd_meta,
                 "output": output,
@@ -3411,10 +3718,11 @@ def collect_agy_commands(
         if abs_end > processed_end:
             processed_end = abs_end
 
+    hold_incomplete_batch = (
+        not awaiting_in_delta_bind and bool(pending_batch or pending_onboard_batch)
+    )
     final_offset = (
-        processed_end
-        if (broke_on_deadline or pending_batch or pending_onboard_batch)
-        else end
+        processed_end if (broke_on_deadline or hold_incomplete_batch) else end
     )
     return invocations, {
         "schema_version": SCHEMA_VERSION,
@@ -3423,6 +3731,8 @@ def collect_agy_commands(
         "offset": final_offset,
         "completed": completed[-MAX_COMPLETED_IDS:],
         "pending_tasks": pending_tasks,
+        "seen_bound_uuid": seen_bound_uuid,
+        "foreign_tainted": foreign_tainted,
     }
 
 
@@ -3482,6 +3792,16 @@ def _collect_and_classify_unlocked(
                 if isinstance(state.get("excluded_turn_ids"), list)
                 else []
             ),
+            "active_in_flight_ids": (
+                list(state.get("active_in_flight_ids", []))
+                if isinstance(state.get("active_in_flight_ids"), list)
+                else []
+            ),
+            "tainted_call_ids": (
+                list(state.get("tainted_call_ids", []))
+                if isinstance(state.get("tainted_call_ids"), list)
+                else []
+            ),
             "awaiting_post_rebind_turn": bool(state.get("awaiting_post_rebind_turn")),
         }
     else:
@@ -3499,6 +3819,7 @@ def _collect_and_classify_unlocked(
             clean_state,
             slot=slot,
             target_agent_uuid=agent_uuid,
+            bind_ts=bind_ts,
             identity_changed=identity_changed,
             deadline=deadline,
         )
@@ -3508,6 +3829,7 @@ def _collect_and_classify_unlocked(
             clean_state,
             slot=slot,
             target_agent_uuid=agent_uuid,
+            bind_ts=bind_ts,
             identity_changed=identity_changed,
             deadline=deadline,
         )
@@ -3545,10 +3867,10 @@ def _collect_and_classify_unlocked(
                         pt[str(skipped["bg_task_id"])] = skipped["bg_cmd_meta"]
             break
         inv_ts = inv.get("ts")
-        if (
-            bind_ts is not None
-            and isinstance(inv_ts, (int, float))
-            and float(inv_ts) < bind_ts
+        if bind_ts is not None and (
+            not isinstance(inv_ts, (int, float))
+            or isinstance(inv_ts, bool)
+            or float(inv_ts) < bind_ts
         ):
             if isinstance(inv.get("cursor_end"), int):
                 last_classified_end = max(last_classified_end, int(inv["cursor_end"]))
