@@ -615,8 +615,17 @@ def _agy_claim_turn_mint_guard(
                     (
                         cand
                         for cand, _meta in candidates
-                        if not cand.get("_used_fallback_csid")
+                        if cand.get("_trusted_transcript", True) is True
+                        and not cand.get("_superseded_by_in_turn_eviction")
+                        and not cand.get("_used_fallback_csid")
                         and not cand.get("_lineage_rejected")
+                        and not cand.get("_non_binding")
+                        and not cand.get("_explicitly_unproven")
+                        and (
+                            _meta.get("tool") in ("onboard", "start_session")
+                            or cand.get("_positive_mint") is True
+                            or cand.get("_server_proven_identity") is True
+                        )
                     ),
                     None,
                 )

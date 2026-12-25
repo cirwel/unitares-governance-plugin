@@ -7202,11 +7202,15 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         deadline=0.0,
     )
     assert st_dis1["disabled_skip_until_offset"] == dis_dl_tr.stat().st_size
-    # Now re-enabled: `dis-inflight-1` completes, PLUS a brand-new post-enable `c_on_after` runs:
+    # Now re-enabled: `dis-inflight-1` (plus a late completion in `t-dis-1` WITHOUT `item_started`)
+    # completes, AND a brand-new post-enable turn `t-on-2` runs `c_on_after`:
+    c_late_no_start = _codex_cmd("dis-late-nostart", "pytest tests/test_dis_late_nostart.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_dl_slot, timestamp=t3_iso)
+    c_late_no_start["payload"]["turn_id"] = "t-dis-1"
     c_on_after = _codex_cmd("on-after-1", "pytest tests/test_enabled_after.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_dl_slot, timestamp=t3_iso)
-    c_on_after["payload"]["turn_id"] = "t-dis-1"
+    c_on_after["payload"]["turn_id"] = "t-on-2"
     _append(
         dis_dl_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-2"}},
         {
             "type": "event_msg",
             "payload": {
@@ -7223,6 +7227,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
                 },
             },
         },
+        c_late_no_start,
         c_on_after,
     )
     inv_after_en, _ = to.collect_codex_commands(
@@ -7438,3 +7443,253 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         cwd="/other",
     )
     assert v_uncond_nl["emit"] == "none"
+
+
+def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_progress_addopts_append_runner_scopes_mint_guard_readonly_lookup_umask_and_bad_bound_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb"
+
+    # 1) Codex P1 #1 + Claude #1:
+    #    Unbound Antigravity slot with `start_session` mint A -> `stable_session_id_rejected`
+    #    eviction -> retry `start_session` mint B selects B (and returns None before B runs!):
+    ub_ev_slot = f"{SLOT}-r25-ub-evict"
+    ub_brain, ub_tr = _trusted_agy_paths(tmp_path, monkeypatch, ub_ev_slot)
+    _append(
+        ub_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-a", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "s-a", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"resume_failed": True, "error": "stable_session_id_rejected"}),
+        },
+    )
+    ub_payload = {"conversationId": ub_ev_slot, "artifactDirectoryPath": str(ub_brain)}
+    info_mid = she._inspect_current_turn_agy_onboards_internal(ub_payload)
+    assert she.resolve_agy_turn_candidates(info_mid.candidates, current={}, slot=ub_ev_slot)[0] is None
+    # PreToolUse mint guard allows the retry `start_session(force_new=True)`:
+    retry_call = {
+        **ub_payload,
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True},
+        },
+    }
+    assert gci._decide_agy(retry_call, json.dumps(retry_call)) == {"decision": "allow"}
+    _append(
+        ub_tr,
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-b-new", "is_new": True}),
+        },
+    )
+    info_after = she._inspect_current_turn_agy_onboards_internal(ub_payload)
+    chosen_b, _ = she.resolve_agy_turn_candidates(info_after.candidates, current={}, slot=ub_ev_slot)
+    assert chosen_b is not None and chosen_b["uuid"] == uuid_b and chosen_b["client_session_id"] == "agent-b-new"
+
+    # 2) Claude #2 + Claude #3 + Claude #4 + Claude #5:
+    #    - Truncated fallback mint guard ignores `_explicitly_unproven` / plain `identity` lookup
+    #    - Pending/RUNNING read-only `identity(name="peer")` lookup does NOT set `corrupt_or_gapped`
+    #    - `0664` Stop transcript still normalizes `response_text` under `umask 002`
+    #    - Unparseable `_step_bound_at` is omitted rather than poisoning `bound_at`!
+    ro_slot = f"{SLOT}-r25-ro-lookup"
+    _seed_home_slot_cache(tmp_path, ro_slot, uuid=UUID, csid=CSID)
+    ro_brain, ro_tr = _trusted_agy_paths(tmp_path, monkeypatch, ro_slot)
+    _append(
+        ro_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "parallel lookup + sync"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "ro-1", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}},
+                {"id": "sy-1", "name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}},
+            ],
+        },
+    )
+    ro_info = she._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": ro_slot, "artifactDirectoryPath": str(ro_brain)},
+        require_slot_bound=True,
+    )
+    assert ro_info.corrupt_or_gapped is False
+    ro_sync_payload = {
+        "conversationId": ro_slot,
+        "artifactDirectoryPath": str(ro_brain),
+        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}},
+    }
+    ro_dec = gci._decide_agy(ro_sync_payload, json.dumps(ro_sync_payload))
+    assert ro_dec["decision"] == "allow"
+    assert ro_dec["overwrite"]["client_session_id"] == CSID
+
+    umask_tx = tmp_path / "umask_0664_stop.jsonl"
+    _append(
+        umask_tx,
+        {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Hello from 0664 transcript."},
+    )
+    umask_tx.chmod(0o664)
+    ev_umask = she.normalize_stop_hook(
+        {"conversationId": "conv-umask", "transcriptPath": str(umask_tx)},
+        host="agy",
+    )
+    assert ev_umask.response_text == "Hello from 0664 transcript."
+
+    bad_ts_cand = she._parse_onboard_json_lines(
+        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
+    )
+    assert bad_ts_cand is not None
+    bad_ts_cand["_step_bound_at"] = "not-a-valid-timestamp"
+    res_bad_ts, _ = she.resolve_agy_turn_candidates([(bad_ts_cand, {"tool": "start_session"})], current={}, slot=SLOT)
+    assert res_bad_ts is not None and "bound_at" not in res_bad_ts
+
+    # 3) Codex P1 #2: Partial Antigravity cold scan overflowing span buffer preserves
+    #    earlier foreign `start_session` taint so none of the 40 subsequent pytest batches leak:
+    ag_ov_slot = f"{SLOT}-r25-agy-ov"
+    ag_ov_brain, ag_ov_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ov_slot)
+    ov_rows: list[dict] = [
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "f-m", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-for-ov", "is_new": True}),
+        },
+    ]
+    step_no = 4
+    for b_i in range(140):
+        ov_rows.append(
+            {
+                "step_index": step_no,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"id": f"c-{b_i}", "name": "run_command", "args": {"CommandLine": f"pytest tests/test_ov_{b_i}.py -q"}}],
+            }
+        )
+        ov_rows.append(
+            {
+                "step_index": step_no + 1,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+            }
+        )
+        step_no += 2
+    ov_rows.append({"step_index": step_no, "type": "PLANNER_RESPONSE", "response": "z" * 2048})
+    _append(ag_ov_tr, *ov_rows)
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 16384)
+    ov_payload = {"conversationId": ag_ov_slot, "artifactDirectoryPath": str(ag_ov_brain), "workspacePaths": ["/workspace"]}
+    ov_st: dict = {}
+    ov_emitted: list = []
+    for _ in range(20):
+        invs_ov, ov_st = to.collect_agy_commands(
+            ov_payload, ov_st, slot=ag_ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
+        )
+        ov_emitted.extend(invs_ov)
+        if not ov_st.get("agy_cold_gap_scan"):
+            break
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
+    assert ov_emitted == []
+    assert ov_st["foreign_tainted"] is True
+
+    # 4) Codex P2 #1: Tight Codex gap-scan deadline makes strict forward progress across consecutive Stops:
+    prog_slot = f"{SLOT}-r25-dl-prog"
+    prog_tr = _codex_rollout_path(tmp_path, "rollout-r25-prog.jsonl")
+    _append(
+        prog_tr,
+        {"type": "session_meta", "payload": {"id": prog_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-p1"}},
+        _codex_cmd("p-1", "pytest tests/test_prog.py -q", code=0, output="1 passed in 0.1s\n", thread_id=prog_slot, timestamp=t2_iso),
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "p" * 4096}},
+    )
+    monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
+    # Chunk 0 (`10.0 < 50.0`) reads 512 bytes; chunk 1 (`49.99 >= 49.98`) stops I/O; in-memory loop processes at least row 0!
+    prog_ticks = iter([10.0, 49.99, 999.0])
+    monkeypatch.setattr(to.time, "monotonic", lambda: next(prog_ticks, 999.0))
+    _ip, st_p1 = to.collect_codex_commands(
+        str(prog_tr),
+        {},
+        slot=prog_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=512,
+        deadline=50.0,
+    )
+    monkeypatch.undo()
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert st_p1["offset"] > 0
+
+    # 5) Codex P2 #2 + Codex P2 #3:
+    #    - `PYTEST_ADDOPTS+=--collect-only` and `export PYTEST_ADDOPTS+=--collect-only` fail closed (`emit == "none"`)
+    #    - `python3.12 -m pytest`, `python3.13 -O -m pytest`, `./scripts/dev/test-cache.sh`, `./.venv/bin/pytest`,
+    #      and `pytest` each produce distinct resolution `scope_keys`!
+    for addopts_append_cmd in (
+        "PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py",
+        "export PYTEST_ADDOPTS+=--collect-only && pytest tests/test_a.py",
+        "env PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py",
+    ):
+        v_app = to.classify_test_command(
+            command=addopts_append_cmd,
+            output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n",
+            exit_code="2",
+            slot="codex:r25:addopts",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_app["emit"] == "none", f"falsely emitted {addopts_append_cmd}: {v_app}"
+
+    runner_forms = [
+        "pytest tests/test_a.py",
+        "python3.12 -m pytest tests/test_a.py",
+        "python3.13 -m pytest tests/test_a.py",
+        "python3.13 -O -m pytest tests/test_a.py",
+        "./scripts/dev/test-cache.sh tests/test_a.py",
+        "./.venv/bin/pytest tests/test_a.py",
+    ]
+    seen_runner_scopes = [
+        tuple(to.extract_command_metadata(rf, cwd="/workspace")["scope_keys"])
+        for rf in runner_forms
+    ]
+    assert all(len(sk) == 1 for sk in seen_runner_scopes)
+    assert len(set(seen_runner_scopes)) == len(runner_forms)

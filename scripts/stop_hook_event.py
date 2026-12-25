@@ -581,13 +581,17 @@ def _read_agy_transcript_tail(
     *,
     check_subagent: bool = True,
     require_slot_bound: bool = False,
+    check_write_bits: bool | None = None,
 ) -> tuple[list[bytes], bool, bool, str, bool] | None:
     """Return ``(lines, truncated_at_start, is_subagent, transcript_path, has_partial_eof_write)``."""
     window = _AGY_TRANSCRIPT_TAIL_BYTES
+    effective_check_write = (
+        require_slot_bound if check_write_bits is None else check_write_bits
+    )
     for path in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
-        fd = _open_regular_transcript_fd(path, check_write_bits=True)
+        fd = _open_regular_transcript_fd(path, check_write_bits=effective_check_write)
         if fd is None:
             continue
         try:
@@ -1567,6 +1571,12 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                 or bool(_strict_str_id(tool_args.get("name")))
             )
         )
+        is_readonly_lookup = bool(
+            matched_tool == "identity"
+            and not has_legacy_resume_arg
+            and not is_bare_identity
+            and tool_args.get("force_new") is not True
+        )
         raw_parent = tool_args.get("parent_agent_id")
         if raw_parent is not None and not isinstance(raw_parent, str):
             continue
@@ -1584,6 +1594,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             "call_id": call_id,
             "bare_identity": "1" if is_bare_identity else "",
             "legacy_identity_resume": "1" if has_legacy_resume_arg else "",
+            "readonly_lookup": "1" if is_readonly_lookup else "",
         }
     return matched
 
@@ -2023,6 +2034,7 @@ def _inspect_current_turn_agy_onboards_internal(
         session_id,
         check_subagent=False,
         require_slot_bound=require_slot_bound,
+        check_write_bits=True,
     )
     if tail is None:
         missing_inconc = _tail_missing_is_inconclusive(
@@ -2090,10 +2102,13 @@ def _inspect_current_turn_agy_onboards_internal(
     generic_idx = 0
     batch_discontinuity = False
 
+    def _has_binding_pending(pm: Mapping[int, Mapping[str, str]]) -> bool:
+        return any(m.get("readonly_lookup") != "1" for m in pm.values())
+
     for entry in turn_entries:
         step_type = entry.get("type")
         if step_type == "PLANNER_RESPONSE":
-            if pending_meta:
+            if _has_binding_pending(pending_meta):
                 batch_discontinuity = True
             pending_meta = _agy_driver_onboard_call_meta(entry)
             raw_calls = entry.get("tool_calls")
@@ -2113,8 +2128,9 @@ def _inspect_current_turn_agy_onboards_internal(
                 if isinstance(raw_calls, list) and len(raw_calls) == 1:
                     allow_stepless_single = True
                 else:
+                    if _has_binding_pending(pending_meta):
+                        batch_discontinuity = True
                     pending_meta.clear()
-                    batch_discontinuity = True
             continue
 
         if pending_meta:
@@ -2122,8 +2138,9 @@ def _inspect_current_turn_agy_onboards_internal(
             if allow_stepless_single:
                 allow_stepless_single = False
                 if step_type != "GENERIC" or curr_step is not None:
+                    if _has_binding_pending(pending_meta):
+                        batch_discontinuity = True
                     pending_meta.clear()
-                    batch_discontinuity = True
             elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
@@ -2131,9 +2148,10 @@ def _inspect_current_turn_agy_onboards_internal(
             ):
                 # Require contiguous +1 step_index progression up to the last
                 # pending onboard call in the batch.
+                if _has_binding_pending(pending_meta):
+                    batch_discontinuity = True
                 pending_meta.clear()
                 prev_batch_step = None
-                batch_discontinuity = True
             else:
                 prev_batch_step = curr_step
 
@@ -2151,7 +2169,8 @@ def _inspect_current_turn_agy_onboards_internal(
                     and call_meta.get("legacy_identity_resume") != "1"
                 )
                 if entry.get("status") == "RUNNING":
-                    batch_discontinuity = True
+                    if call_meta.get("readonly_lookup") != "1":
+                        batch_discontinuity = True
                 elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
                     pass
                 else:
@@ -2171,7 +2190,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate["_trusted_transcript"] = is_trusted_tx
                         candidate["_slot_bound_transcript"] = is_slot_bound_tx
                         candidates.append((candidate, call_meta))
-                    else:
+                    elif call_meta.get("readonly_lookup") != "1":
                         failed_attempts.append(
                             {
                                 "call_id": call_meta.get("call_id", ""),
@@ -2183,7 +2202,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     prev_batch_step = None
             generic_idx += 1
 
-    if pending_meta:
+    if _has_binding_pending(pending_meta):
         batch_discontinuity = True
 
     return _AgyTurnOnboardInspection(
@@ -2254,7 +2273,10 @@ def resolve_agy_turn_candidates(
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        if candidate.get("_trusted_transcript", True) is not True:
+        if (
+            candidate.get("_trusted_transcript", True) is not True
+            or candidate.get("_superseded_by_in_turn_eviction")
+        ):
             continue
         raw_cu = candidate.get("uuid")
         raw_cc = candidate.get("client_session_id")
@@ -2267,8 +2289,9 @@ def resolve_agy_turn_candidates(
         is_new = candidate.get("_is_new")
         lineage_rejected = bool(candidate.get("_lineage_rejected"))
         used_fallback_csid = bool(candidate.get("_used_fallback_csid"))
-        step_bound_at = _strict_str_id(candidate.get("_step_bound_at"))
-        superseded_by_eviction = bool(candidate.get("_superseded_by_in_turn_eviction"))
+        raw_step_bound_at = _strict_str_id(candidate.get("_step_bound_at"))
+        cand_step_ts = _parse_iso_timestamp_s(raw_step_bound_at)
+        step_bound_at = raw_step_bound_at if cand_step_ts is not None else ""
         is_slot_bound_cand = candidate.get("_slot_bound_transcript", True) is True
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
@@ -2308,10 +2331,8 @@ def resolve_agy_turn_candidates(
             and _strict_str_id(state.get("rejected_host_proc")) == host_anchor
         )
         rejected_cutoff_ts = _parse_iso_timestamp_s(state.get("rejected_at"))
-        cand_step_ts = _parse_iso_timestamp_s(step_bound_at)
         rebind_proven_after_eviction = (
-            not superseded_by_eviction
-            and rejected_cutoff_ts is not None
+            rejected_cutoff_ts is not None
             and cand_step_ts is not None
             and cand_step_ts >= rejected_cutoff_ts
         )
@@ -2368,7 +2389,6 @@ def resolve_agy_turn_candidates(
                 not is_slot_bound_cand
                 or candidate.get("_non_binding")
                 or candidate.get("_explicitly_unproven")
-                or superseded_by_eviction
             ):
                 continue
             rejected_pair = _strict_str_id(state.get("rejected_binding"))

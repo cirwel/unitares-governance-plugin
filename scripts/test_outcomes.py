@@ -1301,6 +1301,18 @@ def _extract_pytest_output_dest(flag: str, val: str) -> str:
     return cleaned
 
 
+def _normalize_runner_context(raw_exec: str, effective_cwd: str | None) -> str:
+    cleaned = raw_exec.strip()
+    if "/" not in cleaned:
+        return cleaned
+    norm = os.path.normpath(cleaned)
+    if norm.startswith("/") and effective_cwd:
+        norm_cwd = os.path.normpath(effective_cwd)
+        if norm.startswith(norm_cwd.rstrip("/") + "/"):
+            return os.path.relpath(norm, norm_cwd)
+    return norm
+
+
 def _parse_runner_args_detailed(
     raw_args: list[str],
     *,
@@ -1308,6 +1320,7 @@ def _parse_runner_args_detailed(
     require_cwd_for_scope: bool = False,
     env_selectors: list[str] | None = None,
     scope_ambiguous: bool = False,
+    runner_context: str = "",
 ) -> tuple[list[str], list[str], bool, bool, set[str]]:
     """Return ``(targets, scope_keys, has_non_exec, has_unknown_flag, output_paths)``."""
     args = list(raw_args)
@@ -1448,6 +1461,7 @@ def _parse_runner_args_detailed(
             "dirs": norm_dirs,
             "env_selectors": norm_env_selectors,
             "extra_pos": sorted(set(extra_pos_digests)),
+            "runner_ctx": runner_context or "pytest",
             "targets": norm_targets,
         },
         sort_keys=True,
@@ -1509,6 +1523,8 @@ def _parse_python_interpreter_invocation(
     scope_ambiguous: bool,
 ) -> tuple[set[str], str | None, int, list[str], list[str], bool, bool, set[str]]:
     """Parse CPython CLI flags faithfully, handling attached ``-c...`` and ``-m...``."""
+    py_head_norm = _normalize_runner_context(tokens[pos], eff_cwd)
+    py_cli_opts: list[str] = []
     idx = pos + 1
     n = len(tokens)
     while idx < n:
@@ -1525,11 +1541,13 @@ def _parse_python_interpreter_invocation(
             }:
                 return {"other"}, None, 0, [], [], False, untrusted_env, set()
             if tok.startswith("--check-hash-based-pycs="):
+                py_cli_opts.append(tok)
                 idx += 1
                 continue
             if tok == "--check-hash-based-pycs":
                 if idx + 1 >= n:
                     return {"other"}, None, 0, [], [], False, untrusted_env, set()
+                py_cli_opts.append(f"{tok}={tokens[idx + 1]}")
                 idx += 2
                 continue
             return {"other"}, None, 0, [], [], False, untrusted_env, set()
@@ -1541,6 +1559,7 @@ def _parse_python_interpreter_invocation(
         while c_pos < len(cluster):
             ch = cluster[c_pos]
             if ch in "bBdEiIOqsSuv":
+                py_cli_opts.append(f"-{ch}")
                 c_pos += 1
                 continue
             if ch in "Vh?":
@@ -1550,7 +1569,10 @@ def _parse_python_interpreter_invocation(
                 if not rest_in_tok:
                     if idx + 1 >= n:
                         return {"other"}, None, 0, [], [], False, untrusted_env, set()
+                    py_cli_opts.append(f"-{ch}={tokens[idx + 1]}")
                     advance_idx = 2
+                else:
+                    py_cli_opts.append(f"-{ch}={rest_in_tok}")
                 break
             if ch == "c":
                 rest_in_tok = cluster[c_pos + 1 :]
@@ -1583,12 +1605,14 @@ def _parse_python_interpreter_invocation(
                 # or an unknown directory cannot forge a test summary.
                 if not py_trusted or not eff_cwd or _is_untrusted_tmp_dir(eff_cwd):
                     return {"test"}, mod_name, 1, [], [], False, True, set()
+                py_runner_ctx = f"py:{py_head_norm}:{' '.join(py_cli_opts)}:{mod_name}"
                 tgs, sks, non_exec, unk_flag, out_paths = _parse_runner_args_detailed(
                     pytest_args,
                     effective_cwd=eff_cwd,
                     require_cwd_for_scope=eff_req_cwd,
                     env_selectors=env_selectors,
                     scope_ambiguous=scope_ambiguous,
+                    runner_context=py_runner_ctx,
                 )
                 is_bad = bool(untrusted_env or unk_flag)
                 return (
@@ -1667,7 +1691,10 @@ def _inspect_clause(
             if k_name in clause_env:
                 clause_env[k_name] = clause_env[k_name] + k_val
             else:
+                clause_env[k_name] = k_val
                 clause_env_ambig = True
+                if k_name == "PYTEST_ADDOPTS":
+                    untrusted_env = True
         else:
             clause_env[k_name] = k_val
         pos += 1
@@ -1741,7 +1768,10 @@ def _inspect_clause(
                             if k_name in clause_env:
                                 clause_env[k_name] = clause_env[k_name] + k_val
                             else:
+                                clause_env[k_name] = k_val
                                 clause_env_ambig = True
+                                if k_name == "PYTEST_ADDOPTS":
+                                    untrusted_env = True
                         else:
                             clause_env[k_name] = k_val
                         pos += 1
@@ -1940,7 +1970,10 @@ def _inspect_clause(
                     if var_name in next_env:
                         next_env[var_name] = next_env[var_name] + var_val
                     else:
+                        next_env[var_name] = var_val
                         next_env_ambig = True
+                        if var_name == "PYTEST_ADDOPTS":
+                            untrusted_env = True
                 else:
                     next_env[var_name] = var_val
             else:
@@ -2028,6 +2061,7 @@ def _inspect_clause(
             require_cwd_for_scope=eff_req_cwd,
             env_selectors=env_selectors,
             scope_ambiguous=clause_env_ambig,
+            runner_context=_normalize_runner_context(head, eff_cwd),
         )
         is_bad = bool(untrusted_env or unk_flag)
         return (
@@ -2182,12 +2216,14 @@ def _inspect_clause(
                         base_env,
                         env_ambiguous,
                     )
+                sh_ctx = f"sh:{_normalize_runner_context(head, eff_cwd)}:{_normalize_runner_context(arg, eff_cwd)}"
                 tgs, sks, non_exec, unk_flag, out_paths = _parse_runner_args_detailed(
                     rest[idx + 1 :],
                     effective_cwd=eff_cwd,
                     require_cwd_for_scope=eff_req_cwd,
                     env_selectors=env_selectors,
                     scope_ambiguous=clause_env_ambig,
+                    runner_context=sh_ctx,
                 )
                 is_bad = bool(untrusted_env or unk_flag)
                 return (
@@ -2287,6 +2323,7 @@ def _inspect_clause(
                     env_ambiguous,
                 )
             pkg_env = dict(clause_env)
+            pkg_env["_PKG_RUNNER"] = _normalize_runner_context(head, eff_cwd)
             pkg_bad = False
             idx = 1
             while idx < len(rest) and rest[idx].startswith("-"):
@@ -3687,8 +3724,10 @@ def _scan_codex_gap_candidate_rows(
     rem_has_marker = False
     max_single_line_buf = 8 * 1024 * 1024
     while cur < scan_limit or (scanned_end == gap_start and cur < gap_end):
-        if deadline is not None and time.monotonic() >= deadline:
-            return rows, scanned_end, saw_corrupt
+        if deadline is not None:
+            io_cut = deadline if cur == gap_start else (deadline - 0.02)
+            if time.monotonic() >= io_cut:
+                return rows, scanned_end, saw_corrupt
         upper_bound = scan_limit if cur < scan_limit else gap_end
         chunk_end = min(upper_bound, cur + GAP_SCAN_CHUNK_BYTES)
         chunk = _read_range(fd, cur, chunk_end)
@@ -3801,8 +3840,10 @@ def _scan_agy_gap_onboard_entries(
     max_single_line_buf = 8 * 1024 * 1024
     capture_batch = False
     while cur < scan_limit or (line_offset == gap_start and cur < gap_end):
-        if deadline is not None and time.monotonic() >= deadline:
-            return entries, line_offset, False
+        if deadline is not None:
+            io_cut = deadline if cur == gap_start else (deadline - 0.02)
+            if time.monotonic() >= io_cut:
+                return entries, line_offset, False
         upper_bound = scan_limit if cur < scan_limit else gap_end
         chunk_end = min(upper_bound, cur + GAP_SCAN_CHUNK_BYTES)
         chunk = _read_range(fd, cur, chunk_end)
@@ -3982,6 +4023,22 @@ def collect_codex_commands(
             if skip_watermark_only
             else prev_disabled_skip
         )
+        raw_cl_start = (
+            previous.get("cold_last_turn_start", 0)
+            if (same and previous.get("cold_gap_scan") is True)
+            else 0
+        )
+        cold_last_turn_start = (
+            raw_cl_start
+            if isinstance(raw_cl_start, int) and not isinstance(raw_cl_start, bool) and raw_cl_start >= 0
+            else 0
+        )
+        raw_prev_dis_ts = previous.get("disabled_skip_until_ts") if same else None
+        disabled_skip_until_ts: float | None = (
+            float(raw_prev_dis_ts)
+            if isinstance(raw_prev_dis_ts, (int, float)) and not isinstance(raw_prev_dis_ts, bool)
+            else None
+        )
         if (
             same
             and previous.get("cold_gap_scan") is True
@@ -4129,6 +4186,7 @@ def collect_codex_commands(
             "device": info.st_dev,
             "offset": start,
             "disabled_skip_until_offset": disabled_skip_until,
+            "disabled_skip_until_ts": disabled_skip_until_ts,
             "completed": completed,
             "known_turn_ids": known_turn_ids,
             "excluded_turn_ids": excluded_turn_ids,
@@ -4343,8 +4401,8 @@ def collect_codex_commands(
         if partial_gap:
             cold_processed_end = offset
             hit_cold_deadline = False
-            for _gs, _ge, row in gap_rows:
-                if deadline is not None and time.monotonic() >= deadline:
+            for c_idx, (_gs, _ge, row) in enumerate(gap_rows):
+                if c_idx > 0 and deadline is not None and time.monotonic() >= deadline:
                     hit_cold_deadline = True
                     break
                 if row.get("__corrupt_jsonl__") is True:
@@ -4360,6 +4418,19 @@ def collect_codex_commands(
                 if not isinstance(p, dict):
                     cold_processed_end = _ge
                     continue
+                if _gs < disabled_skip_until:
+                    obs_ts = _parse_entry_timestamp(
+                        row.get("timestamp")
+                        or p.get("completed_at_ms")
+                        or p.get("started_at_ms")
+                        or p.get("timestamp")
+                    )
+                    if obs_ts is not None:
+                        disabled_skip_until_ts = (
+                            obs_ts
+                            if disabled_skip_until_ts is None
+                            else max(disabled_skip_until_ts, obs_ts)
+                        )
                 if row.get("type") == "event_msg" and p.get("type") == "task_started":
                     tid = p.get("turn_id")
                     if isinstance(tid, str) and tid.strip():
@@ -4374,10 +4445,16 @@ def collect_codex_commands(
                         active_in_flight_ids.clear()
                         cold_test_spans.clear()
                         cold_last_turn_id = clean_old_tid
+                        cold_last_turn_start = _gs
                         cold_last_turn_ts = _parse_entry_timestamp(
                             row.get("timestamp") or p.get("timestamp")
                         )
                         cur_turn_id = clean_old_tid
+                        if skip_watermark_only or _gs < disabled_skip_until:
+                            excluded_set.add(clean_old_tid)
+                            _append_bounded_unique(
+                                excluded_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS
+                            )
                 elif not ignore_pre_turn_binds and _process_codex_binding_record(
                     row, p, allow_activate_turn=False
                 )[0]:
@@ -4450,8 +4527,10 @@ def collect_codex_commands(
                 "device": info.st_dev,
                 "offset": cold_processed_end if hit_cold_deadline else gap_scanned_end,
                 "disabled_skip_until_offset": disabled_skip_until,
+                "disabled_skip_until_ts": disabled_skip_until_ts,
                 "cold_gap_scan": True,
                 "cold_last_turn_id": cold_last_turn_id,
+                "cold_last_turn_start": cold_last_turn_start,
                 "cold_last_turn_ts": cold_last_turn_ts,
                 "cold_test_spans": cold_test_spans,
                 "completed": completed,
@@ -4476,6 +4555,7 @@ def collect_codex_commands(
                 "device": info.st_dev,
                 "offset": start,
                 "disabled_skip_until_offset": disabled_skip_until,
+                "disabled_skip_until_ts": disabled_skip_until_ts,
                 "cold_gap_scan": False,
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
@@ -4544,7 +4624,7 @@ def collect_codex_commands(
                         cid_pre = it_pre.get("id")
                         if isinstance(cid_pre, str) and cid_pre:
                             _append_bounded_unique(tainted_call_ids, cid_pre, 128)
-            start_row = combined_cold[last_turn_idx][2]
+            start_row_start, _start_row_end, start_row = combined_cold[last_turn_idx]
             start_row_p = start_row.get("payload", {})
             if isinstance(start_row_p, dict):
                 cur_tid = start_row_p.get("turn_id")
@@ -4554,13 +4634,26 @@ def collect_codex_commands(
                     start_turn_ts = _parse_entry_timestamp(
                         start_row.get("timestamp") or start_row_p.get("timestamp")
                     )
-                    if awaiting_in_delta_bind and not (
-                        bind_ts is not None
-                        and start_turn_ts is not None
-                        and start_turn_ts >= bind_ts
+                    if (
+                        skip_watermark_only
+                        or start_row_start < disabled_skip_until
+                        or (
+                            awaiting_in_delta_bind
+                            and not (
+                                bind_ts is not None
+                                and start_turn_ts is not None
+                                and start_turn_ts >= bind_ts
+                            )
+                        )
                     ):
                         excluded_set.add(clean_tid)
                         _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
+                        if start_turn_ts is not None and start_row_start < disabled_skip_until:
+                            disabled_skip_until_ts = (
+                                start_turn_ts
+                                if disabled_skip_until_ts is None
+                                else max(disabled_skip_until_ts, start_turn_ts)
+                            )
                     elif clean_tid not in excluded_set:
                         _append_bounded_unique(known_turn_ids, clean_tid, MAX_TRACKED_TURNS)
                         awaiting_post_rebind_turn = False
@@ -4571,10 +4664,17 @@ def collect_codex_commands(
             active_entries = combined_cold[last_turn_idx + 1 :]
         elif cold_last_turn_id:
             cur_turn_id = cold_last_turn_id
-            if awaiting_in_delta_bind and not (
-                bind_ts is not None
-                and cold_last_turn_ts is not None
-                and cold_last_turn_ts >= bind_ts
+            if (
+                skip_watermark_only
+                or cold_last_turn_start < disabled_skip_until
+                or (
+                    awaiting_in_delta_bind
+                    and not (
+                        bind_ts is not None
+                        and cold_last_turn_ts is not None
+                        and cold_last_turn_ts >= bind_ts
+                    )
+                )
             ):
                 excluded_set.add(cold_last_turn_id)
                 _append_bounded_unique(
@@ -4619,6 +4719,7 @@ def collect_codex_commands(
                 "device": info.st_dev,
                 "offset": end,
                 "disabled_skip_until_offset": disabled_skip_until,
+                "disabled_skip_until_ts": disabled_skip_until_ts,
                 "cold_gap_scan": False,
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
@@ -4646,6 +4747,7 @@ def collect_codex_commands(
                     "device": info.st_dev,
                     "offset": start,
                     "disabled_skip_until_offset": disabled_skip_until,
+                    "disabled_skip_until_ts": disabled_skip_until_ts,
                     "cold_gap_scan": False,
                     "completed": completed,
                     "known_turn_ids": known_turn_ids,
@@ -4667,7 +4769,11 @@ def collect_codex_commands(
     rem_cold_spans: list[list[int]] = []
 
     for entry_idx, (entry_start, entry_end, entry) in enumerate(active_entries):
-        if deadline is not None and time.monotonic() >= deadline:
+        if (
+            (not partial_gap or entry_idx > 0)
+            and deadline is not None
+            and time.monotonic() >= deadline
+        ):
             loop_hit_deadline = True
             rem_cold_spans = [
                 [s_rem, e_rem]
@@ -4687,6 +4793,19 @@ def collect_codex_commands(
         if not isinstance(p, dict):
             processed_end = max(processed_end, entry_end)
             continue
+        if entry_start < disabled_skip_until:
+            obs_e_ts = _parse_entry_timestamp(
+                entry.get("timestamp")
+                or p.get("completed_at_ms")
+                or p.get("started_at_ms")
+                or p.get("timestamp")
+            )
+            if obs_e_ts is not None:
+                disabled_skip_until_ts = (
+                    obs_e_ts
+                    if disabled_skip_until_ts is None
+                    else max(disabled_skip_until_ts, obs_e_ts)
+                )
 
         if _process_codex_binding_record(entry, p)[0]:
             processed_end = max(processed_end, entry_end)
@@ -4703,8 +4822,15 @@ def collect_codex_commands(
             if clean_tid:
                 cur_turn_id = clean_tid
             turn_ts = _parse_entry_timestamp(entry.get("timestamp") or p.get("timestamp"))
-            if awaiting_in_delta_bind and not (
-                bind_ts is not None and turn_ts is not None and turn_ts >= bind_ts
+            if (
+                skip_watermark_only
+                or entry_start < disabled_skip_until
+                or (
+                    awaiting_in_delta_bind
+                    and not (
+                        bind_ts is not None and turn_ts is not None and turn_ts >= bind_ts
+                    )
+                )
             ):
                 if clean_tid:
                     excluded_set.add(clean_tid)
@@ -4832,6 +4958,12 @@ def collect_codex_commands(
             and item_started_ts < last_target_bind_ts
         ):
             was_tainted_start = True
+        if (
+            disabled_skip_until_ts is not None
+            and item_started_ts is not None
+            and item_started_ts <= disabled_skip_until_ts
+        ):
+            was_tainted_start = True
 
         exit_code = str(raw_code)
         key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
@@ -4904,6 +5036,7 @@ def collect_codex_commands(
         "device": info.st_dev,
         "offset": final_codex_offset,
         "disabled_skip_until_offset": disabled_skip_until,
+        "disabled_skip_until_ts": disabled_skip_until_ts,
         "cold_gap_scan": bool(rem_cold_spans),
         "completed": completed[-MAX_COMPLETED_TEST_IDS:],
         "known_turn_ids": known_turn_ids[-MAX_TRACKED_TURNS:],
@@ -4920,6 +5053,7 @@ def collect_codex_commands(
     }
     if rem_cold_spans:
         ret_codex_state["cold_last_turn_id"] = cur_turn_id
+        ret_codex_state["cold_last_turn_start"] = cold_last_turn_start
         ret_codex_state["cold_last_turn_ts"] = cold_last_turn_ts
         ret_codex_state["cold_test_spans"] = rem_cold_spans[-32:]
     return invocations, ret_codex_state
@@ -5117,7 +5251,7 @@ def collect_agy_commands(
             and previous.get("agy_cold_gap_scan") is True
             and isinstance(previous.get("agy_cold_spans"), list)
         ):
-            for raw_asp in previous["agy_cold_spans"][-64:]:
+            for raw_asp in previous["agy_cold_spans"][-256:]:
                 if (
                     isinstance(raw_asp, list)
                     and len(raw_asp) == 2
@@ -5420,11 +5554,27 @@ def collect_agy_commands(
             kept_post_b = cold_entries[part_b_idx + 1 :]
         else:
             kept_post_b = cold_entries
-        next_cold_spans = [
-            [s_k, e_k]
-            for s_k, e_k, _ in kept_post_b
-            if 0 <= s_k < e_k <= cold_next_offset and (e_k - s_k) <= 1024 * 1024
-        ][-64:]
+        valid_post_b = [
+            item
+            for item in kept_post_b
+            if 0 <= item[0] < item[1] <= cold_next_offset
+            and (item[1] - item[0]) <= 1024 * 1024
+        ]
+        max_cold_agy_spans = 256
+        if len(valid_post_b) > max_cold_agy_spans:
+            cut_idx = len(valid_post_b) - max_cold_agy_spans
+            while cut_idx < len(valid_post_b) and valid_post_b[cut_idx][2].get(
+                "type"
+            ) in ("GENERIC", "SYSTEM_MESSAGE"):
+                cut_idx += 1
+            evicted_post_b = valid_post_b[:cut_idx]
+            valid_post_b = valid_post_b[cut_idx:]
+            if evicted_post_b and not ignore_pre_turn_binds:
+                ev_ob, _ev1, _ev2, _ev3 = _scan_agy_binding_slice(evicted_post_b)
+                if ev_ob:
+                    foreign_tainted = True
+                    pending_tasks.clear()
+        next_cold_spans = [[s_k, e_k] for s_k, e_k, _ in valid_post_b]
         return [], {
             "schema_version": SCHEMA_VERSION,
             "inode": info.st_ino,
@@ -6145,7 +6295,7 @@ def collect_agy_commands(
     }
     if rem_agy_cold_spans:
         ret_agy_state["agy_cold_saw_boundary"] = agy_cold_saw_boundary
-        ret_agy_state["agy_cold_spans"] = rem_agy_cold_spans[-64:]
+        ret_agy_state["agy_cold_spans"] = rem_agy_cold_spans[-256:]
     return invocations, ret_agy_state
 
 
@@ -6222,8 +6372,10 @@ def _collect_and_classify_unlocked(
                 else {}
             ),
             "disabled_skip_until_offset": state.get("disabled_skip_until_offset", 0),
+            "disabled_skip_until_ts": state.get("disabled_skip_until_ts"),
             "cold_gap_scan": bool(state.get("cold_gap_scan") is True),
             "cold_last_turn_id": state.get("cold_last_turn_id", ""),
+            "cold_last_turn_start": state.get("cold_last_turn_start", 0),
             "cold_last_turn_ts": state.get("cold_last_turn_ts"),
             "agy_cold_gap_scan": bool(state.get("agy_cold_gap_scan") is True),
             "agy_cold_saw_boundary": bool(state.get("agy_cold_saw_boundary") is True),
