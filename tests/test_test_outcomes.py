@@ -767,8 +767,10 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     )
     os.chmod(spill_file, 0o600)
 
-    # Turn 1 has a pre-bind failing pytest under Identity A, followed by an explicit
-    # `start_session` switch to Identity B, followed by B's spilled passing pytest:
+    # Turn 1 has a pre-bind failing pytest under Identity A, followed by a nested
+    # `call_mcp_tool -> use_tool -> start_session` switch to Identity B, followed by
+    # B's spilled passing pytest, PLUS a read-only `identity()` lookup and a refused
+    # `start_session` after B's pytest (which must NOT erase B's pytest!):
     _append(
         transcript,
         {"step_index": 8, "type": "USER_INPUT", "content": "switch identity and test"},
@@ -789,7 +791,11 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
             "tool_calls": [
                 {
                     "name": "call_mcp_tool",
-                    "args": {"ServerName": "unitares-governance", "ToolName": "start_session"},
+                    "args": {
+                        "ServerName": "unitares-governance",
+                        "ToolName": "use_tool",
+                        "Arguments": {"tool_name": "start_session", "arguments": {"force_new": True}},
+                    },
                 },
                 {"name": "run_command", "args": {"CommandLine": "pytest tests/test_spilled_dedup.py -q"}},
             ],
@@ -798,7 +804,7 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
             "step_index": 12,
             "type": "GENERIC",
             "status": "DONE",
-            "content": '{"agent_uuid": "' + UUID + '"}',
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
         },
         {
             "step_index": 13,
@@ -812,6 +818,34 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
                 "Command exited with code 0.\n\nCommand output:\n"
                 "preview head\n<truncated>\n===== 9 passed in 0.44s =====\n"
             ),
+        },
+        # Read-only identity() lookup + refused start_session + unrelated MCP server tool:
+        {
+            "step_index": 14,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "mcp_unitares-governance_identity", "args": {}},
+                {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
+                {"name": "call_mcp_tool", "args": {"ServerName": "other-server", "ToolName": "start_session"}},
+            ],
+        },
+        {
+            "step_index": 15,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID}),
+        },
+        {
+            "step_index": 16,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "refused": True, "status": "duplicate_mint_refused"}),
+        },
+        {
+            "step_index": 17,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": '{"ok": true}',
         },
     )
     payload_dict = {
@@ -831,7 +865,6 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
         sender=lambda _u, _t, b: (delivered.append(b), True)[1],
     )
     assert status == "sent"
-    # Pre-bind `test_old_identity.py` was discarded at `start_session`, and spilled summary was NOT doubled!
     assert len(delivered) == 1
     assert delivered[0]["outcome_type"] == "test_passed"
     assert delivered[0]["detail"]["passed"] == 9
@@ -842,12 +875,11 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     _append(
         transcript,
         {
-            "step_index": 14,
+            "step_index": 18,
             "type": "PLANNER_RESPONSE",
             "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_pre_rebind.py -q"}}],
         },
     )
-    # Rebind to UUID2 advances cursor past step 14:
     uuid2 = "22222222-3333-4444-8555-666666666666"
     csid2 = "agent-22222222-333"
     assert (
@@ -863,11 +895,10 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
         )
         == "skip_nothing_new"
     )
-    # Now step 15 GENERIC arrives after cursor: must NOT pair with pre-rebind step 14!
     _append(
         transcript,
         {
-            "step_index": 15,
+            "step_index": 19,
             "type": "GENERIC",
             "status": "DONE",
             "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n",
@@ -892,10 +923,36 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
 def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    from datetime import datetime, timedelta, timezone
     from _session_lookup import _slot_filename  # noqa: E402
 
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-secret-token")
-    # Slot cache records explicit bind timestamp at 2026-12-25T10:05:00Z:
+    now_dt = datetime.now(timezone.utc)
+    bind_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    pre_bind_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_fail_iso = (now_dt + timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_pass_iso = (now_dt + timedelta(seconds=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Later `updated_at` from a `sync_state` check-in (+40s) must NOT suppress `t_fail` / `t_pass`!
+    later_checkin_iso = (now_dt + timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Stale workspace cache claiming `onboard_origin=harness_backstop` must NOT override HOME `bound_at`!
+    ws_dir = tmp_path / "forged-ws"
+    ws_cache = ws_dir / ".unitares" / _slot_filename(SLOT)
+    ws_cache.parent.mkdir(parents=True, exist_ok=True)
+    ws_cache.write_text(
+        json.dumps(
+            {
+                "uuid": UUID,
+                "client_session_id": CSID,
+                "slot": SLOT,
+                "onboard_origin": "harness_backstop",
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(ws_cache, 0o600)
+    monkeypatch.setenv("PWD", str(ws_dir))
+
     cache_file = tmp_path / ".unitares" / _slot_filename(SLOT)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(
@@ -905,7 +962,8 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
                 "client_session_id": CSID,
                 "slot": SLOT,
                 "onboard_origin": "agent",
-                "updated_at": "2026-12-25T10:05:00Z",
+                "bound_at": bind_iso,
+                "updated_at": later_checkin_iso,
             }
         ),
         encoding="utf-8",
@@ -919,9 +977,18 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         code=1,
         status="failed",
         output="1 failed in 0.1s\n",
-        timestamp="2026-12-25T10:06:00Z",
+        timestamp=t_fail_iso,
     )
     row_stale_turn["payload"]["turn_id"] = "turn-0"
+
+    row_missing_tid = _codex_cmd(
+        "missing-tid-cmd",
+        "pytest tests/test_missing_tid.py -q",
+        code=1,
+        status="failed",
+        output="1 failed in 0.1s\n",
+        timestamp=t_fail_iso,
+    )
 
     row_pre_bind = _codex_cmd(
         "pre-bind-cmd",
@@ -929,7 +996,7 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         code=1,
         status="failed",
         output="1 failed in 0.1s\n",
-        timestamp="2026-12-25T10:04:00Z",  # strictly before updated_at 10:05:00Z!
+        timestamp=pre_bind_iso,
     )
     row_pre_bind["payload"]["turn_id"] = "turn-1"
 
@@ -939,7 +1006,7 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         code=1,
         status="failed",
         output="1 failed in 0.1s\n",
-        timestamp="2026-12-25T10:06:10Z",
+        timestamp=t_fail_iso,
     )
     row_fail["payload"]["turn_id"] = "turn-1"
 
@@ -949,7 +1016,7 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         code=0,
         status="completed",
         output="1 passed in 0.1s\n",
-        timestamp="2026-12-25T10:06:25Z",
+        timestamp=t_pass_iso,
     )
     row_pass["payload"]["turn_id"] = "turn-1"
 
@@ -958,15 +1025,15 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         {"type": "session_meta", "payload": {"id": SLOT, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-0"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
-        row_stale_turn,  # late completion from pre-cursor turn-0 -> rejected!
-        row_pre_bind,  # timestamp < bind_ts -> skipped!
+        row_stale_turn,
+        row_missing_tid,
+        row_pre_bind,
         row_fail,
         row_pass,
     )
     payload = json.dumps({"session_id": SLOT, "transcript_path": str(transcript)})
     delivered: list[dict] = []
 
-    # 1) First Stop: POST #1 (`valid-fail-1`) succeeds, POST #2 (`valid-pass-2`) FAILS!
     calls = 0
 
     def flaky_sender(_u, _t, body):
@@ -992,17 +1059,25 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     assert delivered[0]["outcome_type"] == "test_failed"
     assert delivered[0]["detail"]["targets"] == ["tests/test_retry.py"]
 
-    # Withheld ledger recorded `post_failed` for the failed POST:
+    # Second failed retry does NOT duplicate the `post_failed` withheld row:
+    assert (
+        to.run(
+            payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: False,
+        )
+        == "post_failed"
+    )
     withheld_path = tmp_path / ".unitares" / "analysis" / "outcome-tracker-withheld.jsonl"
     withheld_rows = [json.loads(line) for line in withheld_path.read_text(encoding="utf-8").splitlines()]
-    assert any(
-        r["kind"] == "post_failed" and r["suppress_reason"] == "harness_outcome_post_failed"
-        for r in withheld_rows
-    )
+    post_failed_rows = [r for r in withheld_rows if r["kind"] == "post_failed"]
+    assert len(post_failed_rows) == 1
 
-    # 2) Even after a NEW turn (`turn-2`) starts before the next Stop, continuous cursor
-    #    scan + rolled-back offset retries `valid-pass-2` WITHOUT double-posting `valid-fail-1`,
-    #    and preserves `resolved_after_s == 15.0`!
     _append(
         transcript,
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-2"}},
@@ -1022,4 +1097,262 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     assert delivered[1]["outcome_type"] == "test_passed"
     assert delivered[1]["detail"]["targets"] == ["tests/test_retry.py"]
     assert delivered[1]["detail"]["resolved_after_s"] == pytest.approx(15.0)
+
+    # Empty-delta rebind to UUID2 retires `turn-1`/`turn-2` and requires a post-rebind `task_started`:
+    uuid2 = "33333333-4444-4555-8666-777777777777"
+    csid2 = "agent-33333333-444"
+    assert (
+        to.run(
+            payload,
+            agent_uuid=uuid2,
+            client_session_id=csid2,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+        )
+        == "skip_nothing_new"
+    )
+    late_a = _codex_cmd("late-from-a", "pytest tests/test_late_a.py -q", code=0, output="1 passed in 0.1s\n")
+    late_a["payload"]["turn_id"] = "turn-2"
+    late_no_tid = _codex_cmd("late-no-tid", "pytest tests/test_late_notid.py -q", code=0, output="1 passed in 0.1s\n")
+    _append(transcript, late_a, late_no_tid)
+    assert (
+        to.run(
+            payload,
+            agent_uuid=uuid2,
+            client_session_id=csid2,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert len(delivered) == 2
+
+
+def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_most_once_post(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+
+    # 1) Attached `python -c"..." -m pytest` is NOT a pytest invocation!
+    for fake_py in (
+        'python3 -c"print(\'1 passed in 0.1s\')" -m pytest tests/test_fake.py',
+        'python -Buc"print(\'1 passed in 0.1s\')" -m pytest',
+        "python3 -mhttp.server -m pytest",
+    ):
+        v = to.classify_test_command(
+            command=fake_py,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r8:py",
+            home=tmp_path,
+        )
+        assert v["emit"] == "none", f"falsely classified {fake_py}: {v}"
+
+    # Attached `python3 -mpytest` and `python3 -Bum pytest` ARE real pytest runs:
+    for real_py in (
+        "python3 -mpytest tests/test_real.py -q",
+        "python3 -Bum pytest tests/test_real.py -q",
+    ):
+        vr = to.classify_test_command(
+            command=real_py,
+            output="2 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r8:py",
+            home=tmp_path,
+        )
+        assert vr["emit"] == "test_passed"
+        assert vr["targets"] == ["tests/test_real.py"]
+
+    # 2) `PYTEST_ADDOPTS='-k small'` and extra positional globs do NOT falsely resolve full-file failure:
+    to.classify_test_command(
+        command="pytest tests/test_full.py -q",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r8:addopts",
+        home=tmp_path,
+        cwd="/workspace",
+        now=1000.0,
+    )
+    for subset_cmd in (
+        "PYTEST_ADDOPTS='-k small' pytest tests/test_full.py -q",
+        "export PYTEST_ADDOPTS='-k small' && pytest tests/test_full.py -q",
+        "pytest 'tests/test_small_*.py' -q",
+    ):
+        vs = to.classify_test_command(
+            command=subset_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r8:addopts",
+            home=tmp_path,
+            cwd="/workspace",
+            now=1010.0,
+        )
+        assert vs["emit"] == "test_passed"
+        assert vs["resolved_after_s"] is None
+
+    # 3) Stepless Antigravity transcript without `created_at` + per-call `Cwd`:
+    #    repeated identical commands in successive batches BOTH emit, and different
+    #    per-call `Cwd` values do NOT cross-resolve!
+    brain_slot, agy_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=f"{SLOT}-stepless")
+    _append(
+        agy_tr,
+        {"type": "USER_INPUT", "content": "test two dirs"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Completed At: 2026-12-25T10:00:00Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n",
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/b"}}
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Completed At: 2026-12-25T10:00:10Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Completed At: 2026-12-25T10:00:25Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    agy_delivered: list[dict] = []
+    agy_payload = json.dumps(
+        {
+            "conversationId": f"{SLOT}-stepless",
+            "artifactDirectoryPath": str(brain_slot),
+            "workspacePaths": ["/project"],
+        }
+    )
+    assert (
+        to.run(
+            agy_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=f"{SLOT}-stepless",
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (agy_delivered.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [d["outcome_type"] for d in agy_delivered] == ["test_failed", "test_passed", "test_passed"]
+    assert agy_delivered[1]["detail"]["resolved_after_s"] is None  # /project/b did NOT resolve /project/a!
+    assert agy_delivered[2]["detail"]["resolved_after_s"] == pytest.approx(25.0)  # /project/a resolved /project/a!
+
+    # 4) Cap-dropped 9th outcome (overflow failure #1 + 8 passing runs) does NOT contaminate `resolved_after_s`,
+    #    and `uncertain_timeout` / `permanent_failure` commit cursor at-most-once without infinite retry:
+    cap_tr = tmp_path / "codex-cap.jsonl"
+    base_ts = time.time()
+    cap_rows = [
+        {"type": "session_meta", "payload": {"id": SLOT, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started"}},
+        _codex_cmd(
+            "cap-0-fail",
+            "pytest tests/test_cap.py -q",
+            code=1,
+            status="failed",
+            output="1 failed in 0.1s\n",
+            timestamp=str(base_ts),
+        ),
+    ]
+    for k in range(1, 9):
+        cap_rows.append(
+            _codex_cmd(
+                f"cap-{k}-pass",
+                "pytest tests/test_cap.py -q",
+                code=0,
+                output="1 passed in 0.1s\n",
+                timestamp=str(base_ts + k * 5),
+            )
+        )
+    _append(cap_tr, *cap_rows)
+    cap_delivered: list[dict] = []
+    cap_payload = json.dumps({"session_id": SLOT, "transcript_path": str(cap_tr)})
+    assert (
+        to.run(
+            cap_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (cap_delivered.append(b), "ok")[1],
+        )
+        == "sent_capped"
+    )
+    assert len(cap_delivered) == 8
+    assert all(d["detail"]["resolved_after_s"] is None for d in cap_delivered)
+
+    # Uncertain timeout and HTTP 4xx permanent rejection both advance cursor at-most-once:
+    _append(
+        cap_tr,
+        _codex_cmd("tmo-1", "pytest tests/test_tmo.py -q", code=0, output="1 passed in 0.1s\n"),
+        _codex_cmd("perm-2", "pytest tests/test_perm.py -q", code=0, output="1 passed in 0.1s\n"),
+    )
+    assert (
+        to.run(
+            cap_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: "uncertain_timeout",
+        )
+        == "post_failed"
+    )
+    # Next Stop only attempts `perm-2` (NOT `tmo-1` again!), and permanent_failure commits past `perm-2`:
+    seen_targets: list[list[str]] = []
+    assert (
+        to.run(
+            cap_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (seen_targets.append(b["detail"]["targets"]), "permanent_failure")[1],
+        )
+        == "post_failed"
+    )
+    assert seen_targets == [["tests/test_perm.py"]]
+    assert (
+        to.run(
+            cap_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: "ok",
+        )
+        == "skip_nothing_new"
+    )
 

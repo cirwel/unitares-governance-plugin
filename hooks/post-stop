@@ -500,7 +500,7 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
 # only, sent as identity-bound host evidence; nothing in it is scored and it
 # does not alter the check-in above. Disable with UNITARES_TOOL_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGIN_ROOT}/scripts/tool_outcomes.py" ]]; then
-  printf '%s' "${PAYLOAD}" | UNITARES_ACTIVITY_LOCK_TIMEOUT_S="${UNITARES_ACTIVITY_LOCK_TIMEOUT_S:-0.5}" \
+  printf '%s' "${PAYLOAD}" | UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S="${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S:-0.5}" \
     python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \

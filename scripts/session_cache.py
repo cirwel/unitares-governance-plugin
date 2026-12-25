@@ -361,6 +361,10 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal payload, result_code
+        prev_uuid = str(existing.get("uuid") or "").strip()
+        prev_csid = str(existing.get("client_session_id") or "").strip()
+        prev_bound_at = existing.get("bound_at")
+        incoming_has_bound_at = "bound_at" in payload
         if args.merge:
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
             # slot file from before S11/S20 may carry a real continuity_token
@@ -412,7 +416,19 @@ def cmd_set(args: argparse.Namespace) -> int:
             return None
 
         if args.stamp:
-            payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            payload["updated_at"] = now_iso
+            new_uuid = str(payload.get("uuid") or "").strip()
+            new_csid = str(payload.get("client_session_id") or "").strip()
+            identity_changed = bool(
+                (new_uuid and new_uuid != prev_uuid)
+                or (new_csid and new_csid != prev_csid)
+            )
+            if not incoming_has_bound_at:
+                if identity_changed:
+                    payload["bound_at"] = now_iso
+                elif isinstance(prev_bound_at, str) and prev_bound_at.strip():
+                    payload["bound_at"] = prev_bound_at
         return payload
 
     def mirror_error(home_path: Path, exc: Exception) -> None:

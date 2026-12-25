@@ -314,7 +314,7 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         r'^CODEX_CHECKIN_TIMEOUT_CAP="(\d+)"$', hook_text, re.MULTILINE
     )
     assert onboard_match and checkin_match
-    assert "UNITARES_ACTIVITY_LOCK_TIMEOUT_S:-0.5" in hook_text
+    assert "UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S:-0.5" in hook_text
     continuity_budget_s = 3.0
     tool_outcomes_budget_s = 2.5
     test_outcomes_budget_s = 2.0

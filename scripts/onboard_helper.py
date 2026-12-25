@@ -32,6 +32,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -528,6 +529,7 @@ def run_onboard(
         "client_session_id": parsed.get("client_session_id", ""),
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
+        "bound_at": datetime.now(timezone.utc).isoformat(),
     }
     reported_origin = parsed.get("onboard_origin")
     if isinstance(reported_origin, str) and reported_origin.strip():

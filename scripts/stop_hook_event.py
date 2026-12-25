@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple
 
@@ -1841,6 +1842,7 @@ def resolve_agy_turn_candidates(
             "prior_process": False,
             "schema_version": 2,
             "slot": slot,
+            "bound_at": datetime.now(timezone.utc).isoformat(),
         }
         if not state_uuid or not state_csid or state_inherited:
             if truncated_without_start:
