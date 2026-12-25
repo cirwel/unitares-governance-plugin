@@ -849,11 +849,22 @@ def _agy_duplicate_mint_reason(
     binding: dict | None = None,
     binding_idle: bool = False,
     evicted_binding: dict | None = None,
+    binding_unresolved: bool = False,
 ) -> str:
     """Why a start_session/onboard mint would split an agy slot."""
     reason = str(tool_input.get("spawn_reason") or "").strip().lower()
     if reason == "subagent":
         return ""
+    if binding_unresolved and evicted_binding is not None:
+        rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
+        return (
+            f"The current Antigravity turn's transcript exceeds the scan window "
+            f"after evicting slot binding {rej_u}, so Stop cannot commit a "
+            "replacement identity until this turn ends. Finish the current turn "
+            "so Stop records the eviction, then run start_session at the start "
+            'of the next turn (or pass spawn_reason="subagent" only when '
+            "spawning a separate subagent)."
+        )
     parent_raw = tool_input.get("parent_agent_id")
     parent = parent_raw.strip() if isinstance(parent_raw, str) else ""
     has_parent = bool(parent)
@@ -997,6 +1008,7 @@ def _handle_agy_mint_call(
     binding_idle: bool = False,
     proof_binding: dict | None = None,
     evicted_binding: dict | None = None,
+    binding_unresolved: bool = False,
 ) -> tuple[dict | None, dict | None]:
     """Evaluate a direct or use_tool-wrapped start_session/onboard call for agy.
 
@@ -1019,6 +1031,7 @@ def _handle_agy_mint_call(
         binding=binding,
         binding_idle=binding_idle,
         evicted_binding=evicted_binding,
+        binding_unresolved=binding_unresolved,
     )
     if duplicate:
         return _deny_output(duplicate, host="agy"), None
@@ -1235,9 +1248,7 @@ def _agy_effective_binding_with_eviction(
                         refusal_steps=refusal_steps,
                     )
                     if chosen and chosen.get("prior_process") is True:
-                        if candidates:
-                            return {}, "truncated", chosen
-                        return {}, "none", chosen
+                        return {}, "truncated", chosen
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()
@@ -1366,6 +1377,20 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if binding_unresolved:
+                if (
+                    evicted_binding is not None
+                    and _truthy(merged_inner.get("force_new"))
+                    and str(merged_inner.get("spawn_reason") or "").strip().lower()
+                    != "subagent"
+                ):
+                    rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
+                    return _deny_output(
+                        f"The current Antigravity turn's transcript exceeds the scan window "
+                        f"after evicting slot binding {rej_u}, so Stop cannot commit a "
+                        "replacement identity until this turn ends. Finish the current turn "
+                        "so Stop records the eviction, then mint at the start of the next turn.",
+                        host="agy",
+                    )
                 trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
                 if trunc_err:
                     return _deny_output(trunc_err, host="agy")
@@ -1377,6 +1402,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 binding_idle=binding_idle,
                 proof_binding=proof_binding,
                 evicted_binding=evicted_binding,
+                binding_unresolved=binding_unresolved,
             )
             if deny_resp is not None:
                 return deny_resp
@@ -1399,6 +1425,20 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if binding_unresolved:
+                if (
+                    evicted_binding is not None
+                    and _truthy(merged_inner.get("force_new"))
+                    and str(merged_inner.get("spawn_reason") or "").strip().lower()
+                    != "subagent"
+                ):
+                    rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
+                    return _deny_output(
+                        f"The current Antigravity turn's transcript exceeds the scan window "
+                        f"after evicting slot binding {rej_u}, so Stop cannot commit a "
+                        "replacement identity until this turn ends. Finish the current turn "
+                        "so Stop records the eviction, then mint at the start of the next turn.",
+                        host="agy",
+                    )
                 trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
                 if trunc_err:
                     return _deny_output(trunc_err, host="agy")
@@ -1431,6 +1471,20 @@ def _decide_agy(data: dict, raw: str) -> dict:
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
         if binding_unresolved:
+            if (
+                evicted_binding is not None
+                and _truthy(tool_input.get("force_new"))
+                and str(tool_input.get("spawn_reason") or "").strip().lower()
+                != "subagent"
+            ):
+                rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
+                return _deny_output(
+                    f"The current Antigravity turn's transcript exceeds the scan window "
+                    f"after evicting slot binding {rej_u}, so Stop cannot commit a "
+                    "replacement identity until this turn ends. Finish the current turn "
+                    "so Stop records the eviction, then mint at the start of the next turn.",
+                    host="agy",
+                )
             trunc_err = _truncated_proof_reason(tool_input, binding=binding)
             if trunc_err:
                 return _deny_output(trunc_err, host="agy")
@@ -1457,6 +1511,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             binding_idle=binding_idle,
             proof_binding=proof_binding,
             evicted_binding=evicted_binding,
+            binding_unresolved=binding_unresolved,
         )
         if deny_resp is not None:
             return deny_resp

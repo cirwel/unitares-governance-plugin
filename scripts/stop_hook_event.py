@@ -369,6 +369,8 @@ def _is_group_writable_to_others(st: os.stat_result) -> bool:
     """Return True when ``S_IWGRP`` exposes write access beyond the owner's exclusive UPG."""
     if not (st.st_mode & stat.S_IWGRP):
         return False
+    if st.st_gid != st.st_uid:
+        return True
     try:
         import grp
         import pwd
@@ -2899,12 +2901,12 @@ def resolve_agy_turn_candidates(
             ):
                 continue
             exp_sent = _strict_str_id(ref_step.get("explicit_sent_csid"))
+            ref_iso = _strict_str_id(ref_step.get("step_at"))
+            ref_ts = _parse_iso_timestamp_s(ref_iso)
             if not mutated:
                 if initial_state_seq > 0 and rseq <= initial_state_seq:
                     continue
                 if initial_state_seq == 0 and initial_bound_ts is not None:
-                    ref_iso = _strict_str_id(ref_step.get("step_at"))
-                    ref_ts = _parse_iso_timestamp_s(ref_iso)
                     eff_bound_ts = (
                         initial_bound_ts
                         if ("." in ref_iso or "," in ref_iso)
@@ -2926,7 +2928,7 @@ def resolve_agy_turn_candidates(
                     not mutated
                     and initial_is_auto_origin
                     and initial_state_seq == 0
-                    and initial_bound_ts is None
+                    and (initial_bound_ts is None or ref_ts is None)
                 )
                 input_matches = bool(
                     ref_step.get("auto_injects_csid")

@@ -40,7 +40,12 @@ Privacy & trust boundary:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import errno
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import inspect
 import json
@@ -83,7 +88,6 @@ from activity_observer import (  # noqa: E402
 )
 from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES  # noqa: E402
 from stop_hook_event import (  # noqa: E402
-    _AGY_AUTO_INJECT_TOOLS,
     _AGY_GOVERNANCE_SERVERS,
     _AGY_ONBOARD_TOOLS,
     _AGY_TRANSCRIPT_TAIL_BYTES,
@@ -3182,6 +3186,17 @@ def _codex_driver_onboard_call_meta(
     return {"tool": matched_tool, "requested_csid": req_csid}
 
 
+_CODEX_AUTO_INJECT_TOOLS = (
+    "sync_state",
+    "process_agent_update",
+    "record_result",
+    "request_review",
+    "check_working_state",
+    "get_governance_metrics",
+    "self_recovery",
+)
+
+
 def _codex_governance_call_sent_csid(
     tool_name: Any,
     raw_args: Any,
@@ -3266,7 +3281,6 @@ def _codex_governance_call_sent_csid(
         else ""
     )
     if matched_tool == "use_tool":
-        target_t = str(flat.get("tool_name") or flat.get("name") or "").strip().casefold()
         inner_raw = flat.get("arguments") if "arguments" in flat else flat.get("args")
         if isinstance(inner_raw, str) and inner_raw.strip():
             try:
@@ -3280,15 +3294,10 @@ def _codex_governance_call_sent_csid(
             and isinstance(inner_flat.get("client_session_id"), str)
             else ""
         )
-        auto_inj = bool(
-            target_t in _AGY_AUTO_INJECT_TOOLS
-            and not _has_proof(args_obj)
-            and not _has_proof(flat)
-            and (inner_flat is not None and not _has_proof(inner_flat))
-        )
-        return True, (inner_csid or outer_csid), auto_inj
+        # Codex PreToolUse only rewrites `CODEX_REWRITE_SUFFIXES` (never `use_tool`).
+        return True, (inner_csid or outer_csid), False
     auto_inj = bool(
-        matched_tool in _AGY_AUTO_INJECT_TOOLS
+        matched_tool in _CODEX_AUTO_INJECT_TOOLS
         and not _has_proof(args_obj)
         and not _has_proof(flat)
     )
@@ -3298,6 +3307,10 @@ def _codex_governance_call_sent_csid(
 def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
     if _depth > 4:
         return obj if isinstance(obj, str) else ""
+    if _depth == 0 and any(
+        _binding_json_is_refused(d) for d in _unwrap_json_text_blocks(obj)
+    ):
+        return ""
     if isinstance(obj, str):
         stripped = obj.strip()
         if stripped and stripped[0] in ("{", "["):
@@ -3948,8 +3961,12 @@ _CODEX_BIND_GAP_MARKERS = (
     b"bind_session",
     b"identity",
     b"use_tool",
+    b"mcp_tool_call",
+    b"McpToolCall",
     b"mcp_tool_call_output",
     b"function_call_output",
+    *(s.encode("utf-8") for s in sorted(_CODEX_GOVERNANCE_SERVERS)),
+    *(t.encode("utf-8") for t in _CODEX_AUTO_INJECT_TOOLS),
 )
 _AGY_ONBOARD_GAP_MARKERS = (
     b"start_session",
@@ -3957,6 +3974,8 @@ _AGY_ONBOARD_GAP_MARKERS = (
     b"bind_session",
     b"identity",
     b"use_tool",
+    b"call_mcp_tool",
+    *(s.encode("utf-8") for s in sorted(_AGY_GOVERNANCE_SERVERS)),
 )
 _CODEX_TEST_GAP_MARKERS = (
     b"pytest",
@@ -4186,23 +4205,26 @@ def _scan_agy_gap_onboard_entries(
             stype = ent.get("type")
             if stype == "PLANNER_RESPONSE":
                 has_ob = bool(_agy_driver_onboard_call_meta(ent))
+                has_gov = False
                 has_test_rc = False
-                if not has_ob:
-                    rc_list = ent.get("tool_calls")
-                    if isinstance(rc_list, list):
-                        for rc in rc_list:
-                            if (
-                                isinstance(rc, dict)
-                                and str(rc.get("name") or "").strip() == "run_command"
+                rc_list = ent.get("tool_calls")
+                if not has_ob and isinstance(rc_list, list):
+                    for rc in rc_list:
+                        if isinstance(rc, Mapping) and _agy_governance_call_sent_csid(rc)[0]:
+                            has_gov = True
+                            break
+                        if (
+                            isinstance(rc, dict)
+                            and str(rc.get("name") or "").strip() == "run_command"
+                        ):
+                            rargs = rc.get("args") if isinstance(rc.get("args"), Mapping) else {}
+                            rcmd = _unwrap_agy_arg_string(rargs.get("CommandLine"))
+                            if isinstance(rcmd, str) and _TEST_PREFILTER.search(
+                                rcmd[:MAX_HEREDOC_INPUT_CHARS]
                             ):
-                                rargs = rc.get("args") if isinstance(rc.get("args"), Mapping) else {}
-                                rcmd = _unwrap_agy_arg_string(rargs.get("CommandLine"))
-                                if isinstance(rcmd, str) and _TEST_PREFILTER.search(
-                                    rcmd[:MAX_HEREDOC_INPUT_CHARS]
-                                ):
-                                    has_test_rc = True
-                                    break
-                if has_ob or has_test_rc:
+                                has_test_rc = True
+                                break
+                if has_ob or has_gov or has_test_rc:
                     capture_batch = True
                     entries.append((l_start, l_end, ent))
                 else:
@@ -4508,10 +4530,10 @@ def collect_codex_commands(
         st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = disabled_file_size if dis_inc else 0
         st_dict["disabled_tail_sha256"] = disabled_tail_sha256 if dis_inc else ""
-        if "disabled_sidecar_inode" in previous:
-            st_dict["disabled_sidecar_inode"] = previous["disabled_sidecar_inode"]
-        if "disabled_sidecar_offset" in previous:
-            st_dict["disabled_sidecar_offset"] = previous["disabled_sidecar_offset"]
+        if "last_folded_disabled_marker_id" in previous:
+            st_dict["last_folded_disabled_marker_id"] = previous[
+                "last_folded_disabled_marker_id"
+            ]
         st_dict.setdefault("pending_codex_gov_calls", pending_codex_gov_calls)
         return st_dict
 
@@ -5949,7 +5971,7 @@ def collect_agy_commands(
         ob_meta: Mapping[str, str],
         *,
         ent_start: int = 0,
-    ) -> None:
+    ) -> tuple[dict[str, Any] | None, bool]:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, last_target_bind_ts, awaiting_in_delta_bind
         tool_n = str(ob_meta.get("tool") or "")
         is_rebind = tool_n in {"bind_session", "identity"}
@@ -5986,6 +6008,7 @@ def collect_agy_commands(
             awaiting_in_delta_bind = False
             if max_corrupt_offset is None or ent_start > max_corrupt_offset:
                 scan_incomplete = False
+        return resp_info, confirmed
 
     def _has_binding_ob(ob_dict: Mapping[str, Mapping[str, str]]) -> bool:
         return any(m.get("readonly_lookup") != "1" for m in ob_dict.values())
@@ -6009,18 +6032,24 @@ def collect_agy_commands(
             g_idx = 0
             p_step = None
             exp_stepless = False
+        p_gov: dict[str, tuple[str, bool]] = {}
+        sl_batch_id = 0
+        sl_target_batch_id = 0
         for s_start, s_end, s_ent in slice_entries:
-            if stop_when_empty and not p_ob:
+            if stop_when_empty and not p_ob and not p_gov:
                 break
             if established_cursor and s_end <= prev_offset:
                 continue
             s_type = s_ent.get("type")
             c_step = _step_int(s_ent)
             if s_type == "PLANNER_RESPONSE":
+                sl_batch_id += 1
                 if _has_binding_ob(p_ob):
                     foreign_tainted = True
+                    sl_target_batch_id = 0
                     pending_tasks.clear()
                 p_ob = {}
+                p_gov = {}
                 g_idx = 0
                 p_step = None
                 exp_stepless = False
@@ -6029,8 +6058,14 @@ def collect_agy_commands(
                 ob_map = _agy_driver_onboard_call_meta(s_ent)
                 for ob_i, ob_m in ob_map.items():
                     p_ob[str(ob_i)] = ob_m
-                if p_ob:
-                    raw_c = s_ent.get("tool_calls")
+                raw_c = s_ent.get("tool_calls")
+                if isinstance(raw_c, list) and target_client_session_id:
+                    for g_i, g_c in enumerate(raw_c):
+                        if isinstance(g_c, Mapping):
+                            is_g_s, sent_c_s, auto_c_s = _agy_governance_call_sent_csid(g_c)
+                            if is_g_s:
+                                p_gov[str(g_i)] = (sent_c_s, auto_c_s)
+                if p_ob or p_gov:
                     if c_step is not None:
                         p_step = c_step
                     elif isinstance(raw_c, list) and len(raw_c) == 1:
@@ -6038,10 +6073,12 @@ def collect_agy_commands(
                     else:
                         if _has_binding_ob(p_ob):
                             foreign_tainted = True
+                            sl_target_batch_id = 0
                             pending_tasks.clear()
                         p_ob = {}
+                        p_gov = {}
                 continue
-            if (p_ob or p_step is not None or exp_stepless) and s_type in (
+            if (p_ob or p_gov or p_step is not None or exp_stepless) and s_type in (
                 "GENERIC",
                 "SYSTEM_MESSAGE",
             ):
@@ -6050,32 +6087,89 @@ def collect_agy_commands(
                     if s_type != "GENERIC" or c_step is not None:
                         if _has_binding_ob(p_ob):
                             foreign_tainted = True
+                            sl_target_batch_id = 0
                             pending_tasks.clear()
                         p_ob = {}
+                        p_gov = {}
                 elif p_step is None or c_step != p_step + 1:
                     if _has_binding_ob(p_ob):
                         foreign_tainted = True
+                        sl_target_batch_id = 0
                         pending_tasks.clear()
                     p_ob = {}
+                    p_gov = {}
                     p_step = None
                 else:
                     p_step = c_step
             if s_type == "GENERIC":
                 ob_m = p_ob.pop(str(g_idx), None)
+                gov_m = p_gov.pop(str(g_idx), None)
                 g_idx += 1
+                sl_resp_info: dict[str, Any] | None = None
                 if ob_m is not None:
                     if s_ent.get("status") == "RUNNING":
                         if ob_m.get("readonly_lookup") != "1":
                             foreign_tainted = True
+                            sl_target_batch_id = 0
                             pending_tasks.clear()
                     else:
-                        _apply_agy_onboard_entry(s_ent, ob_m, ent_start=s_start)
+                        sl_resp_info, sl_conf = _apply_agy_onboard_entry(
+                            s_ent, ob_m, ent_start=s_start
+                        )
+                        if foreign_tainted:
+                            sl_target_batch_id = 0
+                        elif sl_conf:
+                            sl_target_batch_id = sl_batch_id
+                if (
+                    gov_m is not None
+                    and sl_resp_info is None
+                    and target_client_session_id
+                    and not foreign_tainted
+                    and s_ent.get("status") not in {"RUNNING", "ERROR"}
+                    and not s_ent.get("error")
+                ):
+                    dead_sl_objs = _filter_dead_binding_candidate_objs(
+                        _extract_top_level_json_dicts(s_ent.get("content"))
+                    )
+                    if dead_sl_objs:
+                        try:
+                            from stale_binding import (
+                                classify_dead_binding_response as _sl_cls_dead,
+                            )
+                        except Exception:
+                            _sl_cls_dead = None  # type: ignore[assignment]
+                        if _sl_cls_dead is not None:
+                            exp_cs, auto_cs = gov_m
+                            same_sl_b = bool(
+                                sl_target_batch_id > 0
+                                and sl_batch_id == sl_target_batch_id
+                            )
+                            in_m_sl = (
+                                (exp_cs == target_client_session_id)
+                                if exp_cs
+                                else bool(auto_cs and not same_sl_b)
+                            )
+                            for d_o in dead_sl_objs:
+                                if (
+                                    _sl_cls_dead(
+                                        d_o,
+                                        cached_csid=target_client_session_id,
+                                        input_matches_cached_csid=in_m_sl,
+                                    )
+                                    is not None
+                                ):
+                                    foreign_tainted = True
+                                    sl_target_batch_id = 0
+                                    pending_tasks.clear()
+                                    break
                 continue
             if s_type != "SYSTEM_MESSAGE":
                 if _has_binding_ob(p_ob):
                     foreign_tainted = True
+                    sl_target_batch_id = 0
                     pending_tasks.clear()
                 p_ob = {}
+                p_gov = {}
                 g_idx = 0
                 p_step = None
                 exp_stepless = False
@@ -6101,10 +6195,10 @@ def collect_agy_commands(
         st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = agy_dis_fsize if dis_inc else 0
         st_dict["disabled_tail_sha256"] = agy_dis_sha if dis_inc else ""
-        if "disabled_sidecar_inode" in previous:
-            st_dict["disabled_sidecar_inode"] = previous["disabled_sidecar_inode"]
-        if "disabled_sidecar_offset" in previous:
-            st_dict["disabled_sidecar_offset"] = previous["disabled_sidecar_offset"]
+        if "last_folded_disabled_marker_id" in previous:
+            st_dict["last_folded_disabled_marker_id"] = previous[
+                "last_folded_disabled_marker_id"
+            ]
         return st_dict
 
     if tail_has_unterminated_only:
@@ -6607,6 +6701,7 @@ def collect_agy_commands(
             if (
                 not pending_batch
                 and not _has_binding_ob(pending_onboard_batch)
+                and not pending_gov_batch
                 and abs_end > processed_end
             ):
                 processed_end = abs_end
@@ -6751,6 +6846,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6808,6 +6904,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6826,6 +6923,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6835,6 +6933,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6842,7 +6941,12 @@ def collect_agy_commands(
             seen.add(key)
             completed.append(key)
             output, exit_code, cache_hit, cache_miss = parsed
-            if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
+            if (
+                not pending_batch
+                and not pending_onboard_batch
+                and not pending_gov_batch
+                and abs_end > processed_end
+            ):
                 processed_end = abs_end
             if (
                 skip_watermark_only
@@ -6878,6 +6982,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6888,6 +6993,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6897,6 +7003,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6906,6 +7013,7 @@ def collect_agy_commands(
                 if (
                     not pending_batch
                     and not pending_onboard_batch
+                    and not pending_gov_batch
                     and abs_end > processed_end
                 ):
                     processed_end = abs_end
@@ -6913,7 +7021,12 @@ def collect_agy_commands(
             seen.add(key)
             completed.append(key)
             output, exit_code, cache_hit, cache_miss = parsed
-            if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
+            if (
+                not pending_batch
+                and not pending_onboard_batch
+                and not pending_gov_batch
+                and abs_end > processed_end
+            ):
                 processed_end = abs_end
             msg_ts = (
                 _parse_entry_timestamp(
@@ -6993,6 +7106,7 @@ def collect_agy_commands(
 
     hold_incomplete_batch = bool(
         _has_binding_ob(pending_onboard_batch)
+        or (bool(target_client_session_id) and not foreign_tainted and bool(pending_gov_batch))
         or (not awaiting_in_delta_bind and pending_batch)
     )
     if rem_agy_cold_spans:
@@ -7065,7 +7179,7 @@ def _collect_and_classify_unlocked(
         if (
             state.get("disabled_scan_incomplete") is True
             or state.get("disabled_pending_eof") is True
-            or "disabled_sidecar_offset" in state
+            or "last_folded_disabled_marker_id" in state
         ):
             for dis_k in (
                 "inode",
@@ -7076,8 +7190,7 @@ def _collect_and_classify_unlocked(
                 "disabled_pending_eof",
                 "disabled_file_size",
                 "disabled_tail_sha256",
-                "disabled_sidecar_inode",
-                "disabled_sidecar_offset",
+                "last_folded_disabled_marker_id",
                 "disabled_turn_ids",
                 "excluded_turn_ids",
                 "tainted_call_ids",
@@ -7147,10 +7260,10 @@ def _collect_and_classify_unlocked(
             "awaiting_post_rebind_turn": bool(state.get("awaiting_post_rebind_turn")),
             "awaiting_in_delta_bind": True,
         }
-        if "disabled_sidecar_inode" in state:
-            clean_state["disabled_sidecar_inode"] = state["disabled_sidecar_inode"]
-        if "disabled_sidecar_offset" in state:
-            clean_state["disabled_sidecar_offset"] = state["disabled_sidecar_offset"]
+        if "last_folded_disabled_marker_id" in state:
+            clean_state["last_folded_disabled_marker_id"] = state[
+                "last_folded_disabled_marker_id"
+            ]
     else:
         clean_state = dict(state)
 
@@ -7531,46 +7644,99 @@ def _probe_disabled_transcript_fingerprint(
                 pass
 
 
+@contextmanager
+def _disabled_sidecar_lock(m_path: Path, *, timeout_s: float = 0.25):
+    """Acquire a short-lived lock for single-record `<cursor>.disabled` mutations.
+
+    Independent of `_state_lock` (`<cursor>.lock`) and never held across transcript
+    scans or HTTP POSTs (`< 0.1ms` critical section). Lock hierarchy is strictly
+    `_state_lock` -> `_disabled_sidecar_lock`.
+    """
+    if fcntl is None:  # pragma: no cover
+        yield
+        return
+    lock_file = m_path.parent / f"{m_path.name}.lock"
+    m_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(lock_file), flags, 0o600)
+    locked = False
+    try:
+        end_t = time.monotonic() + max(0.02, timeout_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end_t:
+                    raise TimeoutError("disabled sidecar lock timeout")
+                time.sleep(0.002)
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _write_disabled_sidecar(
     c_path: Path, fp: tuple[int, int, int, str] | None
 ) -> str:
-    """Atomically append a lock-free disabled opt-out marker record before `_state_lock`.
-
-    Appending one `< PIPE_BUF` JSONL record via `O_APPEND` and advancing a byte-offset
-    cursor (`disabled_sidecar_offset`) in `_fold_disabled_sidecar_into_state` without
-    unlinking `<cursor>.disabled` eliminates both concurrent writer/unlink TOCTOU races
-    and retryable-delivery rollback re-folding.
-    """
+    """Persist a bounded single-record `<cursor>.disabled` marker under `_disabled_sidecar_lock`."""
     m_path = _disabled_marker_path(c_path)
     marker_id = f"{os.getpid()}:{time.monotonic_ns()}"
-    record: dict[str, Any] = {"active": True, "marker_id": marker_id}
-    if fp is not None:
-        record.update(
-            {
-                "inode": fp[0],
-                "device": fp[1],
-                "size": fp[2],
-                "tail_sha256": fp[3],
-                "unprobed": False,
-            }
-        )
-    else:
-        record["unprobed"] = True
-    line_bytes = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        m_path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(m_path), flags, 0o600)
-        try:
-            st = os.fstat(fd)
-            getuid = getattr(os, "geteuid", None) or getattr(os, "getuid", None)
-            if stat.S_ISREG(st.st_mode) and (
-                not callable(getuid) or st.st_uid == getuid()
-            ):
-                os.write(fd, line_bytes)
-        finally:
-            os.close(fd)
-    except OSError:
+        with _disabled_sidecar_lock(m_path):
+            prev_m: dict[str, Any] = {}
+            try:
+                if m_path.is_file():
+                    raw_prev = m_path.read_text(encoding="utf-8").strip()
+                    if raw_prev:
+                        last_line = raw_prev.splitlines()[-1]
+                        decoded_prev = json.loads(last_line)
+                        if isinstance(decoded_prev, dict):
+                            prev_m = decoded_prev
+            except (OSError, ValueError):
+                prev_m = {}
+            record: dict[str, Any] = {"active": True, "marker_id": marker_id}
+            if fp is None or prev_m.get("unprobed") is True:
+                record["unprobed"] = True
+            else:
+                eff_size = fp[2]
+                eff_sha = fp[3]
+                if (
+                    prev_m.get("inode") == fp[0]
+                    and prev_m.get("device") == fp[1]
+                    and isinstance(prev_m.get("size"), int)
+                    and not isinstance(prev_m.get("size"), bool)
+                    and prev_m["size"] > eff_size
+                ):
+                    eff_size = prev_m["size"]
+                    eff_sha = str(prev_m.get("tail_sha256") or "")
+                record.update(
+                    {
+                        "inode": fp[0],
+                        "device": fp[1],
+                        "size": eff_size,
+                        "tail_sha256": eff_sha,
+                        "unprobed": False,
+                    }
+                )
+            tmp_name = f".{m_path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+            tmp_path = m_path.parent / tmp_name
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(tmp_path), flags, 0o600)
+            try:
+                os.write(fd, json.dumps(record, separators=(",", ":")).encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.replace(str(tmp_path), str(m_path))
+    except (OSError, TimeoutError):
         pass
     return marker_id
 
@@ -7581,10 +7747,29 @@ def _unlink_disabled_sidecar_if_complete(
     *,
     expected_marker_id: str,
 ) -> None:
-    # `<cursor>.disabled` is an append-only JSONL log tracked by
-    # `(disabled_sidecar_inode, disabled_sidecar_offset)` in cursor state;
-    # never unlink it so concurrent lock-free writers can never lose records.
-    return None
+    if not expected_marker_id:
+        return
+    if (
+        next_state.get("disabled_scan_incomplete") is True
+        or next_state.get("disabled_pending_eof") is True
+    ):
+        return
+    m_path = _disabled_marker_path(c_path)
+    try:
+        with _disabled_sidecar_lock(m_path):
+            if not m_path.is_file():
+                return
+            raw_cur = m_path.read_text(encoding="utf-8").strip()
+            if not raw_cur:
+                return
+            cur_m = json.loads(raw_cur.splitlines()[-1])
+            if not isinstance(cur_m, dict):
+                return
+            if str(cur_m.get("marker_id") or "") != expected_marker_id:
+                return
+            m_path.unlink(missing_ok=True)
+    except (OSError, ValueError, TimeoutError):
+        pass
 
 
 def _fold_disabled_sidecar_into_state(
@@ -7593,98 +7778,45 @@ def _fold_disabled_sidecar_into_state(
     *,
     slot_hash: str = "",
 ) -> tuple[dict[str, Any], str]:
-    """Fold unread `<cursor>.disabled` JSONL records -> ``(merged_state, last_marker_id)``."""
+    """Fold any uncommitted `<cursor>.disabled` marker -> ``(merged_state, marker_id)``."""
     merged = dict(state or {})
     m_path = _disabled_marker_path(c_path)
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    raw_m: dict[str, Any] | None = None
     try:
-        fd = os.open(str(m_path), flags)
-    except OSError:
+        with _disabled_sidecar_lock(m_path):
+            if not m_path.is_file():
+                return merged, ""
+            raw_txt = m_path.read_text(encoding="utf-8").strip()
+            if not raw_txt:
+                return merged, ""
+            decoded_m = json.loads(raw_txt.splitlines()[-1])
+            if isinstance(decoded_m, dict):
+                raw_m = decoded_m
+    except (OSError, ValueError, TimeoutError):
         return merged, ""
-    try:
-        st = os.fstat(fd)
-        getuid = getattr(os, "geteuid", None) or getattr(os, "getuid", None)
-        if not stat.S_ISREG(st.st_mode) or (
-            callable(getuid) and st.st_uid != getuid()
-        ):
-            return merged, ""
-        prev_ino = merged.get("disabled_sidecar_inode")
-        raw_prev_off = merged.get("disabled_sidecar_offset", 0)
-        same_sc = bool(
-            isinstance(prev_ino, int)
-            and not isinstance(prev_ino, bool)
-            and prev_ino == st.st_ino
-            and isinstance(raw_prev_off, int)
-            and not isinstance(raw_prev_off, bool)
-            and 0 <= raw_prev_off <= st.st_size
-        )
-        sc_start = int(raw_prev_off) if same_sc else 0
-        if sc_start >= st.st_size:
-            merged["disabled_sidecar_inode"] = st.st_ino
-            merged["disabled_sidecar_offset"] = st.st_size
-            return merged, ""
-        max_sc_read = 1024 * 1024
-        skipped_overflow = False
-        if st.st_size - sc_start > max_sc_read:
-            sc_start = st.st_size - max_sc_read
-            skipped_overflow = True
-        chunk = _read_range(fd, sc_start, st.st_size)
-    except OSError:
+    if raw_m is None:
         return merged, ""
-    finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-
-    if skipped_overflow:
-        nl_cut = chunk.find(b"\n")
-        if nl_cut >= 0:
-            chunk = chunk[nl_cut + 1 :]
-            sc_start += nl_cut + 1
-        else:
-            chunk = b""
-            sc_start = st.st_size
-
-    records: list[dict[str, Any]] = []
-    consumed_len = 0
-    if b"\n" not in chunk:
-        # Legacy single-JSON sidecar file without trailing newline.
-        stripped_legacy = chunk.strip()
-        if stripped_legacy.startswith(b"{") and stripped_legacy.endswith(b"}"):
-            try:
-                parsed_leg = json.loads(stripped_legacy.decode("utf-8", errors="replace"))
-            except ValueError:
-                parsed_leg = None
-            if isinstance(parsed_leg, dict):
-                records.append(parsed_leg)
-                consumed_len = len(chunk)
-    else:
-        for raw_line in chunk.splitlines(keepends=True):
-            if not raw_line.endswith(b"\n"):
-                break
-            consumed_len += len(raw_line)
-            line_s = raw_line.strip()
-            if not line_s:
-                continue
-            try:
-                parsed_line = json.loads(line_s.decode("utf-8", errors="replace"))
-            except ValueError:
-                parsed_line = {"unprobed": True}
-            if isinstance(parsed_line, dict):
-                records.append(parsed_line)
-
-    merged["disabled_sidecar_inode"] = st.st_ino
-    merged["disabled_sidecar_offset"] = sc_start + consumed_len
-    if skipped_overflow and not records:
-        records.append({"unprobed": True})
-    if not records:
-        return merged, ""
-
+    marker_id = str(raw_m.get("marker_id") or "legacy")
+    if marker_id and str(merged.get("last_folded_disabled_marker_id") or "") == marker_id:
+        return merged, marker_id
+    merged["last_folded_disabled_marker_id"] = marker_id
     if slot_hash and "slot_hash" not in merged:
         merged["slot_hash"] = slot_hash
         merged.setdefault("schema_version", SCHEMA_VERSION)
-
+    m_ino = raw_m.get("inode")
+    m_dev = raw_m.get("device")
+    m_size = raw_m.get("size")
+    m_sha = str(raw_m.get("tail_sha256") or "")
+    has_fp = (
+        not bool(raw_m.get("unprobed") is True)
+        and isinstance(m_ino, int)
+        and not isinstance(m_ino, bool)
+        and isinstance(m_dev, int)
+        and not isinstance(m_dev, bool)
+        and isinstance(m_size, int)
+        and not isinstance(m_size, bool)
+        and m_size >= 0
+    )
     prev_known = merged.get("known_turn_ids")
     if isinstance(prev_known, list) and prev_known:
         dis_tids = (
@@ -7704,7 +7836,25 @@ def _fold_disabled_sidecar_into_state(
         merged["disabled_turn_ids"] = dis_tids
         merged["excluded_turn_ids"] = exc_tids
         merged["known_turn_ids"] = []
-
+    if has_fp:
+        cur_ino = merged.get("inode")
+        cur_dev = merged.get("device")
+        if cur_ino is None or (cur_ino == m_ino and cur_dev == m_dev):
+            merged["inode"] = m_ino
+            merged["device"] = m_dev
+            prev_skip = merged.get("disabled_skip_until_offset", 0)
+            prev_skip_int = (
+                prev_skip
+                if isinstance(prev_skip, int) and not isinstance(prev_skip, bool)
+                else 0
+            )
+            merged["disabled_skip_until_offset"] = max(prev_skip_int, m_size)
+        merged["disabled_scan_incomplete"] = True
+        merged["disabled_file_size"] = m_size
+        merged["disabled_tail_sha256"] = m_sha
+    else:
+        merged["disabled_pending_eof"] = True
+        merged["disabled_scan_incomplete"] = True
     prev_inflight = merged.get("active_in_flight_ids")
     if isinstance(prev_inflight, list) and prev_inflight:
         tainted_list = (
@@ -7717,53 +7867,7 @@ def _fold_disabled_sidecar_into_state(
                 _append_bounded_unique(tainted_list, cid, 128)
         merged["tainted_call_ids"] = tainted_list
         merged["active_in_flight_ids"] = []
-
-    last_marker_id = ""
-    for raw_m in records:
-        last_marker_id = str(raw_m.get("marker_id") or last_marker_id or "legacy")
-        if skipped_overflow:
-            merged["disabled_pending_eof"] = True
-            merged["disabled_scan_incomplete"] = True
-        m_ino = raw_m.get("inode")
-        m_dev = raw_m.get("device")
-        m_size = raw_m.get("size")
-        m_sha = str(raw_m.get("tail_sha256") or "")
-        has_fp = (
-            not bool(raw_m.get("unprobed") is True)
-            and isinstance(m_ino, int)
-            and not isinstance(m_ino, bool)
-            and isinstance(m_dev, int)
-            and not isinstance(m_dev, bool)
-            and isinstance(m_size, int)
-            and not isinstance(m_size, bool)
-            and m_size >= 0
-        )
-        if has_fp:
-            cur_ino = merged.get("inode")
-            cur_dev = merged.get("device")
-            if cur_ino is None or (cur_ino == m_ino and cur_dev == m_dev):
-                merged["inode"] = m_ino
-                merged["device"] = m_dev
-                prev_skip = merged.get("disabled_skip_until_offset", 0)
-                prev_skip_int = (
-                    prev_skip
-                    if isinstance(prev_skip, int) and not isinstance(prev_skip, bool)
-                    else 0
-                )
-                if m_size >= prev_skip_int:
-                    merged["disabled_skip_until_offset"] = m_size
-                    merged["disabled_file_size"] = m_size
-                    merged["disabled_tail_sha256"] = m_sha
-            else:
-                prev_fsize = merged.get("disabled_file_size", 0)
-                if not isinstance(prev_fsize, int) or isinstance(prev_fsize, bool) or m_size >= prev_fsize:
-                    merged["disabled_file_size"] = m_size
-                    merged["disabled_tail_sha256"] = m_sha
-            merged["disabled_scan_incomplete"] = True
-        else:
-            merged["disabled_pending_eof"] = True
-            merged["disabled_scan_incomplete"] = True
-    return merged, last_marker_id
+    return merged, marker_id
 
 
 def run(
@@ -8148,12 +8252,11 @@ def run(
                         rem_v.pop("_scope_keys", None)
                 next_state = _build_cursor_state(rollback_from_idx, logged_failures)
                 _write_state(path, next_state)
-                if rollback_from_idx is None:
-                    _unlink_disabled_sidecar_if_complete(
-                        path,
-                        next_state,
-                        expected_marker_id=consumed_marker_id,
-                    )
+                _unlink_disabled_sidecar_if_complete(
+                    path,
+                    next_state,
+                    expected_marker_id=consumed_marker_id,
+                )
                 if ledger_dirty and committed_ledger != plan["initial_ledger"]:
                     _save_resolution_ledger(plan["ledger_path"], committed_ledger)
     except _HelperBudgetTimeout:
