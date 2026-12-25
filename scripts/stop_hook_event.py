@@ -1421,11 +1421,13 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         if spawn_reason == "subagent":
             continue
         parent_agent_id = str(tool_args.get("parent_agent_id") or "").strip()
+        requested_csid = str(tool_args.get("client_session_id") or "").strip()
         call_id = str(call.get("id") or "").strip()
         matched[idx] = {
             "tool": matched_tool,
             "parent_agent_id": parent_agent_id,
             "spawn_reason": spawn_reason,
+            "requested_csid": requested_csid,
             "call_id": call_id,
         }
     return matched
@@ -1450,16 +1452,21 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
         or canonical.get("is_error") is True
     ):
         return True
-    status_val = str(resp.get("status") or canonical.get("status") or "").strip().lower()
-    return status_val in {
+    refused_statuses = {
         "rebind_refused",
         "duplicate_mint_refused",
         "refused",
         "error",
     }
+    for raw_st in (resp.get("status"), canonical.get("status")):
+        if str(raw_st or "").strip().lower() in refused_statuses:
+            return True
+    return False
 
 
-def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
+def _parse_onboard_json_lines(
+    text: str, *, fallback_csid: str = ""
+) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard/identity JSON object from lines of text."""
     for line in reversed(text.splitlines()):
         stripped = line.strip()
@@ -1491,6 +1498,7 @@ def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
         csid_val = str(
             resp.get("client_session_id")
             or canonical.get("client_session_id")
+            or fallback_csid
             or ""
         ).strip()
         if not _UUID_RE.fullmatch(uuid_val) or not csid_val:
@@ -1572,14 +1580,17 @@ def _extract_agy_step_timestamp_iso(entry: Mapping[str, Any]) -> str:
 
 
 def _extract_onboard_response_from_generic(
-    entry: Mapping[str, Any], transcript_path: str = ""
+    entry: Mapping[str, Any],
+    transcript_path: str = "",
+    *,
+    fallback_csid: str = "",
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
     step_ts = _extract_agy_step_timestamp_iso(entry)
-    inline = _parse_onboard_json_lines(content)
+    inline = _parse_onboard_json_lines(content, fallback_csid=fallback_csid)
     if inline is not None:
         if step_ts:
             inline["_step_bound_at"] = step_ts
@@ -1603,7 +1614,9 @@ def _extract_onboard_response_from_generic(
                                 os.close(fd)
                             except OSError:
                                 pass
-                        parsed_spill = _parse_onboard_json_lines(spilled_text)
+                        parsed_spill = _parse_onboard_json_lines(
+                            spilled_text, fallback_csid=fallback_csid
+                        )
                         if parsed_spill is not None and step_ts:
                             parsed_spill["_step_bound_at"] = step_ts
                         return parsed_spill
@@ -1786,8 +1799,13 @@ def _inspect_current_turn_agy_onboards_internal(
                 if entry.get("status") == "RUNNING":
                     batch_discontinuity = True
                 else:
+                    fb_csid = (
+                        str(call_meta.get("requested_csid") or "").strip()
+                        if call_meta.get("tool") in ("bind_session", "identity")
+                        else ""
+                    )
                     candidate = _extract_onboard_response_from_generic(
-                        entry, transcript_path_used
+                        entry, transcript_path_used, fallback_csid=fb_csid
                     )
                     if candidate is not None:
                         candidates.append((candidate, call_meta))
@@ -1897,6 +1915,8 @@ def resolve_agy_turn_candidates(
                 # from the turn start; stay inconclusive on >2 MB tails.
                 return None, False
             state = {**state, **entry_cache}
+            if not step_bound_at:
+                state.pop("bound_at", None)
             state_uuid = cand_uuid
             state_csid = cand_csid
             state_inherited = False
@@ -1912,6 +1932,8 @@ def resolve_agy_turn_candidates(
                 if state.get("onboard_origin_basis"):
                     entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
             state = {**state, **entry_cache}
+            if not step_bound_at:
+                state.pop("bound_at", None)
             state_csid = cand_csid
             mutated = True
             continue
@@ -1927,6 +1949,8 @@ def resolve_agy_turn_candidates(
         )
         if declared_switch:
             state = {**state, **entry_cache}
+            if not step_bound_at:
+                state.pop("bound_at", None)
             state_uuid = cand_uuid
             state_csid = cand_csid
             mutated = True

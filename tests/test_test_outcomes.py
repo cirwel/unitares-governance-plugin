@@ -3932,6 +3932,311 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     assert not pwn_marker.exists()
 
 
+def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_unknown_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_dt = now_dt - timedelta(seconds=60)
+    t1_dt = now_dt - timedelta(seconds=40)
+    t2_dt = now_dt - timedelta(seconds=20)
+    t3_dt = now_dt - timedelta(seconds=5)
+    t0_iso = t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = t1_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = t2_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = t3_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "77777777-2222-4333-8444-555555555555"
+
+    # 1) Real `bind_session` responses OMIT `client_session_id` (only `bound=True`, `agent_uuid=...`):
+    #    - Foreign `bind_session(client_session_id="agent-foreign")` with omitted response `client_session_id`
+    #      taints the slot and suppresses subsequent tests!
+    #    - Target `bind_session(client_session_id=CSID)` with omitted response `client_session_id`
+    #      recovers the requested `CSID` and confirms the target binding!
+    bs_slot = f"{SLOT}-r15-bind-nocsid"
+    _seed_home_slot_cache(tmp_path, bs_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    bs_tr = _codex_rollout_path(tmp_path, "rollout-r15-bind-nocsid.jsonl")
+    t_after_f = _codex_cmd("bs-f1", "pytest tests/test_under_foreign_bind.py -q", code=0, output="1 passed in 0.1s\n", thread_id=bs_slot, timestamp=t2_iso)
+    t_after_f["payload"]["turn_id"] = "t-bs"
+    t_after_a = _codex_cmd("bs-a2", "pytest tests/test_after_target_rebind.py -q", code=0, output="2 passed in 0.1s\n", thread_id=bs_slot, timestamp=t3_iso)
+    t_after_a["payload"]["turn_id"] = "t-bs"
+    _append(
+        bs_tr,
+        {"type": "session_meta", "payload": {"id": bs_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-bs"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": bs_slot,
+                "turn_id": "t-bs",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"agent_uuid": foreign_uuid, "client_session_id": "agent-foreign-csid"},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "bound": True, "agent_uuid": foreign_uuid}),
+                },
+            },
+        },
+        t_after_f,
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": bs_slot,
+                "turn_id": "t-bs",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"agent_uuid": UUID, "client_session_id": CSID},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+                },
+            },
+        },
+        t_after_a,
+    )
+    bs_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": bs_slot, "transcript_path": str(bs_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=bs_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (bs_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in bs_posts] == [["tests/test_after_target_rebind.py"]]
+
+    # 2) Restored `onboard_origin="harness_backstop"` slot WITH explicit `bound_at` enforces `bound_at`!
+    hb_slot = f"{SLOT}-r15-hb-restored"
+    _seed_home_slot_cache(
+        tmp_path,
+        hb_slot,
+        uuid=UUID,
+        csid=CSID,
+        bound_at=t2_iso,
+        extra={"onboard_origin": "harness_backstop"},
+    )
+    hb_tr = _codex_rollout_path(tmp_path, "rollout-r15-hb.jsonl")
+    old_hb_cmd = _codex_cmd("hb-old", "pytest tests/test_hb_before_restore.py -q", code=0, output="1 passed in 0.1s\n", thread_id=hb_slot, timestamp=t1_iso)
+    old_hb_cmd["payload"]["turn_id"] = "t-hb"
+    new_hb_cmd = _codex_cmd("hb-new", "pytest tests/test_hb_after_restore.py -q", code=0, output="1 passed in 0.1s\n", thread_id=hb_slot, timestamp=t3_iso)
+    new_hb_cmd["payload"]["turn_id"] = "t-hb"
+    _append(
+        hb_tr,
+        {"type": "session_meta", "payload": {"id": hb_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-hb"}},
+        old_hb_cmd,
+        new_hb_cmd,
+    )
+    hb_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": hb_slot, "transcript_path": str(hb_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=hb_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (hb_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in hb_posts] == [["tests/test_hb_after_restore.py"]]
+
+    # 3) Clean Codex gap (`start > offset` with NO foreign bind) does NOT disable test outcomes,
+    #    whereas a foreign bind inside the skipped `[offset, start)` gap DOES taint!
+    clean_gap_slot = f"{SLOT}-r15-clean-gap"
+    clean_gap_tr = _codex_rollout_path(tmp_path, "rollout-r15-clean-gap.jsonl")
+    cg_cmd = _codex_cmd("cg-1", "pytest tests/test_after_clean_gap.py -q", code=0, output="3 passed in 0.1s\n", thread_id=clean_gap_slot, timestamp=t3_iso)
+    cg_cmd["payload"]["turn_id"] = "t-cg"
+    _append(
+        clean_gap_tr,
+        {"type": "session_meta", "payload": {"id": clean_gap_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cg"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}},
+        cg_cmd,
+    )
+    inv_cg, st_cg = to.collect_codex_commands(
+        str(clean_gap_tr),
+        {},
+        slot=clean_gap_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert st_cg["foreign_tainted"] is False
+    assert len(inv_cg) == 1
+    assert inv_cg[0]["command"]["targets"] == ["tests/test_after_clean_gap.py"]
+
+    # 4) Antigravity >`read_bound` gap containing a foreign mint before a later complete turn
+    #    taints and suppresses the later turn, AND interrupted rebind scan persists `awaiting_in_delta_bind`!
+    ag_gap_slot = f"{SLOT}-r15-agy-gap"
+    ag_gap_brain, ag_gap_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_gap_slot)
+    _append(
+        ag_gap_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "turn 1"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t1_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
+        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "x" * 4096},
+        {"step_index": 5, "type": "USER_INPUT", "content": "turn 2"},
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_after_gap_foreign.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    inv_ag_gap, st_ag_gap = to.collect_agy_commands(
+        {"conversationId": ag_gap_slot, "artifactDirectoryPath": str(ag_gap_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_gap_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1500,
+    )
+    assert st_ag_gap["foreign_tainted"] is True
+    assert inv_ag_gap == []
+
+    # Interrupted Antigravity rebind scan (identity changed without `bound_at`, cooperative deadline
+    # expires on Stop 1) persists `awaiting_in_delta_bind=True` so Stop 2 still suppresses old-owner tests!
+    intr_slot = f"{SLOT}-r15-intr-rebind"
+    intr_brain, intr_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=intr_slot)
+    _seed_home_slot_cache(tmp_path, intr_slot, uuid=UUID, csid=CSID)
+    _append(
+        intr_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "owner A turn"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a1.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    intr_payload = {"conversationId": intr_slot, "artifactDirectoryPath": str(intr_brain), "workspacePaths": ["/workspace"]}
+    em_a, _, _ = to.advance_and_classify(intr_payload, intr_slot, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID)
+    assert len(em_a) == 1
+    # Owner A runs another test before out-of-band rebind to `foreign_uuid` (without `bound_at`):
+    _append(
+        intr_tr,
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a2_stale.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    _seed_home_slot_cache(tmp_path, intr_slot, uuid=foreign_uuid, csid="agent-new-owner")
+    # Stop 1 under new owner hits cooperative deadline immediately (`deadline = 0.0`):
+    em_b1, _, _ = to.advance_and_classify(
+        intr_payload,
+        intr_slot,
+        host="agy",
+        home=tmp_path,
+        agent_uuid=foreign_uuid,
+        client_session_id="agent-new-owner",
+        deadline=0.0,
+    )
+    assert em_b1 == []
+    # Stop 2 with fresh budget MUST still hold `awaiting_in_delta_bind=True` and NOT attribute `test_owner_a2_stale.py` to `foreign_uuid`!
+    em_b2, _, _ = to.advance_and_classify(
+        intr_payload,
+        intr_slot,
+        host="agy",
+        home=tmp_path,
+        agent_uuid=foreign_uuid,
+        client_session_id="agent-new-owner",
+        deadline=time.monotonic() + 30.0,
+    )
+    assert em_b2 == []
+
+    # 5) Subshells `(...)`, `cd "$TMPDIR/demo"`, `cd /tm*/demo`, unknown pytest CLI flags,
+    #    outer `status="ok"` masking `raw_governance.status="rebind_refused"`, and stale `bound_at`
+    #    clearing in `resolve_agy_turn_candidates`:
+    masked_refusal = json.dumps(
+        {
+            "success": True,
+            "status": "ok",
+            "raw_governance": {
+                "status": "rebind_refused",
+                "agent_uuid": foreign_uuid,
+                "client_session_id": "cb",
+            },
+        }
+    )
+    assert to._parse_valid_binding_json_lines(masked_refusal) is None
+    assert she._parse_onboard_json_lines(masked_refusal) is None
+
+    resolved_no_ts, _ = she.resolve_agy_turn_candidates(
+        [({"uuid": foreign_uuid, "client_session_id": "agent-new", "_is_new": True}, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "compaction"})],
+        current={"uuid": UUID, "client_session_id": CSID, "bound_at": "2026-12-20T00:00:00Z", "schema_version": 2, "slot": SLOT},
+        inherited=False,
+        slot=SLOT,
+    )
+    assert resolved_no_ts is not None
+    assert "bound_at" not in resolved_no_ts
+
+    for bad_shell_cmd in (
+        "cd /tmp && (cd /) && python3 -m pytest tests/test_a.py",
+        "(cd /tmp && pytest tests/test_a.py)",
+        'cd "$TMPDIR/demo" && python3 -m pytest tests/test_a.py',
+        'cd "$TMPDIR/demo" && .venv/bin/pytest tests/test_a.py',
+        "cd /tm*/demo && python3 -m pytest tests/test_a.py",
+        "cd /tm*/demo && .venv/bin/pytest tests/test_a.py",
+        "pytest --something-unrecognized tests/test_a.py",
+        "python3 -m pytest --something-unrecognized tests/test_a.py",
+    ):
+        v_sh = to.classify_test_command(
+            command=bad_shell_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r15:sh",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_sh["emit"] == "none", f"falsely emitted {bad_shell_cmd}: {v_sh}"
+
+
+
 
 
 
