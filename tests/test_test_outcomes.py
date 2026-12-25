@@ -179,6 +179,51 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_k_same["emit"] == "test_passed"
     assert v_k_same["resolved_after_s"] == pytest.approx(25.0)
 
+    # 6. Parameterized node IDs (`test_login[first]` vs `test_login[second]`) keep
+    # sanitized `targets` without parameter literals while maintaining distinct
+    # resolution `scope_keys`, and compound multi-pytest chains (`pytest A && pytest B`)
+    # are withheld as ambiguous_compound rather than blaming B for A's failure!
+    v_param_fail = to.classify_test_command(
+        command="pytest tests/test_user.py::test_login[first] -q",
+        output="1 failed in 0.10s\n",
+        exit_code="1",
+        slot="codex:param:u1",
+        home=tmp_path,
+        now=2000.0,
+    )
+    assert v_param_fail["emit"] == "test_failed"
+    assert v_param_fail["targets"] == ["tests/test_user.py::test_login"]
+    v_param_other = to.classify_test_command(
+        command="pytest tests/test_user.py::test_login[second] -q",
+        output="1 passed in 0.10s\n",
+        exit_code="0",
+        slot="codex:param:u1",
+        home=tmp_path,
+        now=2010.0,
+    )
+    assert v_param_other["emit"] == "test_passed"
+    assert v_param_other["resolved_after_s"] is None
+    v_param_same = to.classify_test_command(
+        command="pytest tests/test_user.py::test_login[first] -q",
+        output="1 passed in 0.10s\n",
+        exit_code="0",
+        slot="codex:param:u1",
+        home=tmp_path,
+        now=2022.0,
+    )
+    assert v_param_same["resolved_after_s"] == pytest.approx(22.0)
+
+    v_multi_pytest = to.classify_test_command(
+        command="pytest tests/test_a.py && pytest tests/test_b.py",
+        output="1 failed in 0.10s\n",
+        exit_code="1",
+        slot="codex:multi:u1",
+        home=tmp_path,
+        now=3000.0,
+    )
+    assert v_multi_pytest["emit"] == "none"
+    assert v_multi_pytest["kind"] == "ambiguous_compound"
+
 
 def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -202,9 +247,12 @@ def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN_FILE", str(tmp_path / "missing.tok"))
     assert to.resolve_operator_token(tmp_path) == ""
 
-    # 2. `--client-secret 2>/dev/null secret_test.py` (both shell and direct argv) fails closed to targets=[]!
+    # 2. Both spaced (`--client-secret 2>/dev/null`) and attached (`--client-secret</dev/null`)
+    # unknown flags fail closed to targets=[]!
     for cmd in (
         "pytest --client-secret 2>/dev/null secret_test.py tests/test_auth.py",
+        "pytest --client-secret</dev/null secret_test.py tests/test_auth.py",
+        "pytest --client-secret< /dev/null secret_test.py tests/test_auth.py",
         ["pytest", "--client-secret", "2>/dev/null", "secret_test.py", "tests/test_auth.py"],
     ):
         verdict = to.classify_test_command(
@@ -243,10 +291,11 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
     )
     assert len(delivered) == 1
 
-    # Mid-turn rebind (no new `task_started`, identity A ran `c_mid` and then slot rebound to B before Stop):
-    # B must NOT receive A's `c_mid`!
+    # Mid-turn rebind EVEN AFTER a new `task_started` (identity A started a new turn,
+    # ran `c_mid`, and then the slot rebound to B before Stop): B must NOT receive A's `c_mid`!
     _append(
         codex_transcript,
+        {"type": "event_msg", "payload": {"type": "task_started"}},
         _codex_cmd("c_mid", "pytest tests/test_mid.py -q", status="failed", code=1, output="1 failed in 0.1s\n"),
     )
     new_uuid = "11111111-2222-4333-8444-555555555555"
@@ -343,6 +392,143 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
     # Only post-block `tests/test_post_block.py` is collected (pre-block run is excluded)!
     assert len(inv_ok) == 1
     assert inv_ok[0]["command"]["targets"] == ["tests/test_post_block.py"]
+
+
+def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_bg_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Covers high step_index in truncated tail window, empty/corrupt slices (`[-0:]`),
+    real Antigravity `Created At:`/`Completed At:` prefixes on spilled output and
+    background tasks, wakeup `SYSTEM_MESSAGE` completions, and deadline rollback of
+    popped `pending_tasks`.
+    """
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    brain_slot, transcript = _trusted_agy_paths(tmp_path, monkeypatch)
+    steps_dir = brain_slot / ".system_generated" / "steps" / "502"
+    steps_dir.mkdir(parents=True, exist_ok=True)
+    spill_file = steps_dir / "output.txt"
+    spill_file.write_text(
+        "[test-cache] MISS — running pytest\n"
+        + ("line\n" * 100)
+        + "===== 9 passed in 0.44s =====\n",
+        encoding="utf-8",
+    )
+    os.chmod(spill_file, 0o600)
+
+    # 1) High step_index (500+) inside a small tail window, real `Created At:`/`Completed At:`
+    #    spilled output header, plus a background task launch at step 504:
+    _append(
+        transcript,
+        {"step_index": 500, "type": "USER_INPUT", "content": "run tests"},
+        {
+            "step_index": 501,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "./scripts/dev/test-cache.sh --quick -- tests/test_spilled.py"}}],
+        },
+        {
+            "step_index": 502,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": (
+                "Created At: 2026-12-25T03:32:10-07:00\n"
+                "Completed At: 2026-12-25T03:32:18-07:00\n"
+                f"The tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}.\n\n"
+                "Here is a preview with the middle of the output truncated:\n"
+                "Command exited with code 0.\n\nCommand output:\ntruncated preview\n"
+            ),
+        },
+        {
+            "step_index": 503,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_bg.py -q"}}],
+        },
+        {
+            "step_index": 504,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": (
+                "Created At: 2026-12-25T03:36:26-07:00\n"
+                f"Tool is running as a background task with task id: {SLOT}/task-504\n"
+                "Task Description: pytest tests/test_bg.py -q\n"
+            ),
+        },
+        {"step_index": 505, "type": "PLANNER_RESPONSE", "content": "waiting for background task"},
+    )
+    payload_dict = {"conversationId": SLOT, "artifactDirectoryPath": str(brain_slot)}
+
+    # Small read_bound forces win_start > 0 while step_index is 500+:
+    inv1, st1 = to.collect_agy_commands(payload_dict, {}, slot=SLOT, read_bound=4096)
+    assert len(inv1) == 1
+    assert inv1[0]["command"]["targets"] == ["tests/test_spilled.py"]
+    assert inv1[0]["cache_miss"] is True
+    assert "9 passed in 0.44s" in inv1[0]["output"]
+    assert f"{SLOT}/task-504" in st1["pending_tasks"]
+
+    # Commit Turn 1 via advance_and_classify:
+    emitted1, _, _ = to.advance_and_classify(
+        payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID
+    )
+    assert len(emitted1) == 1
+    assert emitted1[0][1]["emit"] == "test_passed"
+
+    # 2) Background task completion wakes the agent as the boundary SYSTEM_MESSAGE of Turn 2:
+    _append(
+        transcript,
+        {
+            "step_index": 506,
+            "type": "SYSTEM_MESSAGE",
+            "content": (
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                "<SYSTEM_MESSAGE>\n"
+                f'[Message] timestamp=2026-12-25T10:37:14Z sender={SLOT}/task-504 priority=MESSAGE_PRIORITY_HIGH content=Task id "{SLOT}/task-504" finished with result:\n'
+                "Duration: 4s\nCommand exited with code 0.\n\nCommand output:\n7 passed in 0.30s\n"
+                "</SYSTEM_MESSAGE>"
+            ),
+        },
+        {"step_index": 507, "type": "PLANNER_RESPONSE", "content": "Background tests passed."},
+    )
+
+    # Simulate budget exhaustion right before classification (collection runs, classification rolls back):
+    real_collect = to.collect_agy_commands
+
+    def collect_then_expire(*args, **kwargs):
+        kwargs["deadline"] = None
+        return real_collect(*args, **kwargs)
+
+    monkeypatch.setattr(to, "collect_agy_commands", collect_then_expire)
+    emitted_expired, _, hit = to.advance_and_classify(
+        payload_dict,
+        SLOT,
+        host="agy",
+        home=tmp_path,
+        agent_uuid=UUID,
+        client_session_id=CSID,
+        deadline=time.monotonic() - 1.0,
+    )
+    assert hit is True
+    assert emitted_expired == []
+    monkeypatch.setattr(to, "collect_agy_commands", real_collect)
+
+    # Replay with normal budget: rolled-back pending_tasks still has task-504 and emits cleanly!
+    emitted2, _, hit2 = to.advance_and_classify(
+        payload_dict,
+        SLOT,
+        host="agy",
+        home=tmp_path,
+        agent_uuid=UUID,
+        client_session_id=CSID,
+        deadline=time.monotonic() + 5.0,
+    )
+    assert hit2 is False
+    assert len(emitted2) == 1
+    assert emitted2[0][1]["emit"] == "test_passed"
+    assert emitted2[0][1]["passed"] == 7
+    assert emitted2[0][1]["targets"] == ["tests/test_bg.py"]
+
+    # 3) Empty current turn (`USER_INPUT` at EOF after prior commands) never leaks historical runs via `[-0:]`:
+    _append(transcript, {"step_index": 508, "type": "USER_INPUT", "content": "next"})
+    inv_empty, _ = to.collect_agy_commands(payload_dict, {}, slot=SLOT)
+    assert inv_empty == []
 
 
 def test_helper_budget_timeout_inherits_from_base_exception():

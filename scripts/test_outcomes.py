@@ -70,7 +70,7 @@ from activity_observer import (  # noqa: E402
 )
 from stop_hook_event import (  # noqa: E402
     _AGY_TRANSCRIPT_TAIL_BYTES,
-    _agy_current_turn_slice,
+    _agy_current_turn_slice_detailed,
     _agy_transcript_candidates,
     _dir_is_safe_owned,
     _has_conflicting_agy_slot_ids,
@@ -133,9 +133,10 @@ _PYTEST_FAILURE_EVIDENCE = re.compile(
 )
 _TEST_PREFILTER = re.compile(r"\bpy\.?test\b|test-cache\.sh")
 _REDIRECT = re.compile(r"(?:\d*>>?)(?!&)\s*(['\"]?)([^\s;|&>()'\"]+)\1")
-_REDIRECT_OP_TOKEN_RE = re.compile(r"^(?:\d*>>?|\d*<|&>>?)$")
+_REDIRECT_OP_TOKEN_RE = re.compile(r"^(?:\d*>>?|\d*<<?-?|\d*[<>]&|&>>?)$")
+_LEADING_REDIR_OP_RE = re.compile(r"^(?:<<-?|>>|[<>]&|<>|>\|?|<)")
 _CLEAN_TARGET_RE = re.compile(
-    r"^([A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\.py(?:::[A-Za-z_][A-Za-z0-9_:]*)?)(?:\[.*\])?$"
+    r"^([A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\.py(?:::[A-Za-z_][A-Za-z0-9_:]*)?)(\[.*\])?$"
 )
 _SAFE_DIR_ARG_RE = re.compile(r"^[A-Za-z0-9_./-]{1,200}$")
 _TARGET_SCRUB_RE = re.compile(
@@ -161,6 +162,9 @@ _TOKEN_LINE_RE = re.compile(
 )
 _ENV_KV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 _AGY_HEADER_EXIT_CODE_RE = re.compile(r"^Command exited with code (-?\d+)\.\s*$", re.MULTILINE)
+_AGY_STEP_META_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:Created At|Completed At):\s*[^\r\n]*\r?\n)+"
+)
 _AGY_BG_TASK_RE = re.compile(
     r"^\s*Tool is running as a background task with task id:\s*([^\s\"'<>]+)"
 )
@@ -636,8 +640,18 @@ def _looks_like_test_path(path: str) -> bool:
     )
 
 
+def _strip_agy_step_timestamps(text: str) -> str:
+    """Strip leading Antigravity `Created At:` / `Completed At:` header lines."""
+    return _AGY_STEP_META_PREFIX_RE.sub("", text, count=1)
+
+
 def _strip_shell_redirect_tokens(args: list[str]) -> list[str]:
-    """Remove shell redirect tokens and their targets before parsing runner flags."""
+    """Remove shell redirect operators/targets while preserving attached word prefixes.
+
+    For ``--client-secret</dev/null``, POSIX tokenization attaches ``</dev/null``
+    to ``--client-secret`` because non-digit prefixes are not IO_NUMBER fds; we
+    retain ``--client-secret`` so unknown-flag detection still fails closed.
+    """
     cleaned: list[str] = []
     idx = 0
     n = len(args)
@@ -646,8 +660,21 @@ def _strip_shell_redirect_tokens(args: list[str]) -> list[str]:
         if _REDIRECT_OP_TOKEN_RE.match(tok):
             idx += 2
             continue
-        if ">" in tok or "<" in tok:
-            idx += 1
+        pos_lt = tok.find("<")
+        pos_gt = tok.find(">")
+        redir_positions = [p for p in (pos_lt, pos_gt) if p >= 0]
+        if redir_positions:
+            rpos = min(redir_positions)
+            prefix = tok[:rpos]
+            rest = tok[rpos:]
+            is_fd_or_combined = (not prefix) or prefix.isdigit() or (
+                prefix == "&" and rest.startswith(">")
+            )
+            if not is_fd_or_combined:
+                cleaned.append(prefix)
+            op_match = _LEADING_REDIR_OP_RE.match(rest)
+            after_op = rest[op_match.end() :] if op_match else rest[1:]
+            idx += 1 if after_op else 2
             continue
         cleaned.append(tok)
         idx += 1
@@ -661,10 +688,12 @@ def _parse_runner_args(
 
     If ANY unrecognized ``-*`` option flag appears, ``targets`` and ``scope_keys``
     both fail closed to ``[]`` so unknown flag operands (e.g.
-    ``--client-secret 2>/dev/null secret_test.py``) can never enter ``targets``.
+    ``--client-secret 2>/dev/null secret_test.py`` or
+    ``--client-secret</dev/null secret_test.py``) can never enter ``targets``.
     """
     args = list(raw_args) if is_argv else _strip_shell_redirect_tokens(raw_args)
     targets: list[str] = []
+    target_scopes: list[tuple[str, str]] = []
     dir_args: list[str] = []
     selectors: list[str] = []
     has_non_exec = False
@@ -711,6 +740,7 @@ def _parse_runner_args(
         match = _CLEAN_TARGET_RE.match(tok)
         if match:
             target = match.group(1)
+            param_suffix = match.group(2) or ""
             file_part = target.split("::", 1)[0]
             if (
                 len(target) <= 200
@@ -718,6 +748,7 @@ def _parse_runner_args(
                 and _looks_like_test_path(file_part)
             ):
                 targets.append(target)
+                target_scopes.append((target, param_suffix))
         elif (
             _SAFE_DIR_ARG_RE.match(tok)
             and not tok.endswith(".py")
@@ -735,8 +766,15 @@ def _parse_runner_args(
         sel_digest = hashlib.sha256("\x00".join(selectors).encode("utf-8")).hexdigest()[:12]
         sel_suffix = f"#sel:{sel_digest}"
 
-    if dedup_targets:
-        scope_keys = [f"{t}{sel_suffix}" for t in dedup_targets]
+    if target_scopes:
+        scope_keys = []
+        for t, param_suffix in sorted(set(target_scopes))[:32]:
+            param_tag = (
+                f"#param:{hashlib.sha256(param_suffix.encode('utf-8')).hexdigest()[:12]}"
+                if param_suffix
+                else ""
+            )
+            scope_keys.append(f"{t}{param_tag}{sel_suffix}")
     elif dir_args:
         scope_keys = [
             f"dir:{hashlib.sha256(d.encode('utf-8')).hexdigest()[:16]}{sel_suffix}"
@@ -967,9 +1005,15 @@ def extract_command_metadata(raw_command: str | list[str]) -> dict[str, Any]:
     non_exec = False
     inner_ambig = False
     inline_written: set[str] = set()
+    saw_test_clause = False
+    clause_after_test = False
 
     for clause in clauses:
         ck, cr, ctc, ct, csc, cne, cia, cw = _inspect_clause(clause)
+        if saw_test_clause and ck:
+            clause_after_test = True
+        if "test" in ck:
+            saw_test_clause = True
         kinds.update(ck)
         test_clause_count += ctc
         if runner is None and cr is not None:
@@ -982,7 +1026,13 @@ def extract_command_metadata(raw_command: str | list[str]) -> dict[str, Any]:
 
     has_test_cmd = "test" in kinds
     has_other_cmd = "other" in kinds
-    ambiguous_shell = bool(has_other_cmd or inner_ambig or (operators & {"|", "||", "&"}))
+    ambiguous_shell = bool(
+        has_other_cmd
+        or inner_ambig
+        or test_clause_count > 1
+        or clause_after_test
+        or (operators & {"|", "||", "&"})
+    )
     pytest_only_in_heredoc = (
         not has_test_cmd
         and not bool(_TEST_PREFILTER.search(stripped))
@@ -1408,20 +1458,18 @@ def collect_codex_commands(
             break
 
     if identity_changed:
-        # Without an explicit bind timestamp inside the rollout transcript, a
-        # mid-turn rebind from identity A to B cannot attribute earlier commands
-        # in the turn safely; only attribute if a fresh `task_started` occurred
-        # strictly after A's saved watermark (`offset`).
-        if not same or last_turn_idx is None:
-            return [], {
-                "schema_version": SCHEMA_VERSION,
-                "inode": info.st_ino,
-                "device": info.st_dev,
-                "offset": end,
-                "completed": completed,
-            }
-        entries = entries[last_turn_idx + 1 :]
-    elif last_turn_idx is not None:
+        # Without an explicit bind boundary in the rollout transcript, any
+        # commands between identity A's last Stop and identity B's first Stop
+        # (even after a new `task_started`) could have run before B bound;
+        # suppress the transition window and advance the cursor under B.
+        return [], {
+            "schema_version": SCHEMA_VERSION,
+            "inode": info.st_ino,
+            "device": info.st_dev,
+            "offset": end,
+            "completed": completed,
+        }
+    if last_turn_idx is not None:
         entries = entries[last_turn_idx + 1 :]
     elif not same or start > offset:
         return [], {
@@ -1508,7 +1556,7 @@ def _read_agy_spilled_head_and_tail(
 ) -> tuple[str, str]:
     if not transcript_path or "file://" not in header_text:
         return "", ""
-    match = _AGY_TRUNCATION_SPILL_RE.match(header_text)
+    match = _AGY_TRUNCATION_SPILL_RE.match(_strip_agy_step_timestamps(header_text))
     if not match:
         return "", ""
     spilled_path = match.group(1).rstrip(".,;:)")
@@ -1680,23 +1728,26 @@ def collect_agy_commands(
         }
 
     raw_lines = complete_bytes.split(b"\n")[:-1]
-    # Compute exact absolute file byte end offset for each raw line:
+    if identity_changed:
+        # Suppress the ambiguous rebind transition window and clear any
+        # pending background tasks launched under the prior identity.
+        return [], {
+            "schema_version": SCHEMA_VERSION,
+            "inode": info.st_ino,
+            "device": info.st_dev,
+            "offset": end,
+            "completed": completed,
+            "pending_tasks": {},
+        }
+
+    # Compute exact absolute file byte end offset for each raw line and decode
+    # all valid JSON objects once (never indexing raw_lines by step_index!).
     line_abs_ends: list[int] = []
     pos_cursor = win_start
+    all_decoded_with_ends: list[tuple[int, dict[str, Any]]] = []
     for rline in raw_lines:
         pos_cursor += len(rline) + 1
         line_abs_ends.append(pos_cursor)
-
-    turn_entries, found_start, boundary_line_idx, reached_bof = _agy_current_turn_slice(
-        raw_lines, truncated_at_start=win_start > 0
-    )
-    # Compute starting raw_lines index corresponding to `turn_entries`:
-    start_line_idx = (boundary_line_idx + 1) if boundary_line_idx is not None else 0
-    # Assemble `(abs_end, entry)` pairs for `turn_entries` accurately by aligning
-    # from the tail of non-empty decoded lines in `raw_lines[start_line_idx:]`:
-    decoded_with_ends: list[tuple[int, Mapping[str, Any]]] = []
-    for l_idx in range(start_line_idx, len(raw_lines)):
-        rline = raw_lines[l_idx]
         if not rline.strip():
             continue
         try:
@@ -1704,19 +1755,27 @@ def collect_agy_commands(
         except (ValueError, RecursionError):
             continue
         if isinstance(ent, dict):
-            decoded_with_ends.append((line_abs_ends[l_idx], ent))
+            all_decoded_with_ends.append((pos_cursor, ent))
 
-    if len(decoded_with_ends) > len(turn_entries):
-        decoded_with_ends = decoded_with_ends[-len(turn_entries) :]
+    turn_entries, found_start, _boundary_step, reached_bof, corrupt_or_gapped = (
+        _agy_current_turn_slice_detailed(raw_lines, truncated_at_start=win_start > 0)
+    )
+    if turn_entries:
+        turn_start_pos = max(0, len(all_decoded_with_ends) - len(turn_entries))
+        decoded_with_ends: list[tuple[int, Mapping[str, Any]]] = list(
+            all_decoded_with_ends[turn_start_pos:]
+        )
+    else:
+        turn_start_pos = len(all_decoded_with_ends)
+        decoded_with_ends = []
 
     # Always slice after the newest Stop-hook block inside the current turn so
-    # commands from an earlier blocked Stop attempt (including before a rebind)
-    # are never re-attributed at the closing Stop!
+    # commands from an earlier blocked Stop attempt are never re-attributed.
     last_block_pos: int | None = None
     for idx, (_ae, ent) in enumerate(decoded_with_ends):
         if ent.get("type") == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(ent):
             last_block_pos = idx
-    if not (found_start or reached_bof) and last_block_pos is None:
+    if (corrupt_or_gapped or not (found_start or reached_bof)) and last_block_pos is None:
         if same:
             return [], {
                 "schema_version": SCHEMA_VERSION,
@@ -1729,20 +1788,20 @@ def collect_agy_commands(
         return None
     if last_block_pos is not None:
         decoded_with_ends = decoded_with_ends[last_block_pos + 1 :]
-
-    if identity_changed and same:
-        # On a rebind without a new turn boundary or Stop-hook block strictly
-        # after `prev_offset`, refuse attributing pre-rebind commands to the new identity.
-        turn_start_end = decoded_with_ends[0][0] if decoded_with_ends else end
-        if turn_start_end <= prev_offset:
-            return [], {
-                "schema_version": SCHEMA_VERSION,
-                "inode": info.st_ino,
-                "device": info.st_dev,
-                "offset": end,
-                "completed": completed,
-                "pending_tasks": {},
-            }
+    elif found_start and not corrupt_or_gapped:
+        # Include any wakeup SYSTEM_MESSAGE run that opened this turn (e.g. a
+        # background task completion waking the agent after the previous turn
+        # closed) so authenticated `slot/task-*` completions are not skipped.
+        wakeup_sys: list[tuple[int, Mapping[str, Any]]] = []
+        k = turn_start_pos - 1
+        while k >= 0 and all_decoded_with_ends[k][1].get("type") == "SYSTEM_MESSAGE":
+            if _is_agy_stop_hook_block(all_decoded_with_ends[k][1]):
+                break
+            wakeup_sys.append(all_decoded_with_ends[k])
+            k -= 1
+        if wakeup_sys:
+            wakeup_sys.reverse()
+            decoded_with_ends = wakeup_sys + decoded_with_ends
 
     seen = set(completed)
     invocations: list[dict[str, Any]] = []
@@ -1813,7 +1872,7 @@ def collect_agy_commands(
                     processed_end = abs_end
                 continue
             content = str(entry.get("content") or "")
-            bg_match = _AGY_BG_TASK_RE.match(content)
+            bg_match = _AGY_BG_TASK_RE.match(_strip_agy_step_timestamps(content))
             if bg_match:
                 task_id = bg_match.group(1).rstrip(".,;:)")
                 if task_id.startswith(f"{slot}/task-"):
@@ -1891,6 +1950,8 @@ def collect_agy_commands(
                 "ts": _parse_entry_timestamp(entry.get("created_at") or entry.get("timestamp")),
                 "cursor_end": abs_end,
                 "call_key": key,
+                "bg_task_id": task_id,
+                "bg_cmd_meta": cmd_meta,
             })
             continue
 
@@ -1986,6 +2047,10 @@ def advance_and_classify(
                 for skipped in invocations[idx:]:
                     if skipped.get("call_key"):
                         unclassified_keys.add(str(skipped["call_key"]))
+                    if skipped.get("bg_task_id") and isinstance(skipped.get("bg_cmd_meta"), dict):
+                        pt = next_state.get("pending_tasks")
+                        if isinstance(pt, dict):
+                            pt[str(skipped["bg_task_id"])] = skipped["bg_cmd_meta"]
                 break
             verdict = classify_test_command(
                 command=inv["command"],

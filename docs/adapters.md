@@ -39,7 +39,7 @@ to be present.
 | Workspace briefing | dirty sibling worktrees, opt-out available | skipped to preserve the synchronous SessionStart budget |
 | Session end | sub-second best-effort lease cleanup; Stop owns governance delivery | bounded lease cleanup only; Stop owns governance delivery |
 | Stop response | `last_assistant_message`; tool count is unavailable | `last_assistant_message`; tool count is unavailable |
-| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 15s inside the 30s hook |
+| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 13s inside the 30s hook |
 | Lazy identity defaults | `claude-<workspace>`, model type `claude-code` | `codex-<workspace>`, model type `codex` |
 
 `scripts/edit_hook_event.py` owns edit normalization. A Codex patch may name
