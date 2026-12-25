@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Mapping, Sequence
@@ -2726,48 +2727,156 @@ def _agy_turn_mint_marker_path(slot: str) -> Path:
 
 
 _AGY_PRETOOL_INJECT_TTL_S = 7 * 86400.0
-_AGY_PRETOOL_INJECT_SWEEP_IDLE_S = 86400.0
-_AGY_PRETOOL_INJECT_MAX = 2048
+_AGY_PRETOOL_INJECT_PINNED_TTL_S = 30 * 86400.0
+_AGY_PRETOOL_INJECT_SWEEP_IDLE_S = _AGY_PRETOOL_INJECT_TTL_S
+_AGY_PRETOOL_INJECT_MAX = 512
+_AGY_PRETOOL_INJECT_MAX_BYTES = 262144
+_AGY_PRETOOL_INJECT_READ_MAX_BYTES = 2097152
 
 
 def _agy_pretool_inject_safe_slot(slot: str) -> str:
     return "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)[:64]
 
 
+def _agy_pretool_inject_dir() -> Path:
+    return Path.home() / ".unitares" / "agy-pretool-inject"
+
+
 def _agy_pretool_inject_path(slot: str) -> Path:
-    safe = _agy_pretool_inject_safe_slot(slot)
-    return Path.home() / ".unitares" / f".agy-pretool-inject-{safe}.json"
+    slot_clean = (slot or "").strip()
+    safe = _agy_pretool_inject_safe_slot(slot_clean)
+    digest = hashlib.sha256(slot_clean.encode("utf-8")).hexdigest()[:16]
+    return _agy_pretool_inject_dir() / f"inj-{safe}-{digest}.json"
 
 
-def _sweep_stale_agy_pretool_inject_files(parent: Path, *, now: float) -> None:
-    """Best-effort age sweep of idle ``.agy-pretool-inject-*.json`` files."""
-    if not _dir_is_safe_owned(parent):
-        return
-    uid = os.getuid()
-    scanned = 0
+def _file_has_live_pinned_agy_receipt(path: Path, *, now: float) -> bool:
+    fd = _open_regular_transcript_fd(str(path), check_write_bits=True)
+    if fd is None:
+        return False
     try:
-        with os.scandir(str(parent)) as it:
-            for dent in it:
-                scanned += 1
-                if scanned > 128:
-                    break
-                name = dent.name
-                if not (
-                    name.startswith(".agy-pretool-inject-") and name.endswith(".json")
-                ):
-                    continue
-                try:
-                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
-                        continue
-                    st = dent.stat(follow_symlinks=False)
-                    if st.st_uid != uid:
-                        continue
-                    if (now - float(st.st_mtime)) > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
-                        os.unlink(dent.path)
-                except OSError:
-                    continue
+        raw = os.read(fd, _AGY_PRETOOL_INJECT_READ_MAX_BYTES).decode(
+            "utf-8", errors="replace"
+        ).strip()
     except OSError:
-        return
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if not raw:
+        return False
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("records"), list):
+        return False
+    for item in parsed["records"]:
+        if not isinstance(item, dict) or item.get("pinned") is not True:
+            continue
+        raw_ts = item.get("ts")
+        if (
+            isinstance(raw_ts, (int, float))
+            and not isinstance(raw_ts, bool)
+            and (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_PINNED_TTL_S
+        ):
+            return True
+    return False
+
+
+def _sweep_stale_agy_pretool_inject_files(inject_dir: Path, *, now: float) -> None:
+    """Best-effort age sweep of expired Antigravity injection receipt files."""
+    uid = os.getuid()
+    if _dir_is_safe_owned(inject_dir):
+        matched_count = 0
+        total_dentries = 0
+        try:
+            with os.scandir(str(inject_dir)) as it:
+                for dent in it:
+                    total_dentries += 1
+                    if total_dentries > 4096 or matched_count >= 256:
+                        break
+                    name = dent.name
+                    is_json = name.startswith("inj-") and name.endswith(".json")
+                    is_tmp = name.startswith(".tmp-inj-") and name.endswith(".tmp")
+                    is_lock = name.startswith("inj-") and name.endswith(".json.lock")
+                    if not (is_json or is_tmp or is_lock):
+                        continue
+                    matched_count += 1
+                    try:
+                        if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
+                            continue
+                        st = dent.stat(follow_symlinks=False)
+                        if st.st_uid != uid:
+                            continue
+                        age_s = now - float(st.st_mtime)
+                        if is_tmp:
+                            if age_s > 3600.0:
+                                os.unlink(dent.path)
+                        elif is_lock:
+                            if age_s > _AGY_PRETOOL_INJECT_PINNED_TTL_S:
+                                os.unlink(dent.path)
+                        elif age_s > _AGY_PRETOOL_INJECT_PINNED_TTL_S:
+                            os.unlink(dent.path)
+                        elif age_s > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+                            if not _file_has_live_pinned_agy_receipt(
+                                Path(dent.path), now=now
+                            ):
+                                os.unlink(dent.path)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    legacy_root = inject_dir.parent
+    if _dir_is_safe_owned(legacy_root):
+        leg_matched = 0
+        leg_total = 0
+        try:
+            with os.scandir(str(legacy_root)) as it_leg:
+                for dent in it_leg:
+                    leg_total += 1
+                    if leg_total > 4096 or leg_matched >= 64:
+                        break
+                    name = dent.name
+                    if not (
+                        name.startswith(".agy-pretool-inject-")
+                        and name.endswith(".json")
+                    ):
+                        continue
+                    leg_matched += 1
+                    try:
+                        if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
+                            continue
+                        st = dent.stat(follow_symlinks=False)
+                        if st.st_uid != uid:
+                            continue
+                        if (now - float(st.st_mtime)) > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+                            os.unlink(dent.path)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+
+def _agy_turn_fp_from_boundary(
+    boundary_entry: Mapping[str, Any] | None,
+    *,
+    boundary_step: int | None,
+    boundary_offset: int | None,
+) -> str:
+    b_txt = (
+        json.dumps(boundary_entry, sort_keys=True, separators=(",", ":"))
+        if boundary_entry is not None
+        else ""
+    )
+    if boundary_step is not None:
+        material = f"step:{boundary_step}:{b_txt}"
+    elif boundary_offset is not None:
+        material = f"off:{boundary_offset}:{b_txt}"
+    else:
+        material = f"tail:{b_txt}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
 def _compute_agy_turn_fp_from_lines(
@@ -2776,13 +2885,15 @@ def _compute_agy_turn_fp_from_lines(
     truncated_at_start: bool,
     turn_boundary_step: int | None,
     found_turn_start: bool,
+    transcript_path: str = "",
+    has_partial_eof_write: bool = False,
 ) -> str:
-    """Compute a turn-scoped fingerprint that isolates stepless turns too."""
+    """Compute a turn-scoped fingerprint invariant across 2 MiB rollover."""
     if truncated_at_start and not found_turn_start:
         return ""
-    boundary_count = 0
-    last_boundary_text = ""
-    for raw in lines:
+    last_boundary_idx: int | None = None
+    last_boundary_entry: dict[str, Any] | None = None
+    for idx, raw in enumerate(lines):
         if not raw.strip():
             continue
         parsed = _decode_agy_transcript_line(raw)
@@ -2792,13 +2903,137 @@ def _compute_agy_turn_fp_from_lines(
         if etype == "USER_INPUT" or (
             etype == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(parsed)
         ):
-            boundary_count += 1
-            last_boundary_text = json.dumps(
-                parsed, sort_keys=True, separators=(",", ":")
-            )
-    prefix = "tail" if truncated_at_start else f"bof:{boundary_count}"
-    material = f"{prefix}:{turn_boundary_step}:{last_boundary_text}"
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+            last_boundary_idx = idx
+            last_boundary_entry = parsed
+    if turn_boundary_step is not None:
+        return _agy_turn_fp_from_boundary(
+            last_boundary_entry,
+            boundary_step=turn_boundary_step,
+            boundary_offset=None,
+        )
+    boundary_offset: int | None = None
+    if last_boundary_idx is None:
+        boundary_offset = 0 if not truncated_at_start else None
+    elif not truncated_at_start:
+        boundary_offset = sum(len(ln) + 1 for ln in lines[:last_boundary_idx])
+    elif transcript_path:
+        fd = _open_regular_transcript_fd(transcript_path, check_write_bits=False)
+        if fd is not None:
+            try:
+                fsize = os.fstat(fd).st_size
+                complete_end = fsize
+                ends_with_nl = bool(lines and lines[-1] == b"")
+                if has_partial_eof_write and fsize > 0:
+                    probe_start = max(0, fsize - 65536)
+                    os.lseek(fd, probe_start, os.SEEK_SET)
+                    tail_probe = os.read(fd, fsize - probe_start)
+                    last_nl = tail_probe.rfind(b"\n")
+                    if last_nl >= 0:
+                        complete_end = probe_start + last_nl + 1
+                        ends_with_nl = True
+                    else:
+                        complete_end = -1
+                if complete_end >= 0:
+                    if ends_with_nl:
+                        comp_lines = lines[:-1] if (lines and lines[-1] == b"") else lines
+                        if last_boundary_idx < len(comp_lines):
+                            dist = sum(
+                                len(ln) + 1 for ln in comp_lines[last_boundary_idx:]
+                            )
+                            if complete_end >= dist:
+                                boundary_offset = complete_end - dist
+                    elif last_boundary_idx < len(lines):
+                        dist = sum(
+                            len(ln) + 1 for ln in lines[last_boundary_idx:-1]
+                        ) + len(lines[-1])
+                        if complete_end >= dist:
+                            boundary_offset = complete_end - dist
+            except OSError:
+                boundary_offset = None
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return _agy_turn_fp_from_boundary(
+        last_boundary_entry,
+        boundary_step=None,
+        boundary_offset=boundary_offset,
+    )
+
+
+def _atomic_write_agy_pretool_payload(path: Path, encoded: bytes) -> None:
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".tmp-inj-", suffix=".tmp"
+    )
+    try:
+        try:
+            os.write(tmp_fd, encoded)
+            os.fchmod(tmp_fd, 0o600)
+        finally:
+            os.close(tmp_fd)
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _open_agy_pretool_lock_fd(path: Path) -> int | None:
+    lock_path = Path(f"{path}.lock")
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(str(lock_path), flags, 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            os.close(fd)
+            return None
+        if (st.st_mode & 0o077) != 0:
+            os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+
+def _encode_bounded_agy_pretool_payload(
+    slot_clean: str, records: list[dict[str, Any]], *, tfp_clean: str = ""
+) -> bytes:
+    cur = list(records)
+    while True:
+        encoded = json.dumps(
+            {"schema_version": 1, "slot": slot_clean, "records": cur},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(encoded) <= _AGY_PRETOOL_INJECT_MAX_BYTES or len(cur) <= 1:
+            return encoded
+        drop_idx: int | None = None
+        for idx, r in enumerate(cur):
+            if r.get("pinned") is True:
+                continue
+            if tfp_clean and _strict_str_id(r.get("turn_fp")) == tfp_clean and _strict_str_id(r.get("csid")):
+                continue
+            drop_idx = idx
+            break
+        if drop_idx is None:
+            for idx, r in enumerate(cur):
+                if r.get("pinned") is not True:
+                    drop_idx = idx
+                    break
+        if drop_idx is None:
+            drop_idx = 0
+        cur.pop(drop_idx)
 
 
 def record_agy_pretool_injection(
@@ -2820,50 +3055,59 @@ def record_agy_pretool_injection(
     parent = path.parent
     now = time.time()
     try:
+        parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not _dir_is_safe_owned(parent):
             return
-        flags = os.O_RDWR | os.O_CREAT
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd = os.open(str(path), flags, 0o600)
     except OSError:
         return
+    lock_fd = _open_agy_pretool_lock_fd(path)
+    if lock_fd is None:
+        return
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            return
-        if (st.st_mode & 0o077) != 0:
-            os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        os.lseek(fd, 0, os.SEEK_SET)
-        raw_existing = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
         records: list[dict[str, Any]] = []
-        if raw_existing:
+        cur_fd = _open_regular_transcript_fd(str(path), check_write_bits=True)
+        if cur_fd is not None:
             try:
-                parsed = json.loads(raw_existing)
-            except ValueError:
-                parsed = None
-            if (
-                isinstance(parsed, dict)
-                and parsed.get("schema_version") == 1
-                and parsed.get("slot") == safe_slot
-                and isinstance(parsed.get("records"), list)
-            ):
-                for item in parsed["records"]:
-                    if not isinstance(item, dict):
-                        continue
-                    raw_ts = item.get("ts")
-                    is_pin = item.get("pinned") is True
-                    if (
-                        isinstance(raw_ts, (int, float))
-                        and not isinstance(raw_ts, bool)
-                        and (
-                            is_pin
-                            or (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S
+                raw_existing = (
+                    os.read(cur_fd, _AGY_PRETOOL_INJECT_READ_MAX_BYTES)
+                    .decode("utf-8", errors="replace")
+                    .strip()
+                )
+            except OSError:
+                raw_existing = ""
+            finally:
+                try:
+                    os.close(cur_fd)
+                except OSError:
+                    pass
+            if raw_existing:
+                try:
+                    parsed = json.loads(raw_existing)
+                except ValueError:
+                    parsed = None
+                if (
+                    isinstance(parsed, dict)
+                    and parsed.get("schema_version") == 1
+                    and parsed.get("slot") in (slot_clean, safe_slot)
+                    and isinstance(parsed.get("records"), list)
+                ):
+                    for item in parsed["records"]:
+                        if not isinstance(item, dict):
+                            continue
+                        raw_ts = item.get("ts")
+                        is_pin = item.get("pinned") is True
+                        ttl_lim = (
+                            _AGY_PRETOOL_INJECT_PINNED_TTL_S
+                            if is_pin
+                            else _AGY_PRETOOL_INJECT_TTL_S
                         )
-                    ):
-                        records.append(item)
+                        if (
+                            isinstance(raw_ts, (int, float))
+                            and not isinstance(raw_ts, bool)
+                            and (now - float(raw_ts)) <= ttl_lim
+                        ):
+                            records.append(item)
         cid_clean = _strict_str_id(call_id)
         tool_clean = _strict_str_id(tool).casefold()
         tfp_clean = _strict_str_id(turn_fp)
@@ -2934,22 +3178,19 @@ def record_agy_pretool_injection(
                 pinned_recs + unpinned,
                 key=lambda x: float(x.get("ts") or 0.0),
             )
-        encoded = json.dumps(
-            {"schema_version": 1, "slot": safe_slot, "records": records},
-            separators=(",", ":"),
-        ).encode("utf-8")
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, encoded)
-        os.ftruncate(fd, len(encoded))
+        encoded = _encode_bounded_agy_pretool_payload(
+            slot_clean, records, tfp_clean=tfp_clean
+        )
+        _atomic_write_agy_pretool_payload(path, encoded)
     except OSError:
         return
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
         except OSError:
             pass
         try:
-            os.close(fd)
+            os.close(lock_fd)
         except OSError:
             pass
     _sweep_stale_agy_pretool_inject_files(parent, now=now)
@@ -2966,27 +3207,31 @@ def pin_agy_pretool_injection(slot: str, rec: Mapping[str, Any]) -> None:
     path = _agy_pretool_inject_path(slot_clean)
     if not _dir_is_safe_owned(path.parent):
         return
-    try:
-        flags = os.O_RDWR
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd = os.open(str(path), flags)
-    except OSError:
+    lock_fd = _open_agy_pretool_lock_fd(path)
+    if lock_fd is None:
         return
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        cur_fd = _open_regular_transcript_fd(str(path), check_write_bits=True)
+        if cur_fd is None:
             return
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        os.lseek(fd, 0, os.SEEK_SET)
-        raw = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
+        try:
+            raw = (
+                os.read(cur_fd, _AGY_PRETOOL_INJECT_READ_MAX_BYTES)
+                .decode("utf-8", errors="replace")
+                .strip()
+            )
+        finally:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
         if not raw:
             return
         parsed = json.loads(raw)
         if (
             not isinstance(parsed, dict)
             or parsed.get("schema_version") != 1
-            or parsed.get("slot") != safe_slot
+            or parsed.get("slot") not in (slot_clean, safe_slot)
             or not isinstance(parsed.get("records"), list)
         ):
             return
@@ -3015,19 +3260,21 @@ def pin_agy_pretool_injection(slot: str, rec: Mapping[str, Any]) -> None:
                 changed = True
                 break
         if changed:
-            encoded = json.dumps(parsed, separators=(",", ":")).encode("utf-8")
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, encoded)
-            os.ftruncate(fd, len(encoded))
+            encoded = _encode_bounded_agy_pretool_payload(
+                slot_clean,
+                [r for r in parsed["records"] if isinstance(r, dict)],
+                tfp_clean=target_tfp,
+            )
+            _atomic_write_agy_pretool_payload(path, encoded)
     except (OSError, ValueError):
         return
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
         except OSError:
             pass
         try:
-            os.close(fd)
+            os.close(lock_fd)
         except OSError:
             pass
 
@@ -3047,7 +3294,11 @@ def load_agy_pretool_injections(slot: str) -> list[dict[str, Any]]:
     st_mtime = 0.0
     try:
         st_mtime = float(os.fstat(fd).st_mtime)
-        raw = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
+        raw = (
+            os.read(fd, _AGY_PRETOOL_INJECT_READ_MAX_BYTES)
+            .decode("utf-8", errors="replace")
+            .strip()
+        )
     except OSError:
         return []
     finally:
@@ -3064,7 +3315,7 @@ def load_agy_pretool_injections(slot: str) -> list[dict[str, Any]]:
     if (
         not isinstance(parsed, dict)
         or parsed.get("schema_version") != 1
-        or parsed.get("slot") != safe_slot
+        or parsed.get("slot") not in (slot_clean, safe_slot)
         or not isinstance(parsed.get("records"), list)
     ):
         return []
@@ -3075,10 +3326,13 @@ def load_agy_pretool_injections(slot: str) -> list[dict[str, Any]]:
             continue
         raw_ts = item.get("ts")
         is_pin = item.get("pinned") is True
+        ttl_lim = (
+            _AGY_PRETOOL_INJECT_PINNED_TTL_S if is_pin else _AGY_PRETOOL_INJECT_TTL_S
+        )
         if (
             isinstance(raw_ts, (int, float))
             and not isinstance(raw_ts, bool)
-            and (is_pin or (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S)
+            and (now - float(raw_ts)) <= ttl_lim
         ):
             out.append(item)
     if not out and st_mtime > 0.0 and (now - st_mtime) > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
@@ -3287,6 +3541,8 @@ def _inspect_current_turn_agy_onboards_internal(
         truncated_at_start=truncated_at_start,
         turn_boundary_step=turn_boundary_step,
         found_turn_start=found_turn_start,
+        transcript_path=transcript_path_used,
+        has_partial_eof_write=has_partial_eof_write,
     )
     last_step: int | None = None
     for entry in reversed(turn_entries):
@@ -4448,6 +4704,9 @@ def _recover_agy_identity_with_status(
     if not slot_clean:
         return _RECOVER_NONE
     payload = _decode_payload(raw)
+    raw_conv_id = str(
+        payload.get("conversationId") or payload.get("session_id") or ""
+    ).strip()
     slot_live_before_turn = False
     try:
         try:
@@ -4466,9 +4725,15 @@ def _recover_agy_identity_with_status(
             Path(workspace).expanduser().resolve(),
             raw if isinstance(raw, str) else json.dumps(payload),
         )
+        prior_hsid = (
+            _strict_str_id(prior_rec.get("host_session_id"))
+            if isinstance(prior_rec, dict)
+            else ""
+        )
         if (
             isinstance(prior_rec, dict)
             and prior_rec.get("prior_process") is not True
+            and (not prior_hsid or not raw_conv_id or prior_hsid == raw_conv_id)
             and _strict_str_id(prior_rec.get("uuid"))
             and _strict_str_id(prior_rec.get("client_session_id"))
         ):
@@ -4533,13 +4798,28 @@ def _recover_agy_identity_with_status(
         state_uuid = str(current.get("uuid") or "").strip()
         state_csid = str(current.get("client_session_id") or "").strip()
         state_inherited = bool(current.get("prior_process"))
+        cur_hsid = _strict_str_id(current.get("host_session_id"))
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid, state_csid):
                 state_inherited = True
+        if (
+            cur_hsid
+            and raw_conv_id
+            and cur_hsid != raw_conv_id
+            and state_uuid
+            and state_csid
+            and not state_inherited
+        ):
+            return None
+        eff_current = (
+            {}
+            if (cur_hsid and raw_conv_id and cur_hsid != raw_conv_id)
+            else current
+        )
         resolved, matched = resolve_agy_turn_candidates(
             candidates,
-            current=current,
-            inherited=state_inherited,
+            current=eff_current,
+            inherited=state_inherited or bool(cur_hsid and raw_conv_id and cur_hsid != raw_conv_id),
             slot=slot_clean,
             truncated_without_start=truncated_without_start,
             refusal_steps=refusal_steps,
@@ -4555,6 +4835,8 @@ def _recover_agy_identity_with_status(
         if matched:
             matched_existing = True
         if resolved is not None:
+            if raw_conv_id:
+                resolved = {**resolved, "host_session_id": raw_conv_id}
             chosen = resolved
             return resolved
         return None

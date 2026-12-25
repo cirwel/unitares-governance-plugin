@@ -535,6 +535,9 @@ def run_onboard(
     }
     now_iso = datetime.now(timezone.utc).isoformat()
     new_cache["cache_bound_at"] = now_iso
+    clean_host_sid = (host_session_id or "").strip()
+    if clean_host_sid and _HOST_SESSION_ID_RE.match(clean_host_sid):
+        new_cache["host_session_id"] = clean_host_sid
     if parsed.get("is_new") is not False and effective_origin not in {
         HARNESS_BACKSTOP_ORIGIN,
         ORCHESTRATED_RESUME_ORIGIN,

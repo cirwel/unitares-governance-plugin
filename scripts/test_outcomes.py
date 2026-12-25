@@ -739,6 +739,7 @@ def _slot_home_binding_metadata(
     slot: str,
     agent_uuid: str,
     client_session_id: str,
+    expected_raw_session_id: str = "",
 ) -> tuple[bool, float | None, str, int]:
     """Fail-closed validation of ``(binding_valid, bound_at_ts, bind_tag, cache_gen)`` from HOME primary slot cache.
 
@@ -767,6 +768,9 @@ def _slot_home_binding_metadata(
         or data.get("schema_version") != 2
         or data.get("prior_process") is True
     ):
+        return False, None, "", cache_gen
+    cached_hsid = str(data.get("host_session_id") or "").strip()
+    if cached_hsid and expected_raw_session_id and cached_hsid != expected_raw_session_id:
         return False, None, "", cache_gen
     if (
         str(data.get("uuid") or "") != agent_uuid
@@ -2971,16 +2975,18 @@ def _prune_stale_resolution_ledgers(
     """Best-effort sweep of expired ``test-ledger-*.json`` files older than ``RESOLUTION_WINDOW_S``."""
     cur_now = float(now) if now is not None else time.time()
     uid = os.getuid()
-    scanned = 0
+    total_dentries = 0
+    matched_count = 0
     try:
         with os.scandir(str(analysis_dir)) as it:
             for dent in it:
-                scanned += 1
-                if scanned > 128:
+                total_dentries += 1
+                if total_dentries > 4096 or matched_count >= 256:
                     break
                 name = dent.name
                 if not (name.startswith("test-ledger-") and name.endswith(".json")):
                     continue
+                matched_count += 1
                 try:
                     if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
                         continue
@@ -5243,6 +5249,8 @@ def collect_codex_commands(
     ) -> None:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
         was_tainted = foreign_tainted
+        was_awaiting = awaiting_in_delta_bind
+        had_prior_seen = bool(seen_bound_uuid and not foreign_tainted)
         changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
             parsed_resp,
             tool=tool_name,
@@ -5252,14 +5260,29 @@ def collect_codex_commands(
             prior_tainted=foreign_tainted,
             legacy_identity_resume=legacy_identity_resume,
         )
-        if changed or foreign_tainted:
+        establishes_codex_bind = bool(
+            confirmed
+            and (
+                changed
+                or was_tainted
+                or was_awaiting
+                or (
+                    not had_prior_seen
+                    and (
+                        bind_ts is None
+                        or (evt_ts is not None and bind_ts >= evt_ts)
+                    )
+                )
+            )
+        )
+        if changed or foreign_tainted or establishes_codex_bind:
             for inflight_cid in active_in_flight_ids:
                 _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
             active_in_flight_ids.clear()
             cold_test_spans.clear()
-        if changed:
+        if changed or (establishes_codex_bind and not was_tainted):
             invocations.clear()
-        if (changed or (was_tainted and confirmed)) and evt_ts is not None:
+        if establishes_codex_bind and evt_ts is not None:
             last_target_bind_ts = (
                 evt_ts
                 if last_target_bind_ts is None
@@ -6514,7 +6537,9 @@ def collect_agy_commands(
 
     agy_cwd, agy_cwd_bad = _resolve_agy_payload_cwd(payload)
     agy_pretool_records = (
-        load_agy_pretool_injections(slot) if target_client_session_id else []
+        load_agy_pretool_injections(raw_session_id)
+        if target_client_session_id
+        else []
     )
     transcript_path = ""
     fd: int | None = None
@@ -6537,6 +6562,11 @@ def collect_agy_commands(
     try:
         info = os.fstat(fd)
         previous = dict(state or {})
+        prev_raw_sid = str(previous.get("raw_session_id") or "").strip()
+        if prev_raw_sid and prev_raw_sid != raw_session_id:
+            if not identity_changed:
+                return None
+            previous = {}
         same = (
             previous.get("inode") == info.st_ino
             and previous.get("device") == info.st_dev
@@ -6737,6 +6767,22 @@ def collect_agy_commands(
         val = ent.get("step_index")
         return val if isinstance(val, int) and not isinstance(val, bool) else None
 
+    def _agy_span_turn_fp(
+        b_ent: Mapping[str, Any] | None, b_off: int | None, b_step: int | None
+    ) -> str:
+        b_txt = (
+            json.dumps(b_ent, sort_keys=True, separators=(",", ":"))
+            if b_ent is not None
+            else ""
+        )
+        if b_step is not None:
+            mat = f"step:{b_step}:{b_txt}"
+        elif b_off is not None:
+            mat = f"off:{b_off}:{b_txt}"
+        else:
+            mat = f"tail:{b_txt}"
+        return hashlib.sha256(mat.encode("utf-8")).hexdigest()[:16]
+
     def _apply_agy_onboard_entry(
         ent: Mapping[str, Any],
         ob_meta: Mapping[str, str],
@@ -6765,6 +6811,8 @@ def collect_agy_commands(
             tool_hint=tool_n,
         )
         was_agy_tainted = foreign_tainted
+        was_sl_awaiting = awaiting_in_delta_bind
+        had_sl_prior_seen = bool(seen_bound_uuid and not foreign_tainted)
         changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
             resp_info,
             tool=ob_meta["tool"],
@@ -6774,18 +6822,32 @@ def collect_agy_commands(
             prior_tainted=foreign_tainted,
             legacy_identity_resume=(ob_meta.get("legacy_identity_resume") == "1"),
         )
-        if changed:
-            pending_tasks.clear()
-        if changed or (was_agy_tainted and confirmed):
-            _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
-                ent, str(ent.get("content") or "")
-            )
-            if ob_end_ts is not None:
-                last_target_bind_ts = (
-                    ob_end_ts
-                    if last_target_bind_ts is None
-                    else max(last_target_bind_ts, ob_end_ts)
+        _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
+            ent, str(ent.get("content") or "")
+        )
+        establishes_sl_bind = bool(
+            confirmed
+            and (
+                changed
+                or was_agy_tainted
+                or was_sl_awaiting
+                or (
+                    not had_sl_prior_seen
+                    and (
+                        bind_ts is None
+                        or (ob_end_ts is not None and bind_ts >= ob_end_ts)
+                    )
                 )
+            )
+        )
+        if changed or establishes_sl_bind:
+            pending_tasks.clear()
+        if establishes_sl_bind and ob_end_ts is not None:
+            last_target_bind_ts = (
+                ob_end_ts
+                if last_target_bind_ts is None
+                else max(last_target_bind_ts, ob_end_ts)
+            )
         if confirmed:
             awaiting_in_delta_bind = False
             if max_corrupt_offset is None or ent_start > max_corrupt_offset:
@@ -6853,12 +6915,22 @@ def collect_agy_commands(
             p_step = None
             exp_stepless = False
         p_gov: dict[str, tuple[str, bool, str, str]] = {}
-        sl_rem_idless: dict[str, int] = {}
+        sl_rem_by_turn: dict[str, dict[str, int]] = {}
         if agy_pretool_records:
+            scan_tfp = (
+                _agy_span_turn_fp(None, 0, None)
+                if (slice_entries and slice_entries[0][0] == 0)
+                else ""
+            )
             for _ss, _se, s_pre in slice_entries:
+                stp_p = s_pre.get("type")
+                if stp_p == "USER_INPUT" or (
+                    stp_p == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(s_pre)
+                ):
+                    scan_tfp = _agy_span_turn_fp(s_pre, _ss, _step_int(s_pre))
                 if established_cursor and _se <= prev_offset:
                     continue
-                if s_pre.get("type") == "PLANNER_RESPONSE":
+                if stp_p == "PLANNER_RESPONSE":
                     rc_pre = s_pre.get("tool_calls")
                     if isinstance(rc_pre, list):
                         for gc_pre in rc_pre:
@@ -6873,17 +6945,28 @@ def collect_agy_commands(
                                     sf_p = _agy_extract_planner_gov_tool_suffix(
                                         gc_pre
                                     ).casefold()
-                                    sl_rem_idless[sf_p] = sl_rem_idless.get(sf_p, 0) + 1
+                                    tmap = sl_rem_by_turn.setdefault(scan_tfp, {})
+                                    tmap[sf_p] = tmap.get(sf_p, 0) + 1
         sl_consumed_pretool: set[int] = set()
         sl_last_logged_step: int | None = None
         sl_batch_prev_step: int | None = None
         sl_batch_planner_step: int | None = None
         sl_batch_id = 0
         sl_target_batch_id = 0
+        sl_turn_fp = (
+            _agy_span_turn_fp(None, 0, None)
+            if (slice_entries and slice_entries[0][0] == 0)
+            else ""
+        )
         for s_start, s_end, s_ent in slice_entries:
             if stop_when_empty and not p_ob and not p_gov:
                 break
             c_step = _step_int(s_ent)
+            s_type_early = s_ent.get("type")
+            if s_type_early == "USER_INPUT" or (
+                s_type_early == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(s_ent)
+            ):
+                sl_turn_fp = _agy_span_turn_fp(s_ent, s_start, c_step)
             prev_sl_logged = sl_last_logged_step
             if c_step is not None:
                 sl_last_logged_step = c_step
@@ -6965,7 +7048,8 @@ def collect_agy_commands(
                     and agy_pretool_records
                 ):
                     sf_sl = gov_m[3].casefold()
-                    rk_sl = sl_rem_idless.get(sf_sl, 1) if not gov_m[2] else 1
+                    sl_tmap = sl_rem_by_turn.get(sl_turn_fp, {})
+                    rk_sl = sl_tmap.get(sf_sl, 1) if not gov_m[2] else 1
                     obs_inj_sl = _match_agy_pretool_injected_csid(
                         agy_pretool_records,
                         call_id=gov_m[2],
@@ -6974,10 +7058,11 @@ def collect_agy_commands(
                         planner_step=sl_batch_planner_step,
                         generic_step=c_step,
                         consumed_indices=sl_consumed_pretool,
+                        turn_fp=sl_turn_fp,
                         remaining_idless_for_tool=rk_sl,
                     )
-                    if not gov_m[2] and sf_sl in sl_rem_idless:
-                        sl_rem_idless[sf_sl] = max(0, rk_sl - 1)
+                    if not gov_m[2] and sf_sl in sl_tmap:
+                        sl_tmap[sf_sl] = max(0, rk_sl - 1)
                 sl_resp_info: dict[str, Any] | None = None
                 if ob_m is not None:
                     if s_ent.get("status") == "RUNNING":
@@ -7077,6 +7162,7 @@ def collect_agy_commands(
                 )
             )
         keep_agy_dis_fp = bool(dis_inc or disabled_skip_until > 0)
+        st_dict["raw_session_id"] = raw_session_id
         st_dict["disabled_scan_incomplete"] = dis_inc
         st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = agy_dis_fsize if keep_agy_dis_fp else 0
@@ -7497,12 +7583,36 @@ def collect_agy_commands(
     target_bind_batch_id = 0
     batch_established_target_bind = False
     batch_planner_created_ts: float | None = None
-    main_rem_idless: dict[str, int] = {}
+    init_main_turn_fp = ""
+    all_known_spans = list(gap_agy_entries) + list(all_decoded_with_spans) if not (partial_agy_gap and established_cursor) else list(gap_agy_entries)
+    first_main_off = decoded_with_spans[0][0] if decoded_with_spans else end
+    prior_b_item: tuple[int, int, Mapping[str, Any]] | None = None
+    for cand_sp in all_known_spans:
+        if cand_sp[0] >= first_main_off:
+            break
+        ct_sp = cand_sp[2].get("type")
+        if ct_sp == "USER_INPUT" or (
+            ct_sp == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(cand_sp[2])
+        ):
+            prior_b_item = cand_sp
+    if prior_b_item is not None:
+        init_main_turn_fp = _agy_span_turn_fp(
+            prior_b_item[2], prior_b_item[0], _step_int(prior_b_item[2])
+        )
+    elif first_main_off == 0 or (all_known_spans and all_known_spans[0][0] == 0):
+        init_main_turn_fp = _agy_span_turn_fp(None, 0, None)
+    main_rem_by_turn: dict[str, dict[str, int]] = {}
     if agy_pretool_records:
+        m_scan_tfp = init_main_turn_fp
         for _ms, _me, m_pre in decoded_with_spans:
+            mtp_p = m_pre.get("type")
+            if mtp_p == "USER_INPUT" or (
+                mtp_p == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(m_pre)
+            ):
+                m_scan_tfp = _agy_span_turn_fp(m_pre, _ms, _step_int(m_pre))
             if established_cursor and _me <= prev_offset:
                 continue
-            if m_pre.get("type") == "PLANNER_RESPONSE":
+            if mtp_p == "PLANNER_RESPONSE":
                 mrc_pre = m_pre.get("tool_calls")
                 if isinstance(mrc_pre, list):
                     for mgc_pre in mrc_pre:
@@ -7519,9 +7629,9 @@ def collect_agy_commands(
                                 msf_p = _agy_extract_planner_gov_tool_suffix(
                                     mgc_pre
                                 ).casefold()
-                                main_rem_idless[msf_p] = (
-                                    main_rem_idless.get(msf_p, 0) + 1
-                                )
+                                mtmap = main_rem_by_turn.setdefault(m_scan_tfp, {})
+                                mtmap[msf_p] = mtmap.get(msf_p, 0) + 1
+    main_turn_fp = init_main_turn_fp
     main_consumed_pretool: set[int] = set()
     main_last_logged_step: int | None = None
     main_batch_prev_step: int | None = None
@@ -7544,6 +7654,10 @@ def collect_agy_commands(
             break
         step_type = entry.get("type")
         curr_step = _step_int(entry)
+        if step_type == "USER_INPUT" or (
+            step_type == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(entry)
+        ):
+            main_turn_fp = _agy_span_turn_fp(entry, abs_start, curr_step)
         prev_main_logged = main_last_logged_step
         if curr_step is not None:
             main_last_logged_step = curr_step
@@ -7615,6 +7729,11 @@ def collect_agy_commands(
                             extracted_meta["_raw_cmd_sig"] = hashlib.sha256(
                                 cmd_val.encode("utf-8")
                             ).hexdigest()[:16]
+                            cmd_call_id = str(
+                                call.get("id") or call.get("toolUseId") or ""
+                            ).strip()
+                            if cmd_call_id:
+                                extracted_meta["_call_id"] = cmd_call_id
                             pending_batch[str(idx)] = extracted_meta
             if has_tracked_call:
                 if curr_step is not None:
@@ -7684,7 +7803,8 @@ def collect_agy_commands(
                 and agy_pretool_records
             ):
                 sf_mn = gov_meta[3].casefold()
-                rk_mn = main_rem_idless.get(sf_mn, 1) if not gov_meta[2] else 1
+                mn_tmap = main_rem_by_turn.get(main_turn_fp, {})
+                rk_mn = mn_tmap.get(sf_mn, 1) if not gov_meta[2] else 1
                 obs_inj_main = _match_agy_pretool_injected_csid(
                     agy_pretool_records,
                     call_id=gov_meta[2],
@@ -7693,10 +7813,11 @@ def collect_agy_commands(
                     planner_step=main_batch_planner_step,
                     generic_step=curr_step,
                     consumed_indices=main_consumed_pretool,
+                    turn_fp=main_turn_fp,
                     remaining_idless_for_tool=rk_mn,
                 )
-                if not gov_meta[2] and sf_mn in main_rem_idless:
-                    main_rem_idless[sf_mn] = max(0, rk_mn - 1)
+                if not gov_meta[2] and sf_mn in mn_tmap:
+                    mn_tmap[sf_mn] = max(0, rk_mn - 1)
             if abs_end <= effective_agy_floor:
                 continue
             onboard_resp_info: dict[str, Any] | None = None
@@ -7738,6 +7859,9 @@ def collect_agy_commands(
                         )
                         was_agy_tainted = foreign_tainted
                         was_agy_awaiting = awaiting_in_delta_bind
+                        had_main_prior_seen = bool(
+                            seen_bound_uuid and not foreign_tainted
+                        )
                         changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
                             onboard_resp_info,
                             tool=onboard_meta["tool"],
@@ -7749,23 +7873,41 @@ def collect_agy_commands(
                                 onboard_meta.get("legacy_identity_resume") == "1"
                             ),
                         )
+                        _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
+                            entry, str(entry.get("content") or "")
+                        )
+                        establishes_main_bind = bool(
+                            confirmed
+                            and (
+                                changed
+                                or was_agy_tainted
+                                or was_agy_awaiting
+                                or (
+                                    not had_main_prior_seen
+                                    and (
+                                        bind_ts is None
+                                        or (
+                                            ob_end_ts is not None
+                                            and bind_ts >= ob_end_ts
+                                        )
+                                    )
+                                )
+                            )
+                        )
                         if foreign_tainted:
                             target_bind_batch_id = 0
-                        if changed:
-                            invocations.clear()
+                        if changed or establishes_main_bind:
                             pending_tasks.clear()
-                        if changed or (was_agy_tainted and confirmed):
-                            _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
-                                entry, str(entry.get("content") or "")
+                        if changed or (establishes_main_bind and not was_agy_tainted):
+                            invocations.clear()
+                        if establishes_main_bind and ob_end_ts is not None:
+                            last_target_bind_ts = (
+                                ob_end_ts
+                                if last_target_bind_ts is None
+                                else max(last_target_bind_ts, ob_end_ts)
                             )
-                            if ob_end_ts is not None:
-                                last_target_bind_ts = (
-                                    ob_end_ts
-                                    if last_target_bind_ts is None
-                                    else max(last_target_bind_ts, ob_end_ts)
-                                )
                         if confirmed:
-                            if changed or was_agy_tainted or was_agy_awaiting:
+                            if establishes_main_bind:
                                 batch_established_target_bind = True
                             target_bind_batch_id = planner_batch_id
                             awaiting_in_delta_bind = False
@@ -7928,6 +8070,7 @@ def collect_agy_commands(
                 ):
                     processed_end = abs_end
                 continue
+            raw_call_id = cmd_meta.pop("_call_id", None)
             raw_cmd_sig = cmd_meta.pop("_raw_cmd_sig", None)
             if isinstance(raw_cmd_sig, str) and raw_cmd_sig:
                 meta_hash = raw_cmd_sig
@@ -7935,7 +8078,9 @@ def collect_agy_commands(
                 meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
                 meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-            if curr_step is not None:
+            if isinstance(raw_call_id, str) and raw_call_id:
+                call_sig = f"g:id:{raw_call_id}"
+            elif curr_step is not None:
                 call_sig = f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
             else:
                 call_sig = (
@@ -8189,11 +8334,18 @@ def _collect_and_classify_unlocked(
     apply_ledger_immediately: bool = False,
     skip_watermark_only: bool = False,
 ) -> dict[str, Any] | None:
+    raw_expected_sid = ""
+    if host == "agy":
+        resolved_raw_agy = _resolve_agy_raw_session_id_for_slot(payload, slot)
+        if resolved_raw_agy is None:
+            return None
+        raw_expected_sid = resolved_raw_agy
     binding_ok, bind_ts, bind_tag, home_cache_gen = _slot_home_binding_metadata(
         home=home,
         slot=slot,
         agent_uuid=agent_uuid,
         client_session_id=client_session_id,
+        expected_raw_session_id=raw_expected_sid,
     )
     if not binding_ok:
         return {"stale_binding": True}

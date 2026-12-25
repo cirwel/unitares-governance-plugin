@@ -1189,12 +1189,29 @@ def _merge_agy_gateway_inner_args(
 
 
 def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
-    """Parse ``use_tool``'s nested ``arguments``/``args`` payload.
+    """Parse ``use_tool``'s nested ``arguments``/``args`` payload (including ``kwargs`` wrappers).
 
     Returns ``(parsed_dict_or_None, was_json_str, field_key)``.
     """
-    field_key = "arguments" if "arguments" in tool_input or "args" not in tool_input else "args"
-    raw_inner = tool_input.get(field_key)
+    source_map: dict = tool_input
+    if "kwargs" in tool_input:
+        try:
+            try:
+                from stop_hook_event import _flatten_onboard_tool_args
+            except ModuleNotFoundError:
+                from scripts.stop_hook_event import _flatten_onboard_tool_args
+            outer_flat = _flatten_onboard_tool_args(tool_input)
+        except Exception:
+            outer_flat = None
+        if outer_flat is None:
+            return None, False, "arguments"
+        source_map = outer_flat
+    field_key = (
+        "arguments"
+        if "arguments" in source_map or "args" not in source_map
+        else "args"
+    )
+    raw_inner = source_map.get(field_key)
     if raw_inner is None:
         return {}, False, field_key
     if isinstance(raw_inner, dict):
@@ -1209,6 +1226,34 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
         if isinstance(parsed, dict):
             return parsed, True, field_key
     return None, False, field_key
+
+
+def _rewrite_agy_gateway_outer_with_inner(
+    tool_input: dict,
+    updated_inner: dict,
+    *,
+    field_key: str,
+    inner_was_str: bool,
+) -> dict:
+    """Place ``updated_inner`` back into top-level or ``kwargs``-wrapped ``use_tool`` input."""
+    encoded_inner: object = (
+        json.dumps(updated_inner) if inner_was_str else updated_inner
+    )
+    updated_outer = dict(tool_input)
+    if (
+        field_key not in tool_input
+        and "kwargs" in tool_input
+        and isinstance(tool_input.get("kwargs"), (dict, str))
+    ):
+        raw_kw = tool_input["kwargs"]
+        kw_was_str = isinstance(raw_kw, str)
+        kw_dict = json.loads(raw_kw) if kw_was_str else dict(raw_kw)  # type: ignore[arg-type]
+        if isinstance(kw_dict, dict):
+            kw_dict[field_key] = encoded_inner
+            updated_outer["kwargs"] = json.dumps(kw_dict) if kw_was_str else kw_dict
+            return updated_outer
+    updated_outer[field_key] = encoded_inner
+    return updated_outer
 
 
 _AGY_UNREADABLE_DENY_SUFFIXES = ANCHORED_MINT_SUFFIXES | IDENTITY_ASSERT_SUFFIXES | GATEWAY_SUFFIXES
@@ -1297,6 +1342,12 @@ def _agy_effective_binding_with_meta(
 
         slot = _extract_slot(raw)
         auth_cached = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+        raw_conv_id = str(
+            data.get("conversationId") or data.get("session_id") or ""
+        ).strip()
+        cached_hsid = str(auth_cached.get("host_session_id") or "").strip()
+        if cached_hsid and raw_conv_id and cached_hsid != raw_conv_id:
+            return {}, "conflicting_slot", None, "", "", None, ""
         raw_uuid = auth_cached.get("uuid")
         raw_csid = auth_cached.get("client_session_id")
         uuid = raw_uuid.strip() if isinstance(raw_uuid, str) else ""
@@ -1325,7 +1376,9 @@ def _agy_effective_binding_with_meta(
         is_idle_cache = False
         slot = None
 
-    slot_str = slot or ""
+    slot_str = str(
+        data.get("conversationId") or data.get("session_id") or (slot or "")
+    ).strip()
     if slot:
         try:
             try:
@@ -1563,9 +1616,13 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if _has_slot_bound_proof(tool_input):
             return _deny_output(ambiguous_msg, host="agy")
         if suffix in GATEWAY_SUFFIXES:
-            inner_tool = str(
-                tool_input.get("tool_name") or tool_input.get("name") or ""
-            ).strip().casefold()
+            inner_tool = (
+                eff_in_flight_suffix
+                if eff_in_flight_suffix != suffix
+                else str(tool_input.get("tool_name") or tool_input.get("name") or "")
+                .strip()
+                .casefold()
+            )
             inner_args, _, _ = _parse_agy_gateway_args(tool_input)
             if (
                 inner_tool in ANCHORED_MINT_SUFFIXES
@@ -1629,9 +1686,11 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if deny_resp is not None:
                 return deny_resp
             if updated_mint is not None:
-                updated_outer = dict(tool_input)
-                updated_outer[inner_key] = (
-                    json.dumps(updated_mint) if inner_was_str else updated_mint
+                updated_outer = _rewrite_agy_gateway_outer_with_inner(
+                    tool_input,
+                    updated_mint,
+                    field_key=inner_key,
+                    inner_was_str=inner_was_str,
                 )
                 return _hook_output(
                     updated_outer,
