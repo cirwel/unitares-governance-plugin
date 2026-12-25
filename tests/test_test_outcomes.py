@@ -2643,3 +2643,300 @@ def test_round11_all_eleven_review_findings_end_to_end(
     )
     assert len(ag_posts) == 1
 
+
+def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_selector_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    from _session_cache_io import clear_session_cache, replace_session_cache  # noqa: E402
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc)
+    t0 = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1 = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2 = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3 = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1) Cooperative deadline fires BEFORE `ITIMER_REAL` (`COOPERATIVE_DEADLINE_S < TOTAL_HELPER_BUDGET_S`),
+    #    and CLI-level slow scan saves partial cursor progress before the alarm fires!
+    assert to.COOPERATIVE_DEADLINE_S < to.TOTAL_HELPER_BUDGET_S
+    cli_slot = f"{SLOT}-r12-cli"
+    _seed_home_slot_cache(tmp_path, cli_slot)
+    cli_tr = tmp_path / "codex-cli-slow.jsonl"
+    rc1 = _codex_cmd("cli-1", "pytest tests/test_cli1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cli_slot)
+    rc1["payload"]["turn_id"] = "t-cli"
+    rc2 = _codex_cmd("cli-2", "pytest tests/test_cli2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cli_slot)
+    rc2["payload"]["turn_id"] = "t-cli"
+    _append(
+        cli_tr,
+        {"type": "session_meta", "payload": {"id": cli_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cli"}},
+        rc1,
+        rc2,
+    )
+    cli_payload = json.dumps({"session_id": cli_slot, "transcript_path": str(cli_tr)})
+    real_extract = to.extract_command_metadata
+    real_mono = time.monotonic
+    far_start = real_mono()
+    extract_cnt = 0
+
+    def slow_extract(*args, **kwargs):
+        nonlocal extract_cnt
+        extract_cnt += 1
+        res = real_extract(*args, **kwargs)
+        if extract_cnt == 1:
+            monkeypatch.setattr(to.time, "monotonic", lambda: far_start + to.COOPERATIVE_DEADLINE_S + 0.05)
+        return res
+
+    monkeypatch.setattr(to, "extract_command_metadata", slow_extract)
+    monkeypatch.setattr(sys, "argv", ["test_outcomes.py", "--host", "codex", "--uuid", UUID, "--client-session-id", CSID, "--slot", cli_slot])
+    monkeypatch.setattr(sys, "stdin", type("FakeStdin", (), {"isatty": lambda self: False, "read": lambda self: cli_payload})())
+    monkeypatch.setattr(to, "post_harness_outcome_detailed", lambda *_a, **_kw: "ok")
+    assert to._cli() == 0
+    monkeypatch.setattr(to, "extract_command_metadata", real_extract)
+    monkeypatch.setattr(to.time, "monotonic", real_mono)
+    cpath = to.cursor_path(tmp_path, cli_slot, "codex")
+    assert cpath.exists()
+    assert json.loads(cpath.read_text(encoding="utf-8"))["offset"] > 0
+
+    # 2) Wrapped argv compound command (`["env", "bash", "-c", "pytest a.py && pytest b.py"]`)
+    #    fails closed (`ambiguous_compound`), and `-k login -k logout` vs `-k logout -k login`
+    #    preserves positional selector precedence:
+    v_wrap_argv = to.classify_test_command(
+        command=["env", "bash", "-c", "pytest tests/test_a.py && pytest tests/test_b.py"],
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r12:argv",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_wrap_argv["emit"] == "none"
+    assert v_wrap_argv["kind"] == "ambiguous_compound"
+
+    to.classify_test_command(
+        command="pytest -k login -k logout tests/test_sel.py -q",
+        output="1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r12:kord",
+        home=tmp_path,
+        cwd="/workspace",
+        now=5000.0,
+    )
+    v_k_rev = to.classify_test_command(
+        command="pytest -k logout -k login tests/test_sel.py -q",
+        output="1 passed in 0.1s\n",
+        exit_code="0",
+        slot="codex:r12:kord",
+        home=tmp_path,
+        cwd="/workspace",
+        now=5015.0,
+    )
+    assert v_k_rev["resolved_after_s"] is None
+
+    # 3) Same-UUID cross-`client_session_id` `bind_session` isolation + foreign-`thread_id`
+    #    Codex identity-event rejection + mid-delivery HOME cache clear halting POST #2:
+    cs_slot = f"{SLOT}-r12-csid"
+    ws_cs_cache = tmp_path / "ws" / ".unitares" / _slot_filename(cs_slot)
+    home_cs_cache = tmp_path / ".unitares" / _slot_filename(cs_slot)
+    replace_session_cache(
+        ws_cs_cache,
+        {"uuid": UUID, "client_session_id": "agent-current", "slot": cs_slot, "schema_version": 2},
+        home_path=home_cs_cache,
+    )
+    os.chmod(home_cs_cache, 0o600)
+    cs_tr = tmp_path / "codex-csid.jsonl"
+    prev_cmd = _codex_cmd("cs-prev", "pytest tests/test_previous.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cs_slot)
+    prev_cmd["payload"]["turn_id"] = "t1"
+    cur_cmd1 = _codex_cmd("cs-cur1", "pytest tests/test_current1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cs_slot)
+    cur_cmd1["payload"]["turn_id"] = "t1"
+    cur_cmd2 = _codex_cmd("cs-cur2", "pytest tests/test_current2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cs_slot)
+    cur_cmd2["payload"]["turn_id"] = "t1"
+    _append(
+        cs_tr,
+        {"type": "session_meta", "payload": {"id": cs_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "thread_id": cs_slot,
+                "turn_id": "t1",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"client_session_id": "agent-old"},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-old", "is_new": False}),
+                },
+            },
+        },
+        # Foreign-thread (`thread_id != cs_slot`) response claiming `agent-current` MUST NOT untaint!
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "mcp_tool_call_end",
+                "thread_id": "foreign-thread-999",
+                "invocation": {"server": "unitares-governance", "tool": "bind_session", "arguments": {"client_session_id": "agent-current"}},
+                "result": {"Ok": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-current", "is_new": False})},
+            },
+        },
+        prev_cmd,
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "thread_id": cs_slot,
+                "turn_id": "t1",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"client_session_id": "agent-current"},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-current", "is_new": False}),
+                },
+            },
+        },
+        cur_cmd1,
+        cur_cmd2,
+    )
+    cs_payload = json.dumps({"session_id": cs_slot, "transcript_path": str(cs_tr)})
+    cs_posts: list[dict] = []
+
+    def clear_cache_after_first_post(_u, _t, body, timeout=2.0):
+        cs_posts.append(body)
+        clear_session_cache(ws_cs_cache, home_path=home_cs_cache)
+        return "ok"
+
+    assert (
+        to.run(
+            cs_payload,
+            agent_uuid=UUID,
+            client_session_id="agent-current",
+            slot=cs_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=clear_cache_after_first_post,
+        )
+        == "partial_failed"
+    )
+    # `test_previous.py` was suppressed (different CSID & foreign-thread untaint ignored),
+    # `test_current1.py` posted, and `test_current2.py` was halted when cache cleared mid-delivery!
+    assert [p["detail"]["targets"] for p in cs_posts] == [["tests/test_current1.py"]]
+
+    # 4) Antigravity: stdout `Completed At:` spoofing rejected, pre-bind background task
+    #    (`launch_ts < bound_at`) rejected, AND valid run followed by foreign mint receiving
+    #    HTTP 503 retries cleanly on the next Stop without losing `foreign_tainted` after it!
+    ag12_slot = f"{SLOT}-r12-agy"
+    ag12_brain, ag12_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag12_slot)
+    _seed_home_slot_cache(tmp_path, ag12_slot, uuid=UUID, csid=CSID, bound_at=t2)
+    dup_b = "44444444-3333-4222-8111-000000000000"
+    _append(
+        ag12_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "test"},
+        # Pre-bind command (`Created At: t1 < t2`) printing fake `Completed At: t3` in stdout -> REJECTED!
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_spoofed_stdout_ts.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1}\nCommand exited with code 0.\n\nCommand output:\nCompleted At: {t3}\n1 passed in 0.1s\n",
+        },
+        # Pre-bind background task (`Created At: t1 < t2`) completing at `t3 >= t2` -> REJECTED!
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_prebind_bg.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1}\nTool is running as a background task with task id: {ag12_slot}/task-5\n",
+        },
+        {
+            "step_index": 6,
+            "type": "SYSTEM_MESSAGE",
+            "content": (
+                "<SYSTEM_MESSAGE>\n"
+                f'[Message] timestamp={t3} sender={ag12_slot}/task-5 priority=HIGH content=Task id "{ag12_slot}/task-5" finished with result:\n'
+                "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"
+                "</SYSTEM_MESSAGE>"
+            ),
+        },
+        # Valid post-bind test X (`Completed At: t3 >= t2`), followed by foreign dup mint B, followed by post-B test Y:
+        {
+            "step_index": 7,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_valid_before_dup.py -q"}}],
+        },
+        {
+            "step_index": 8,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n",
+        },
+        {
+            "step_index": 9,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 10,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t3}\n" + json.dumps({"success": True, "agent_uuid": dup_b, "client_session_id": "agent-dup-b", "is_new": True}),
+        },
+        {
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dup_y.py -q"}}],
+        },
+        {
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
+        },
+    )
+    ag12_payload = json.dumps({"conversationId": ag12_slot, "artifactDirectoryPath": str(ag12_brain), "workspacePaths": ["/workspace"]})
+    ag12_posts: list[dict] = []
+    # First Stop hits HTTP 503 (`retryable_failure`) on `test_valid_before_dup.py`:
+    assert (
+        to.run(
+            ag12_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag12_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, _b: "retryable_failure",
+        )
+        == "post_failed"
+    )
+    # Second Stop retries `test_valid_before_dup.py` (with restored `foreign_tainted=False`) AND re-suppresses `test_after_dup_y.py`!
+    assert (
+        to.run(
+            ag12_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ag12_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ag12_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in ag12_posts] == [["tests/test_valid_before_dup.py"]]
+
+
