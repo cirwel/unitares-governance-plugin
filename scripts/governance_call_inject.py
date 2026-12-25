@@ -1188,11 +1188,6 @@ def _merge_agy_gateway_inner_args(
     return merged
 
 
-def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
-    """Parse ``use_tool``'s nested ``arguments``/``args`` payload (including ``kwargs`` wrappers).
-
-    Returns ``(parsed_dict_or_None, was_json_str, field_key)``.
-    """
 def _peel_kwargs_only(tool_input: dict) -> dict | None:
     """Unwrap ``kwargs`` containers without decoding ``arguments`` / ``args``."""
     cur: object = tool_input
@@ -1217,6 +1212,32 @@ def _peel_kwargs_only(tool_input: dict) -> dict | None:
         else:
             return None
     return cur if isinstance(cur, dict) else None
+
+
+def _extract_agy_gateway_inner_tool(tool_input: dict) -> str:
+    """Normalize ``use_tool``'s target tool name consistently with ``stop_hook_event``."""
+    peeled = _peel_kwargs_only(tool_input)
+    source = peeled if isinstance(peeled, dict) else tool_input
+    raw_gw_name = source.get("tool_name") or source.get("name")
+    if not (isinstance(raw_gw_name, str) and raw_gw_name.strip()):
+        return ""
+    raw_clean = raw_gw_name.strip()
+    try:
+        try:
+            from stop_hook_event import _normalize_agy_gateway_tool_name
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import _normalize_agy_gateway_tool_name
+        norm = _normalize_agy_gateway_tool_name(raw_clean)
+    except Exception:
+        norm = raw_clean.casefold()
+    for h in ("agy", "claude", "codex"):
+        suf = governance_tool_suffix(norm, host=h)
+        if suf:
+            norm = suf.casefold()
+            break
+    if norm.startswith("mcp_unitares_"):
+        norm = norm[len("mcp_unitares_") :]
+    return norm
 
 
 def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
@@ -1646,28 +1667,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
 
     eff_in_flight_suffix = suffix
     gw_parsed_inner_args: dict | None = None
+    gw_norm_inner_tool = ""
     if suffix in GATEWAY_SUFFIXES:
         gw_parsed_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
-        raw_gw_name = tool_input.get("tool_name") or tool_input.get("name")
-        if not (isinstance(raw_gw_name, str) and raw_gw_name.strip()) and isinstance(
-            tool_input.get("kwargs"), (dict, str)
-        ):
-            kw_obj = tool_input.get("kwargs")
-            if isinstance(kw_obj, str):
-                try:
-                    kw_obj = json.loads(kw_obj)
-                except Exception:
-                    kw_obj = None
-            if isinstance(kw_obj, dict):
-                raw_gw_name = kw_obj.get("tool_name") or kw_obj.get("name")
-        if isinstance(raw_gw_name, str) and raw_gw_name.strip():
-            gw_raw_s = raw_gw_name.strip()
-            gw_suf = governance_tool_suffix(gw_raw_s)
-            gw_inner = (gw_suf if gw_suf else gw_raw_s).casefold()
-            if gw_inner.startswith("mcp_unitares_"):
-                gw_inner = gw_inner[len("mcp_unitares_") :]
-            if gw_inner and gw_inner != "use_tool":
-                eff_in_flight_suffix = gw_inner
+        gw_norm_inner_tool = _extract_agy_gateway_inner_tool(tool_input)
+        if gw_norm_inner_tool and gw_norm_inner_tool != "use_tool":
+            eff_in_flight_suffix = gw_norm_inner_tool
 
     (
         binding,
@@ -1687,13 +1692,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             f"cache is currently owned by active conversation '{owner_cid}'."
         )
         if suffix in GATEWAY_SUFFIXES:
-            inner_tool = (
-                eff_in_flight_suffix
-                if eff_in_flight_suffix != suffix
-                else str(tool_input.get("tool_name") or tool_input.get("name") or "")
-                .strip()
-                .casefold()
-            )
+            inner_tool = gw_norm_inner_tool
             inner_args, _, _ = _parse_agy_gateway_args(tool_input)
             merged_coll = (
                 _merge_agy_gateway_inner_args(tool_input, inner_args)
@@ -1742,13 +1741,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if _has_slot_bound_proof(tool_input):
             return _deny_output(ambiguous_msg, host="agy")
         if suffix in GATEWAY_SUFFIXES:
-            inner_tool = (
-                eff_in_flight_suffix
-                if eff_in_flight_suffix != suffix
-                else str(tool_input.get("tool_name") or tool_input.get("name") or "")
-                .strip()
-                .casefold()
-            )
+            inner_tool = gw_norm_inner_tool
             inner_args, _, _ = _parse_agy_gateway_args(tool_input)
             if (
                 inner_tool in ANCHORED_MINT_SUFFIXES
@@ -1763,13 +1756,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
     proof_binding = binding
 
     if suffix in GATEWAY_SUFFIXES:
-        inner_tool = (
-            eff_in_flight_suffix
-            if eff_in_flight_suffix != suffix
-            else str(tool_input.get("tool_name") or tool_input.get("name") or "")
-            .strip()
-            .casefold()
-        )
+        inner_tool = gw_norm_inner_tool
         inner_args, inner_was_str, inner_key = _parse_agy_gateway_args(tool_input)
         merged_inner = (
             _merge_agy_gateway_inner_args(tool_input, inner_args)
@@ -2172,11 +2159,11 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     """
     if "kwargs" in tool_input:
         return False
-    target = tool_input.get("tool_name")
-    if not isinstance(target, str):
+    target_raw = tool_input.get("tool_name")
+    if not isinstance(target_raw, str):
         return False
-    target = target.strip().casefold()
-    if target not in INJECT_SUFFIXES or target in GATEWAY_SUFFIXES:
+    target = _extract_agy_gateway_inner_tool({"tool_name": target_raw})
+    if not target or target not in INJECT_SUFFIXES or target in GATEWAY_SUFFIXES:
         return False
     nested = tool_input.get("arguments")
     if nested is None:

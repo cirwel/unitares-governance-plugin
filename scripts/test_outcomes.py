@@ -2896,7 +2896,7 @@ def _load_resolution_ledger(
     if not isinstance(value, (int, float)) or isinstance(value, bool):
       continue
     fval = float(value)
-    if now is not None and not (0.0 <= float(now) - fval < RESOLUTION_WINDOW_S):
+    if now is not None and float(now) - fval >= RESOLUTION_WINDOW_S:
       continue
     out[str(key)] = fval
   if now is not None and data and not out:
@@ -2927,7 +2927,7 @@ def _apply_ledger_transition(
     return updated, None
   now_f = float(now)
   for skey in list(updated.keys()):
-    if not (0.0 <= now_f - updated[skey] < RESOLUTION_WINDOW_S):
+    if now_f - updated[skey] >= RESOLUTION_WINDOW_S:
       updated.pop(skey, None)
   if emit_type == "test_failed":
     for skey in scope_keys:
@@ -3127,6 +3127,8 @@ def _append_withheld_ledger(
     "errors": verdict.get("errors"),
     "targets": list(verdict.get("targets") or []),
   }
+  if verdict.get("dropped_commands") is not None:
+    record["dropped_commands"] = int(verdict["dropped_commands"])
   try:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -4287,7 +4289,9 @@ def _is_positive_target_gov_response(
     )
     if not positive_marker:
       continue
-    if (target_agent_uuid and resp_u == target_agent_uuid) or input_matched_target_csid:
+    if bool(target_agent_uuid and resp_u == target_agent_uuid) and (
+      resp_c == target_csid or input_matched_target_csid
+    ):
       return True
   return False
 def _file_prefix_tail_sha256(transcript_path: str, end_offset: int) -> str:
@@ -5086,6 +5090,15 @@ def collect_codex_commands(
     if isinstance(previous.get("tainted_call_ids"), list)
     else []
   )
+  incomplete_call_ids = (
+    [
+      str(x)
+      for x in previous.get("incomplete_call_ids", [])
+      if isinstance(x, str) and x
+    ][-128:]
+    if same and not identity_changed and isinstance(previous.get("incomplete_call_ids"), list)
+    else []
+  )
   seen_bound_uuid = (
     str(previous.get("seen_bound_uuid") or "")
     if not identity_changed
@@ -5190,6 +5203,7 @@ def collect_codex_commands(
       "awaiting_in_delta_bind": False,
       "active_in_flight_ids": active_in_flight_ids,
       "tainted_call_ids": tainted_call_ids,
+      "incomplete_call_ids": incomplete_call_ids,
       "pending_codex_id_calls": pending_codex_id_calls,
       "last_target_bind_ts": last_target_bind_ts,
       "seen_bound_uuid": seen_bound_uuid,
@@ -5240,7 +5254,11 @@ def collect_codex_commands(
       last_target_bind_ts=last_target_bind_ts,
       initial_auto_scan=initial_codex_auto_scan,
     ):
-      cand_u = str((parsed_resp or {}).get("agent_uuid") or "").strip()
+      cand_u = str(
+        (parsed_resp or {}).get("uuid")
+        or (parsed_resp or {}).get("agent_uuid")
+        or ""
+      ).strip()
       cand_c = str((parsed_resp or {}).get("client_session_id") or "").strip()
       if not (
         parsed_resp is not None
@@ -5253,6 +5271,20 @@ def collect_codex_commands(
         active_in_flight_ids.clear()
         cold_test_spans.clear()
         invocations.clear()
+        if refusal_cutoff_ts is not None:
+          eff_auto_cut = (
+            refusal_cutoff_ts + 1e-6
+            if (
+              initial_codex_auto_scan
+              and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)
+            )
+            else refusal_cutoff_ts
+          )
+          last_target_bind_ts = (
+            eff_auto_cut
+            if last_target_bind_ts is None
+            else max(last_target_bind_ts, eff_auto_cut)
+          )
         return
     was_tainted = foreign_tainted
     was_awaiting = awaiting_in_delta_bind
@@ -6095,13 +6127,13 @@ def collect_codex_commands(
       break
     if entry.get("__corrupt_jsonl__") is True:
       for inflight_cid in active_in_flight_ids:
-        _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+        _append_bounded_unique(incomplete_call_ids, inflight_cid, 128)
       active_in_flight_ids.clear()
       scan_incomplete = True
       max_codex_corrupt_offset = (
-        entry_end
+        entry_start
         if max_codex_corrupt_offset is None
-        else max(max_codex_corrupt_offset, entry_end)
+        else max(max_codex_corrupt_offset, entry_start)
       )
       processed_end = max(processed_end, entry_end)
       continue
@@ -6199,7 +6231,6 @@ def collect_codex_commands(
             skip_watermark_only
             or entry_start < disabled_skip_until
             or foreign_tainted
-            or scan_incomplete
             or turn_blocked
             or (bind_ts is not None and s_ts is not None and s_ts < bind_ts)
             or (
@@ -6209,6 +6240,8 @@ def collect_codex_commands(
             )
           ):
             _append_bounded_unique(tainted_call_ids, s_cid, 128)
+          elif scan_incomplete:
+            _append_bounded_unique(incomplete_call_ids, s_cid, 128)
           else:
             _append_bounded_unique(active_in_flight_ids, s_cid, 64)
       processed_end = max(processed_end, entry_end)
@@ -6267,6 +6300,7 @@ def collect_codex_commands(
       "awaiting_in_delta_bind": awaiting_in_delta_bind,
       "active_in_flight_ids": list(active_in_flight_ids[-64:]),
       "tainted_call_ids": list(tainted_call_ids[-128:]),
+      "incomplete_call_ids": list(incomplete_call_ids[-128:]),
       "pending_codex_id_calls": dict(pending_codex_id_calls),
       "pending_codex_gov_calls": dict(pending_codex_gov_calls),
       "last_target_bind_ts": last_target_bind_ts,
@@ -6279,6 +6313,9 @@ def collect_codex_commands(
     was_tainted_start = call_id in tainted_call_ids
     if was_tainted_start:
       tainted_call_ids.remove(call_id)
+    was_incomplete_start = call_id in incomplete_call_ids
+    if was_incomplete_start:
+      incomplete_call_ids.remove(call_id)
     item_started_ts = _parse_entry_timestamp(
       p.get("started_at_ms")
       or item.get("started_at_ms")
@@ -6329,10 +6366,11 @@ def collect_codex_commands(
       or is_disabled_turn_item
       or foreign_tainted
       or scan_incomplete
+      or was_incomplete_start
       or was_tainted_start
     ):
       if (
-        scan_incomplete
+        (scan_incomplete or was_incomplete_start)
         and not skip_watermark_only
         and entry_start >= disabled_skip_until
         and not is_disabled_turn_item
@@ -6402,6 +6440,7 @@ def collect_codex_commands(
     "awaiting_in_delta_bind": awaiting_in_delta_bind if broke_on_deadline else False,
     "active_in_flight_ids": active_in_flight_ids[-64:],
     "tainted_call_ids": tainted_call_ids[-128:],
+    "incomplete_call_ids": incomplete_call_ids[-128:],
     "pending_codex_id_calls": pending_codex_id_calls,
     "last_target_bind_ts": last_target_bind_ts,
     "seen_bound_uuid": seen_bound_uuid,
@@ -6883,7 +6922,11 @@ def collect_agy_commands(
       last_target_bind_ts=last_target_bind_ts,
       initial_auto_scan=initial_agy_auto_scan,
     ):
-      cand_sl_u = str((resp_info or {}).get("agent_uuid") or "").strip()
+      cand_sl_u = str(
+        (resp_info or {}).get("uuid")
+        or (resp_info or {}).get("agent_uuid")
+        or ""
+      ).strip()
       cand_sl_c = str((resp_info or {}).get("client_session_id") or "").strip()
       if not (
         resp_info is not None
@@ -6892,6 +6935,20 @@ def collect_agy_commands(
         and (not target_client_session_id or cand_sl_c == target_client_session_id)
       ):
         pending_tasks.clear()
+        if refusal_cutoff_ts is not None:
+          eff_sl_cut = (
+            refusal_cutoff_ts + 1e-6
+            if (
+              initial_agy_auto_scan
+              and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)
+            )
+            else refusal_cutoff_ts
+          )
+          last_target_bind_ts = (
+            eff_sl_cut
+            if last_target_bind_ts is None
+            else max(last_target_bind_ts, eff_sl_cut)
+          )
         return None, False
     was_agy_tainted = foreign_tainted
     was_sl_awaiting = awaiting_in_delta_bind
@@ -7946,7 +8003,11 @@ def collect_agy_commands(
               last_target_bind_ts=last_target_bind_ts,
               initial_auto_scan=initial_agy_auto_scan,
             ):
-              cand_m_u = str((onboard_resp_info or {}).get("agent_uuid") or "").strip()
+              cand_m_u = str(
+                (onboard_resp_info or {}).get("uuid")
+                or (onboard_resp_info or {}).get("agent_uuid")
+                or ""
+              ).strip()
               cand_m_c = str((onboard_resp_info or {}).get("client_session_id") or "").strip()
               if not (
                 onboard_resp_info is not None
@@ -7956,6 +8017,20 @@ def collect_agy_commands(
               ):
                 invocations.clear()
                 pending_tasks.clear()
+                if refusal_cutoff_ts is not None:
+                  eff_m_cut = (
+                    refusal_cutoff_ts + 1e-6
+                    if (
+                      initial_agy_auto_scan
+                      and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)
+                    )
+                    else refusal_cutoff_ts
+                  )
+                  last_target_bind_ts = (
+                    eff_m_cut
+                    if last_target_bind_ts is None
+                    else max(last_target_bind_ts, eff_m_cut)
+                  )
                 skip_pre_auto_ob = True
             if not skip_pre_auto_ob:
               was_agy_tainted = foreign_tainted
@@ -8792,7 +8867,7 @@ def _collect_and_classify_unlocked(
       verdict={
         "emit": "none",
         "kind": "scan_incomplete",
-        "reason": "scan_incomplete",
+        "suppress_reason": "scan_incomplete",
         "dropped_commands": scan_inc_withheld,
       },
     )

@@ -4088,3 +4088,91 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
   assert she._open_agy_pretool_lock_fd(target_inj,timeout_s=0.03) is None
  finally:
   os.close(held_fd)
+def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import governance_call_inject as gci
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t3_iso=(now_dt-timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t4_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-7777-4777-8777-777777777777"
+ csid_b="agent-b777"
+ # 1a. Claude #1: Pre-cutoff bind for TARGET identity ("uuid" key) preserves collected tests
+ own_slot=f"{SLOT}-r47-own-pre"
+ _seed_home_slot_cache(tmp_path,own_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"orchestrated_resume"})
+ own_tr=_codex_rollout_path(tmp_path,"rollout-r47-own.jsonl")
+ own_c1=_codex_cmd("own-1","pytest tests/test_own_after_bind.py -q",code=0,output="1 passed in 0.1s\n",thread_id=own_slot,timestamp=t2_iso)
+ own_c1["payload"]["turn_id"]="t-own"
+ _append(own_tr,{"type":"session_meta","payload":{"id":own_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-own"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":own_slot,"turn_id":"t-own","item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"bound":True})}}},own_c1)
+ own_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":own_slot,"transcript_path":str(own_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=own_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(own_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in own_posts]==[["tests/test_own_after_bind.py"]]
+ ag_own_slot=f"{SLOT}-r47-ag-own"
+ _seed_home_slot_cache(tmp_path,ag_own_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"orchestrated_resume"})
+ ago_b,ago_t=_trusted_agy_paths(tmp_path,monkeypatch,ag_own_slot)
+ _append(ago_t,{"step_index":1,"type":"USER_INPUT","user_input":"own"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"ao-b","name":"mcp_unitares-governance_bind_session","args":{"client_session_id":CSID}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n"+json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"bound":True})},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"ao-c","name":"run_command","args":{"CommandLine":"pytest tests/test_agy_own_pre.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ ago_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":ag_own_slot,"artifactDirectoryPath":str(ago_b),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=ag_own_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(ago_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in ago_posts]==[["tests/test_agy_own_pre.py"]]
+ # 1b. Codex #1: Test run under foreign A before harness auto-onboard cutoff is NEVER attributed to B, while post-cutoff Turn 2 test under B IS delivered
+ rep_slot=f"{SLOT}-r47-rep"
+ _seed_home_slot_cache(tmp_path,rep_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
+ rep_tr=_codex_rollout_path(tmp_path,"rollout-r47-rep.jsonl")
+ rep_ca=_codex_cmd("rep-ca","pytest tests/test_under_a_before_cutoff.py -q",code=0,output="1 passed in 0.1s\n",thread_id=rep_slot,timestamp=t2_iso)
+ rep_ca["payload"]["turn_id"]="t-rep1"
+ _append(rep_tr,{"type":"session_meta","payload":{"id":rep_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-rep1"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":rep_slot,"turn_id":"t-rep1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})}}},rep_ca)
+ rep_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":rep_slot,"transcript_path":str(rep_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=rep_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rep_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert rep_posts==[]
+ rep_cb=_codex_cmd("rep-cb","pytest tests/test_under_b_after_cutoff.py -q",code=0,output="1 passed in 0.1s\n",thread_id=rep_slot,timestamp=t4_iso)
+ rep_cb["payload"]["turn_id"]="t-rep2"
+ _append(rep_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-rep2"}},rep_cb)
+ assert to.run(json.dumps({"session_id":rep_slot,"transcript_path":str(rep_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=rep_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rep_posts.append(b),"ok")[1])=="sent"
+ assert [(p["agent_uuid"],p["detail"]["targets"]) for p in rep_posts]==[(uuid_b,["tests/test_under_b_after_cutoff.py"])]
+ # 2, 4, 6 & Claude #2: list_tools without agent_uuid does NOT clear scan_incomplete; paired item_started+item_completed records withheld with suppress_reason+dropped_commands; immediate next row sync_state DOES recover
+ inc_slot=f"{SLOT}-r47-inc"
+ _seed_home_slot_cache(tmp_path,inc_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ inc_tr=_codex_rollout_path(tmp_path,"rollout-r47-inc.jsonl")
+ _append(inc_tr,{"type":"session_meta","payload":{"id":inc_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-i1"}})
+ with inc_tr.open("a",encoding="utf-8") as fh:
+  fh.write("{corrupt\n")
+ st_ev={"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_started","thread_id":inc_slot,"turn_id":"t-i1","item":{"id":"paired-1","type":"CommandExecution","command":"pytest tests/test_paired_inc.py -q"}}}
+ lt_ev={"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":inc_slot,"turn_id":"t-i1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"list_tools","arguments":{},"status":"completed","result":json.dumps({"success":True})}}}
+ cm_ev=_codex_cmd("paired-1","pytest tests/test_paired_inc.py -q",code=0,output="1 passed in 0.1s\n",thread_id=inc_slot,timestamp=t2_iso)
+ cm_ev["payload"]["turn_id"]="t-i1"
+ _append(inc_tr,st_ev,lt_ev,cm_ev)
+ inc_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":inc_slot,"transcript_path":str(inc_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=inc_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(inc_posts.append(b),"ok")[1])=="withheld"
+ assert inc_posts==[]
+ wh_rows=[json.loads(ln) for ln in (tmp_path/".unitares"/"analysis"/"outcome-tracker-withheld.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+ assert wh_rows[-1]["kind"]=="scan_incomplete" and wh_rows[-1]["suppress_reason"]=="scan_incomplete" and wh_rows[-1]["dropped_commands"]==1
+ with inc_tr.open("a",encoding="utf-8") as fh:
+  fh.write("{corrupt2\n")
+ imm_sync={"type":"event_msg","timestamp":t3_iso,"payload":{"type":"item_completed","thread_id":inc_slot,"turn_id":"t-i1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"sync_state","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"verdict":"proceed"})}}}
+ imm_cmd=_codex_cmd("imm-ok","pytest tests/test_immediate_after_corrupt.py -q",code=0,output="1 passed in 0.1s\n",thread_id=inc_slot,timestamp=t4_iso)
+ imm_cmd["payload"]["turn_id"]="t-i1"
+ _append(inc_tr,imm_sync,imm_cmd)
+ assert to.run(json.dumps({"session_id":inc_slot,"transcript_path":str(inc_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=inc_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(inc_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in inc_posts]==[["tests/test_immediate_after_corrupt.py"]]
+ # 3. Codex #3: Antigravity PreToolUse denies namespaced start_session(force_new=True) through use_tool on bound slot
+ gwn_slot=f"{SLOT}-r47-gwn"
+ _seed_home_slot_cache(tmp_path,gwn_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ gwn_b,gwn_t=_trusted_agy_paths(tmp_path,monkeypatch,gwn_slot)
+ _append(gwn_t,{"step_index":1,"type":"USER_INPUT","user_input":"gwn"})
+ for ns_name in ("mcp_unitares-governance_start_session","mcp__unitares-governance__start_session"):
+  gwn_in={"conversationId":gwn_slot,"artifactDirectoryPath":str(gwn_b),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"tool_name":ns_name,"arguments":{"force_new":True}}}}
+  assert gci._decide_agy(gwn_in,json.dumps(gwn_in))["decision"]=="deny"
+  gwn_kw={"conversationId":gwn_slot,"artifactDirectoryPath":str(gwn_b),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"kwargs":{"kwargs":{"tool_name":ns_name,"arguments":{"force_new":True}}}}}}
+  assert gci._decide_agy(gwn_kw,json.dumps(gwn_kw))["decision"]=="deny"
+ # 5. Codex #5: Delayed unrelated test result does not erase newer unresolved failure in resolution ledger
+ led_scope="codex:r47:delayed"
+ v_f100=to.classify_test_command(command="pytest tests/test_x.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=led_scope,home=tmp_path,cwd="/workspace",now=100.0)
+ assert v_f100["emit"]=="test_failed"
+ v_d90=to.classify_test_command(command="pytest tests/test_y.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=led_scope,home=tmp_path,cwd="/workspace",now=90.0)
+ assert v_d90["emit"]=="test_passed" and v_d90["resolved_after_s"] is None
+ v_p110=to.classify_test_command(command="pytest tests/test_x.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=led_scope,home=tmp_path,cwd="/workspace",now=110.0)
+ assert v_p110["emit"]=="test_passed" and v_p110["resolved_after_s"]==10.0
