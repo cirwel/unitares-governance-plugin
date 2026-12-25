@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -1346,32 +1347,74 @@ def _parse_iso_timestamp_s(raw: Any) -> float | None:
     return dt.timestamp()
 
 
-def _agy_call_targets_governance_server(call: Mapping[str, Any]) -> bool:
-    """Return True when an agy tool_calls item invokes any unitares-governance MCP tool."""
+def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str]:
+    """Return ``(is_governance_call, explicit_sent_csid)`` for an agy tool_calls item."""
     name = _strict_str_id(call.get("name"))
     if not name:
-        return False
+        return False, ""
+    raw_args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    tool = ""
+    unwrapped_args: Any = None
     if name == "call_mcp_tool":
-        args = call.get("args") if isinstance(call.get("args"), dict) else {}
-        server = str(_unwrap_agy_arg_string(args.get("ServerName")) or "").strip().casefold()
-        return server in _AGY_GOVERNANCE_SERVERS
-    lowered = name.casefold()
-    for prefix in ("mcp__", "mcp_"):
-        if lowered.startswith(prefix):
-            rest = lowered[len(prefix) :]
-            for server in _AGY_GOVERNANCE_SERVERS:
-                if rest.startswith(f"{server}__") or rest.startswith(f"{server}_"):
-                    return True
-    return False
+        server = str(_unwrap_agy_arg_string(raw_args.get("ServerName")) or "").strip().casefold()
+        if server not in _AGY_GOVERNANCE_SERVERS:
+            return False, ""
+        tool = str(_unwrap_agy_arg_string(raw_args.get("ToolName")) or "").strip().casefold()
+        unwrapped_args = _unwrap_agy_arg_string(raw_args.get("Arguments"))
+    else:
+        lowered = name.casefold()
+        matched_srv = False
+        for prefix in ("mcp__", "mcp_"):
+            if lowered.startswith(prefix):
+                rest = lowered[len(prefix) :]
+                for server in sorted(_AGY_GOVERNANCE_SERVERS, key=len, reverse=True):
+                    for sep in ("__", "_"):
+                        tag = f"{server}{sep}"
+                        if rest.startswith(tag):
+                            tool = rest[len(tag) :]
+                            unwrapped_args = raw_args
+                            matched_srv = True
+                            break
+                    if matched_srv:
+                        break
+            if matched_srv:
+                break
+        if not matched_srv:
+            return False, ""
+    flat = _flatten_onboard_tool_args(unwrapped_args) if isinstance(unwrapped_args, dict) else {}
+    if flat is None:
+        return True, ""
+    outer_csid = _strict_str_id(flat.get("client_session_id"))
+    if tool == "use_tool":
+        inner_raw = _unwrap_agy_arg_string(
+            flat.get("arguments") if "arguments" in flat else flat.get("args")
+        )
+        inner_flat = _flatten_onboard_tool_args(inner_raw) if isinstance(inner_raw, dict) else {}
+        inner_csid = _strict_str_id((inner_flat or {}).get("client_session_id"))
+        return True, (inner_csid or outer_csid)
+    return True, outer_csid
 
 
-def _generic_has_stale_binding_eviction(entry: Mapping[str, Any]) -> bool:
-    """Return True when a governance GENERIC response reports server stale-binding rejection."""
+def _evicted_candidate_csids_from_generic(
+    entry: Mapping[str, Any],
+    candidates: list[tuple[dict[str, Any], dict[str, str]]],
+    *,
+    explicit_sent_csid: str,
+    active_csid: str,
+) -> set[str]:
+    """Identify prior candidates permanently evicted by a server stale-binding refusal."""
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
-        return False
-    if "resume_failed" not in content and "stable_session_id_rejected" not in content:
-        return False
+        return set()
+    try:
+        try:
+            from stale_binding import classify_dead_binding_response
+        except ModuleNotFoundError:
+            from scripts.stale_binding import classify_dead_binding_response
+    except Exception:
+        return set()
+
+    evicted: set[str] = set()
     for line in reversed(content.splitlines()):
         stripped = line.strip()
         if not stripped.startswith("{") or not stripped.endswith("}"):
@@ -1382,15 +1425,39 @@ def _generic_has_stale_binding_eviction(entry: Mapping[str, Any]) -> bool:
             continue
         if not isinstance(obj, dict):
             continue
-        canon = obj.get("raw_governance") if isinstance(obj.get("raw_governance"), dict) else {}
-        err = _strict_str_id(obj.get("error")) or _strict_str_id(canon.get("error"))
-        if (
-            obj.get("resume_failed") is True
-            or canon.get("resume_failed") is True
-            or err == "stable_session_id_rejected"
-        ):
-            return True
-    return False
+        for prev_cand, _prev_meta in candidates:
+            if prev_cand.get("_superseded_by_in_turn_eviction"):
+                continue
+            cand_csid = _strict_str_id(prev_cand.get("client_session_id"))
+            if not cand_csid:
+                continue
+            if explicit_sent_csid:
+                input_matches = explicit_sent_csid == cand_csid
+            else:
+                input_matches = bool(active_csid and cand_csid == active_csid)
+            if (
+                classify_dead_binding_response(
+                    obj,
+                    cached_csid=cand_csid,
+                    input_matches_cached_csid=input_matches,
+                )
+                is not None
+            ):
+                evicted.add(cand_csid)
+    return evicted
+
+
+def _normalize_ws_root_path(raw_root: str) -> str:
+    """Normalize plain absolute paths and ``file://`` workspace URIs."""
+    cleaned = raw_root.strip()
+    if cleaned.startswith("file://"):
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
+            unquoted = urllib.parse.unquote(parsed.path or "")
+            if unquoted.startswith("/"):
+                return unquoted
+        return ""
+    return cleaned if cleaned.startswith("/") else ""
 
 
 def _is_non_workspace_verified_transcript(
@@ -1416,7 +1483,7 @@ def _is_non_workspace_verified_transcript(
     ws_roots: list[str] = []
     if workspace is not None and str(workspace).strip():
         ws_roots.append(str(workspace).strip())
-    for key in ("workspace", "cwd"):
+    for key in ("workspace", "cwd", "workspace_dir", "workspaceDir"):
         raw_v = payload.get(key)
         if isinstance(raw_v, str) and raw_v.strip():
             ws_roots.append(raw_v.strip())
@@ -1438,9 +1505,10 @@ def _is_non_workspace_verified_transcript(
         and cand_parts[-5] == "brain"
     )
     for raw_root in ws_roots:
-        if not raw_root.startswith("/"):
+        norm_root = _normalize_ws_root_path(raw_root)
+        if not norm_root:
             continue
-        root_real = os.path.realpath(raw_root).rstrip("/")
+        root_real = os.path.realpath(norm_root).rstrip("/")
         if not root_real:
             continue
         if root_real == home_real and is_slot_brain_layout:
@@ -1606,9 +1674,17 @@ def _agy_driver_onboard_call_offsets(entry: Mapping[str, Any]) -> set[int]:
 
 def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, Any]) -> bool:
     """Return True when a governance response explicitly refuses binding/minting."""
+    resp_surface = resp.get("surface_context") if isinstance(resp.get("surface_context"), Mapping) else {}
+    canon_surface = (
+        canonical.get("surface_context")
+        if isinstance(canonical.get("surface_context"), Mapping)
+        else {}
+    )
     if (
         resp.get("refused") is True
         or canonical.get("refused") is True
+        or resp.get("resume_failed") is True
+        or canonical.get("resume_failed") is True
         or resp.get("bound") is False
         or canonical.get("bound") is False
         or resp.get("rebound") is False
@@ -1620,6 +1696,14 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
         or resp.get("is_error") is True
         or canonical.get("isError") is True
         or canonical.get("is_error") is True
+        or isinstance(resp.get("unbound_reason"), Mapping)
+        or isinstance(canonical.get("unbound_reason"), Mapping)
+        or _strict_str_id(resp.get("identity_status")).lower() == "unbound"
+        or _strict_str_id(canonical.get("identity_status")).lower() == "unbound"
+        or bool(_strict_str_id(resp_surface.get("resume_rejected_reason")))
+        or bool(_strict_str_id(canon_surface.get("resume_rejected_reason")))
+        or bool(_strict_str_id(resp.get("error_code")))
+        or bool(_strict_str_id(canonical.get("error_code")))
         or bool(
             str(
                 resp.get("error")
@@ -2096,7 +2180,7 @@ def _inspect_current_turn_agy_onboards_internal(
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
-    pending_gov_offsets: set[int] = set()
+    pending_gov_calls: dict[int, str] = {}
     prev_batch_step: int | None = None
     allow_stepless_single = False
     generic_idx = 0
@@ -2112,15 +2196,13 @@ def _inspect_current_turn_agy_onboards_internal(
                 batch_discontinuity = True
             pending_meta = _agy_driver_onboard_call_meta(entry)
             raw_calls = entry.get("tool_calls")
-            pending_gov_offsets = (
-                {
-                    c_i
-                    for c_i, c_obj in enumerate(raw_calls)
-                    if isinstance(c_obj, Mapping) and _agy_call_targets_governance_server(c_obj)
-                }
-                if isinstance(raw_calls, list)
-                else set()
-            )
+            pending_gov_calls = {}
+            if isinstance(raw_calls, list):
+                for c_i, c_obj in enumerate(raw_calls):
+                    if isinstance(c_obj, Mapping):
+                        is_gov, sent_csid = _agy_governance_call_sent_csid(c_obj)
+                        if is_gov:
+                            pending_gov_calls[c_i] = sent_csid
             generic_idx = 0
             allow_stepless_single = False
             prev_batch_step = _int_step_or_none(entry) if pending_meta else None
@@ -2156,12 +2238,33 @@ def _inspect_current_turn_agy_onboards_internal(
                 prev_batch_step = curr_step
 
         if step_type == "GENERIC":
-            is_gov_call = generic_idx in pending_gov_offsets
-            pending_gov_offsets.discard(generic_idx)
+            is_gov_call = generic_idx in pending_gov_calls
+            explicit_sent_csid = pending_gov_calls.pop(generic_idx, "")
             call_meta = pending_meta.pop(generic_idx, None)
-            if is_gov_call and candidates and _generic_has_stale_binding_eviction(entry):
-                for prev_cand, _prev_meta in candidates:
-                    prev_cand["_superseded_by_in_turn_eviction"] = True
+            if is_gov_call and candidates:
+                cur_resolved, _ = resolve_agy_turn_candidates(
+                    candidates, current={}, slot=session_id
+                )
+                active_csid = _strict_str_id((cur_resolved or {}).get("client_session_id"))
+                if not active_csid:
+                    for p_c, p_m in reversed(candidates):
+                        if (
+                            not p_c.get("_superseded_by_in_turn_eviction")
+                            and p_m.get("readonly_lookup") != "1"
+                        ):
+                            active_csid = _strict_str_id(p_c.get("client_session_id"))
+                            if active_csid:
+                                break
+                evicted_csids = _evicted_candidate_csids_from_generic(
+                    entry,
+                    candidates,
+                    explicit_sent_csid=explicit_sent_csid,
+                    active_csid=active_csid,
+                )
+                if evicted_csids:
+                    for prev_cand, _prev_meta in candidates:
+                        if _strict_str_id(prev_cand.get("client_session_id")) in evicted_csids:
+                            prev_cand["_superseded_by_in_turn_eviction"] = True
             if call_meta is not None:
                 tool_kind = call_meta.get("tool")
                 needs_slot_bound = tool_kind == "bind_session" or (

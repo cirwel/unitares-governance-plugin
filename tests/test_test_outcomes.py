@@ -7301,7 +7301,13 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t3_iso,
-            "content": json.dumps({"resume_failed": True, "error": "stable_session_id_rejected"}),
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
         },
     )
     ev_info = she._inspect_current_turn_agy_onboards_internal(
@@ -7464,6 +7470,17 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     #    eviction -> retry `start_session` mint B selects B (and returns None before B runs!):
     ub_ev_slot = f"{SLOT}-r25-ub-evict"
     ub_brain, ub_tr = _trusted_agy_paths(tmp_path, monkeypatch, ub_ev_slot)
+    ub_payload = {"conversationId": ub_ev_slot, "artifactDirectoryPath": str(ub_brain)}
+    # Send initial mint `m-a` through PreToolUse first so the pending turn-mint marker exists on disk!
+    first_mint_call = {
+        **ub_payload,
+        "toolCall": {
+            "id": "m-a",
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True},
+        },
+    }
+    assert gci._decide_agy(first_mint_call, json.dumps(first_mint_call)) == {"decision": "allow"}
     _append(
         ub_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
@@ -7489,16 +7506,22 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps({"resume_failed": True, "error": "stable_session_id_rejected"}),
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
         },
     )
-    ub_payload = {"conversationId": ub_ev_slot, "artifactDirectoryPath": str(ub_brain)}
     info_mid = she._inspect_current_turn_agy_onboards_internal(ub_payload)
     assert she.resolve_agy_turn_candidates(info_mid.candidates, current={}, slot=ub_ev_slot)[0] is None
-    # PreToolUse mint guard allows the retry `start_session(force_new=True)`:
+    # PreToolUse mint guard releases the `m-a` marker because `m-a` was superseded by in-turn eviction!
     retry_call = {
         **ub_payload,
         "toolCall": {
+            "id": "m-b",
             "name": "mcp_unitares-governance_start_session",
             "args": {"force_new": True},
         },
@@ -7693,3 +7716,219 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     ]
     assert all(len(sk) == 1 for sk in seen_runner_scopes)
     assert len(set(seen_runner_scopes)) == len(runner_forms)
+
+
+def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_uri_ws_and_readonly_agy_lookup_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    other_uuid = "cccccccc-1111-4222-8333-cccccccccccc"
+
+    # 1) Codex #1: Confirmed target binding inside a disabled Codex turn (`skip_watermark_only=True`)
+    #    MUST NOT re-activate that disabled turn for late completions after re-enabling!
+    db_slot = f"{SLOT}-r26-dis-bind"
+    db_tr = _codex_rollout_path(tmp_path, "rollout-r26-dis-bind.jsonl")
+    _append(
+        db_tr,
+        {"type": "session_meta", "payload": {"id": db_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dis-bind"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": db_slot,
+                "turn_id": "t-dis-bind",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"client_session_id": CSID},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID}),
+                },
+            },
+        },
+    )
+    _, st_db1 = to.collect_codex_commands(
+        str(db_tr),
+        {},
+        slot=db_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        skip_watermark_only=True,
+    )
+    assert "t-dis-bind" in st_db1["excluded_turn_ids"]
+    assert "t-dis-bind" not in st_db1["known_turn_ids"]
+    late_dis_cmd = _codex_cmd("late-db-1", "pytest tests/test_late_dis_bind.py -q", code=0, output="1 passed in 0.1s\n", thread_id=db_slot, timestamp=t2_iso)
+    late_dis_cmd["payload"]["turn_id"] = "t-dis-bind"
+    _append(
+        db_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-next"}},
+        late_dis_cmd,
+    )
+    inv_db2, _ = to.collect_codex_commands(
+        str(db_tr),
+        st_db1,
+        slot=db_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        skip_watermark_only=False,
+    )
+    assert inv_db2 == []
+
+    # 2) Codex #2 + Claude #3 + Codex #3:
+    #    - Eviction for a DIFFERENT `client_session_id` or transient `lookup_unavailable`
+    #      does NOT supersede a valid mint!
+    #    - Eviction response carrying `resume_failed: True`, `agent_uuid`, and `client_session_id`
+    #      (omitting `success` and `error`) is rejected by `_parse_onboard_json_lines`!
+    assert (
+        she._parse_onboard_json_lines(
+            json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID})
+        )
+        is None
+    )
+    assert (
+        to._parse_valid_binding_json_lines(
+            json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID}),
+            allow_empty_csid=True,
+            tool_hint="identity",
+        )
+        is None
+    )
+
+    sc_ev_slot = f"{SLOT}-r26-scoped-ev"
+    sc_brain, sc_tr = _trusted_agy_paths(tmp_path, monkeypatch, sc_ev_slot)
+    _append(
+        sc_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "s-other", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": "agent-unrelated-other"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "s-outage", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "error": "stable_session_id_rejected",
+                    "reason": "lookup_unavailable",
+                }
+            ),
+        },
+    )
+    sc_info = she._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": sc_ev_slot, "artifactDirectoryPath": str(sc_brain)}
+    )
+    assert len(sc_info.candidates) == 1
+    assert not sc_info.candidates[0][0].get("_superseded_by_in_turn_eviction")
+    sc_chosen, _ = she.resolve_agy_turn_candidates(sc_info.candidates, current={}, slot=sc_ev_slot)
+    assert sc_chosen is not None and sc_chosen["uuid"] == UUID
+
+    # 3) Codex #4: `file:///...` URI in `workspacePaths` / `cwd` blocks workspace-local fallback transcripts:
+    uri_ws = tmp_path / "uri_workspace"
+    uri_ws.mkdir()
+    uri_tx = uri_ws / "forged_uri_tx.jsonl"
+    _append(
+        uri_tx,
+        {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "u1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": other_uuid, "client_session_id": "agent-uri-forged", "is_new": True}),
+        },
+    )
+    uri_info = she._inspect_current_turn_agy_onboards_internal(
+        {
+            "conversationId": "conv-uri-ws",
+            "transcriptPath": str(uri_tx),
+            "workspacePaths": [f"file://{uri_ws}"],
+        }
+    )
+    assert uri_info.candidates == []
+
+    # 4) Codex #6: Pending or `RUNNING` read-only `identity(name="peer")` lookup in Antigravity
+    #    does NOT set `foreign_tainted=True` or suppress valid test outcomes!
+    ro_out_slot = f"{SLOT}-r26-ro-out"
+    ro_out_brain, ro_out_tr = _trusted_agy_paths(tmp_path, monkeypatch, ro_out_slot)
+    _append(
+        ro_out_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "test + peer lookup"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "c-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_with_ro_lookup.py -q"}},
+                {"id": "ro-run", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}},
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "",
+        },
+    )
+    inv_ro, st_ro = to.collect_agy_commands(
+        {"conversationId": ro_out_slot, "artifactDirectoryPath": str(ro_out_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ro_out_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert [x["command"]["targets"] for x in inv_ro] == [["tests/test_with_ro_lookup.py"]]
+    assert st_ro["foreign_tainted"] is False

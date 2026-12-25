@@ -3169,9 +3169,21 @@ def _binding_json_is_refused(raw_obj: Mapping[str, Any]) -> bool:
         if isinstance(raw_obj.get("raw_governance"), Mapping)
         else {}
     )
+    raw_surf = (
+        raw_obj.get("surface_context")
+        if isinstance(raw_obj.get("surface_context"), Mapping)
+        else {}
+    )
+    canon_surf = (
+        canon.get("surface_context")
+        if isinstance(canon.get("surface_context"), Mapping)
+        else {}
+    )
     if (
         raw_obj.get("refused") is True
         or canon.get("refused") is True
+        or raw_obj.get("resume_failed") is True
+        or canon.get("resume_failed") is True
         or raw_obj.get("bound") is False
         or canon.get("bound") is False
         or raw_obj.get("rebound") is False
@@ -3183,6 +3195,14 @@ def _binding_json_is_refused(raw_obj: Mapping[str, Any]) -> bool:
         or raw_obj.get("is_error") is True
         or canon.get("isError") is True
         or canon.get("is_error") is True
+        or isinstance(raw_obj.get("unbound_reason"), Mapping)
+        or isinstance(canon.get("unbound_reason"), Mapping)
+        or str(raw_obj.get("identity_status") or "").strip().lower() == "unbound"
+        or str(canon.get("identity_status") or "").strip().lower() == "unbound"
+        or bool(str(raw_surf.get("resume_rejected_reason") or "").strip())
+        or bool(str(canon_surf.get("resume_rejected_reason") or "").strip())
+        or bool(str(raw_obj.get("error_code") or "").strip())
+        or bool(str(canon.get("error_code") or "").strip())
     ):
         return True
     refused_statuses = {
@@ -4103,6 +4123,13 @@ def collect_codex_commands(
         if same and isinstance(previous.get("excluded_turn_ids"), list)
         else []
     )
+    disabled_turn_ids = (
+        [str(x) for x in previous.get("disabled_turn_ids", []) if isinstance(x, str) and x][
+            -MAX_EXCLUDED_TURNS:
+        ]
+        if same and isinstance(previous.get("disabled_turn_ids"), list)
+        else []
+    )
     awaiting_post_rebind_turn = bool(
         same and previous.get("awaiting_post_rebind_turn") is True
     )
@@ -4190,6 +4217,7 @@ def collect_codex_commands(
             "completed": completed,
             "known_turn_ids": known_turn_ids,
             "excluded_turn_ids": excluded_turn_ids,
+            "disabled_turn_ids": disabled_turn_ids,
             "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
             "awaiting_in_delta_bind": False,
             "active_in_flight_ids": active_in_flight_ids,
@@ -4202,6 +4230,7 @@ def collect_codex_commands(
         }
 
     excluded_set = set(excluded_turn_ids)
+    disabled_turn_set = set(disabled_turn_ids)
     invocations: list[dict[str, Any]] = []
     cur_turn_id = known_turn_ids[-1] if known_turn_ids else ""
     is_cold_scan = (
@@ -4218,6 +4247,7 @@ def collect_codex_commands(
         evt_ts: float | None,
         *,
         allow_activate_turn: bool = True,
+        evt_entry_start: int = 0,
     ) -> None:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
         was_tainted = foreign_tainted
@@ -4248,7 +4278,12 @@ def collect_codex_commands(
             if allow_activate_turn:
                 awaiting_post_rebind_turn = False
                 active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
-                if active_turn:
+                if (
+                    active_turn
+                    and not skip_watermark_only
+                    and evt_entry_start >= disabled_skip_until
+                    and active_turn not in disabled_turn_set
+                ):
                     excluded_set.discard(active_turn)
                     if active_turn in excluded_turn_ids:
                         excluded_turn_ids.remove(active_turn)
@@ -4270,6 +4305,7 @@ def collect_codex_commands(
         p_obj: Mapping[str, Any],
         *,
         allow_activate_turn: bool = True,
+        entry_start_offset: int = 0,
     ) -> tuple[bool, bool]:
         etype_val = entry_obj.get("type")
         if etype_val == "response_item":
@@ -4305,6 +4341,7 @@ def collect_codex_commands(
                         p_obj,
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
+                        evt_entry_start=entry_start_offset,
                     )
                     return True, True
             return True, False
@@ -4345,6 +4382,7 @@ def collect_codex_commands(
                         p_obj,
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
+                        evt_entry_start=entry_start_offset,
                     )
                     return True, True
             return True, False
@@ -4372,6 +4410,7 @@ def collect_codex_commands(
                         p_obj,
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
+                        evt_entry_start=entry_start_offset,
                     )
                     return True, True
                 return True, False
@@ -4451,12 +4490,16 @@ def collect_codex_commands(
                         )
                         cur_turn_id = clean_old_tid
                         if skip_watermark_only or _gs < disabled_skip_until:
+                            disabled_turn_set.add(clean_old_tid)
+                            _append_bounded_unique(
+                                disabled_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS
+                            )
                             excluded_set.add(clean_old_tid)
                             _append_bounded_unique(
                                 excluded_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS
                             )
                 elif not ignore_pre_turn_binds and _process_codex_binding_record(
-                    row, p, allow_activate_turn=False
+                    row, p, allow_activate_turn=False, entry_start_offset=_gs
                 )[0]:
                     cold_processed_end = _ge
                     continue
@@ -4611,7 +4654,7 @@ def collect_codex_commands(
                         excluded_set.add(clean_old_tid)
                         _append_bounded_unique(excluded_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS)
                 elif not ignore_pre_turn_binds and _process_codex_binding_record(
-                    row, p, allow_activate_turn=False
+                    row, p, allow_activate_turn=False, entry_start_offset=_as
                 )[0]:
                     continue
                 elif (
@@ -4646,6 +4689,11 @@ def collect_codex_commands(
                             )
                         )
                     ):
+                        if skip_watermark_only or start_row_start < disabled_skip_until:
+                            disabled_turn_set.add(clean_tid)
+                            _append_bounded_unique(
+                                disabled_turn_ids, clean_tid, MAX_EXCLUDED_TURNS
+                            )
                         excluded_set.add(clean_tid)
                         _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
                         if start_turn_ts is not None and start_row_start < disabled_skip_until:
@@ -4676,6 +4724,11 @@ def collect_codex_commands(
                     )
                 )
             ):
+                if skip_watermark_only or cold_last_turn_start < disabled_skip_until:
+                    disabled_turn_set.add(cold_last_turn_id)
+                    _append_bounded_unique(
+                        disabled_turn_ids, cold_last_turn_id, MAX_EXCLUDED_TURNS
+                    )
                 excluded_set.add(cold_last_turn_id)
                 _append_bounded_unique(
                     excluded_turn_ids, cold_last_turn_id, MAX_EXCLUDED_TURNS
@@ -4700,7 +4753,7 @@ def collect_codex_commands(
                 if not isinstance(p, dict):
                     continue
                 if _process_codex_binding_record(
-                    row, p, allow_activate_turn=False
+                    row, p, allow_activate_turn=False, entry_start_offset=_as
                 )[0]:
                     continue
                 if (
@@ -4807,7 +4860,7 @@ def collect_codex_commands(
                     else max(disabled_skip_until_ts, obs_e_ts)
                 )
 
-        if _process_codex_binding_record(entry, p)[0]:
+        if _process_codex_binding_record(entry, p, entry_start_offset=entry_start)[0]:
             processed_end = max(processed_end, entry_end)
             continue
 
@@ -4833,6 +4886,11 @@ def collect_codex_commands(
                 )
             ):
                 if clean_tid:
+                    if skip_watermark_only or entry_start < disabled_skip_until:
+                        disabled_turn_set.add(clean_tid)
+                        _append_bounded_unique(
+                            disabled_turn_ids, clean_tid, MAX_EXCLUDED_TURNS
+                        )
                     excluded_set.add(clean_tid)
                     _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
             else:
@@ -4929,6 +4987,7 @@ def collect_codex_commands(
         pre_binding_snapshot = {
             "known_turn_ids": list(known_turn_ids[-MAX_TRACKED_TURNS:]),
             "excluded_turn_ids": list(excluded_turn_ids[-MAX_EXCLUDED_TURNS:]),
+            "disabled_turn_ids": list(disabled_turn_ids[-MAX_EXCLUDED_TURNS:]),
             "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
             "awaiting_in_delta_bind": awaiting_in_delta_bind,
             "active_in_flight_ids": list(active_in_flight_ids[-64:]),
@@ -5041,6 +5100,7 @@ def collect_codex_commands(
         "completed": completed[-MAX_COMPLETED_TEST_IDS:],
         "known_turn_ids": known_turn_ids[-MAX_TRACKED_TURNS:],
         "excluded_turn_ids": excluded_turn_ids[-MAX_EXCLUDED_TURNS:],
+        "disabled_turn_ids": disabled_turn_ids[-MAX_EXCLUDED_TURNS:],
         "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
         "awaiting_in_delta_bind": awaiting_in_delta_bind if broke_on_deadline else False,
         "active_in_flight_ids": active_in_flight_ids[-64:],
@@ -5396,6 +5456,9 @@ def collect_agy_commands(
             if max_corrupt_offset is None or ent_start > max_corrupt_offset:
                 scan_incomplete = False
 
+    def _has_binding_ob(ob_dict: Mapping[str, Mapping[str, str]]) -> bool:
+        return any(m.get("readonly_lookup") != "1" for m in ob_dict.values())
+
     def _scan_agy_binding_slice(
         slice_entries: list[tuple[int, int, Mapping[str, Any]]],
         *,
@@ -5423,7 +5486,7 @@ def collect_agy_commands(
             s_type = s_ent.get("type")
             c_step = _step_int(s_ent)
             if s_type == "PLANNER_RESPONSE":
-                if p_ob:
+                if _has_binding_ob(p_ob):
                     foreign_tainted = True
                     pending_tasks.clear()
                 p_ob = {}
@@ -5442,8 +5505,9 @@ def collect_agy_commands(
                     elif isinstance(raw_c, list) and len(raw_c) == 1:
                         exp_stepless = True
                     else:
-                        foreign_tainted = True
-                        pending_tasks.clear()
+                        if _has_binding_ob(p_ob):
+                            foreign_tainted = True
+                            pending_tasks.clear()
                         p_ob = {}
                 continue
             if (p_ob or p_step is not None or exp_stepless) and s_type in (
@@ -5453,12 +5517,12 @@ def collect_agy_commands(
                 if exp_stepless:
                     exp_stepless = False
                     if s_type != "GENERIC" or c_step is not None:
-                        if p_ob:
+                        if _has_binding_ob(p_ob):
                             foreign_tainted = True
                             pending_tasks.clear()
                         p_ob = {}
                 elif p_step is None or c_step != p_step + 1:
-                    if p_ob:
+                    if _has_binding_ob(p_ob):
                         foreign_tainted = True
                         pending_tasks.clear()
                     p_ob = {}
@@ -5470,20 +5534,21 @@ def collect_agy_commands(
                 g_idx += 1
                 if ob_m is not None:
                     if s_ent.get("status") == "RUNNING":
-                        foreign_tainted = True
-                        pending_tasks.clear()
+                        if ob_m.get("readonly_lookup") != "1":
+                            foreign_tainted = True
+                            pending_tasks.clear()
                     else:
                         _apply_agy_onboard_entry(s_ent, ob_m, ent_start=s_start)
                 continue
             if s_type != "SYSTEM_MESSAGE":
-                if p_ob:
+                if _has_binding_ob(p_ob):
                     foreign_tainted = True
                     pending_tasks.clear()
                 p_ob = {}
                 g_idx = 0
                 p_step = None
                 exp_stepless = False
-        return p_ob, g_idx, p_step, exp_stepless
+        return (p_ob if _has_binding_ob(p_ob) else {}), g_idx, p_step, exp_stepless
 
     if tail_has_unterminated_only:
         return [], {
@@ -5886,7 +5951,9 @@ def collect_agy_commands(
         step_type = entry.get("type")
         curr_step = _step_int(entry)
         if step_type == "PLANNER_RESPONSE":
-            if pending_onboard_batch and (not established_cursor or abs_end > prev_offset):
+            if _has_binding_ob(pending_onboard_batch) and (
+                not established_cursor or abs_end > prev_offset
+            ):
                 foreign_tainted = True
                 invocations.clear()
                 pending_tasks.clear()
@@ -5940,13 +6007,17 @@ def collect_agy_commands(
                     # Stepless multi-call batches cannot establish completeness
                     # without `step_index` progression; fail closed (and taint
                     # attribution if an identity operation was part of the batch).
-                    if pending_onboard_batch:
+                    if _has_binding_ob(pending_onboard_batch):
                         foreign_tainted = True
                         invocations.clear()
                         pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
-            if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
+            if (
+                not pending_batch
+                and not _has_binding_ob(pending_onboard_batch)
+                and abs_end > processed_end
+            ):
                 processed_end = abs_end
             continue
 
@@ -5959,14 +6030,14 @@ def collect_agy_commands(
             if expect_stepless_batch:
                 expect_stepless_batch = False
                 if step_type != "GENERIC" or curr_step is not None:
-                    if pending_onboard_batch:
+                    if _has_binding_ob(pending_onboard_batch):
                         foreign_tainted = True
                         invocations.clear()
                         pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
             elif prev_batch_step is None or curr_step != prev_batch_step + 1:
-                if pending_onboard_batch:
+                if _has_binding_ob(pending_onboard_batch):
                     foreign_tainted = True
                     invocations.clear()
                     pending_tasks.clear()
@@ -5985,9 +6056,10 @@ def collect_agy_commands(
                 continue
             if onboard_meta is not None:
                 if entry.get("status") == "RUNNING":
-                    foreign_tainted = True
-                    invocations.clear()
-                    pending_tasks.clear()
+                    if onboard_meta.get("readonly_lookup") != "1":
+                        foreign_tainted = True
+                        invocations.clear()
+                        pending_tasks.clear()
                 else:
                     ob_tool = str(onboard_meta.get("tool") or "")
                     is_agy_rebind = ob_tool in {"bind_session", "identity"}
@@ -6251,7 +6323,7 @@ def collect_agy_commands(
             })
             continue
 
-        if pending_onboard_batch and (
+        if _has_binding_ob(pending_onboard_batch) and (
             not established_cursor or abs_end > prev_offset
         ):
             foreign_tainted = True
@@ -6266,7 +6338,8 @@ def collect_agy_commands(
             processed_end = abs_end
 
     hold_incomplete_batch = bool(
-        pending_onboard_batch or (not awaiting_in_delta_bind and pending_batch)
+        _has_binding_ob(pending_onboard_batch)
+        or (not awaiting_in_delta_bind and pending_batch)
     )
     if rem_agy_cold_spans:
         final_offset = prev_offset
@@ -6354,6 +6427,11 @@ def _collect_and_classify_unlocked(
             "excluded_turn_ids": (
                 list(state.get("excluded_turn_ids", []))
                 if isinstance(state.get("excluded_turn_ids"), list)
+                else []
+            ),
+            "disabled_turn_ids": (
+                list(state.get("disabled_turn_ids", []))
+                if isinstance(state.get("disabled_turn_ids"), list)
                 else []
             ),
             "active_in_flight_ids": (

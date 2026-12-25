@@ -594,7 +594,9 @@ def _agy_claim_turn_mint_guard(
         except Exception:
             prior_for_guard = None
 
-        inspection = _inspect_current_turn_agy_onboards_internal(data)
+        inspection = _inspect_current_turn_agy_onboards_internal(
+            data, workspace=Path.cwd()
+        )
         candidates = inspection.candidates
         failed_attempts = inspection.failed_attempts
         turn_boundary_step = inspection.turn_boundary_step
@@ -742,14 +744,29 @@ def _agy_claim_turn_mint_guard(
                     for item in mint_failed
                     if item.get("call_id")
                 }
+                superseded_ids = {
+                    str(_m.get("call_id") or "").strip()
+                    for _c, _m in candidates
+                    if _c.get("_superseded_by_in_turn_eviction")
+                    and _m.get("tool") in ANCHORED_MINT_SUFFIXES
+                    and _m.get("call_id")
+                }
+                superseded_count = sum(
+                    1
+                    for _c, _m in candidates
+                    if _c.get("_superseded_by_in_turn_eviction")
+                    and _m.get("tool") in ANCHORED_MINT_SUFFIXES
+                )
                 if prev_call_id:
                     # When the pending marker has a call ID, require the failed
-                    # mint attempt in the transcript to match that exact call ID
-                    # so an unrelated failure (e.g. identity(resume=true) or a
-                    # different call) cannot unlock a concurrent duplicate mint.
-                    prior_failed = prev_call_id in failed_ids
+                    # or in-turn-evicted mint attempt in the transcript to match
+                    # that exact call ID so an unrelated failure cannot unlock a
+                    # concurrent duplicate mint.
+                    prior_failed = (prev_call_id in failed_ids) or (
+                        prev_call_id in superseded_ids
+                    )
                 else:
-                    prior_failed = len(mint_failed) > prev_baseline
+                    prior_failed = (len(mint_failed) + superseded_count) > prev_baseline
                 if fresh and not new_turn and not same_call and not prior_failed:
                     return (
                         "An unparented start_session/onboard mint is already in progress "
