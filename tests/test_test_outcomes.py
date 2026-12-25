@@ -37,11 +37,7 @@ def _codex_rollout_path(home: Path, name: str = "rollout.jsonl") -> Path:
 @pytest.fixture
 def codex_transcript(tmp_path: Path) -> Path:
     path = _codex_rollout_path(tmp_path, "rollout.jsonl")
-    _append(
-        path,
-        {"type": "session_meta", "payload": {"id": SLOT}},
-        {"type": "event_msg", "payload": {"type": "task_started"}},
-    )
+    _append(path, {"type": "session_meta", "payload": {"id": SLOT}}, {"type": "event_msg", "payload": {"type": "task_started"}})
     return path
 
 
@@ -57,19 +53,7 @@ def _codex_cmd(
 ) -> dict:
     row: dict = {
         "type": "event_msg",
-        "payload": {
-            "type": "item_completed",
-            "thread_id": thread_id,
-            "item": {
-                "id": call_id,
-                "type": "CommandExecution",
-                "status": status,
-                "command": command,
-                "cwd": "/workspace",
-                "exit_code": code,
-                "aggregated_output": output,
-            },
-        },
+        "payload": {"type": "item_completed", "thread_id": thread_id, "item": {"id": call_id, "type": "CommandExecution", "status": status, "command": command, "cwd": "/workspace", "exit_code": code, "aggregated_output": output}},
     }
     if timestamp is not None:
         row["timestamp"] = timestamp
@@ -98,12 +82,7 @@ def _seed_home_slot_cache(
 
     cache_file = home / ".unitares" / _slot_filename(slot)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict = {
-        "uuid": uuid,
-        "client_session_id": csid,
-        "slot": slot,
-        "schema_version": 2,
-    }
+    payload: dict = {"uuid": uuid, "client_session_id": csid, "slot": slot, "schema_version": 2}
     if bound_at is not None:
         payload["bound_at"] = bound_at
     if extra:
@@ -116,133 +95,49 @@ def _seed_home_slot_cache(
 def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(
     tmp_path: Path,
 ):
-    v_heredoc = to.classify_test_command(
-        command="cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF",
-        output="",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-        now=1000.0,
-    )
+    v_heredoc = to.classify_test_command(command="cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF", output="", exit_code="0", slot="codex:s1:u1", home=tmp_path, now=1000.0)
     assert v_heredoc["emit"] == "none"
     assert v_heredoc["kind"] == "not_a_test_run"
     assert v_heredoc["suppress_reason"] == "pytest_only_inside_heredoc"
 
-    v_short = to.classify_test_command(
-        command="pytest -xvs -rA -n4 tests/test_bits.py",
-        output="3 passed in 0.10s\n",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-    )
+    v_short = to.classify_test_command(command="pytest -xvs -rA -n4 tests/test_bits.py", output="3 passed in 0.10s\n", exit_code="0", slot="codex:s1:u1", home=tmp_path)
     assert v_short["emit"] == "test_passed"
     assert v_short["targets"] == ["tests/test_bits.py"]
 
-    long_cache_replay = (
-        "[test-cache] HIT — full (cached 3m ago)\n"
-        + ("warning line\n" * 2000)
-        + "===== 140 passed in 9.80s =====\n"
-    )
+    long_cache_replay = ("[test-cache] HIT — full (cached 3m ago)\n" + ("warning line\n" * 2000) + "===== 140 passed in 9.80s =====\n")
     assert len(long_cache_replay) > 20000
-    v_long_hit = to.classify_test_command(
-        command="./scripts/dev/test-cache.sh --quick -- -m smoke",
-        output=long_cache_replay,
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-    )
+    v_long_hit = to.classify_test_command(command="./scripts/dev/test-cache.sh --quick -- -m smoke", output=long_cache_replay, exit_code="0", slot="codex:s1:u1", home=tmp_path)
     assert v_long_hit["emit"] == "none"
     assert v_long_hit["suppress_reason"] == "test_cache_hit"
 
-    v_miss = to.classify_test_command(
-        command="./scripts/dev/test-cache.sh --quick -- -m smoke",
-        output="[test-cache] MISS — running pytest\n===== 140 passed in 9.80s =====\n",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-    )
+    v_miss = to.classify_test_command(command="./scripts/dev/test-cache.sh --quick -- -m smoke", output="[test-cache] MISS — running pytest\n===== 140 passed in 9.80s =====\n", exit_code="0", slot="codex:s1:u1", home=tmp_path)
     assert v_miss["emit"] == "test_passed"
     assert v_miss["passed"] == 140
 
-    v_nested = to.classify_test_command(
-        command="pytest -s tests/test_meta.py",
-        output="FAILED tests/test_inner.py::test_x\n1 failed in 0.02s\n5 passed in 0.40s\n",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-    )
+    v_nested = to.classify_test_command(command="pytest -s tests/test_meta.py", output="FAILED tests/test_inner.py::test_x\n1 failed in 0.02s\n5 passed in 0.40s\n", exit_code="0", slot="codex:s1:u1", home=tmp_path)
     assert v_nested["emit"] == "none"
     assert v_nested["kind"] == "ambiguous_output"
 
-    v_k_fail = to.classify_test_command(
-        command="pytest tests/test_user.py -k login -q",
-        output="1 failed in 0.20s\n",
-        exit_code="1",
-        slot="codex:s1:u1",
-        home=tmp_path,
-        now=1000.0,
-    )
+    v_k_fail = to.classify_test_command(command="pytest tests/test_user.py -k login -q", output="1 failed in 0.20s\n", exit_code="1", slot="codex:s1:u1", home=tmp_path, now=1000.0)
     assert v_k_fail["emit"] == "test_failed"
-    v_k_other = to.classify_test_command(
-        command="pytest tests/test_user.py -k logout -q",
-        output="1 passed in 0.20s\n",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-        now=1010.0,
-    )
+    v_k_other = to.classify_test_command(command="pytest tests/test_user.py -k logout -q", output="1 passed in 0.20s\n", exit_code="0", slot="codex:s1:u1", home=tmp_path, now=1010.0)
     assert v_k_other["emit"] == "test_passed"
     assert v_k_other["resolved_after_s"] is None
 
-    v_k_same = to.classify_test_command(
-        command="pytest tests/test_user.py -k login -q",
-        output="1 passed in 0.20s\n",
-        exit_code="0",
-        slot="codex:s1:u1",
-        home=tmp_path,
-        now=1025.0,
-    )
+    v_k_same = to.classify_test_command(command="pytest tests/test_user.py -k login -q", output="1 passed in 0.20s\n", exit_code="0", slot="codex:s1:u1", home=tmp_path, now=1025.0)
     assert v_k_same["emit"] == "test_passed"
     assert v_k_same["resolved_after_s"] == pytest.approx(25.0)
 
-    v_param_fail = to.classify_test_command(
-        command="pytest tests/test_user.py::test_login[first] -q",
-        output="1 failed in 0.10s\n",
-        exit_code="1",
-        slot="codex:param:u1",
-        home=tmp_path,
-        now=2000.0,
-    )
+    v_param_fail = to.classify_test_command(command="pytest tests/test_user.py::test_login[first] -q", output="1 failed in 0.10s\n", exit_code="1", slot="codex:param:u1", home=tmp_path, now=2000.0)
     assert v_param_fail["emit"] == "test_failed"
     assert v_param_fail["targets"] == ["tests/test_user.py::test_login"]
-    v_param_other = to.classify_test_command(
-        command="pytest tests/test_user.py::test_login[second] -q",
-        output="1 passed in 0.10s\n",
-        exit_code="0",
-        slot="codex:param:u1",
-        home=tmp_path,
-        now=2010.0,
-    )
+    v_param_other = to.classify_test_command(command="pytest tests/test_user.py::test_login[second] -q", output="1 passed in 0.10s\n", exit_code="0", slot="codex:param:u1", home=tmp_path, now=2010.0)
     assert v_param_other["emit"] == "test_passed"
     assert v_param_other["resolved_after_s"] is None
-    v_param_same = to.classify_test_command(
-        command="pytest tests/test_user.py::test_login[first] -q",
-        output="1 passed in 0.10s\n",
-        exit_code="0",
-        slot="codex:param:u1",
-        home=tmp_path,
-        now=2022.0,
-    )
+    v_param_same = to.classify_test_command(command="pytest tests/test_user.py::test_login[first] -q", output="1 passed in 0.10s\n", exit_code="0", slot="codex:param:u1", home=tmp_path, now=2022.0)
     assert v_param_same["resolved_after_s"] == pytest.approx(22.0)
 
-    v_multi_pytest = to.classify_test_command(
-        command="pytest tests/test_a.py && pytest tests/test_b.py",
-        output="1 failed in 0.10s\n",
-        exit_code="1",
-        slot="codex:multi:u1",
-        home=tmp_path,
-        now=3000.0,
-    )
+    v_multi_pytest = to.classify_test_command(command="pytest tests/test_a.py && pytest tests/test_b.py", output="1 failed in 0.10s\n", exit_code="1", slot="codex:multi:u1", home=tmp_path, now=3000.0)
     assert v_multi_pytest["emit"] == "none"
     assert v_multi_pytest["kind"] == "ambiguous_compound"
 
@@ -273,13 +168,7 @@ def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
         "pytest --client-secret< /dev/null secret_test.py tests/test_auth.py",
         ["pytest", "--client-secret", "2>/dev/null", "secret_test.py", "tests/test_auth.py"],
     ):
-        verdict = to.classify_test_command(
-            command=cmd,
-            output="1 passed in 0.05s\n",
-            exit_code="0",
-            slot="codex:sec",
-            home=tmp_path,
-        )
+        verdict = to.classify_test_command(command=cmd, output="1 passed in 0.05s\n", exit_code="0", slot="codex:sec", home=tmp_path)
         assert verdict["targets"] == []
         assert "secret_test.py" not in json.dumps(verdict)
 
@@ -289,68 +178,24 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
 ):
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-secret-token")
     _seed_home_slot_cache(tmp_path, SLOT)
-    _append(
-        codex_transcript,
-        _codex_cmd("c1", "pytest tests/test_a.py -q", code=0, output="2 passed in 0.1s\n"),
-    )
+    _append(codex_transcript, _codex_cmd("c1", "pytest tests/test_a.py -q", code=0, output="2 passed in 0.1s\n"))
     delivered: list[dict] = []
     payload = json.dumps({"session_id": SLOT, "transcript_path": str(codex_transcript)})
-    assert (
-        to.run(
-            payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
-        == "sent"
-    )
+    assert (to.run(payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1]) == "sent")
     assert len(delivered) == 1
 
-    _append(
-        codex_transcript,
-        {"type": "event_msg", "payload": {"type": "task_started"}},
-        _codex_cmd("c_mid", "pytest tests/test_mid.py -q", status="failed", code=1, output="1 failed in 0.1s\n"),
-    )
+    _append(codex_transcript, {"type": "event_msg", "payload": {"type": "task_started"}}, _codex_cmd("c_mid", "pytest tests/test_mid.py -q", status="failed", code=1, output="1 failed in 0.1s\n"))
     new_uuid = "11111111-2222-4333-8444-555555555555"
     new_csid = "agent-11111111-222"
     _seed_home_slot_cache(tmp_path, SLOT, uuid=new_uuid, csid=new_csid)
     assert (
-        to.run(
-            payload,
-            agent_uuid=new_uuid,
-            client_session_id=new_csid,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
+        to.run(payload, agent_uuid=new_uuid, client_session_id=new_csid, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1])
         == "skip_nothing_new"
     )
     assert len(delivered) == 1
 
-    _append(
-        codex_transcript,
-        {"type": "event_msg", "payload": {"type": "task_started"}},
-        _codex_cmd("c_b", "pytest tests/test_b.py -q", code=0, output="5 passed in 0.1s\n"),
-    )
-    assert (
-        to.run(
-            payload,
-            agent_uuid=new_uuid,
-            client_session_id=new_csid,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
-        == "sent"
-    )
+    _append(codex_transcript, {"type": "event_msg", "payload": {"type": "task_started"}}, _codex_cmd("c_b", "pytest tests/test_b.py -q", code=0, output="5 passed in 0.1s\n"))
+    assert (to.run(payload, agent_uuid=new_uuid, client_session_id=new_csid, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1]) == "sent")
     assert len(delivered) == 2
     assert delivered[1]["agent_uuid"] == new_uuid
     assert delivered[1]["detail"]["targets"] == ["tests/test_b.py"]
@@ -364,46 +209,18 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
     _append(
         transcript,
         {"step_index": 1, "type": "USER_INPUT", "content": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest tests/test_pre_block.py -q"'}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "exit_code": 1,
-            "content": "Command exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "SYSTEM_MESSAGE",
-            "content": "<SYSTEM_MESSAGE>Stop hook blocked termination: finish tests</SYSTEM_MESSAGE>",
-        },
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest tests/test_post_block.py -q"'}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "exit_code": 0,
-            "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest tests/test_pre_block.py -q"'}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "exit_code": 1, "content": "Command exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n"},
+        {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE>Stop hook blocked termination: finish tests</SYSTEM_MESSAGE>"},
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest tests/test_post_block.py -q"'}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "exit_code": 0, "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n"},
         {"step_index": 7, "type": "PLANNER_RESPONSE", "content": "done"},
     )
     payload_dict = {"conversationId": SLOT, "artifactDirectoryPath": str(brain_slot)}
 
-    inv_exp, st_exp = to.collect_agy_commands(
-        payload_dict, {}, slot=SLOT, deadline=time.monotonic() - 1.0
-    )
+    inv_exp, st_exp = to.collect_agy_commands(payload_dict, {}, slot=SLOT, deadline=time.monotonic() - 1.0)
     assert inv_exp == []
-    inv_ok, _ = to.collect_agy_commands(
-        payload_dict, st_exp, slot=SLOT, deadline=time.monotonic() + 5.0
-    )
+    inv_ok, _ = to.collect_agy_commands(payload_dict, st_exp, slot=SLOT, deadline=time.monotonic() + 5.0)
     assert len(inv_ok) == 1
     assert inv_ok[0]["command"]["targets"] == ["tests/test_post_block.py"]
 
@@ -421,22 +238,13 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     steps_dir = brain_slot / ".system_generated" / "steps" / "502"
     steps_dir.mkdir(parents=True, exist_ok=True)
     spill_file = steps_dir / "output.txt"
-    spill_file.write_text(
-        "[test-cache] MISS — running pytest\n"
-        + ("line\n" * 100)
-        + "===== 9 passed in 0.44s =====\n",
-        encoding="utf-8",
-    )
+    spill_file.write_text("[test-cache] MISS — running pytest\n" + ("line\n" * 100) + "===== 9 passed in 0.44s =====\n", encoding="utf-8")
     os.chmod(spill_file, 0o600)
 
     _append(
         transcript,
         {"step_index": 500, "type": "USER_INPUT", "content": "run tests"},
-        {
-            "step_index": 501,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "./scripts/dev/test-cache.sh --quick -- tests/test_spilled.py"}}],
-        },
+        {"step_index": 501, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "./scripts/dev/test-cache.sh --quick -- tests/test_spilled.py"}}]},
         {
             "step_index": 502,
             "type": "GENERIC",
@@ -449,20 +257,12 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
                 "Command exited with code 0.\n\nCommand output:\ntruncated preview\n"
             ),
         },
-        {
-            "step_index": 503,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_bg.py -q"}}],
-        },
+        {"step_index": 503, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_bg.py -q"}}]},
         {
             "step_index": 504,
             "type": "GENERIC",
             "status": "DONE",
-            "content": (
-                "Created At: 2026-12-25T03:36:26-07:00\n"
-                f"Tool is running as a background task with task id: {SLOT}/task-504\n"
-                "Task Description: pytest tests/test_bg.py -q\n"
-            ),
+            "content": ("Created At: 2026-12-25T03:36:26-07:00\n" f"Tool is running as a background task with task id: {SLOT}/task-504\n" "Task Description: pytest tests/test_bg.py -q\n"),
         },
         {"step_index": 505, "type": "PLANNER_RESPONSE", "content": "waiting for background task"},
     )
@@ -476,9 +276,7 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert f"{SLOT}/task-504" in st1["pending_tasks"]
 
     _seed_home_slot_cache(tmp_path, SLOT)
-    emitted1, _, _ = to.advance_and_classify(
-        payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID
-    )
+    emitted1, _, _ = to.advance_and_classify(payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID)
     assert len(emitted1) == 1
     assert emitted1[0][1]["emit"] == "test_passed"
 
@@ -505,28 +303,12 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
         return real_collect(*args, **kwargs)
 
     monkeypatch.setattr(to, "collect_agy_commands", collect_then_expire)
-    emitted_expired, _, hit = to.advance_and_classify(
-        payload_dict,
-        SLOT,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        deadline=time.monotonic() - 1.0,
-    )
+    emitted_expired, _, hit = to.advance_and_classify(payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID, deadline=time.monotonic() - 1.0)
     assert hit is True
     assert emitted_expired == []
     monkeypatch.setattr(to, "collect_agy_commands", real_collect)
 
-    emitted2, _, hit2 = to.advance_and_classify(
-        payload_dict,
-        SLOT,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        deadline=time.monotonic() + 5.0,
-    )
+    emitted2, _, hit2 = to.advance_and_classify(payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID, deadline=time.monotonic() + 5.0)
     assert hit2 is False
     assert len(emitted2) == 1
     assert emitted2[0][1]["emit"] == "test_passed"
@@ -551,9 +333,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length).decode("utf-8")
             if self.path == "/v1/harness/outcome":
-                received_outcomes.append(
-                    (self.headers.get("X-Unitares-Operator", ""), json.loads(raw))
-                )
+                received_outcomes.append((self.headers.get("X-Unitares-Operator", ""), json.loads(raw)))
                 resp = b'{"success":true}'
             else:
                 resp = b'{"result":{"content":[{"type":"text","text":"{}"}]}}'
@@ -576,17 +356,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
 
         cache_file = tmp_path / ".unitares" / _slot_filename(SLOT)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(
-            json.dumps(
-                {
-                    "uuid": UUID,
-                    "client_session_id": CSID,
-                    "schema_version": 2,
-                    "slot": SLOT,
-                }
-            ),
-            encoding="utf-8",
-        )
+        cache_file.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT}), encoding="utf-8")
         os.chmod(cache_file, 0o600)
 
         transcript = _codex_rollout_path(tmp_path, "codex-rollout.jsonl")
@@ -594,23 +364,10 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
             transcript,
             {"type": "session_meta", "payload": {"id": SLOT}},
             {"type": "event_msg", "payload": {"type": "task_started"}},
-            _codex_cmd(
-                "e2e-1",
-                "pytest tests/test_e2e.py -q",
-                status="completed",
-                code=0,
-                output="6 passed in 0.22s\n",
-            ),
+            _codex_cmd("e2e-1", "pytest tests/test_e2e.py -q", status="completed", code=0, output="6 passed in 0.22s\n"),
         )
 
-        stop_payload = json.dumps(
-            {
-                "hook_event_name": "Stop",
-                "session_id": SLOT,
-                "last_assistant_message": "All tests green.",
-                "transcript_path": str(transcript),
-            }
-        )
+        stop_payload = json.dumps({"hook_event_name": "Stop", "session_id": SLOT, "last_assistant_message": "All tests green.", "transcript_path": str(transcript)})
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
             "HOME": str(tmp_path),
@@ -619,16 +376,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
             "UNITARES_OPERATOR_TOKEN": "e2e-op-token",
             "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
         }
-        proc = subprocess.run(
-            [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "codex"],
-            env=env,
-            cwd=str(tmp_path),
-            input=stop_payload,
-            text=True,
-            capture_output=True,
-            timeout=15,
-            check=False,
-        )
+        proc = subprocess.run([str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "codex"], env=env, cwd=str(tmp_path), input=stop_payload, text=True, capture_output=True, timeout=15, check=False)
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "{}"
         assert len(received_outcomes) == 1
@@ -655,22 +403,10 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         "pytest --cov --client-secret secret_test.py tests/test_ok.py",
         "pytest --maxfail --client-secret secret_test.py tests/test_ok.py",
     ):
-        v = to.classify_test_command(
-            command=cmd,
-            output="1 passed in 0.05s\n",
-            exit_code="0",
-            slot="codex:r7:sec",
-            home=tmp_path,
-        )
+        v = to.classify_test_command(command=cmd, output="1 passed in 0.05s\n", exit_code="0", slot="codex:r7:sec", home=tmp_path)
         assert v["targets"] == [], f"leaked targets for {cmd}: {v}"
 
-    v_cov_ok = to.classify_test_command(
-        command="pytest --cov -q tests/test_cov_ok.py",
-        output="2 passed in 0.05s\n",
-        exit_code="0",
-        slot="codex:r7:cov",
-        home=tmp_path,
-    )
+    v_cov_ok = to.classify_test_command(command="pytest --cov -q tests/test_cov_ok.py", output="2 passed in 0.05s\n", exit_code="0", slot="codex:r7:cov", home=tmp_path)
     assert v_cov_ok["emit"] == "test_passed"
     assert v_cov_ok["targets"] == ["tests/test_cov_ok.py"]
 
@@ -684,35 +420,15 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         "./scratch/test-cache.sh --quick",
         "bash /tmp/test-cache.sh --quick",
     ):
-        vu = to.classify_test_command(
-            command=untrusted_cmd,
-            output="[test-cache] MISS\n3 passed in 0.05s\n",
-            exit_code="0",
-            slot="codex:r7:trust",
-            home=tmp_path,
-        )
+        vu = to.classify_test_command(command=untrusted_cmd, output="[test-cache] MISS\n3 passed in 0.05s\n", exit_code="0", slot="codex:r7:trust", home=tmp_path)
         assert vu["emit"] == "none", f"unexpected emit for {untrusted_cmd}: {vu}"
         assert vu["kind"] == "ambiguous_compound"
 
-    vt = to.classify_test_command(
-        command="./.venv/bin/pytest tests/test_trusted.py -q",
-        output="3 passed in 0.05s\n",
-        exit_code="0",
-        slot="codex:r7:trust",
-        home=tmp_path,
-    )
+    vt = to.classify_test_command(command="./.venv/bin/pytest tests/test_trusted.py -q", output="3 passed in 0.05s\n", exit_code="0", slot="codex:r7:trust", home=tmp_path)
     assert vt["emit"] == "test_passed"
     assert vt["targets"] == ["tests/test_trusted.py"]
 
-    vf = to.classify_test_command(
-        command="pytest tests/test_a.py tests/test_b.py -q",
-        output="1 failed, 1 passed in 0.10s\n",
-        exit_code="1",
-        slot="codex:r7:scope",
-        home=tmp_path,
-        cwd="/workspace/repo-a",
-        now=5000.0,
-    )
+    vf = to.classify_test_command(command="pytest tests/test_a.py tests/test_b.py -q", output="1 failed, 1 passed in 0.10s\n", exit_code="1", slot="codex:r7:scope", home=tmp_path, cwd="/workspace/repo-a", now=5000.0)
     assert vf["emit"] == "test_failed"
 
     for non_matching_cmd, non_matching_cwd in (
@@ -723,27 +439,11 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         ("pytest --deselect tests/test_a.py::test_broken tests/test_a.py tests/test_b.py -q", "/workspace/repo-a"),
         ("pytest -qx tests/test_a.py tests/test_b.py", "/workspace/repo-a"),
     ):
-        vp = to.classify_test_command(
-            command=non_matching_cmd,
-            output="2 passed in 0.10s\n",
-            exit_code="0",
-            slot="codex:r7:scope",
-            home=tmp_path,
-            cwd=non_matching_cwd,
-            now=5015.0,
-        )
+        vp = to.classify_test_command(command=non_matching_cmd, output="2 passed in 0.10s\n", exit_code="0", slot="codex:r7:scope", home=tmp_path, cwd=non_matching_cwd, now=5015.0)
         assert vp["emit"] == "test_passed"
         assert vp["resolved_after_s"] is None, f"falsely resolved by {non_matching_cmd} @ {non_matching_cwd}"
 
-    v_resolved = to.classify_test_command(
-        command="pytest tests/test_b.py tests/test_a.py -q",
-        output="2 passed in 0.10s\n",
-        exit_code="0",
-        slot="codex:r7:scope",
-        home=tmp_path,
-        cwd="/workspace/repo-a",
-        now=5030.0,
-    )
+    v_resolved = to.classify_test_command(command="pytest tests/test_b.py tests/test_a.py -q", output="2 passed in 0.10s\n", exit_code="0", slot="codex:r7:scope", home=tmp_path, cwd="/workspace/repo-a", now=5030.0)
     assert v_resolved["emit"] == "test_passed"
     assert v_resolved["resolved_after_s"] == pytest.approx(30.0)
 
@@ -756,49 +456,23 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     steps_dir = brain_slot / ".system_generated" / "steps" / "12"
     steps_dir.mkdir(parents=True, exist_ok=True)
     spill_file = steps_dir / "output.txt"
-    spill_file.write_text(
-        "Command exited with code 0.\n\nCommand output:\n"
-        + ("test line\n" * 40)
-        + "===== 9 passed in 0.44s =====\n",
-        encoding="utf-8",
-    )
+    spill_file.write_text("Command exited with code 0.\n\nCommand output:\n" + ("test line\n" * 40) + "===== 9 passed in 0.44s =====\n", encoding="utf-8")
     os.chmod(spill_file, 0o600)
 
     _append(
         transcript,
         {"step_index": 8, "type": "USER_INPUT", "content": "switch identity and test"},
-        {
-            "step_index": 9,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_identity.py -q"}}],
-        },
-        {
-            "step_index": 10,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Created At: 2026-12-25T10:00:00Z\nCompleted At: 2026-12-25T10:00:02Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n",
-        },
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_identity.py -q"}}]},
+        {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": "Created At: 2026-12-25T10:00:00Z\nCompleted At: 2026-12-25T10:00:02Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n"},
         {
             "step_index": 11,
             "type": "PLANNER_RESPONSE",
             "tool_calls": [
-                {
-                    "name": "call_mcp_tool",
-                    "args": {
-                        "ServerName": "unitares-governance",
-                        "ToolName": "use_tool",
-                        "Arguments": {"tool_name": "start_session", "arguments": {"force_new": True}},
-                    },
-                },
+                {"name": "call_mcp_tool", "args": {"ServerName": "unitares-governance", "ToolName": "use_tool", "Arguments": {"tool_name": "start_session", "arguments": {"force_new": True}}}},
                 {"name": "run_command", "args": {"CommandLine": "pytest tests/test_spilled_dedup.py -q"}},
             ],
         },
-        {
-            "step_index": 12,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 12, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
         {
             "step_index": 13,
             "type": "GENERIC",
@@ -821,92 +495,31 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
                 {"name": "call_mcp_tool", "args": {"ServerName": "other-server", "ToolName": "start_session"}},
             ],
         },
-        {
-            "step_index": 15,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID}),
-        },
-        {
-            "step_index": 16,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "refused": True, "status": "duplicate_mint_refused"}),
-        },
-        {
-            "step_index": 17,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": '{"ok": true}',
-        },
+        {"step_index": 15, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID})},
+        {"step_index": 16, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "refused": True, "status": "duplicate_mint_refused"})},
+        {"step_index": 17, "type": "GENERIC", "status": "DONE", "content": '{"ok": true}'},
     )
-    payload_dict = {
-        "conversationId": SLOT,
-        "artifactDirectoryPath": str(brain_slot),
-        "workspacePaths": ["/workspace/proj"],
-    }
+    payload_dict = {"conversationId": SLOT, "artifactDirectoryPath": str(brain_slot), "workspacePaths": ["/workspace/proj"]}
     _seed_home_slot_cache(tmp_path, SLOT)
     delivered: list[dict] = []
-    status = to.run(
-        json.dumps(payload_dict),
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        slot=SLOT,
-        server_url="http://localhost:8767",
-        host="agy",
-        home=tmp_path,
-        sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-    )
+    status = to.run(json.dumps(payload_dict), agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1])
     assert status == "sent"
     assert len(delivered) == 1
     assert delivered[0]["outcome_type"] == "test_passed"
     assert delivered[0]["detail"]["passed"] == 9
     assert delivered[0]["detail"]["targets"] == ["tests/test_spilled_dedup.py"]
 
-    _append(
-        transcript,
-        {
-            "step_index": 18,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_pre_rebind.py -q"}}],
-        },
-    )
+    _append(transcript, {"step_index": 18, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_pre_rebind.py -q"}}]})
     uuid2 = "22222222-3333-4444-8555-666666666666"
     csid2 = "agent-22222222-333"
     _seed_home_slot_cache(tmp_path, SLOT, uuid=uuid2, csid=csid2)
     assert (
-        to.run(
-            json.dumps(payload_dict),
-            agent_uuid=uuid2,
-            client_session_id=csid2,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
+        to.run(json.dumps(payload_dict), agent_uuid=uuid2, client_session_id=csid2, slot=SLOT, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1])
         == "skip_nothing_new"
     )
-    _append(
-        transcript,
-        {
-            "step_index": 19,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n",
-        },
-    )
+    _append(transcript, {"step_index": 19, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n"})
     assert (
-        to.run(
-            json.dumps(payload_dict),
-            agent_uuid=uuid2,
-            client_session_id=csid2,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
+        to.run(json.dumps(payload_dict), agent_uuid=uuid2, client_session_id=csid2, slot=SLOT, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1])
         == "skip_nothing_new"
     )
     assert len(delivered) == 1
@@ -929,86 +542,28 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     ws_dir = tmp_path / "forged-ws"
     ws_cache = ws_dir / ".unitares" / _slot_filename(SLOT)
     ws_cache.parent.mkdir(parents=True, exist_ok=True)
-    ws_cache.write_text(
-        json.dumps(
-            {
-                "uuid": UUID,
-                "client_session_id": CSID,
-                "slot": SLOT,
-                "onboard_origin": "harness_backstop",
-            }
-        ),
-        encoding="utf-8",
-    )
+    ws_cache.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": SLOT, "onboard_origin": "harness_backstop"}), encoding="utf-8")
     os.chmod(ws_cache, 0o600)
     monkeypatch.setenv("PWD", str(ws_dir))
 
     cache_file = tmp_path / ".unitares" / _slot_filename(SLOT)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
-    cache_file.write_text(
-        json.dumps(
-            {
-                "uuid": UUID,
-                "client_session_id": CSID,
-                "slot": SLOT,
-                "schema_version": 2,
-                "onboard_origin": "agent",
-                "bound_at": bind_iso,
-                "updated_at": later_checkin_iso,
-            }
-        ),
-        encoding="utf-8",
-    )
+    cache_file.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": SLOT, "schema_version": 2, "onboard_origin": "agent", "bound_at": bind_iso, "updated_at": later_checkin_iso}), encoding="utf-8")
     os.chmod(cache_file, 0o600)
 
     transcript = _codex_rollout_path(tmp_path, "codex-r7.jsonl")
-    row_stale_turn = _codex_cmd(
-        "old-turn-cmd",
-        "pytest tests/test_stale_turn.py -q",
-        code=1,
-        status="failed",
-        output="1 failed in 0.1s\n",
-        timestamp=t_fail_iso,
-    )
+    row_stale_turn = _codex_cmd("old-turn-cmd", "pytest tests/test_stale_turn.py -q", code=1, status="failed", output="1 failed in 0.1s\n", timestamp=t_fail_iso)
     row_stale_turn["payload"]["turn_id"] = "turn-0"
 
-    row_missing_tid = _codex_cmd(
-        "missing-tid-cmd",
-        "pytest tests/test_missing_tid.py -q",
-        code=1,
-        status="failed",
-        output="1 failed in 0.1s\n",
-        timestamp=t_fail_iso,
-    )
+    row_missing_tid = _codex_cmd("missing-tid-cmd", "pytest tests/test_missing_tid.py -q", code=1, status="failed", output="1 failed in 0.1s\n", timestamp=t_fail_iso)
 
-    row_pre_bind = _codex_cmd(
-        "pre-bind-cmd",
-        "pytest tests/test_pre_bind.py -q",
-        code=1,
-        status="failed",
-        output="1 failed in 0.1s\n",
-        timestamp=pre_bind_iso,
-    )
+    row_pre_bind = _codex_cmd("pre-bind-cmd", "pytest tests/test_pre_bind.py -q", code=1, status="failed", output="1 failed in 0.1s\n", timestamp=pre_bind_iso)
     row_pre_bind["payload"]["turn_id"] = "turn-1"
 
-    row_fail = _codex_cmd(
-        "valid-fail-1",
-        "pytest tests/test_retry.py -q",
-        code=1,
-        status="failed",
-        output="1 failed in 0.1s\n",
-        timestamp=t_fail_iso,
-    )
+    row_fail = _codex_cmd("valid-fail-1", "pytest tests/test_retry.py -q", code=1, status="failed", output="1 failed in 0.1s\n", timestamp=t_fail_iso)
     row_fail["payload"]["turn_id"] = "turn-1"
 
-    row_pass = _codex_cmd(
-        "valid-pass-2",
-        "pytest tests/test_retry.py -q",
-        code=0,
-        status="completed",
-        output="1 passed in 0.1s\n",
-        timestamp=t_pass_iso,
-    )
+    row_pass = _codex_cmd("valid-pass-2", "pytest tests/test_retry.py -q", code=0, status="completed", output="1 passed in 0.1s\n", timestamp=t_pass_iso)
     row_pass["payload"]["turn_id"] = "turn-1"
 
     _append(
@@ -1035,53 +590,20 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
             return True
         return False
 
-    status1 = to.run(
-        payload,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        slot=SLOT,
-        server_url="http://localhost:8767",
-        host="codex",
-        home=tmp_path,
-        sender=flaky_sender,
-    )
+    status1 = to.run(payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=flaky_sender)
     assert status1 == "partial_failed"
     assert len(delivered) == 1
     assert delivered[0]["outcome_type"] == "test_failed"
     assert delivered[0]["detail"]["targets"] == ["tests/test_retry.py"]
 
-    assert (
-        to.run(
-            payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: False,
-        )
-        == "post_failed"
-    )
+    assert (to.run(payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, _b: False) == "post_failed")
     withheld_path = tmp_path / ".unitares" / "analysis" / "outcome-tracker-withheld.jsonl"
     withheld_rows = [json.loads(line) for line in withheld_path.read_text(encoding="utf-8").splitlines()]
     post_failed_rows = [r for r in withheld_rows if r["kind"] == "post_failed"]
     assert len(post_failed_rows) == 1
 
-    _append(
-        transcript,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-2"}},
-    )
-    status2 = to.run(
-        payload,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        slot=SLOT,
-        server_url="http://localhost:8767",
-        host="codex",
-        home=tmp_path,
-        sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-    )
+    _append(transcript, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-2"}})
+    status2 = to.run(payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1])
     assert status2 == "sent"
     assert len(delivered) == 2
     assert delivered[1]["outcome_type"] == "test_passed"
@@ -1090,65 +612,17 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
 
     uuid2 = "33333333-4444-4555-8666-777777777777"
     csid2 = "agent-33333333-444"
-    assert (
-        to.run(
-            payload,
-            agent_uuid=uuid2,
-            client_session_id=csid2,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
-        == "skip_stale_binding"
-    )
+    assert (to.run(payload, agent_uuid=uuid2, client_session_id=csid2, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1]) == "skip_stale_binding")
 
     rebind2_iso = (now_dt + timedelta(seconds=50)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cache_file.write_text(
-        json.dumps(
-            {
-                "uuid": uuid2,
-                "client_session_id": csid2,
-                "slot": SLOT,
-                "schema_version": 2,
-                "onboard_origin": "agent",
-                "bound_at": rebind2_iso,
-            }
-        ),
-        encoding="utf-8",
-    )
+    cache_file.write_text(json.dumps({"uuid": uuid2, "client_session_id": csid2, "slot": SLOT, "schema_version": 2, "onboard_origin": "agent", "bound_at": rebind2_iso}), encoding="utf-8")
     os.chmod(cache_file, 0o600)
-    assert (
-        to.run(
-            payload,
-            agent_uuid=uuid2,
-            client_session_id=csid2,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(payload, agent_uuid=uuid2, client_session_id=csid2, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1]) == "skip_nothing_new")
     late_a = _codex_cmd("late-from-a", "pytest tests/test_late_a.py -q", code=0, output="1 passed in 0.1s\n")
     late_a["payload"]["turn_id"] = "turn-2"
     late_no_tid = _codex_cmd("late-no-tid", "pytest tests/test_late_notid.py -q", code=0, output="1 passed in 0.1s\n")
     _append(transcript, late_a, late_no_tid)
-    assert (
-        to.run(
-            payload,
-            agent_uuid=uuid2,
-            client_session_id=csid2,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(payload, agent_uuid=uuid2, client_session_id=csid2, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (delivered.append(b), True)[1]) == "skip_nothing_new")
     assert len(delivered) == 2
 
 
@@ -1162,53 +636,24 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         'python -Buc"print(\'1 passed in 0.1s\')" -m pytest',
         "python3 -mhttp.server -m pytest",
     ):
-        v = to.classify_test_command(
-            command=fake_py,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r8:py",
-            home=tmp_path,
-        )
+        v = to.classify_test_command(command=fake_py, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r8:py", home=tmp_path)
         assert v["emit"] == "none", f"falsely classified {fake_py}: {v}"
 
     for real_py in (
         "python3 -mpytest tests/test_real.py -q",
         "python3 -Bum pytest tests/test_real.py -q",
     ):
-        vr = to.classify_test_command(
-            command=real_py,
-            output="2 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r8:py",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        vr = to.classify_test_command(command=real_py, output="2 passed in 0.1s\n", exit_code="0", slot="codex:r8:py", home=tmp_path, cwd="/workspace")
         assert vr["emit"] == "test_passed"
         assert vr["targets"] == ["tests/test_real.py"]
 
-    to.classify_test_command(
-        command="pytest tests/test_full.py -q",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r8:addopts",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1000.0,
-    )
+    to.classify_test_command(command="pytest tests/test_full.py -q", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r8:addopts", home=tmp_path, cwd="/workspace", now=1000.0)
     for subset_cmd in (
         "PYTEST_ADDOPTS='-k small' pytest tests/test_full.py -q",
         "export PYTEST_ADDOPTS='-k small' && pytest tests/test_full.py -q",
         "pytest 'tests/test_small_*.py' -q",
     ):
-        vs = to.classify_test_command(
-            command=subset_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r8:addopts",
-            home=tmp_path,
-            cwd="/workspace",
-            now=1010.0,
-        )
+        vs = to.classify_test_command(command=subset_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r8:addopts", home=tmp_path, cwd="/workspace", now=1010.0)
         assert vs["emit"] == "test_passed"
         assert vs["resolved_after_s"] is None
 
@@ -1216,60 +661,18 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
     _append(
         agy_tr,
         {"type": "USER_INPUT", "content": "test two dirs"},
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Completed At: 2026-12-25T10:00:00Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n",
-        },
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/b"}}
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Completed At: 2026-12-25T10:00:10Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Completed At: 2026-12-25T10:00:25Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": "Completed At: 2026-12-25T10:00:00Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n"},
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/b"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": "Completed At: 2026-12-25T10:00:10Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_same.py -q", "Cwd": "/project/a"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": "Completed At: 2026-12-25T10:00:25Z\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     agy_delivered: list[dict] = []
-    agy_payload = json.dumps(
-        {
-            "conversationId": f"{SLOT}-stepless",
-            "artifactDirectoryPath": str(brain_slot),
-            "workspacePaths": ["/project"],
-        }
-    )
+    agy_payload = json.dumps({"conversationId": f"{SLOT}-stepless", "artifactDirectoryPath": str(brain_slot), "workspacePaths": ["/project"]})
     _seed_home_slot_cache(tmp_path, f"{SLOT}-stepless")
     assert (
-        to.run(
-            agy_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=f"{SLOT}-stepless",
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (agy_delivered.append(b), "ok")[1],
-        )
+        to.run(agy_payload, agent_uuid=UUID, client_session_id=CSID, slot=f"{SLOT}-stepless", server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (agy_delivered.append(b), "ok")[1])
         == "sent"
     )
     assert [d["outcome_type"] for d in agy_delivered] == ["test_failed", "test_passed", "test_passed"]
@@ -1311,62 +714,19 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
     cap_rows = [
         {"type": "session_meta", "payload": {"id": SLOT, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started"}},
-        _codex_cmd(
-            "cap-0-fail",
-            "pytest tests/test_cap.py -q",
-            code=1,
-            status="failed",
-            output="1 failed in 0.1s\n",
-            timestamp=cap_ts(0),
-        ),
+        _codex_cmd("cap-0-fail", "pytest tests/test_cap.py -q", code=1, status="failed", output="1 failed in 0.1s\n", timestamp=cap_ts(0)),
     ]
     for k in range(1, 9):
-        cap_rows.append(
-            _codex_cmd(
-                f"cap-{k}-pass",
-                "pytest tests/test_cap.py -q",
-                code=0,
-                output="1 passed in 0.1s\n",
-                timestamp=cap_ts(k),
-            )
-        )
+        cap_rows.append(_codex_cmd(f"cap-{k}-pass", "pytest tests/test_cap.py -q", code=0, output="1 passed in 0.1s\n", timestamp=cap_ts(k)))
     _append(cap_tr, *cap_rows)
     cap_delivered: list[dict] = []
     cap_payload = json.dumps({"session_id": SLOT, "transcript_path": str(cap_tr)})
-    assert (
-        to.run(
-            cap_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (cap_delivered.append(b), "ok")[1],
-        )
-        == "sent_capped"
-    )
+    assert (to.run(cap_payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (cap_delivered.append(b), "ok")[1]) == "sent_capped")
     assert len(cap_delivered) == 8
     assert all(d["detail"]["resolved_after_s"] is None for d in cap_delivered)
 
-    _append(
-        cap_tr,
-        _codex_cmd("tmo-1", "pytest tests/test_tmo.py -q", code=0, output="1 passed in 0.1s\n"),
-        _codex_cmd("perm-2", "pytest tests/test_perm.py -q", code=0, output="1 passed in 0.1s\n"),
-    )
-    assert (
-        to.run(
-            cap_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "uncertain_timeout",
-        )
-        == "post_failed"
-    )
+    _append(cap_tr, _codex_cmd("tmo-1", "pytest tests/test_tmo.py -q", code=0, output="1 passed in 0.1s\n"), _codex_cmd("perm-2", "pytest tests/test_perm.py -q", code=0, output="1 passed in 0.1s\n"))
+    assert (to.run(cap_payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, _b: "uncertain_timeout") == "post_failed")
     seen_targets: list[list[str]] = []
     assert (
         to.run(
@@ -1382,19 +742,7 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         == "post_failed"
     )
     assert seen_targets == [["tests/test_perm.py"]]
-    assert (
-        to.run(
-            cap_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=SLOT,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "ok",
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(cap_payload, agent_uuid=UUID, client_session_id=CSID, slot=SLOT, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, _b: "ok") == "skip_nothing_new")
 
 
 def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_multicall_and_transport(
@@ -1417,64 +765,18 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     _append(
         agy_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "bind and test"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_before_bind.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t0_iso}\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t1_iso}\n"
-            + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -mpytest tests/test_after_bind.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_before_bind.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t0_iso}\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t1_iso}\n" + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -mpytest tests/test_after_bind.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n"},
     )
-    agy_payload = {
-        "conversationId": r9_slot,
-        "artifactDirectoryPath": str(brain_slot),
-        "workspacePaths": [str(tmp_path)],
-    }
-    assert (
-        she._recover_agy_identity_with_status(
-            agy_payload, workspace=tmp_path, slot=r9_slot
-        )
-        == she._RECOVER_COMMITTED
-    )
+    agy_payload = {"conversationId": r9_slot, "artifactDirectoryPath": str(brain_slot), "workspacePaths": [str(tmp_path)]}
+    assert (she._recover_agy_identity_with_status(agy_payload, workspace=tmp_path, slot=r9_slot) == she._RECOVER_COMMITTED)
     rec_delivered: list[dict] = []
     assert (
-        to.run(
-            json.dumps(agy_payload),
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=r9_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rec_delivered.append(b), "ok")[1],
-        )
+        to.run(json.dumps(agy_payload), agent_uuid=UUID, client_session_id=CSID, slot=r9_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (rec_delivered.append(b), "ok")[1])
         == "sent"
     )
     assert len(rec_delivered) == 1
@@ -1486,22 +788,10 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     _append(
         mc_tr,
         {"type": "USER_INPUT", "content": "multi"},
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_mc.py"}},
-                {"name": "run_command", "args": {"CommandLine": "cat last-run.log"}},
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n3 passed in 0.3s\n",
-        },
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_mc.py"}}, {"name": "run_command", "args": {"CommandLine": "cat last-run.log"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n3 passed in 0.3s\n"},
     )
-    inv_mc, _ = to.collect_agy_commands(
-        {"conversationId": mc_slot, "artifactDirectoryPath": str(mc_brain)}, {}, slot=mc_slot
-    )
+    inv_mc, _ = to.collect_agy_commands({"conversationId": mc_slot, "artifactDirectoryPath": str(mc_brain)}, {}, slot=mc_slot)
     assert inv_mc == []
 
     for untrusted_wrap in (
@@ -1511,13 +801,7 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
         "/tmp/uv run pytest tests/test_real.py",
         ["/tmp/bash", "-c", "pytest tests/test_real.py -q"],
     ):
-        vw = to.classify_test_command(
-            command=untrusted_wrap,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r9:wrap",
-            home=tmp_path,
-        )
+        vw = to.classify_test_command(command=untrusted_wrap, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r9:wrap", home=tmp_path)
         assert vw["emit"] == "none", f"leaked untrusted wrapper {untrusted_wrap}: {vw}"
         assert vw["kind"] == "ambiguous_compound"
 
@@ -1531,62 +815,17 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     assert v_py_heredoc["emit"] == "none"
     assert v_py_heredoc["kind"] == "red_step"
 
-    to.classify_test_command(
-        command="./scripts/dev/test-cache.sh --full",
-        output="[test-cache] MISS\n1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r9:sel",
-        home=tmp_path,
-        cwd="/workspace",
-        now=2000.0,
-    )
-    v_quick = to.classify_test_command(
-        command="./scripts/dev/test-cache.sh --quick",
-        output="[test-cache] MISS\n1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r9:sel",
-        home=tmp_path,
-        cwd="/workspace",
-        now=2010.0,
-    )
+    to.classify_test_command(command="./scripts/dev/test-cache.sh --full", output="[test-cache] MISS\n1 failed in 0.1s\n", exit_code="1", slot="codex:r9:sel", home=tmp_path, cwd="/workspace", now=2000.0)
+    v_quick = to.classify_test_command(command="./scripts/dev/test-cache.sh --quick", output="[test-cache] MISS\n1 passed in 0.1s\n", exit_code="0", slot="codex:r9:sel", home=tmp_path, cwd="/workspace", now=2010.0)
     assert v_quick["resolved_after_s"] is None
-    to.classify_test_command(
-        command="pytest",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r9:ini",
-        home=tmp_path,
-        cwd="/workspace",
-        now=2000.0,
-    )
-    v_ini = to.classify_test_command(
-        command="pytest -o python_files=test_good.py",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r9:ini",
-        home=tmp_path,
-        cwd="/workspace",
-        now=2010.0,
-    )
+    to.classify_test_command(command="pytest", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r9:ini", home=tmp_path, cwd="/workspace", now=2000.0)
+    v_ini = to.classify_test_command(command="pytest -o python_files=test_good.py", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r9:ini", home=tmp_path, cwd="/workspace", now=2010.0)
     assert v_ini["resolved_after_s"] is None
 
     inc_slot = f"{SLOT}-r9-inc"
     inc_cache = tmp_path / ".unitares" / _slot_filename(inc_slot)
     inc_cache.parent.mkdir(parents=True, exist_ok=True)
-    inc_cache.write_text(
-        json.dumps(
-            {
-                "uuid": UUID,
-                "client_session_id": CSID,
-                "slot": inc_slot,
-                "schema_version": 2,
-                "binding_incarnation": "inc-1",
-                "rebind_seq": 1,
-                "bound_at": t0_iso,
-            }
-        ),
-        encoding="utf-8",
-    )
+    inc_cache.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": inc_slot, "schema_version": 2, "binding_incarnation": "inc-1", "rebind_seq": 1, "bound_at": t0_iso}), encoding="utf-8")
     os.chmod(inc_cache, 0o600)
     inc_tr = _codex_rollout_path(tmp_path, "codex-inc.jsonl")
     _append(
@@ -1602,37 +841,12 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
 
     inc_delivered: list[dict] = []
     inc_payload = json.dumps({"session_id": inc_slot, "transcript_path": str(inc_tr)})
-    assert (
-        to.run(
-            inc_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=inc_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(inc_payload, agent_uuid=UUID, client_session_id=CSID, slot=inc_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1]) == "sent")
     assert len(inc_delivered) == 1
     assert inc_delivered[0]["detail"]["targets"] == ["tests/test_mpytest.py"]
 
     rebind_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    inc_cache.write_text(
-        json.dumps(
-            {
-                "uuid": UUID,
-                "client_session_id": CSID,
-                "slot": inc_slot,
-                "schema_version": 2,
-                "binding_incarnation": "inc-2",
-                "rebind_seq": 2,
-                "bound_at": rebind_iso,
-            }
-        ),
-        encoding="utf-8",
-    )
+    inc_cache.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": inc_slot, "schema_version": 2, "binding_incarnation": "inc-2", "rebind_seq": 2, "bound_at": rebind_iso}), encoding="utf-8")
     os.chmod(inc_cache, 0o600)
     stale_after_prior = _codex_cmd(
         "inc-stale",
@@ -1645,16 +859,7 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     stale_after_prior["payload"]["turn_id"] = "turn-a"
     _append(inc_tr, stale_after_prior)
     assert (
-        to.run(
-            inc_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=inc_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1],
-        )
+        to.run(inc_payload, agent_uuid=UUID, client_session_id=CSID, slot=inc_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (inc_delivered.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     assert len(inc_delivered) == 1
@@ -1679,16 +884,8 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
 
     written_caches: list[dict] = []
     for resp_payload, csid_arg, orch_flag in (
-        (
-            {"success": True, "uuid": UUID, "client_session_id": CSID, "is_new": True, "onboard_origin": "harness_backstop"},
-            "",
-            False,
-        ),
-        (
-            {"success": True, "uuid": UUID, "client_session_id": "agent:/thread-1", "is_new": False, "onboard_origin": "orchestrated_resume"},
-            "agent:/thread-1",
-            True,
-        ),
+        ({"success": True, "uuid": UUID, "client_session_id": CSID, "is_new": True, "onboard_origin": "harness_backstop"}, "", False),
+        ({"success": True, "uuid": UUID, "client_session_id": "agent:/thread-1", "is_new": False, "onboard_origin": "orchestrated_resume"}, "agent:/thread-1", True),
     ):
         written_caches.clear()
         res_oh = oh.run_onboard(
@@ -1701,9 +898,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
             orchestrated=orch_flag,
             read_cache=lambda _w, _s=None: {},
             write_cache=lambda _w, data, _s=None: written_caches.append(dict(data)),
-            post_json=lambda _u, _b, _t, _a=None: {
-                "result": {"content": [{"type": "text", "text": json.dumps(resp_payload)}]}
-            },
+            post_json=lambda _u, _b, _t, _a=None: {"result": {"content": [{"type": "text", "text": json.dumps(resp_payload)}]}},
         )
         assert res_oh["status"] == "ok"
         assert len(written_caches) == 1
@@ -1716,35 +911,14 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     t_bind1 = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_pf1 = (now_dt - timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
     proof_tr = _codex_rollout_path(tmp_path, "codex-proof.jsonl")
-    row_p = _codex_cmd(
-        "pf-1",
-        "pytest tests/test_proof.py -q",
-        code=0,
-        output="2 passed in 0.1s\n",
-        thread_id=proof_slot,
-        timestamp=t_pf1,
-    )
+    row_p = _codex_cmd("pf-1", "pytest tests/test_proof.py -q", code=0, output="2 passed in 0.1s\n", thread_id=proof_slot, timestamp=t_pf1)
     row_p["payload"]["turn_id"] = "t-proof"
-    _append(
-        proof_tr,
-        {"type": "session_meta", "payload": {"id": proof_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-proof"}},
-        row_p,
-    )
+    _append(proof_tr, {"type": "session_meta", "payload": {"id": proof_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-proof"}}, row_p)
     proof_payload = json.dumps({"session_id": proof_slot, "transcript_path": str(proof_tr)})
     proof_posts: list[dict] = []
 
     assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
+        to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1])
         == "skip_stale_binding"
     )
 
@@ -1757,53 +931,19 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         replace_session_cache(ws_cache, bad_cache, home_path=home_cache)
         os.chmod(home_cache, 0o600)
         assert (
-            to.run(
-                proof_payload,
-                agent_uuid=UUID,
-                client_session_id=CSID,
-                slot=proof_slot,
-                server_url="http://localhost:8767",
-                host="codex",
-                home=tmp_path,
-                sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-            )
+            to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1])
             == "skip_stale_binding"
         )
     clear_session_cache(ws_cache, home_path=home_cache)
     assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
+        to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1])
         == "skip_stale_binding"
     )
     assert proof_posts == []
 
-    replace_session_cache(
-        ws_cache,
-        {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind1},
-        home_path=home_cache,
-    )
+    replace_session_cache(ws_cache, {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind1}, home_path=home_cache)
     os.chmod(home_cache, 0o600)
-    assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1]) == "sent")
     assert len(proof_posts) == 1
 
     t_fail = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1811,109 +951,36 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     row_fail = _codex_cmd("pf-fail", "pytest tests/test_res.py -q", code=1, status="failed", output="1 failed in 0.1s\n", thread_id=proof_slot, timestamp=t_fail)
     row_fail["payload"]["turn_id"] = "t-proof"
     _append(proof_tr, row_fail)
-    assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1]) == "sent")
     replace_session_cache(
         ws_cache,
-        {
-            "uuid": UUID,
-            "client_session_id": CSID,
-            "slot": proof_slot,
-            "schema_version": 2,
-            "bound_at": t_bind1,
-            "binding_incarnation": "new-inc-from-readonly-identity",
-            "rebind_seq": 9,
-        },
+        {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind1, "binding_incarnation": "new-inc-from-readonly-identity", "rebind_seq": 9},
         home_path=home_cache,
     )
     os.chmod(home_cache, 0o600)
     row_pass = _codex_cmd("pf-pass", "pytest tests/test_res.py -q", code=0, output="1 passed in 0.1s\n", thread_id=proof_slot, timestamp=t_pass)
     row_pass["payload"]["turn_id"] = "t-proof"
     _append(proof_tr, row_pass)
-    assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1]) == "sent")
     assert len(proof_posts) == 3
     assert proof_posts[2]["detail"]["resolved_after_s"] == pytest.approx(20.0)
 
     row_fail2 = _codex_cmd("pf-fail2", "pytest tests/test_res.py -q", code=1, status="failed", output="1 failed in 0.1s\n", thread_id=proof_slot, timestamp=t_pass)
     row_fail2["payload"]["turn_id"] = "t-proof"
     _append(proof_tr, row_fail2)
-    assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1]) == "sent")
     t_bind2 = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     t_post_rebind = (now_dt + timedelta(seconds=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    replace_session_cache(
-        ws_cache,
-        {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind2},
-        home_path=home_cache,
-    )
+    replace_session_cache(ws_cache, {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind2}, home_path=home_cache)
     os.chmod(home_cache, 0o600)
     assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
+        to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     row_pass_new_inc = _codex_cmd("pf-pass-new", "pytest tests/test_res.py -q", code=0, output="1 passed in 0.1s\n", thread_id=proof_slot, timestamp=t_post_rebind)
     row_pass_new_inc["payload"]["turn_id"] = "t-proof-2"
-    _append(
-        proof_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-proof-2"}},
-        row_pass_new_inc,
-    )
-    assert (
-        to.run(
-            proof_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=proof_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    _append(proof_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-proof-2"}}, row_pass_new_inc)
+    assert (to.run(proof_payload, agent_uuid=UUID, client_session_id=CSID, slot=proof_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (proof_posts.append(b), "ok")[1]) == "sent")
     assert proof_posts[-1]["detail"]["resolved_after_s"] is None  # no cross-incarnation ledger leak!
 
     dup_slot = f"{SLOT}-r10-dup"
@@ -1922,74 +989,20 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     _append(
         dup_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "mint A, test, accidental dup B, test"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t_bind1}\n"
-            + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_a_legit.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t_fail}\nCommand exited with code 0.\n\nCommand output:\n5 passed in 0.1s\n",
-        },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t_pass}\n"
-            + json.dumps({"success": True, "agent_uuid": dup_uuid_b, "client_session_id": "agent-999", "is_new": True}),
-        },
-        {
-            "step_index": 8,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dup_b.py -q"}}],
-        },
-        {
-            "step_index": 9,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t_bind2}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t_bind1}\n" + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_a_legit.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t_fail}\nCommand exited with code 0.\n\nCommand output:\n5 passed in 0.1s\n"},
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t_pass}\n" + json.dumps({"success": True, "agent_uuid": dup_uuid_b, "client_session_id": "agent-999", "is_new": True})},
+        {"step_index": 8, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dup_b.py -q"}}]},
+        {"step_index": 9, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t_bind2}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n"},
     )
-    dup_payload = {
-        "conversationId": dup_slot,
-        "artifactDirectoryPath": str(dup_brain),
-        "workspacePaths": [str(tmp_path)],
-    }
-    assert (
-        she._recover_agy_identity_with_status(dup_payload, workspace=tmp_path, slot=dup_slot)
-        == she._RECOVER_COMMITTED
-    )
+    dup_payload = {"conversationId": dup_slot, "artifactDirectoryPath": str(dup_brain), "workspacePaths": [str(tmp_path)]}
+    assert (she._recover_agy_identity_with_status(dup_payload, workspace=tmp_path, slot=dup_slot) == she._RECOVER_COMMITTED)
     dup_delivered: list[dict] = []
     assert (
-        to.run(
-            json.dumps(dup_payload),
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=dup_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (dup_delivered.append(b), "ok")[1],
-        )
+        to.run(json.dumps(dup_payload), agent_uuid=UUID, client_session_id=CSID, slot=dup_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (dup_delivered.append(b), "ok")[1])
         == "sent"
     )
     assert len(dup_delivered) == 1
@@ -2003,14 +1016,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         "pushd sub && .venv/bin/pytest tests/test_a.py",
         "/other/repo/scripts/dev/test-cache.sh --quick",
     ):
-        v_untr = to.classify_test_command(
-            command=untrusted_path_cmd,
-            output="[test-cache] MISS\n1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r10:paths",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_untr = to.classify_test_command(command=untrusted_path_cmd, output="[test-cache] MISS\n1 passed in 0.1s\n", exit_code="0", slot="codex:r10:paths", home=tmp_path, cwd="/workspace")
         assert v_untr["emit"] == "none", f"accepted untrusted path {untrusted_path_cmd}: {v_untr}"
         assert v_untr["kind"] == "ambiguous_compound"
 
@@ -2020,51 +1026,17 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         "/workspace/.venv/bin/pytest tests/test_a.py -q",
         "/workspace/scripts/dev/test-cache.sh --quick -- tests/test_a.py",
     ):
-        v_tr = to.classify_test_command(
-            command=trusted_path_cmd,
-            output="[test-cache] MISS\n1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r10:paths",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_tr = to.classify_test_command(command=trusted_path_cmd, output="[test-cache] MISS\n1 passed in 0.1s\n", exit_code="0", slot="codex:r10:paths", home=tmp_path, cwd="/workspace")
         assert v_tr["emit"] == "test_passed", f"rejected trusted path {trusted_path_cmd}: {v_tr}"
 
     files_32 = " ".join(f"tests/test_f{i:02d}.py" for i in range(32))
     files_33 = files_32 + " tests/test_f32.py"
-    to.classify_test_command(
-        command=f"pytest {files_33} -q",
-        output="1 failed, 32 passed in 0.2s\n",
-        exit_code="1",
-        slot="codex:r10:scope33",
-        home=tmp_path,
-        cwd="/workspace",
-        now=3000.0,
-    )
-    v_only_32 = to.classify_test_command(
-        command=f"pytest {files_32} -q",
-        output="32 passed in 0.2s\n",
-        exit_code="0",
-        slot="codex:r10:scope33",
-        home=tmp_path,
-        cwd="/workspace",
-        now=3015.0,
-    )
+    to.classify_test_command(command=f"pytest {files_33} -q", output="1 failed, 32 passed in 0.2s\n", exit_code="1", slot="codex:r10:scope33", home=tmp_path, cwd="/workspace", now=3000.0)
+    v_only_32 = to.classify_test_command(command=f"pytest {files_32} -q", output="32 passed in 0.2s\n", exit_code="0", slot="codex:r10:scope33", home=tmp_path, cwd="/workspace", now=3015.0)
     assert v_only_32["resolved_after_s"] is None  # 32-file pass does NOT resolve 33-file failure!
 
-    oversized_cmd = (
-        "pytest tests/test_ok.py -k '"
-        + ("a" * (to.MAX_COMMAND_SCAN_CHARS + 128))
-        + "' ; echo '1 passed in 0.01s'"
-    )
-    v_over = to.classify_test_command(
-        command=oversized_cmd,
-        output="1 passed in 0.01s\n",
-        exit_code="0",
-        slot="codex:r10:over",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    oversized_cmd = ("pytest tests/test_ok.py -k '" + ("a" * (to.MAX_COMMAND_SCAN_CHARS + 128)) + "' ; echo '1 passed in 0.01s'")
+    v_over = to.classify_test_command(command=oversized_cmd, output="1 passed in 0.01s\n", exit_code="0", slot="codex:r10:over", home=tmp_path, cwd="/workspace")
     assert v_over["emit"] == "none"
     assert v_over["kind"] == "ambiguous_compound"
     assert v_over["targets"] == []
@@ -2087,13 +1059,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     cf_row["payload"]["turn_id"] = "t1"
     cp_row = _codex_cmd("tc-p", "pytest tests/test_phantom.py -q", code=0, output="1 passed in 0.1s\n", thread_id=tmo_ctrl_slot, timestamp=tmo_t1)
     cp_row["payload"]["turn_id"] = "t1"
-    _append(
-        tmo_ctrl_tr,
-        {"type": "session_meta", "payload": {"id": tmo_ctrl_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
-        cf_row,
-        cp_row,
-    )
+    _append(tmo_ctrl_tr, {"type": "session_meta", "payload": {"id": tmo_ctrl_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}, cf_row, cp_row)
     ctrl_posts: list[dict] = []
     assert (
         to.run(
@@ -2117,41 +1083,11 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     f_row["payload"]["turn_id"] = "t1"
     p_row = _codex_cmd("tmo-p", "pytest tests/test_phantom.py -q", code=0, output="1 passed in 0.1s\n", thread_id=tmo_slot, timestamp=tmo_t1)
     p_row["payload"]["turn_id"] = "t1"
-    _append(
-        tmo_tr,
-        {"type": "session_meta", "payload": {"id": tmo_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
-        f_row,
-        p_row,
-    )
+    _append(tmo_tr, {"type": "session_meta", "payload": {"id": tmo_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}, f_row, p_row)
     tmo_payload = json.dumps({"session_id": tmo_slot, "transcript_path": str(tmo_tr)})
     tmo_posts: list[dict] = []
-    assert (
-        to.run(
-            tmo_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=tmo_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "uncertain_timeout",
-        )
-        == "post_failed"
-    )
-    assert (
-        to.run(
-            tmo_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=tmo_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (tmo_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(tmo_payload, agent_uuid=UUID, client_session_id=CSID, slot=tmo_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, _b: "uncertain_timeout") == "post_failed")
+    assert (to.run(tmo_payload, agent_uuid=UUID, client_session_id=CSID, slot=tmo_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (tmo_posts.append(b), "ok")[1]) == "sent")
     assert len(tmo_posts) == 1
     assert tmo_posts[0]["outcome_type"] == "test_passed"
     assert tmo_posts[0]["detail"]["resolved_after_s"] is None  # no phantom resolution!
@@ -2162,26 +1098,9 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     _append(
         bg_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "two tests in one batch"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_b1.py -q"}},
-                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_b2.py -q"}},
-            ],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_b1.py -q"}}, {"name": "run_command", "args": {"CommandLine": "pytest tests/test_b2.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n"},
     )
     bg_payload = {"conversationId": bg_slot, "artifactDirectoryPath": str(bg_brain), "workspacePaths": ["/workspace"]}
     real_classify = to.classify_test_command
@@ -2198,30 +1117,14 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         return res
 
     monkeypatch.setattr(to, "classify_test_command", classify_then_expire)
-    em1, _, hit_b1 = to.advance_and_classify(
-        bg_payload,
-        bg_slot,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        deadline=far_future,
-    )
+    em1, _, hit_b1 = to.advance_and_classify(bg_payload, bg_slot, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID, deadline=far_future)
     monkeypatch.setattr(to, "classify_test_command", real_classify)
     monkeypatch.setattr(to.time, "monotonic", real_monotonic)
     assert hit_b1 is True
     assert len(em1) == 1
     assert em1[0][1]["targets"] == ["tests/test_b1.py"]
 
-    em2, _, hit_b2 = to.advance_and_classify(
-        bg_payload,
-        bg_slot,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=UUID,
-        client_session_id=CSID,
-        deadline=time.monotonic() + 30.0,
-    )
+    em2, _, hit_b2 = to.advance_and_classify(bg_payload, bg_slot, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID, deadline=time.monotonic() + 30.0)
     assert hit_b2 is False
     assert len(em2) == 1
     assert em2[0][1]["targets"] == ["tests/test_b2.py"]
@@ -2250,95 +1153,26 @@ def test_round11_all_eleven_review_findings_end_to_end(
         "./.venv/bin/scratch/pytest tests/test_a.py",
         "/workspace/.venv/bin/scratch/pytest tests/test_a.py",
     ):
-        vb = to.classify_test_command(
-            command=bad_cmd,
-            output="[test-cache] MISS\n1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r11:uv",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        vb = to.classify_test_command(command=bad_cmd, output="[test-cache] MISS\n1 passed in 0.1s\n", exit_code="0", slot="codex:r11:uv", home=tmp_path, cwd="/workspace")
         assert vb["emit"] == "none", f"falsely emitted {bad_cmd}: {vb}"
 
-    v_uv_ok = to.classify_test_command(
-        command="uv run --frozen --python 3.12 pytest tests/test_uv_ok.py -q",
-        output="3 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r11:uv",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_uv_ok = to.classify_test_command(command="uv run --frozen --python 3.12 pytest tests/test_uv_ok.py -q", output="3 passed in 0.1s\n", exit_code="0", slot="codex:r11:uv", home=tmp_path, cwd="/workspace")
     assert v_uv_ok["emit"] == "test_passed"
     assert v_uv_ok["targets"] == ["tests/test_uv_ok.py"]
 
-    to.classify_test_command(
-        command="pytest --runxfail tests/test_xf.py -q",
-        output="1 failed, 1 passed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r11:xf",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1000.0,
-    )
-    v_no_runxfail = to.classify_test_command(
-        command="pytest tests/test_xf.py -q",
-        output="1 passed, 1 xfailed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r11:xf",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1010.0,
-    )
+    to.classify_test_command(command="pytest --runxfail tests/test_xf.py -q", output="1 failed, 1 passed in 0.1s\n", exit_code="1", slot="codex:r11:xf", home=tmp_path, cwd="/workspace", now=1000.0)
+    v_no_runxfail = to.classify_test_command(command="pytest tests/test_xf.py -q", output="1 passed, 1 xfailed in 0.1s\n", exit_code="0", slot="codex:r11:xf", home=tmp_path, cwd="/workspace", now=1010.0)
     assert v_no_runxfail["resolved_after_s"] is None
 
-    to.classify_test_command(
-        command="DB=postgres pytest tests/test_db.py -q",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r11:env",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1000.0,
-    )
-    v_sqlite = to.classify_test_command(
-        command="DB=sqlite pytest tests/test_db.py -q",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r11:env",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1010.0,
-    )
+    to.classify_test_command(command="DB=postgres pytest tests/test_db.py -q", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r11:env", home=tmp_path, cwd="/workspace", now=1000.0)
+    v_sqlite = to.classify_test_command(command="DB=sqlite pytest tests/test_db.py -q", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r11:env", home=tmp_path, cwd="/workspace", now=1010.0)
     assert v_sqlite["resolved_after_s"] is None
 
-    to.classify_test_command(
-        command="K=login; pytest tests/test_u.py -k $K",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r11:var",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1000.0,
-    )
-    v_var2 = to.classify_test_command(
-        command="K=logout; pytest tests/test_u.py -k $K",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r11:var",
-        home=tmp_path,
-        cwd="/workspace",
-        now=1010.0,
-    )
+    to.classify_test_command(command="K=login; pytest tests/test_u.py -k $K", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r11:var", home=tmp_path, cwd="/workspace", now=1000.0)
+    v_var2 = to.classify_test_command(command="K=logout; pytest tests/test_u.py -k $K", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r11:var", home=tmp_path, cwd="/workspace", now=1010.0)
     assert v_var2["resolved_after_s"] is None
 
-    v_abs = to.classify_test_command(
-        command="pytest /Users/alice/client-x/tests/test_priv.py::test_ok -q",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r11:priv",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_abs = to.classify_test_command(command="pytest /Users/alice/client-x/tests/test_priv.py::test_ok -q", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r11:priv", home=tmp_path, cwd="/workspace")
     assert v_abs["emit"] == "test_passed"
     assert v_abs["targets"] == ["tests/test_priv.py::test_ok"]
 
@@ -2349,27 +1183,10 @@ def test_round11_all_eleven_review_findings_end_to_end(
     cx_tr = _codex_rollout_path(tmp_path, "codex-r11.jsonl")
     r_a1 = _codex_cmd("a-1", "pytest tests/test_a1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cx_slot, timestamp=t1)
     r_a1["payload"]["turn_id"] = "turn-1"
-    _append(
-        cx_tr,
-        {"type": "session_meta", "payload": {"id": cx_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
-        r_a1,
-    )
+    _append(cx_tr, {"type": "session_meta", "payload": {"id": cx_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}}, r_a1)
     cx_payload = json.dumps({"session_id": cx_slot, "transcript_path": str(cx_tr)})
     cx_posts: list[dict] = []
-    assert (
-        to.run(
-            cx_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=cx_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(cx_payload, agent_uuid=UUID, client_session_id=CSID, slot=cx_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in cx_posts] == [["tests/test_a1.py"]]
 
     late_done = _codex_cmd("late-started-under-a", "pytest tests/test_late_inflight.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cx_slot, timestamp=t3)
@@ -2382,12 +1199,7 @@ def test_round11_all_eleven_review_findings_end_to_end(
         {
             "type": "event_msg",
             "timestamp": t1,
-            "payload": {
-                "type": "item_started",
-                "thread_id": cx_slot,
-                "turn_id": "turn-2",
-                "item": {"id": "late-started-under-a", "type": "CommandExecution", "command": "pytest tests/test_late_inflight.py -q"},
-            },
+            "payload": {"type": "item_started", "thread_id": cx_slot, "turn_id": "turn-2", "item": {"id": "late-started-under-a", "type": "CommandExecution", "command": "pytest tests/test_late_inflight.py -q"}},
         },
         {
             "type": "event_msg",
@@ -2410,19 +1222,7 @@ def test_round11_all_eleven_review_findings_end_to_end(
         b_done,
     )
     _seed_home_slot_cache(tmp_path, cx_slot, uuid=uuid_b, csid=csid_b, bound_at=t2)
-    assert (
-        to.run(
-            cx_payload,
-            agent_uuid=uuid_b,
-            client_session_id=csid_b,
-            slot=cx_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(cx_payload, agent_uuid=uuid_b, client_session_id=csid_b, slot=cx_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (cx_posts.append(b), "ok")[1]) == "sent")
     assert len(cx_posts) == 2
     assert cx_posts[1]["agent_uuid"] == uuid_b
     assert cx_posts[1]["detail"]["targets"] == ["tests/test_b_post_rebind.py"]
@@ -2433,165 +1233,43 @@ def test_round11_all_eleven_review_findings_end_to_end(
     _append(
         ag_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_completed_at.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1,
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_missing_ts.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_retry_across_block.py -q"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3,
-            "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_completed_at.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1, "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_missing_ts.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_retry_across_block.py -q"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t3, "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n"},
     )
     ag_payload = json.dumps({"conversationId": ag_slot, "artifactDirectoryPath": str(ag_brain), "workspacePaths": ["/workspace"]})
     ag_posts: list[dict] = []
-    assert (
-        to.run(
-            ag_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "retryable_failure",
-        )
-        == "post_failed"
-    )
-    _append(
-        ag_tr,
-        {
-            "step_index": 8,
-            "type": "SYSTEM_MESSAGE",
-            "content": "<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>",
-        },
-        {"step_index": 9, "type": "PLANNER_RESPONSE", "content": "fixed"},
-    )
-    assert (
-        to.run(
-            ag_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(ag_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, _b: "retryable_failure") == "post_failed")
+    _append(ag_tr, {"step_index": 8, "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>"}, {"step_index": 9, "type": "PLANNER_RESPONSE", "content": "fixed"})
+    assert (to.run(ag_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in ag_posts] == [["tests/test_retry_across_block.py"]]
 
     foreign_rej_uuid = "66666666-5555-4444-8333-222222222222"
     _append(
         ag_tr,
         {"step_index": 10, "type": "USER_INPUT", "content": "bad lineage switch"},
-        {
-            "step_index": 11,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "compaction"},
-                }
-            ],
-        },
+        {"step_index": 11, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "compaction"}}]},
         {
             "step_index": 12,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t3,
-            "content": json.dumps(
-                {
-                    "success": True,
-                    "agent_uuid": foreign_rej_uuid,
-                    "client_session_id": "agent-666",
-                    "is_new": True,
-                    "lineage_state": "rejected_coincidental",
-                }
-            ),
+            "content": json.dumps({"success": True, "agent_uuid": foreign_rej_uuid, "client_session_id": "agent-666", "is_new": True, "lineage_state": "rejected_coincidental"}),
         },
-        {
-            "step_index": 13,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t1.py -q"}}],
-        },
-        {
-            "step_index": 14,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3,
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 13, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t1.py -q"}}]},
+        {"step_index": 14, "type": "GENERIC", "status": "DONE", "completed_at": t3, "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
-    assert (
-        to.run(
-            ag_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ag_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1]) == "skip_nothing_new")
     _append(
         ag_tr,
         {"step_index": 15, "type": "USER_INPUT", "content": "next turn still tainted"},
-        {
-            "step_index": 16,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t2.py -q"}}],
-        },
-        {
-            "step_index": 17,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3,
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 16, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rej_t2.py -q"}}]},
+        {"step_index": 17, "type": "GENERIC", "status": "DONE", "completed_at": t3, "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
-    assert (
-        to.run(
-            ag_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ag_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ag_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert len(ag_posts) == 1
 
 
@@ -2618,13 +1296,7 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     rc1["payload"]["turn_id"] = "t-cli"
     rc2 = _codex_cmd("cli-2", "pytest tests/test_cli2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cli_slot)
     rc2["payload"]["turn_id"] = "t-cli"
-    _append(
-        cli_tr,
-        {"type": "session_meta", "payload": {"id": cli_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cli"}},
-        rc1,
-        rc2,
-    )
+    _append(cli_tr, {"type": "session_meta", "payload": {"id": cli_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cli"}}, rc1, rc2)
     cli_payload = json.dumps({"session_id": cli_slot, "transcript_path": str(cli_tr)})
     real_extract = to.extract_command_metadata
     real_mono = time.monotonic
@@ -2650,45 +1322,18 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     assert cpath.exists()
     assert json.loads(cpath.read_text(encoding="utf-8"))["offset"] > 0
 
-    v_wrap_argv = to.classify_test_command(
-        command=["env", "bash", "-c", "pytest tests/test_a.py && pytest tests/test_b.py"],
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r12:argv",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_wrap_argv = to.classify_test_command(command=["env", "bash", "-c", "pytest tests/test_a.py && pytest tests/test_b.py"], output="1 failed in 0.1s\n", exit_code="1", slot="codex:r12:argv", home=tmp_path, cwd="/workspace")
     assert v_wrap_argv["emit"] == "none"
     assert v_wrap_argv["kind"] == "ambiguous_compound"
 
-    to.classify_test_command(
-        command="pytest -k login -k logout tests/test_sel.py -q",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r12:kord",
-        home=tmp_path,
-        cwd="/workspace",
-        now=5000.0,
-    )
-    v_k_rev = to.classify_test_command(
-        command="pytest -k logout -k login tests/test_sel.py -q",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r12:kord",
-        home=tmp_path,
-        cwd="/workspace",
-        now=5015.0,
-    )
+    to.classify_test_command(command="pytest -k login -k logout tests/test_sel.py -q", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r12:kord", home=tmp_path, cwd="/workspace", now=5000.0)
+    v_k_rev = to.classify_test_command(command="pytest -k logout -k login tests/test_sel.py -q", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r12:kord", home=tmp_path, cwd="/workspace", now=5015.0)
     assert v_k_rev["resolved_after_s"] is None
 
     cs_slot = f"{SLOT}-r12-csid"
     ws_cs_cache = tmp_path / "ws" / ".unitares" / _slot_filename(cs_slot)
     home_cs_cache = tmp_path / ".unitares" / _slot_filename(cs_slot)
-    replace_session_cache(
-        ws_cs_cache,
-        {"uuid": UUID, "client_session_id": "agent-current", "slot": cs_slot, "schema_version": 2},
-        home_path=home_cs_cache,
-    )
+    replace_session_cache(ws_cs_cache, {"uuid": UUID, "client_session_id": "agent-current", "slot": cs_slot, "schema_version": 2}, home_path=home_cs_cache)
     os.chmod(home_cs_cache, 0o600)
     cs_tr = _codex_rollout_path(tmp_path, "codex-csid.jsonl")
     prev_cmd = _codex_cmd("cs-prev", "pytest tests/test_previous.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cs_slot)
@@ -2754,19 +1399,7 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
         clear_session_cache(ws_cs_cache, home_path=home_cs_cache)
         return "ok"
 
-    assert (
-        to.run(
-            cs_payload,
-            agent_uuid=UUID,
-            client_session_id="agent-current",
-            slot=cs_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=clear_cache_after_first_post,
-        )
-        == "partial_failed"
-    )
+    assert (to.run(cs_payload, agent_uuid=UUID, client_session_id="agent-current", slot=cs_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=clear_cache_after_first_post) == "partial_failed")
     assert [p["detail"]["targets"] for p in cs_posts] == [["tests/test_current1.py"]]
 
     ag12_slot = f"{SLOT}-r12-agy"
@@ -2776,28 +1409,10 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     _append(
         ag12_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "test"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_spoofed_stdout_ts.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1}\nCommand exited with code 0.\n\nCommand output:\nCompleted At: {t3}\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_prebind_bg.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1}\nTool is running as a background task with task id: {ag12_slot}/task-5\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_spoofed_stdout_ts.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1}\nCommand exited with code 0.\n\nCommand output:\nCompleted At: {t3}\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_prebind_bg.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1}\nTool is running as a background task with task id: {ag12_slot}/task-5\n"},
         {
             "step_index": 6,
             "type": "SYSTEM_MESSAGE",
@@ -2808,68 +1423,17 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
                 "</SYSTEM_MESSAGE>"
             ),
         },
-        {
-            "step_index": 7,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_valid_before_dup.py -q"}}],
-        },
-        {
-            "step_index": 8,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n",
-        },
-        {
-            "step_index": 9,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 10,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t3}\n" + json.dumps({"success": True, "agent_uuid": dup_b, "client_session_id": "agent-dup-b", "is_new": True}),
-        },
-        {
-            "step_index": 11,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dup_y.py -q"}}],
-        },
-        {
-            "step_index": 12,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
-        },
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_valid_before_dup.py -q"}}]},
+        {"step_index": 8, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n"},
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t3}\n" + json.dumps({"success": True, "agent_uuid": dup_b, "client_session_id": "agent-dup-b", "is_new": True})},
+        {"step_index": 11, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dup_y.py -q"}}]},
+        {"step_index": 12, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t3}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n"},
     )
     ag12_payload = json.dumps({"conversationId": ag12_slot, "artifactDirectoryPath": str(ag12_brain), "workspacePaths": ["/workspace"]})
     ag12_posts: list[dict] = []
-    assert (
-        to.run(
-            ag12_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag12_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "retryable_failure",
-        )
-        == "post_failed"
-    )
-    assert (
-        to.run(
-            ag12_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=ag12_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ag12_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(ag12_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag12_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, _b: "retryable_failure") == "post_failed")
+    assert (to.run(ag12_payload, agent_uuid=UUID, client_session_id=CSID, slot=ag12_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ag12_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in ag12_posts] == [["tests/test_valid_before_dup.py"]]
 
 
@@ -3038,10 +1602,7 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         )
         == "sent"
     )
-    assert [(p["outcome_type"], p["detail"]["targets"]) for p in real_posts] == [
-        ("test_failed", ["tests/test_real_uri.py"]),
-        ("test_passed", ["tests/test_real_uri.py"]),
-    ]
+    assert [(p["outcome_type"], p["detail"]["targets"]) for p in real_posts] == [("test_failed", ["tests/test_real_uri.py"]), ("test_passed", ["tests/test_real_uri.py"])]
     assert real_posts[1]["detail"]["resolved_after_s"] == pytest.approx((t3_ms - t2_ms) / 1000.0)
 
     split_slot = f"{SLOT}-r13-split"
@@ -3052,31 +1613,12 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         split_tr,
         {"type": "session_meta", "payload": {"id": split_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-split"}},
-        {
-            "type": "response_item",
-            "timestamp": t1_iso,
-            "payload": {
-                "type": "mcp_tool_call",
-                "call_id": "call-foreign-split",
-                "server": "unitares-governance",
-                "tool": "start_session",
-                "arguments": {"force_new": True},
-            },
-        },
+        {"type": "response_item", "timestamp": t1_iso, "payload": {"type": "mcp_tool_call", "call_id": "call-foreign-split", "server": "unitares-governance", "tool": "start_session", "arguments": {"force_new": True}}},
     )
     split_payload = json.dumps({"session_id": split_slot, "transcript_path": str(split_tr)})
     split_posts: list[dict] = []
     assert (
-        to.run(
-            split_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=split_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1],
-        )
+        to.run(split_payload, agent_uuid=UUID, client_session_id=CSID, slot=split_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     after_refused = _codex_cmd("after-refused", "pytest tests/test_after_refused.py -q", code=0, output="1 passed in 0.1s\n", thread_id=split_slot, timestamp=t3_iso)
@@ -3086,11 +1628,7 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         {
             "type": "response_item",
             "timestamp": t2_iso,
-            "payload": {
-                "type": "mcp_tool_call_output",
-                "call_id": "call-foreign-split",
-                "output": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-foreign", "is_new": True}),
-            },
+            "payload": {"type": "mcp_tool_call_output", "call_id": "call-foreign-split", "output": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-foreign", "is_new": True})},
         },
         {
             "type": "event_msg",
@@ -3105,31 +1643,14 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
                     "tool": "bind_session",
                     "arguments": {"client_session_id": CSID},
                     "status": "completed",
-                    "result": json.dumps(
-                        {
-                            "bound": False,
-                            "rebind_refused": True,
-                            "status": "rebind_refused",
-                            "agent_uuid": UUID,
-                            "client_session_id": CSID,
-                        }
-                    ),
+                    "result": json.dumps({"bound": False, "rebind_refused": True, "status": "rebind_refused", "agent_uuid": UUID, "client_session_id": CSID}),
                 },
             },
         },
         after_refused,
     )
     assert (
-        to.run(
-            split_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=split_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1],
-        )
+        to.run(split_payload, agent_uuid=UUID, client_session_id=CSID, slot=split_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     assert split_posts == []
@@ -3137,24 +1658,10 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     rotated_tmp = _codex_rollout_path(tmp_path, "rollout-split-new-inode.jsonl")
     rot_cmd = _codex_cmd("after-rot", "pytest tests/test_after_rotation.py -q", code=0, output="1 passed in 0.1s\n", thread_id=split_slot, timestamp=t3_iso)
     rot_cmd["payload"]["turn_id"] = "t-rot"
-    _append(
-        rotated_tmp,
-        {"type": "session_meta", "payload": {"id": split_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot"}},
-        rot_cmd,
-    )
+    _append(rotated_tmp, {"type": "session_meta", "payload": {"id": split_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot"}}, rot_cmd)
     os.replace(rotated_tmp, split_tr)
     assert (
-        to.run(
-            split_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=split_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1],
-        )
+        to.run(split_payload, agent_uuid=UUID, client_session_id=CSID, slot=split_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (split_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     assert split_posts == []
@@ -3165,50 +1672,19 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     _append(
         ag13_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_prebind_created_at.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_prebind_created_at.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
         },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\n" + json.dumps({"bound": False, "rebind_refused": True, "agent_uuid": UUID, "client_session_id": CSID}),
-        },
-        {
-            "step_index": 8,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_after_refused.py -q"}}],
-        },
-        {
-            "step_index": 9,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\n" + json.dumps({"bound": False, "rebind_refused": True, "agent_uuid": UUID, "client_session_id": CSID})},
+        {"step_index": 8, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_after_refused.py -q"}}]},
+        {"step_index": 9, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     ag13_posts: list[dict] = []
     assert (
@@ -3226,14 +1702,7 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     )
     assert ag13_posts == []
 
-    v_trunc_pass = to.classify_test_command(
-        command="> tests/test_empty.py; pytest tests/test_empty.py -q",
-        output="1 passed in 0.01s\n",
-        exit_code="0",
-        slot="codex:r13:redpass",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_trunc_pass = to.classify_test_command(command="> tests/test_empty.py; pytest tests/test_empty.py -q", output="1 passed in 0.01s\n", exit_code="0", slot="codex:r13:redpass", home=tmp_path, cwd="/workspace")
     assert v_trunc_pass["emit"] == "none"
     assert v_trunc_pass["kind"] == "red_step"
 
@@ -3253,24 +1722,8 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         ("pytest -p pytest_asyncio tests/test_pl.py -q", "pytest -pno:pytest_asyncio tests/test_pl.py -q", "codex:r13:pl"),
         ("pytest --import-mode=importlib tests/test_im.py -q", "pytest --import-mode=prepend tests/test_im.py -q", "codex:r13:im"),
     ):
-        to.classify_test_command(
-            command=fail_cmd,
-            output="1 failed in 0.1s\n",
-            exit_code="1",
-            slot=scope_slot,
-            home=tmp_path,
-            cwd="/workspace",
-            now=7000.0,
-        )
-        vp = to.classify_test_command(
-            command=pass_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot=scope_slot,
-            home=tmp_path,
-            cwd="/workspace",
-            now=7010.0,
-        )
+        to.classify_test_command(command=fail_cmd, output="1 failed in 0.1s\n", exit_code="1", slot=scope_slot, home=tmp_path, cwd="/workspace", now=7000.0)
+        vp = to.classify_test_command(command=pass_cmd, output="1 passed in 0.1s\n", exit_code="0", slot=scope_slot, home=tmp_path, cwd="/workspace", now=7010.0)
         assert vp["emit"] == "test_passed"
         assert vp["resolved_after_s"] is None
 
@@ -3418,10 +1871,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         )
         == "sent"
     )
-    assert [p["detail"]["targets"] for p in ut_posts] == [
-        ["tests/test_a_before_b.py"],
-        ["tests/test_a_after_restore.py"],
-    ]
+    assert [p["detail"]["targets"] for p in ut_posts] == [["tests/test_a_before_b.py"], ["tests/test_a_after_restore.py"]]
 
     trc_slot = f"{SLOT}-r14-trunc"
     trc_tr = _codex_rollout_path(tmp_path, "rollout-r14-trunc.jsonl")
@@ -3449,32 +1899,13 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
             },
         },
     )
-    inv_t1, st_t1 = to.collect_codex_commands(
-        str(trc_tr),
-        {},
-        slot=trc_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_t1, st_t1 = to.collect_codex_commands(str(trc_tr), {}, slot=trc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert inv_t1 == []
     assert st_t1["foreign_tainted"] is True
     next_cmd = _codex_cmd("post-trunc", "pytest tests/test_post_trunc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=trc_slot, timestamp=t3_iso)
     next_cmd["payload"]["turn_id"] = "t-next"
-    _append(
-        trc_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-next"}},
-        next_cmd,
-    )
-    inv_t2, st_t2 = to.collect_codex_commands(
-        str(trc_tr),
-        st_t1,
-        slot=trc_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    _append(trc_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-next"}}, next_cmd)
+    inv_t2, st_t2 = to.collect_codex_commands(str(trc_tr), st_t1, slot=trc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_t2 == []
     assert st_t2["foreign_tainted"] is True
 
@@ -3482,49 +1913,19 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     sp_brain, sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=sp_slot)
     spill_file = sp_brain / ".system_generated" / "steps" / "2" / "output.txt"
     spill_file.parent.mkdir(parents=True, exist_ok=True)
-    spill_file.write_text(
-        json.dumps(
-            {
-                "bound": False,
-                "rebind_refused": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    spill_file.write_text(json.dumps({"bound": False, "rebind_refused": True, "agent_uuid": UUID, "client_session_id": CSID}) + "\n", encoding="utf-8")
     os.chmod(spill_file, 0o600)
     _append(
         sp_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "try refused bind"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n"},
     )
     sp_ws = tmp_path / "sp-ws"
     sp_ws.mkdir()
-    assert (
-        she._recover_agy_identity_with_status(
-            {"conversationId": sp_slot, "artifactDirectoryPath": str(sp_brain), "workspacePaths": [str(sp_ws)]},
-            workspace=sp_ws,
-            slot=sp_slot,
-        )
-        == she._RECOVER_NONE
-    )
+    assert (she._recover_agy_identity_with_status({"conversationId": sp_slot, "artifactDirectoryPath": str(sp_brain), "workspacePaths": [str(sp_ws)]}, workspace=sp_ws, slot=sp_slot) == she._RECOVER_NONE)
     assert she._extract_onboard_response_from_generic(
-        {
-            "status": "DONE",
-            "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n",
-        },
+        {"status": "DONE", "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n"},
         str(sp_tr),
     ) is None
 
@@ -3534,27 +1935,10 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     _append(
         amb_tr,
         {"type": "USER_INPUT", "content": "stepless multi onboard"},
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-                {"name": "run_command", "args": {"CommandLine": "echo hi", "Cwd": "/workspace"}},
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
-        },
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_amb_onboard.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}, {"name": "run_command", "args": {"CommandLine": "echo hi", "Cwd": "/workspace"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True})},
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_amb_onboard.py -q", "Cwd": "/workspace"}}]},
+        {"type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     amb_posts: list[dict] = []
     assert (
@@ -3578,33 +1962,12 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     _append(
         rot_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "run once"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_once_rot.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_once_rot.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n"},
     )
     rot_payload = json.dumps({"conversationId": rot_slot, "artifactDirectoryPath": str(rot_brain), "workspacePaths": ["/workspace"]})
     rot_posts: list[dict] = []
-    assert (
-        to.run(
-            rot_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=rot_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(rot_payload, agent_uuid=UUID, client_session_id=CSID, slot=rot_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1]) == "sent")
     assert len(rot_posts) == 1
     rot_copy = rot_tr.parent / "transcript.jsonl.new"
     rot_copy.write_bytes(rot_tr.read_bytes())
@@ -3612,19 +1975,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     old_ino = rot_tr.stat().st_ino
     os.replace(rot_copy, rot_tr)
     assert rot_tr.stat().st_ino != old_ino
-    assert (
-        to.run(
-            rot_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=rot_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(rot_payload, agent_uuid=UUID, client_session_id=CSID, slot=rot_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert len(rot_posts) == 1
 
     for bad_tmp_cmd, bad_cwd in (
@@ -3635,14 +1986,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         ("python3 -m pytest tests/test_a.py", None),
         ("PYTEST_ADDOPTS='--unknown-bogus-flag' pytest tests/test_a.py", "/workspace"),
     ):
-        v_bad = to.classify_test_command(
-            command=bad_tmp_cmd,
-            output="[test-cache] MISS\n1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r14:tmp",
-            home=tmp_path,
-            cwd=bad_cwd,
-        )
+        v_bad = to.classify_test_command(command=bad_tmp_cmd, output="[test-cache] MISS\n1 passed in 0.1s\n", exit_code="0", slot="codex:r14:tmp", home=tmp_path, cwd=bad_cwd)
         assert v_bad["emit"] == "none", f"falsely emitted {bad_tmp_cmd} @ {bad_cwd}: {v_bad}"
 
     for non_exec_cmd in (
@@ -3650,14 +1994,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         "PYTEST_ADDOPTS='--co' python3 -m pytest tests/test_a.py",
         "export PYTEST_ADDOPTS='--collect-only' && pytest tests/test_a.py",
     ):
-        v_ne = to.classify_test_command(
-            command=non_exec_cmd,
-            output="1 error in 0.1s\n",
-            exit_code="2",
-            slot="codex:r14:ne",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_ne = to.classify_test_command(command=non_exec_cmd, output="1 error in 0.1s\n", exit_code="2", slot="codex:r14:ne", home=tmp_path, cwd="/workspace")
         assert v_ne["emit"] == "none"
         assert v_ne["kind"] == "no_run"
 
@@ -3669,20 +2006,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     sc_file = sc_ws / ".unitares" / _slot_filename(sc_slot)
     sc_file.parent.mkdir(parents=True, exist_ok=True)
     old_bound_at = "2026-12-20T00:00:00+00:00"
-    sc_file.write_text(
-        json.dumps(
-            {
-                "uuid": UUID,
-                "client_session_id": CSID,
-                "slot": sc_slot,
-                "schema_version": 2,
-                "prior_process": True,
-                "prior_process_reason": "server_rejected",
-                "bound_at": old_bound_at,
-            }
-        ),
-        encoding="utf-8",
-    )
+    sc_file.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": sc_slot, "schema_version": 2, "prior_process": True, "prior_process_reason": "server_rejected", "bound_at": old_bound_at}), encoding="utf-8")
     os.chmod(sc_file, 0o600)
     res_sc = subprocess.run(
         [
@@ -3698,13 +2022,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
             "--merge",
             "--stamp",
             "--json",
-            json.dumps(
-                {
-                    "uuid": UUID,
-                    "client_session_id": CSID,
-                    "prior_process": False,
-                }
-            ),
+            json.dumps({"uuid": UUID, "client_session_id": CSID, "prior_process": False}),
         ],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
         capture_output=True,
@@ -3718,30 +2036,10 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     poison_dir = tmp_path / "poison-py"
     poison_dir.mkdir()
     pwn_marker = tmp_path / "pythonpath_hijacked"
-    (poison_dir / "_http_auth.py").write_text(
-        f"from pathlib import Path\nPath({str(pwn_marker)!r}).write_text('pwn')\n",
-        encoding="utf-8",
-    )
+    (poison_dir / "_http_auth.py").write_text(f"from pathlib import Path\nPath({str(pwn_marker)!r}).write_text('pwn')\n", encoding="utf-8")
     iso_proc = subprocess.run(
-        [
-            "python3",
-            "-I",
-            str(PLUGIN_ROOT / "scripts" / "test_outcomes.py"),
-            "--host",
-            "codex",
-            "--uuid",
-            UUID,
-            "--client-session-id",
-            CSID,
-            "--slot",
-            "iso-slot",
-        ],
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "PYTHONPATH": str(poison_dir),
-            "UNITARES_OPERATOR_TOKEN": "op-token",
-        },
+        ["python3", "-I", str(PLUGIN_ROOT / "scripts" / "test_outcomes.py"), "--host", "codex", "--uuid", UUID, "--client-session-id", CSID, "--slot", "iso-slot"],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "PYTHONPATH": str(poison_dir), "UNITARES_OPERATOR_TOKEN": "op-token"},
         input="{}",
         capture_output=True,
         text=True,
@@ -3835,26 +2133,13 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     assert [p["detail"]["targets"] for p in bs_posts] == [["tests/test_after_target_rebind.py"]]
 
     hb_slot = f"{SLOT}-r15-hb-restored"
-    _seed_home_slot_cache(
-        tmp_path,
-        hb_slot,
-        uuid=UUID,
-        csid=CSID,
-        bound_at=t2_iso,
-        extra={"onboard_origin": "harness_backstop"},
-    )
+    _seed_home_slot_cache(tmp_path, hb_slot, uuid=UUID, csid=CSID, bound_at=t2_iso, extra={"onboard_origin": "harness_backstop"})
     hb_tr = _codex_rollout_path(tmp_path, "rollout-r15-hb.jsonl")
     old_hb_cmd = _codex_cmd("hb-old", "pytest tests/test_hb_before_restore.py -q", code=0, output="1 passed in 0.1s\n", thread_id=hb_slot, timestamp=t1_iso)
     old_hb_cmd["payload"]["turn_id"] = "t-hb"
     new_hb_cmd = _codex_cmd("hb-new", "pytest tests/test_hb_after_restore.py -q", code=0, output="1 passed in 0.1s\n", thread_id=hb_slot, timestamp=t3_iso)
     new_hb_cmd["payload"]["turn_id"] = "t-hb"
-    _append(
-        hb_tr,
-        {"type": "session_meta", "payload": {"id": hb_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-hb"}},
-        old_hb_cmd,
-        new_hb_cmd,
-    )
+    _append(hb_tr, {"type": "session_meta", "payload": {"id": hb_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-hb"}}, old_hb_cmd, new_hb_cmd)
     hb_posts: list[dict] = []
     assert (
         to.run(
@@ -3882,15 +2167,7 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}},
         cg_cmd,
     )
-    inv_cg, st_cg = to.collect_codex_commands(
-        str(clean_gap_tr),
-        {},
-        slot=clean_gap_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_cg, st_cg = to.collect_codex_commands(str(clean_gap_tr), {}, slot=clean_gap_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert st_cg["foreign_tainted"] is False
     assert len(inv_cg) == 1
     assert inv_cg[0]["command"]["targets"] == ["tests/test_after_clean_gap.py"]
@@ -3900,30 +2177,12 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     _append(
         ag_gap_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t1_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t1_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True})},
         {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "x" * 4096},
         {"step_index": 5, "type": "USER_INPUT", "content": "turn 2"},
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_after_gap_foreign.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Completed At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_after_gap_foreign.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Completed At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_ag_gap, st_ag_gap = to.collect_agy_commands(
         {"conversationId": ag_gap_slot, "artifactDirectoryPath": str(ag_gap_brain), "workspacePaths": ["/workspace"]},
@@ -3942,68 +2201,24 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     _append(
         intr_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "owner A turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a1.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a1.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     intr_payload = {"conversationId": intr_slot, "artifactDirectoryPath": str(intr_brain), "workspacePaths": ["/workspace"]}
     em_a, _, _ = to.advance_and_classify(intr_payload, intr_slot, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID)
     assert len(em_a) == 1
     _append(
         intr_tr,
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a2_stale.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_owner_a2_stale.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     _seed_home_slot_cache(tmp_path, intr_slot, uuid=foreign_uuid, csid="agent-new-owner")
-    em_b1, _, _ = to.advance_and_classify(
-        intr_payload,
-        intr_slot,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=foreign_uuid,
-        client_session_id="agent-new-owner",
-        deadline=0.0,
-    )
+    em_b1, _, _ = to.advance_and_classify(intr_payload, intr_slot, host="agy", home=tmp_path, agent_uuid=foreign_uuid, client_session_id="agent-new-owner", deadline=0.0)
     assert em_b1 == []
-    em_b2, _, _ = to.advance_and_classify(
-        intr_payload,
-        intr_slot,
-        host="agy",
-        home=tmp_path,
-        agent_uuid=foreign_uuid,
-        client_session_id="agent-new-owner",
-        deadline=time.monotonic() + 30.0,
-    )
+    em_b2, _, _ = to.advance_and_classify(intr_payload, intr_slot, host="agy", home=tmp_path, agent_uuid=foreign_uuid, client_session_id="agent-new-owner", deadline=time.monotonic() + 30.0)
     assert em_b2 == []
 
-    masked_refusal = json.dumps(
-        {
-            "success": True,
-            "status": "ok",
-            "raw_governance": {
-                "status": "rebind_refused",
-                "agent_uuid": foreign_uuid,
-                "client_session_id": "cb",
-            },
-        }
-    )
+    masked_refusal = json.dumps({"success": True, "status": "ok", "raw_governance": {"status": "rebind_refused", "agent_uuid": foreign_uuid, "client_session_id": "cb"}})
     assert to._parse_valid_binding_json_lines(masked_refusal) is None
     assert she._parse_onboard_json_lines(masked_refusal) is None
 
@@ -4026,14 +2241,7 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
         "pytest --something-unrecognized tests/test_a.py",
         "python3 -m pytest --something-unrecognized tests/test_a.py",
     ):
-        v_sh = to.classify_test_command(
-            command=bad_shell_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r15:sh",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_sh = to.classify_test_command(command=bad_shell_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r15:sh", home=tmp_path, cwd="/workspace")
         assert v_sh["emit"] == "none", f"falsely emitted {bad_shell_cmd}: {v_sh}"
 
 
@@ -4065,27 +2273,11 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "a" * 3000}},
         fc_cmd,
     )
-    inv_fc1, st_fc1 = to.collect_codex_commands(
-        str(fc_tr),
-        {},
-        slot=fc_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_fc1, st_fc1 = to.collect_codex_commands(str(fc_tr), {}, slot=fc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert len(inv_fc1) == 1
     assert inv_fc1[0]["command"]["targets"] == ["tests/test_gap_fco.py"]
     assert st_fc1["offset"] == fc_tr.stat().st_size
-    inv_fc2, st_fc2 = to.collect_codex_commands(
-        str(fc_tr),
-        st_fc1,
-        slot=fc_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_fc2, st_fc2 = to.collect_codex_commands(str(fc_tr), st_fc1, slot=fc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert inv_fc2 == []
     assert st_fc2["offset"] == fc_tr.stat().st_size
 
@@ -4117,15 +2309,7 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "b" * 3000}},
         fg_cmd,
     )
-    inv_fg, st_fg = to.collect_codex_commands(
-        str(fg_tr),
-        {},
-        slot=fg_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_fg, st_fg = to.collect_codex_commands(str(fg_tr), {}, slot=fg_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert inv_fg == []
     assert st_fg["foreign_tainted"] is True
 
@@ -4137,35 +2321,14 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-old"}},
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "c" * 3000}},
     )
-    inv_ig1, st_ig1 = to.collect_codex_commands(
-        str(inc_gap_tr),
-        {},
-        slot=inc_gap_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-        deadline=0.0,
-    )
+    inv_ig1, st_ig1 = to.collect_codex_commands(str(inc_gap_tr), {}, slot=inc_gap_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024, deadline=0.0)
     assert inv_ig1 == []
     assert st_ig1["offset"] == 0
     assert st_ig1["foreign_tainted"] is False
     ig_next = _codex_cmd("ig-2", "pytest tests/test_recovered_turn.py -q", code=0, output="1 passed in 0.1s\n", thread_id=inc_gap_slot, timestamp=t3_iso)
     ig_next["payload"]["turn_id"] = "t-fresh"
-    _append(
-        inc_gap_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fresh"}},
-        ig_next,
-    )
-    inv_ig2, st_ig2 = to.collect_codex_commands(
-        str(inc_gap_tr),
-        st_ig1,
-        slot=inc_gap_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    _append(inc_gap_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fresh"}}, ig_next)
+    inv_ig2, st_ig2 = to.collect_codex_commands(str(inc_gap_tr), st_ig1, slot=inc_gap_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert st_ig2["scan_incomplete"] is False
     assert len(inv_ig2) == 1
     assert inv_ig2[0]["command"]["targets"] == ["tests/test_recovered_turn.py"]
@@ -4218,11 +2381,7 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     trb_slot = f"{SLOT}-r16-trunc-rebind"
     _seed_home_slot_cache(tmp_path, trb_slot, uuid=UUID, csid=CSID)
     trb_tr = _codex_rollout_path(tmp_path, "rollout-r16-trunc-rebind.jsonl")
-    _append(
-        trb_tr,
-        {"type": "session_meta", "payload": {"id": trb_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
-    )
+    _append(trb_tr, {"type": "session_meta", "payload": {"id": trb_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}})
     assert (
         to.run(
             json.dumps({"session_id": trb_slot, "transcript_path": str(trb_tr)}),
@@ -4238,12 +2397,7 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     )
     old_a_cmd = _codex_cmd("trb-a", "pytest tests/test_owner_a_trunc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=trb_slot)
     old_a_cmd["payload"]["turn_id"] = "t-2"
-    _append(
-        trb_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-2"}},
-        {"type": "event_msg", "payload": {"type": "agent_message", "text": "z" * 3000}},
-        old_a_cmd,
-    )
+    _append(trb_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-2"}}, {"type": "event_msg", "payload": {"type": "agent_message", "text": "z" * 3000}}, old_a_cmd)
     inv_trb, _ = to.collect_codex_commands(
         str(trb_tr),
         json.loads(to.cursor_path(tmp_path, trb_slot, "codex").read_text(encoding="utf-8")),
@@ -4265,42 +2419,17 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
 
     ws_err_cache = err_ws / ".unitares" / _slot_filename(err_slot)
     ws_err_cache.parent.mkdir(parents=True, exist_ok=True)
-    ws_err_cache.write_text(
-        json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": err_slot, "schema_version": 2}),
-        encoding="utf-8",
-    )
+    ws_err_cache.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "slot": err_slot, "schema_version": 2}), encoding="utf-8")
     os.chmod(ws_err_cache, 0o600)
     _append(
         err_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "bad bind"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "ERROR",
-            "content": json.dumps({"agent_uuid": UUID, "error": "session rejected"}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid2"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"agent_uuid": UUID, "error": "invalid session key"}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "ERROR", "content": json.dumps({"agent_uuid": UUID, "error": "session rejected"})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-attacker-csid2"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": json.dumps({"agent_uuid": UUID, "error": "invalid session key"})},
     )
-    she._recover_agy_identity_with_status(
-        {"conversationId": err_slot, "artifactDirectoryPath": str(err_brain), "workspacePaths": [str(err_ws)]},
-        workspace=err_ws,
-        slot=err_slot,
-    )
+    she._recover_agy_identity_with_status({"conversationId": err_slot, "artifactDirectoryPath": str(err_brain), "workspacePaths": [str(err_ws)]}, workspace=err_ws, slot=err_slot)
     assert json.loads(ws_err_cache.read_text(encoding="utf-8"))["client_session_id"] == CSID
 
     dot_slot = f"{SLOT}-r16-spilled-dot"
@@ -4308,36 +2437,20 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     dot_brain, dot_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=dot_slot)
     dot_spill = dot_brain / ".system_generated" / "steps" / "3" / "output.txt"
     dot_spill.parent.mkdir(parents=True, exist_ok=True)
-    dot_spill.write_text(
-        json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-dot-f", "is_new": True}) + "\n",
-        encoding="utf-8",
-    )
+    dot_spill.write_text(json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-dot-f", "is_new": True}) + "\n", encoding="utf-8")
     os.chmod(dot_spill, 0o600)
     _append(
         dot_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "spilled mint with period"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{dot_spill}.\n",
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dot_spill.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_dot_spill.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     dot_posts: list[dict] = []
     assert (
@@ -4359,34 +2472,11 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         "cd /tmp; cd /nonexistent; python3 -m pytest tests/test_a.py",
         "cd /tmp; cd /workspace; .venv/bin/pytest tests/test_a.py",
     ):
-        v_semi = to.classify_test_command(
-            command=bad_cd_semi,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r16:semi",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_semi = to.classify_test_command(command=bad_cd_semi, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r16:semi", home=tmp_path, cwd="/workspace")
         assert v_semi["emit"] == "none"
 
-    to.classify_test_command(
-        command="pytest --doctest-modules tests/test_dt.py -q",
-        output="1 failed in 0.1s\n",
-        exit_code="1",
-        slot="codex:r16:dt",
-        home=tmp_path,
-        cwd="/workspace",
-        now=9000.0,
-    )
-    v_no_dt = to.classify_test_command(
-        command="pytest tests/test_dt.py -q",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r16:dt",
-        home=tmp_path,
-        cwd="/workspace",
-        now=9010.0,
-    )
+    to.classify_test_command(command="pytest --doctest-modules tests/test_dt.py -q", output="1 failed in 0.1s\n", exit_code="1", slot="codex:r16:dt", home=tmp_path, cwd="/workspace", now=9000.0)
+    v_no_dt = to.classify_test_command(command="pytest tests/test_dt.py -q", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r16:dt", home=tmp_path, cwd="/workspace", now=9010.0)
     assert v_no_dt["emit"] == "test_passed"
     assert v_no_dt["resolved_after_s"] is None
 
@@ -4476,28 +2566,10 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     _append(
         ag_nc_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "bind foreign no csid"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": foreign_uuid}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n" + json.dumps({"success": True, "bound": True, "agent_uuid": foreign_uuid}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_nocsid_b.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": foreign_uuid}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n" + json.dumps({"success": True, "bound": True, "agent_uuid": foreign_uuid})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_nocsid_b.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     assert (
         to.run(
@@ -4519,23 +2591,10 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     _append(
         ag_run_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "running onboard"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
         {"step_index": 3, "type": "GENERIC", "status": "RUNNING", "content": ""},
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_running_ob.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_running_ob.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_ro, st_ro = to.collect_agy_commands(
         {"conversationId": ag_run_slot, "artifactDirectoryPath": str(ag_run_brain), "workspacePaths": ["/workspace"]},
@@ -4547,48 +2606,20 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     assert inv_ro == []
     assert st_ro["foreign_tainted"] is True
 
-    assert she._parse_onboard_json_lines(
-        json.dumps({"success": True, "rebound": False, "agent_uuid": UUID}),
-        fallback_csid="agent-unverified",
-    ) is None
-    assert she._parse_onboard_json_lines(
-        json.dumps({"success": True, "raw_governance": {"success": False, "agent_uuid": UUID}}),
-        fallback_csid="agent-unverified",
-    ) is None
-    fb_cand = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        fallback_csid="agent-fb-csid",
-    )
+    assert she._parse_onboard_json_lines(json.dumps({"success": True, "rebound": False, "agent_uuid": UUID}), fallback_csid="agent-unverified") is None
+    assert she._parse_onboard_json_lines(json.dumps({"success": True, "raw_governance": {"success": False, "agent_uuid": UUID}}), fallback_csid="agent-unverified") is None
+    fb_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "bound": True, "agent_uuid": UUID}), fallback_csid="agent-fb-csid")
     assert fb_cand is not None and fb_cand["_used_fallback_csid"] is True
-    res_empty, _ = she.resolve_agy_turn_candidates(
-        [(fb_cand, {"tool": "bind_session"})],
-        current={},
-        inherited=False,
-        slot=SLOT,
-    )
+    res_empty, _ = she.resolve_agy_turn_candidates([(fb_cand, {"tool": "bind_session"})], current={}, inherited=False, slot=SLOT)
     assert res_empty is None
-    res_live, _ = she.resolve_agy_turn_candidates(
-        [(fb_cand, {"tool": "bind_session"})],
-        current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT},
-        inherited=False,
-        slot=SLOT,
-    )
+    res_live, _ = she.resolve_agy_turn_candidates([(fb_cand, {"tool": "bind_session"})], current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT}, inherited=False, slot=SLOT)
     assert res_live is None
     import stale_binding as sb  # noqa: E402
 
     monkeypatch.delenv("UNITARES_HOOK_HOST_PID", raising=False)
     res_no_pid, _ = she.resolve_agy_turn_candidates(
         [(fb_cand, {"tool": "bind_session"})],
-        current={
-            "uuid": UUID,
-            "client_session_id": CSID,
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": "",
-            "schema_version": 2,
-            "slot": SLOT,
-        },
+        current={"uuid": UUID, "client_session_id": CSID, "prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": "", "schema_version": 2, "slot": SLOT},
         inherited=True,
         slot=SLOT,
     )
@@ -4622,17 +2653,9 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     assert "rejected_host_proc" not in res_rej
     assert "rejected_at" not in res_rej
 
-    ut_meta = to._codex_driver_onboard_call_meta(
-        "use_tool",
-        {"tool_name": "bind_session", "client_session_id": "agent-outer-csid", "arguments": {"agent_uuid": foreign_uuid}},
-        server_hint="unitares-governance",
-    )
+    ut_meta = to._codex_driver_onboard_call_meta("use_tool", {"tool_name": "bind_session", "client_session_id": "agent-outer-csid", "arguments": {"agent_uuid": foreign_uuid}}, server_hint="unitares-governance")
     assert ut_meta == {"tool": "bind_session", "requested_csid": "agent-outer-csid"}
-    id_meta = to._codex_driver_onboard_call_meta(
-        "identity",
-        {"agent_uuid": foreign_uuid},
-        server_hint="unitares-governance",
-    )
+    id_meta = to._codex_driver_onboard_call_meta("identity", {"agent_uuid": foreign_uuid}, server_hint="unitares-governance")
     assert id_meta == {"tool": "identity", "requested_csid": ""}
 
     ist_slot = f"{SLOT}-r17-gap-istart"
@@ -4646,12 +2669,7 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         {
             "type": "event_msg",
             "timestamp": t1_iso,
-            "payload": {
-                "type": "item_started",
-                "thread_id": ist_slot,
-                "turn_id": "t-ist",
-                "item": {"id": "pre-mint-gap-cmd", "type": "CommandExecution", "command": "pytest tests/test_premint_gap.py -q"},
-            },
+            "payload": {"type": "item_started", "thread_id": ist_slot, "turn_id": "t-ist", "item": {"id": "pre-mint-gap-cmd", "type": "CommandExecution", "command": "pytest tests/test_premint_gap.py -q"}},
         },
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "g" * 3000}},
         {
@@ -4673,55 +2691,21 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         },
         late_no_ms,
     )
-    inv_ist, _ = to.collect_codex_commands(
-        str(ist_tr),
-        {},
-        slot=ist_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_ist, _ = to.collect_codex_commands(str(ist_tr), {}, slot=ist_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert inv_ist == []
 
     cor_slot = f"{SLOT}-r17-corrupt-gap"
     cor_tr = _codex_rollout_path(tmp_path, "rollout-r17-corrupt.jsonl")
-    _append(
-        cor_tr,
-        {"type": "session_meta", "payload": {"id": cor_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c1"}},
-    )
+    _append(cor_tr, {"type": "session_meta", "payload": {"id": cor_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c1"}})
     with cor_tr.open("a", encoding="utf-8") as fh:
         fh.write("{corrupt start_session json line\n")
-    _append(
-        cor_tr,
-        {"type": "event_msg", "payload": {"type": "agent_message", "text": "k" * 3000}},
-    )
-    _, st_cor1 = to.collect_codex_commands(
-        str(cor_tr),
-        {},
-        slot=cor_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    _append(cor_tr, {"type": "event_msg", "payload": {"type": "agent_message", "text": "k" * 3000}})
+    _, st_cor1 = to.collect_codex_commands(str(cor_tr), {}, slot=cor_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert st_cor1["scan_incomplete"] is True
     cor_next = _codex_cmd("cor-2", "pytest tests/test_after_corrupt_gap.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cor_slot, timestamp=t3_iso)
     cor_next["payload"]["turn_id"] = "t-c2"
-    _append(
-        cor_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c2"}},
-        cor_next,
-    )
-    inv_cor2, st_cor2 = to.collect_codex_commands(
-        str(cor_tr),
-        st_cor1,
-        slot=cor_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    _append(cor_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c2"}}, cor_next)
+    inv_cor2, st_cor2 = to.collect_codex_commands(str(cor_tr), st_cor1, slot=cor_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_cor2 == []
     assert st_cor2["scan_incomplete"] is True
 
@@ -4751,31 +2735,11 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "44444444-1111-4222-8333-444444444444"
 
-    rej_cand = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-                "is_new": True,
-                "lineage_state": "rejected_coincidental",
-            }
-        )
-    )
+    rej_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True, "lineage_state": "rejected_coincidental"}))
     assert rej_cand is not None and rej_cand["_lineage_rejected"] is True
-    bound_unbound, _ = she.resolve_agy_turn_candidates(
-        [(rej_cand, {"tool": "start_session", "parent_agent_id": foreign_uuid, "spawn_reason": "explicit"})],
-        current={},
-        inherited=False,
-        slot=SLOT,
-    )
+    bound_unbound, _ = she.resolve_agy_turn_candidates([(rej_cand, {"tool": "start_session", "parent_agent_id": foreign_uuid, "spawn_reason": "explicit"})], current={}, inherited=False, slot=SLOT)
     assert bound_unbound is not None and bound_unbound["uuid"] == UUID and bound_unbound["client_session_id"] == CSID
-    assert (
-        she._parse_onboard_json_lines(
-            json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "error": "failed"})
-        )
-        is None
-    )
+    assert (she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "error": "failed"})) is None)
 
     id_fn_slot = f"{SLOT}-r18-id-fn"
     _seed_home_slot_cache(tmp_path, id_fn_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
@@ -4842,39 +2806,17 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
     _append(
         ag_fn_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "force_new identity and ERROR test step"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_error_step.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "ERROR",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_identity", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_error_step.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "ERROR", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_identity", "args": {"force_new": True}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-fn-agy", "identity_status": "created", "resumed": False}),
         },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_agy_idfn.py -q", "Cwd": "/workspace"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_agy_idfn.py -q", "Cwd": "/workspace"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     assert (
         to.run(
@@ -4892,24 +2834,13 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
 
     cw_slot = f"{SLOT}-r18-corrupt-win"
     cw_tr = _codex_rollout_path(tmp_path, "rollout-r18-corrupt-win.jsonl")
-    _append(
-        cw_tr,
-        {"type": "session_meta", "payload": {"id": cw_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cw"}},
-    )
+    _append(cw_tr, {"type": "session_meta", "payload": {"id": cw_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cw"}})
     with cw_tr.open("a", encoding="utf-8") as fh:
         fh.write("{corrupt start_session row in normal window\n")
     cw_cmd = _codex_cmd("cw-1", "pytest tests/test_after_win_corrupt.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cw_slot, timestamp=t3_iso)
     cw_cmd["payload"]["turn_id"] = "t-cw"
     _append(cw_tr, cw_cmd)
-    inv_cw, st_cw = to.collect_codex_commands(
-        str(cw_tr),
-        {},
-        slot=cw_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_cw, st_cw = to.collect_codex_commands(str(cw_tr), {}, slot=cw_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_cw == []
     assert st_cw["scan_incomplete"] is True
 
@@ -4944,14 +2875,7 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
         late_hist_cmd,
         cur_hist_cmd,
     )
-    inv_ht, _ = to.collect_codex_commands(
-        str(hist_tr),
-        {},
-        slot=hist_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_ht, _ = to.collect_codex_commands(str(hist_tr), {}, slot=hist_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert [x["command"]["targets"] for x in inv_ht] == [["tests/test_cur_hist.py"]]
 
     for ext_cd_cmd in (
@@ -4959,38 +2883,15 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
         "cd /tmp && env cd / && python3 -m pytest tests/test_a.py",
         "cd /tmp && command cd / && python3 -m pytest tests/test_a.py",
     ):
-        v_ext_cd = to.classify_test_command(
-            command=ext_cd_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r18:extcd",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_ext_cd = to.classify_test_command(command=ext_cd_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r18:extcd", home=tmp_path, cwd="/workspace")
         assert v_ext_cd["emit"] == "none", f"falsely emitted {ext_cd_cmd}: {v_ext_cd}"
 
     for fail_t, pass_t, sl_t in (
         ("pytest --timeout=1 tests/test_to.py -q", "pytest --timeout=600 tests/test_to.py -q", "codex:r18:to"),
         ("pytest tests/test_rr.py -q", "pytest --reruns=10 tests/test_rr.py -q", "codex:r18:rr"),
     ):
-        to.classify_test_command(
-            command=fail_t,
-            output="1 failed in 0.1s\n",
-            exit_code="1",
-            slot=sl_t,
-            home=tmp_path,
-            cwd="/workspace",
-            now=9500.0,
-        )
-        vp_t = to.classify_test_command(
-            command=pass_t,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot=sl_t,
-            home=tmp_path,
-            cwd="/workspace",
-            now=9510.0,
-        )
+        to.classify_test_command(command=fail_t, output="1 failed in 0.1s\n", exit_code="1", slot=sl_t, home=tmp_path, cwd="/workspace", now=9500.0)
+        vp_t = to.classify_test_command(command=pass_t, output="1 passed in 0.1s\n", exit_code="0", slot=sl_t, home=tmp_path, cwd="/workspace", now=9510.0)
         assert vp_t["emit"] == "test_passed"
         assert vp_t["resolved_after_s"] is None
 
@@ -5022,14 +2923,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         "./bin/export && pytest tests/test_a.py -q",
         "env set && pytest tests/test_a.py -q",
     ):
-        v_untrusted = to.classify_test_command(
-            command=untrusted_cmd,
-            output="1 failed in 0.1s\n",
-            exit_code="1",
-            slot="codex:r19:env",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_untrusted = to.classify_test_command(command=untrusted_cmd, output="1 failed in 0.1s\n", exit_code="1", slot="codex:r19:env", home=tmp_path, cwd="/workspace")
         assert v_untrusted["emit"] == "none", f"falsely emitted {untrusted_cmd}: {v_untrusted}"
 
     ag_pre_slot = f"{SLOT}-r19-preblock-corrupt"
@@ -5041,30 +2935,12 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         fh.write("{corrupt foreign start_session before stop block\n")
     _append(
         ag_pre_tr,
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-pre", "name": "run_command", "args": {"CommandLine": "pytest tests/test_preblock.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "SYSTEM_MESSAGE",
-            "content": "<SYSTEM_MESSAGE>[UNITARES_STOP_HOOK]\n{}</SYSTEM_MESSAGE>",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-pre", "name": "run_command", "args": {"CommandLine": "pytest tests/test_preblock.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE>[UNITARES_STOP_HOOK]\n{}</SYSTEM_MESSAGE>"},
         {"step_index": 5, "type": "PLANNER_RESPONSE", "response": "done"},
     )
-    st_init = {
-        "schema_version": to.SCHEMA_VERSION,
-        "inode": ag_pre_tr.stat().st_ino,
-        "device": ag_pre_tr.stat().st_dev,
-        "offset": prev_off,
-    }
+    st_init = {"schema_version": to.SCHEMA_VERSION, "inode": ag_pre_tr.stat().st_ino, "device": ag_pre_tr.stat().st_dev, "offset": prev_off}
     inv_pre, st_pre = to.collect_agy_commands(
         {"conversationId": ag_pre_slot, "artifactDirectoryPath": str(ag_pre_brain), "workspacePaths": ["/workspace"]},
         st_init,
@@ -5090,52 +2966,19 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         "slot": SLOT,
     }
     weak_id_cand = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-                "resumed": True,
-                "session_resolution_source": "explicit_client_session_id",
-                "identity_assurance": {"caller_proven": False, "tier": "weak"},
-            }
-        )
+        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True, "session_resolution_source": "explicit_client_session_id", "identity_assurance": {"caller_proven": False, "tier": "weak"}})
     )
     assert weak_id_cand is not None
-    res_weak, _ = she.resolve_agy_turn_candidates(
-        [(weak_id_cand, {"tool": "identity"})],
-        current=rej_state,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_weak, _ = she.resolve_agy_turn_candidates([(weak_id_cand, {"tool": "identity"})], current=rej_state, inherited=True, slot=SLOT)
     assert res_weak is None
     strong_id_cand = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-                "resumed": True,
-                "session_resolution_source": "explicit_client_session_id",
-                "identity_assurance": {"caller_proven": True, "tier": "strong"},
-            }
-        )
+        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True, "session_resolution_source": "explicit_client_session_id", "identity_assurance": {"caller_proven": True, "tier": "strong"}})
     )
     assert strong_id_cand is not None
     strong_id_cand["_step_bound_at"] = "2026-12-20T00:00:10Z"
-    res_bad_host, _ = she.resolve_agy_turn_candidates(
-        [(strong_id_cand, {"tool": "identity"})],
-        current={**rej_state, "rejected_host_proc": "pid:999999:other"},
-        inherited=True,
-        slot=SLOT,
-    )
+    res_bad_host, _ = she.resolve_agy_turn_candidates([(strong_id_cand, {"tool": "identity"})], current={**rej_state, "rejected_host_proc": "pid:999999:other"}, inherited=True, slot=SLOT)
     assert res_bad_host is None
-    res_good_host, _ = she.resolve_agy_turn_candidates(
-        [(strong_id_cand, {"tool": "identity"})],
-        current=rej_state,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_good_host, _ = she.resolve_agy_turn_candidates([(strong_id_cand, {"tool": "identity"})], current=rej_state, inherited=True, slot=SLOT)
     assert res_good_host is not None and res_good_host["prior_process"] is False
     assert "prior_process_reason" not in res_good_host
 
@@ -5146,14 +2989,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         tool_hint="bind_session",
     )
     assert parsed_rej_fb is not None and parsed_rej_fb["_lineage_rejected"] is True
-    _ch, next_taint, _seen, conf = to._apply_slot_binding_event(
-        parsed_rej_fb,
-        tool="bind_session",
-        prior_seen_uuid=f"{foreign_uuid}:agent-foreign",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    _ch, next_taint, _seen, conf = to._apply_slot_binding_event(parsed_rej_fb, tool="bind_session", prior_seen_uuid=f"{foreign_uuid}:agent-foreign", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert next_taint is True and conf is False
 
     idm_slot = f"{SLOT}-r19-idmint"
@@ -5186,14 +3022,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         },
         post_id_cmd,
     )
-    inv_idm, _ = to.collect_codex_commands(
-        str(idm_tr),
-        {},
-        slot=idm_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_idm, _ = to.collect_codex_commands(str(idm_tr), {}, slot=idm_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert [x["command"]["targets"] for x in inv_idm] == [["tests/test_after_id_mint.py"]]
 
     sp_slot = f"{SLOT}-r19-spill"
@@ -5206,11 +3035,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     real_spill.chmod(0o600)
     sym_spill = sp_dir / "output.txt"
     sym_spill.symlink_to(real_spill)
-    sym_entry = {
-        "type": "GENERIC",
-        "status": "DONE",
-        "content": f"The tool's output was truncated. You can find the full output in a file at file://{sym_spill}.",
-    }
+    sym_entry = {"type": "GENERIC", "status": "DONE", "content": f"The tool's output was truncated. You can find the full output in a file at file://{sym_spill}."}
     assert she._extract_onboard_response_from_generic(sym_entry, str(sp_tr)) is None
     sym_spill.unlink()
     real_spill.rename(sym_spill)
@@ -5225,28 +3050,15 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     _append(
         ag_bnd_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ob-run", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ob-run", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
     )
     running_start = ag_bnd_tr.stat().st_size
     _append(
         ag_bnd_tr,
         {"step_index": 3, "type": "GENERIC", "status": "RUNNING", "content": ""},
         {"step_index": 4, "type": "USER_INPUT", "user_input": "turn 2 " + ("p" * 200)},
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-bnd", "name": "run_command", "args": {"CommandLine": "pytest tests/test_bnd.py -q"}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-bnd", "name": "run_command", "args": {"CommandLine": "pytest tests/test_bnd.py -q"}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     tail_bound = ag_bnd_tr.stat().st_size - running_start
     inv_bnd, st_bnd = to.collect_agy_commands(
@@ -5264,36 +3076,17 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     rot_tr = _codex_rollout_path(tmp_path, "rollout-r19-rot.jsonl")
     first_pytest = _codex_cmd("pytest-rot-1", "pytest tests/test_rot1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rot_slot, timestamp=t2_iso)
     first_pytest["payload"]["turn_id"] = "t-rot"
-    _append(
-        rot_tr,
-        {"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot"}},
-        first_pytest,
-    )
+    _append(rot_tr, {"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot"}}, first_pytest)
     for idx in range(300):
         non_test = _codex_cmd(f"ls-{idx}", "ls -la", code=0, output="ok\n", thread_id=rot_slot, timestamp=t3_iso)
         non_test["payload"]["turn_id"] = "t-rot"
         _append(rot_tr, non_test)
-    inv_r1, st_r1 = to.collect_codex_commands(
-        str(rot_tr),
-        {},
-        slot=rot_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_r1, st_r1 = to.collect_codex_commands(str(rot_tr), {}, slot=rot_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert len(inv_r1) == 1
     assert len(st_r1["completed"]) == 1
     rot_copy = _codex_rollout_path(tmp_path, "rollout-r19-rot-new-inode.jsonl")
     rot_copy.write_bytes(rot_tr.read_bytes())
-    inv_r2, _ = to.collect_codex_commands(
-        str(rot_copy),
-        st_r1,
-        slot=rot_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_r2, _ = to.collect_codex_commands(str(rot_copy), st_r1, slot=rot_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_r2 == []
 
     ag_fb_slot = f"{SLOT}-r19-fb-guard"
@@ -5301,33 +3094,11 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     _append(
         ag_fb_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "bind then mint"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {
-                    "id": "bs-1",
-                    "name": "mcp_unitares-governance_bind_session",
-                    "args": {"agent_uuid": UUID, "client_session_id": "agent-unverified-fb"},
-                }
-            ],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-1", "name": "mcp_unitares-governance_bind_session", "args": {"agent_uuid": UUID, "client_session_id": "agent-unverified-fb"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
     )
-    guard_payload = {
-        "conversationId": ag_fb_slot,
-        "artifactDirectoryPath": str(ag_fb_brain),
-        "toolCall": {"id": "ss-2", "name": "mcp_unitares-governance_start_session"},
-        "stepIdx": 4,
-    }
-    denial = gci._agy_claim_turn_mint_guard(
-        guard_payload, json.dumps(guard_payload), kind="force_new"
-    )
+    guard_payload = {"conversationId": ag_fb_slot, "artifactDirectoryPath": str(ag_fb_brain), "toolCall": {"id": "ss-2", "name": "mcp_unitares-governance_start_session"}, "stepIdx": 4}
+    denial = gci._agy_claim_turn_mint_guard(guard_payload, json.dumps(guard_payload), kind="force_new")
     assert denial == ""
 
 
@@ -5373,14 +3144,7 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
         "UV_WORKING_DIR=/tmp/x uv run pytest tests/test_a.py -q",
         "UV_ENV_FILE=/tmp/x.env uv run pytest tests/test_a.py -q",
     ):
-        v_uv = to.classify_test_command(
-            command=bad_uv_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r20:uv",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_uv = to.classify_test_command(command=bad_uv_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r20:uv", home=tmp_path, cwd="/workspace")
         assert v_uv["emit"] == "none", f"falsely emitted {bad_uv_cmd}: {v_uv}"
 
     for write_test_cmd in (
@@ -5391,110 +3155,40 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     ):
         meta_wt = to.extract_command_metadata(write_test_cmd, cwd="/workspace")
         assert meta_wt["wrote_test"] is True and meta_wt["tree_modified"] is True, (write_test_cmd, meta_wt)
-        v_wt = to.classify_test_command(
-            command=write_test_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r20:wt",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_wt = to.classify_test_command(command=write_test_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r20:wt", home=tmp_path, cwd="/workspace")
         assert v_wt["emit"] == "none" and v_wt["kind"] == "red_step"
 
-    withheld_resp = json.dumps(
-        {
-            "success": True,
-            "identity_status": "resumed",
-            "agent_uuid": UUID,
-            "credentials_withheld": True,
-        }
-    )
+    withheld_resp = json.dumps({"success": True, "identity_status": "resumed", "agent_uuid": UUID, "credentials_withheld": True})
     assert to._parse_valid_binding_json_lines(withheld_resp, allow_empty_csid=True, tool_hint="identity") is None
 
-    unproven_explicit_resp = json.dumps(
-        {
-            "success": True,
-            "agent_uuid": UUID,
-            "client_session_id": CSID,
-            "archived": True,
-            "resumed": False,
-            "identity_assurance": {"caller_proven": False, "tier": "weak"},
-        }
-    )
+    unproven_explicit_resp = json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "archived": True, "resumed": False, "identity_assurance": {"caller_proven": False, "tier": "weak"}})
     parsed_unp = to._parse_valid_binding_json_lines(unproven_explicit_resp, allow_empty_csid=True, tool_hint="identity")
     assert parsed_unp is not None
-    _c_u, taint_u, _s_u, conf_u = to._apply_slot_binding_event(
-        parsed_unp,
-        tool="identity",
-        prior_seen_uuid=f"{foreign_uuid}:agent-b",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    _c_u, taint_u, _s_u, conf_u = to._apply_slot_binding_event(parsed_unp, tool="identity", prior_seen_uuid=f"{foreign_uuid}:agent-b", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert taint_u is True and conf_u is False
 
-    unp_rot_cand = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": "agent-rotated-weak",
-                "resumed": False,
-                "identity_assurance": {"caller_proven": False, "tier": "weak"},
-            }
-        )
-    )
+    unp_rot_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-rotated-weak", "resumed": False, "identity_assurance": {"caller_proven": False, "tier": "weak"}}))
     assert unp_rot_cand is not None
-    res_rot_weak, _ = she.resolve_agy_turn_candidates(
-        [(unp_rot_cand, {"tool": "identity"})],
-        current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT},
-        inherited=False,
-        slot=SLOT,
-    )
+    res_rot_weak, _ = she.resolve_agy_turn_candidates([(unp_rot_cand, {"tool": "identity"})], current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT}, inherited=False, slot=SLOT)
     assert res_rot_weak is None
 
     monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     pre_rej_slot = f"{SLOT}-r20-pre-rej"
-    _seed_home_slot_cache(
-        tmp_path,
-        pre_rej_slot,
-        uuid=UUID,
-        csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-        },
-    )
+    _seed_home_slot_cache(tmp_path, pre_rej_slot, uuid=UUID, csid=CSID, extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor})
     pre_rej_brain, pre_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, pre_rej_slot)
     _append(
         pre_rej_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "try weak identity"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "id-w", "name": "mcp_unitares-governance_identity", "args": {"agent_uuid": UUID}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": unproven_explicit_resp,
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-w", "name": "mcp_unitares-governance_identity", "args": {"agent_uuid": UUID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": unproven_explicit_resp},
     )
     pre_payload = {"conversationId": pre_rej_slot, "artifactDirectoryPath": str(pre_rej_brain)}
-    resolved_pre_bind, resolved_pre_state = gci._agy_effective_binding(
-        pre_payload, json.dumps(pre_payload)
-    )
+    resolved_pre_bind, resolved_pre_state = gci._agy_effective_binding(pre_payload, json.dumps(pre_payload))
     assert resolved_pre_bind == {}
     assert resolved_pre_state == "none"
 
-    assert to._codex_driver_onboard_call_meta("identity", {}, server_hint="unitares-governance") == {
-        "tool": "identity",
-        "requested_csid": "",
-    }
+    assert to._codex_driver_onboard_call_meta("identity", {}, server_hint="unitares-governance") == {"tool": "identity", "requested_csid": ""}
     bare_slot = f"{SLOT}-r20-bare-id"
     bare_tr = _codex_rollout_path(tmp_path, "rollout-r20-bare-id.jsonl")
     post_bare_cmd = _codex_cmd("post-bare", "pytest tests/test_after_bare_id.py -q", code=0, output="1 passed in 0.1s\n", thread_id=bare_slot, timestamp=t3_iso)
@@ -5522,14 +3216,7 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
         },
         post_bare_cmd,
     )
-    inv_bare, st_bare = to.collect_codex_commands(
-        str(bare_tr),
-        {},
-        slot=bare_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    inv_bare, st_bare = to.collect_codex_commands(str(bare_tr), {}, slot=bare_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_bare == []
     assert st_bare["foreign_tainted"] is True
 
@@ -5539,34 +3226,16 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     _append(
         ag_ord_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ss-ok", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ss-ok", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
     )
     with ag_ord_tr.open("a", encoding="utf-8") as fh:
         fh.write("{corrupt record AFTER valid target mint\n")
     _append(
         ag_ord_tr,
         {"step_index": 4, "type": "USER_INPUT", "user_input": "turn 2"},
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-ord", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ord.py -q"}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-ord", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ord.py -q"}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_ord, st_ord = to.collect_agy_commands(
         {"conversationId": ag_ord_slot, "artifactDirectoryPath": str(ag_ord_brain), "workspacePaths": ["/workspace"]},
@@ -5584,33 +3253,15 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     _append(
         ag_gap_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ss-g", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ss-g", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
     )
     step5_start = ag_gap_tr.stat().st_size
     _append(
         ag_gap_tr,
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
         {"step_index": 6, "type": "USER_INPUT", "user_input": "turn 2"},
-        {
-            "step_index": 7,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-gs", "name": "run_command", "args": {"CommandLine": "pytest tests/test_gap_step.py -q"}}],
-        },
-        {
-            "step_index": 8,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-gs", "name": "run_command", "args": {"CommandLine": "pytest tests/test_gap_step.py -q"}}]},
+        {"step_index": 8, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_gs, st_gs = to.collect_agy_commands(
         {"conversationId": ag_gap_slot, "artifactDirectoryPath": str(ag_gap_brain), "workspacePaths": ["/workspace"]},
@@ -5625,46 +3276,15 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
 
     big_slot = f"{SLOT}-r20-big-turn"
     big_tr = _codex_rollout_path(tmp_path, "rollout-r20-big-turn.jsonl")
-    _append(
-        big_tr,
-        {"type": "session_meta", "payload": {"id": big_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-big-1"}},
-    )
-    inv_b0, st_b0 = to.collect_codex_commands(
-        str(big_tr),
-        {},
-        slot=big_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    _append(big_tr, {"type": "session_meta", "payload": {"id": big_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-big-1"}})
+    inv_b0, st_b0 = to.collect_codex_commands(str(big_tr), {}, slot=big_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert inv_b0 == []
     early_pytest = _codex_cmd("big-pt-1", "pytest tests/test_early_in_big_turn.py -q", code=0, output="3 passed in 0.2s\n", thread_id=big_slot, timestamp=t2_iso)
     early_pytest["payload"]["turn_id"] = "t-big-1"
-    _append(
-        big_tr,
-        early_pytest,
-        {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}},
-    )
-    inv_b1, _st_b1 = to.collect_codex_commands(
-        str(big_tr),
-        st_b0,
-        slot=big_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    _append(big_tr, early_pytest, {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}})
+    inv_b1, _st_b1 = to.collect_codex_commands(str(big_tr), st_b0, slot=big_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert [x["command"]["targets"] for x in inv_b1] == [["tests/test_early_in_big_turn.py"]]
-    inv_cold_big, _ = to.collect_codex_commands(
-        str(big_tr),
-        {},
-        slot=big_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_cold_big, _ = to.collect_codex_commands(str(big_tr), {}, slot=big_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert [x["command"]["targets"] for x in inv_cold_big] == [["tests/test_early_in_big_turn.py"]]
 
 
@@ -5685,66 +3305,25 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     foreign_uuid = "77777777-1111-4222-8333-777777777777"
 
     real_server_mint = json.dumps(
-        {
-            "success": True,
-            "agent_uuid": UUID,
-            "client_session_id": CSID,
-            "is_new": True,
-            "identity_assurance": {
-                "tier": "weak",
-                "caller_proven": False,
-                "proof_origin": "server_inferred",
-                "baseline": "fresh_identity",
-            },
-        }
+        {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True, "identity_assurance": {"tier": "weak", "caller_proven": False, "proof_origin": "server_inferred", "baseline": "fresh_identity"}}
     )
     mint_cand = she._parse_onboard_json_lines(real_server_mint)
     assert mint_cand is not None
     assert mint_cand["_positive_mint"] is True
     assert mint_cand["_explicitly_unproven"] is False
-    bound_real_mint, _ = she.resolve_agy_turn_candidates(
-        [(mint_cand, {"tool": "start_session"})],
-        current={},
-        inherited=False,
-        slot=SLOT,
-    )
+    bound_real_mint, _ = she.resolve_agy_turn_candidates([(mint_cand, {"tool": "start_session"})], current={}, inherited=False, slot=SLOT)
     assert bound_real_mint is not None
     assert bound_real_mint["uuid"] == UUID and bound_real_mint["client_session_id"] == CSID
 
     parsed_real_mint = to._parse_valid_binding_json_lines(real_server_mint)
     assert parsed_real_mint is not None
-    ch_m, taint_m, _s_m, conf_m = to._apply_slot_binding_event(
-        parsed_real_mint,
-        tool="start_session",
-        prior_seen_uuid=f"{foreign_uuid}:agent-b",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    ch_m, taint_m, _s_m, conf_m = to._apply_slot_binding_event(parsed_real_mint, tool="start_session", prior_seen_uuid=f"{foreign_uuid}:agent-b", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert ch_m is True and taint_m is False and conf_m is True
 
-    archived_created = json.dumps(
-        {
-            "success": True,
-            "agent_uuid": UUID,
-            "client_session_id": CSID,
-            "identity_status": "created",
-            "archived": True,
-            "credentials_withheld": True,
-        }
-    )
-    parsed_arch_cr = to._parse_valid_binding_json_lines(
-        archived_created, allow_empty_csid=True, tool_hint="identity"
-    )
+    archived_created = json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "identity_status": "created", "archived": True, "credentials_withheld": True})
+    parsed_arch_cr = to._parse_valid_binding_json_lines(archived_created, allow_empty_csid=True, tool_hint="identity")
     assert parsed_arch_cr is not None and parsed_arch_cr["_non_binding"] is True
-    _ca, taint_a, _sa, conf_a = to._apply_slot_binding_event(
-        parsed_arch_cr,
-        tool="identity",
-        prior_seen_uuid=f"{foreign_uuid}:agent-b",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    _ca, taint_a, _sa, conf_a = to._apply_slot_binding_event(parsed_arch_cr, tool="identity", prior_seen_uuid=f"{foreign_uuid}:agent-b", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert taint_a is True and conf_a is False
 
     for bad_env_or_cd in (
@@ -5754,26 +3333,13 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
         "env POETRY_VIRTUALENVS_PATH=/tmp/x poetry run pytest tests/test_a.py -q",
         "cd /workspace/missing # trailing comment\npython3 -m pytest tests/test_a.py -q",
     ):
-        v_ec = to.classify_test_command(
-            command=bad_env_or_cd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r21:envcd",
-            home=tmp_path,
-            cwd="/tmp/demo",
-        )
+        v_ec = to.classify_test_command(command=bad_env_or_cd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r21:envcd", home=tmp_path, cwd="/tmp/demo")
         assert v_ec["emit"] == "none", f"falsely emitted {bad_env_or_cd}: {v_ec}"
 
     dl_slot = f"{SLOT}-r21-dl-gap"
     dl_tr = _codex_rollout_path(tmp_path, "rollout-r21-dl-gap.jsonl")
-    _append(
-        dl_tr,
-        {"type": "session_meta", "payload": {"id": dl_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dl"}},
-    )
-    _i0, st_dl0 = to.collect_codex_commands(
-        str(dl_tr), {}, slot=dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    _append(dl_tr, {"type": "session_meta", "payload": {"id": dl_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dl"}})
+    _i0, st_dl0 = to.collect_codex_commands(str(dl_tr), {}, slot=dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     foreign_cmd = _codex_cmd("dl-for-cmd", "pytest tests/test_foreign_dl.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dl_slot, timestamp=t3_iso)
     foreign_cmd["payload"]["turn_id"] = "t-dl"
     _append(
@@ -5800,39 +3366,19 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     )
     ticks = iter([10.0, 999.0])
     monkeypatch.setattr(to.time, "monotonic", lambda: next(ticks, 999.0))
-    inv_dl1, st_dl1 = to.collect_codex_commands(
-        str(dl_tr),
-        st_dl0,
-        slot=dl_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-        deadline=50.0,
-    )
+    inv_dl1, st_dl1 = to.collect_codex_commands(str(dl_tr), st_dl0, slot=dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024, deadline=50.0)
     monkeypatch.undo()
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
     monkeypatch.setenv("HOME", str(tmp_path))
     assert inv_dl1 == []
     assert st_dl1["offset"] == st_dl0["offset"]
-    inv_dl2, st_dl2 = to.collect_codex_commands(
-        str(dl_tr),
-        st_dl1,
-        slot=dl_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=1024,
-    )
+    inv_dl2, st_dl2 = to.collect_codex_commands(str(dl_tr), st_dl1, slot=dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=1024)
     assert inv_dl2 == []
     assert st_dl2["foreign_tainted"] is True
 
     monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
-    fb_cand = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        fallback_csid="agent-fb-trunc",
-    )
+    fb_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "bound": True, "agent_uuid": UUID}), fallback_csid="agent-fb-trunc")
     assert fb_cand is not None
     res_fb_trunc, _ = she.resolve_agy_turn_candidates(
         [(fb_cand, {"tool": "bind_session"})],
@@ -5856,36 +3402,17 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     _append(
         untr_tx,
         {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bi-1", "name": "mcp_unitares-governance_identity", "args": {}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged", "identity_status": "created"}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bi-1", "name": "mcp_unitares-governance_identity", "args": {}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged", "identity_status": "created"})},
     )
-    assert (
-        she.recover_agy_identity_from_transcript(
-            {"conversationId": "conv-untr-bare", "transcriptPath": str(untr_tx)},
-            workspace=tmp_path,
-            slot="conv-untr-bare",
-        )
-        is False
-    )
+    assert (she.recover_agy_identity_from_transcript({"conversationId": "conv-untr-bare", "transcriptPath": str(untr_tx)}, workspace=tmp_path, slot="conv-untr-bare") is False)
 
     num_slot = f"{SLOT}-r21-num-csid"
     _seed_home_slot_cache(tmp_path, num_slot, uuid=UUID, csid="placeholder")
     from _session_lookup import _slot_filename  # noqa: E402
 
     num_cache_path = tmp_path / ".unitares" / _slot_filename(num_slot)
-    num_cache_path.write_text(
-        json.dumps({"uuid": UUID, "client_session_id": 123, "slot": num_slot, "schema_version": 2}),
-        encoding="utf-8",
-    )
+    num_cache_path.write_text(json.dumps({"uuid": UUID, "client_session_id": 123, "slot": num_slot, "schema_version": 2}), encoding="utf-8")
     num_cache_path.chmod(0o600)
     num_payload = {"conversationId": num_slot}
     assert gci._agy_effective_binding(num_payload, json.dumps(num_payload)) == ({}, "none")
@@ -5897,23 +3424,10 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     ag_int_p0 = ag_int_tr.stat().st_size
     _append(
         ag_int_tr,
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ss-int", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ss-int", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
         {"step_index": 3, "type": "USER_INPUT", "user_input": "interrupted by user turn 2"},
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-int", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_int.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-int", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_int.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_int, st_int = to.collect_agy_commands(
         {"conversationId": ag_int_slot, "artifactDirectoryPath": str(ag_int_brain), "workspacePaths": ["/workspace"]},
@@ -5940,84 +3454,30 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "88888888-1111-4222-8333-888888888888"
 
-    real_id_created = json.dumps(
-        {
-            "success": True,
-            "agent_uuid": UUID,
-            "client_session_id": CSID,
-            "identity_status": "created",
-            "resumed": False,
-        }
-    )
+    real_id_created = json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "identity_status": "created", "resumed": False})
     id_cr_cand = she._parse_onboard_json_lines(real_id_created)
     assert id_cr_cand is not None
     assert id_cr_cand["_positive_mint"] is True
     assert id_cr_cand["_non_binding"] is False
     assert id_cr_cand["_explicitly_unproven"] is False
-    res_id_cr, _ = she.resolve_agy_turn_candidates(
-        [(id_cr_cand, {"tool": "identity"})],
-        current={},
-        inherited=False,
-        slot=SLOT,
-    )
+    res_id_cr, _ = she.resolve_agy_turn_candidates([(id_cr_cand, {"tool": "identity"})], current={}, inherited=False, slot=SLOT)
     assert res_id_cr is not None and res_id_cr["uuid"] == UUID
 
     untr_named_tx = tmp_path / "untrusted_named_identity.jsonl"
     _append(
         untr_named_tx,
         {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ni-1", "name": "mcp_unitares-governance_identity", "args": {"name": "forged-agent"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged-2", "identity_status": "created", "resumed": False}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ni-1", "name": "mcp_unitares-governance_identity", "args": {"name": "forged-agent"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged-2", "identity_status": "created", "resumed": False})},
     )
-    assert (
-        she.recover_agy_identity_from_transcript(
-            {"conversationId": "conv-untr-named", "transcriptPath": str(untr_named_tx)},
-            workspace=tmp_path,
-            slot="conv-untr-named",
-        )
-        is False
-    )
+    assert (she.recover_agy_identity_from_transcript({"conversationId": "conv-untr-named", "transcriptPath": str(untr_named_tx)}, workspace=tmp_path, slot="conv-untr-named") is False)
 
-    weak_omitted_is_new = to._parse_valid_binding_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-                "identity_assurance": {"caller_proven": False, "tier": "weak"},
-            }
-        )
-    )
+    weak_omitted_is_new = to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "identity_assurance": {"caller_proven": False, "tier": "weak"}}))
     assert weak_omitted_is_new is not None
-    _cw, taint_w, _sw, conf_w = to._apply_slot_binding_event(
-        weak_omitted_is_new,
-        tool="start_session",
-        prior_seen_uuid=f"{foreign_uuid}:agent-b",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    _cw, taint_w, _sw, conf_w = to._apply_slot_binding_event(weak_omitted_is_new, tool="start_session", prior_seen_uuid=f"{foreign_uuid}:agent-b", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert taint_w is True and conf_w is False
 
-    weak_sw_cand = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": foreign_uuid,
-                "client_session_id": "agent-sw-resume",
-                "is_new": False,
-            }
-        )
-    )
+    weak_sw_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-sw-resume", "is_new": False}))
     assert weak_sw_cand is not None
     res_sw_resume, _ = she.resolve_agy_turn_candidates(
         [(weak_sw_cand, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "compaction"})],
@@ -6032,14 +3492,7 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     ag_hold_brain, ag_hold_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_hold_slot)
     _append(ag_hold_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"})
     p_before_pl = ag_hold_tr.stat().st_size
-    _append(
-        ag_hold_tr,
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ob-eof", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-    )
+    _append(ag_hold_tr, {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ob-eof", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]})
     inv_h1, st_h1 = to.collect_agy_commands(
         {"conversationId": ag_hold_slot, "artifactDirectoryPath": str(ag_hold_brain), "workspacePaths": ["/workspace"]},
         {"schema_version": to.SCHEMA_VERSION, "inode": ag_hold_tr.stat().st_ino, "device": ag_hold_tr.stat().st_dev, "offset": p_before_pl},
@@ -6053,23 +3506,9 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     assert st_h1["awaiting_in_delta_bind"] is True
     _append(
         ag_hold_tr,
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-h", "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-h", "name": "run_command", "args": {"CommandLine": "pytest tests/test_for_h.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-h", "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-h", "name": "run_command", "args": {"CommandLine": "pytest tests/test_for_h.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_h2, st_h2 = to.collect_agy_commands(
         {"conversationId": ag_hold_slot, "artifactDirectoryPath": str(ag_hold_brain), "workspacePaths": ["/workspace"]},
@@ -6086,67 +3525,22 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     dis_tr = _codex_rollout_path(tmp_path, "rollout-r22-dis.jsonl")
     c_t1 = _codex_cmd("dis-1", "pytest tests/test_on_1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_slot, timestamp=t1_iso)
     c_t1["payload"]["turn_id"] = "t-on-1"
-    _append(
-        dis_tr,
-        {"type": "session_meta", "payload": {"id": dis_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-1"}},
-        c_t1,
-    )
+    _append(dis_tr, {"type": "session_meta", "payload": {"id": dis_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-1"}}, c_t1)
     dis_posts: list[dict] = []
     dis_payload = json.dumps({"session_id": dis_slot, "transcript_path": str(dis_tr)})
-    assert (
-        to.run(
-            dis_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=dis_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(dis_payload, agent_uuid=UUID, client_session_id=CSID, slot=dis_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
 
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     c_t2 = _codex_cmd("dis-2", "pytest tests/test_secret_off.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_slot, timestamp=t2_iso)
     c_t2["payload"]["turn_id"] = "t-off-2"
-    _append(
-        dis_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-off-2"}},
-        c_t2,
-    )
-    assert (
-        to.run(
-            dis_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=dis_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
-        )
-        == "skip_disabled"
-    )
+    _append(dis_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-off-2"}}, c_t2)
+    assert (to.run(dis_payload, agent_uuid=UUID, client_session_id=CSID, slot=dis_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1]) == "skip_disabled")
 
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
-    _append(
-        dis_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-3"}},
-    )
+    _append(dis_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-3"}})
     assert (
-        to.run(
-            dis_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=dis_slot,
-            server_url="http://localhost:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1],
-        )
+        to.run(dis_payload, agent_uuid=UUID, client_session_id=CSID, slot=dis_slot, server_url="http://localhost:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (dis_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
@@ -6160,17 +3554,8 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
         ag_lg_tr,
         {"step_index": 2, "type": "USER_INPUT", "user_input": "turn 2 large"},
         {"step_index": 3, "type": "PLANNER_RESPONSE", "response": "r" * 4096},
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-lg", "name": "run_command", "args": {"CommandLine": "pytest tests/test_large_agy.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-lg", "name": "run_command", "args": {"CommandLine": "pytest tests/test_large_agy.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n"},
     )
     inv_lg_cur, _ = to.collect_agy_commands(
         {"conversationId": ag_lg_slot, "artifactDirectoryPath": str(ag_lg_brain), "workspacePaths": ["/workspace"]},
@@ -6199,23 +3584,9 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
         "set -o verbose && pytest tests/test_a.py -q",
         "set && pytest tests/test_a.py -q",
     ):
-        v_us = to.classify_test_command(
-            command=unsafe_set_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r22:set",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_us = to.classify_test_command(command=unsafe_set_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r22:set", home=tmp_path, cwd="/workspace")
         assert v_us["emit"] == "none", f"falsely emitted {unsafe_set_cmd}: {v_us}"
-    v_safe_set = to.classify_test_command(
-        command="set -euo pipefail && pytest tests/test_safe_set.py -q",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r22:safeset",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_safe_set = to.classify_test_command(command="set -euo pipefail && pytest tests/test_safe_set.py -q", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r22:safeset", home=tmp_path, cwd="/workspace")
     assert v_safe_set["emit"] == "test_passed"
 
     mc_slot = f"{SLOT}-r22-multistop-cold"
@@ -6232,16 +3603,12 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024)
     monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
-    inv_mc1, st_mc1 = to.collect_codex_commands(
-        str(mc_tr), {}, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
-    )
+    inv_mc1, st_mc1 = to.collect_codex_commands(str(mc_tr), {}, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
     assert inv_mc1 == [] and st_mc1["cold_gap_scan"] is True
     assert "t-mc-old" in st_mc1["excluded_turn_ids"]
     assert "t-mc-cur" not in st_mc1["excluded_turn_ids"]
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
-    inv_mc2, st_mc2 = to.collect_codex_commands(
-        str(mc_tr), st_mc1, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
-    )
+    inv_mc2, st_mc2 = to.collect_codex_commands(str(mc_tr), st_mc1, slot=mc_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
     assert [x["command"]["targets"] for x in inv_mc2] == [["tests/test_mc_big.py"]]
     assert st_mc2["cold_gap_scan"] is False
 
@@ -6270,71 +3637,22 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     t4_iso = t4_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "99999999-1111-4222-8333-999999999999"
 
-    rej_base = {
-        "uuid": UUID,
-        "client_session_id": CSID,
-        "prior_process": True,
-        "prior_process_reason": "server_rejected",
-        "rejected_binding": f"{UUID}:{CSID}",
-        "rejected_host_proc": host_anchor,
-        "schema_version": 2,
-        "slot": SLOT,
-    }
-    weak_succ = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": foreign_uuid,
-                "client_session_id": "agent-weak-succ",
-                "identity_assurance": {"caller_proven": False, "tier": "weak"},
-            }
-        )
-    )
+    rej_base = {"uuid": UUID, "client_session_id": CSID, "prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "schema_version": 2, "slot": SLOT}
+    weak_succ = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-weak-succ", "identity_assurance": {"caller_proven": False, "tier": "weak"}}))
     assert weak_succ is not None
-    res_ws, _ = she.resolve_agy_turn_candidates(
-        [(weak_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})],
-        current=rej_base,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_ws, _ = she.resolve_agy_turn_candidates([(weak_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})], current=rej_base, inherited=True, slot=SLOT)
     assert res_ws is None
 
-    resumed_succ = she._parse_onboard_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": foreign_uuid,
-                "client_session_id": "agent-resumed-succ",
-                "resumed": True,
-            }
-        )
-    )
+    resumed_succ = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-resumed-succ", "resumed": True}))
     assert resumed_succ is not None
-    res_rs, _ = she.resolve_agy_turn_candidates(
-        [(resumed_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})],
-        current=rej_base,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_rs, _ = she.resolve_agy_turn_candidates([(resumed_succ, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"})], current=rej_base, inherited=True, slot=SLOT)
     assert res_rs is None
 
-    stale_mint_replay = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
-    )
+    stale_mint_replay = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}))
     assert stale_mint_replay is not None
-    res_replay_same_host, _ = she.resolve_agy_turn_candidates(
-        [(stale_mint_replay, {"tool": "start_session"})],
-        current=rej_base,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_replay_same_host, _ = she.resolve_agy_turn_candidates([(stale_mint_replay, {"tool": "start_session"})], current=rej_base, inherited=True, slot=SLOT)
     assert res_replay_same_host is None
-    res_replay_other_host, _ = she.resolve_agy_turn_candidates(
-        [(stale_mint_replay, {"tool": "start_session"})],
-        current={**rej_base, "rejected_host_proc": "pid:999999:other"},
-        inherited=True,
-        slot=SLOT,
-    )
+    res_replay_other_host, _ = she.resolve_agy_turn_candidates([(stale_mint_replay, {"tool": "start_session"})], current={**rej_base, "rejected_host_proc": "pid:999999:other"}, inherited=True, slot=SLOT)
     assert res_replay_other_host is None
 
     bg_off_slot = f"{SLOT}-r23-bg-off"
@@ -6343,74 +3661,35 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     _append(
         bg_off_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1 on launch bg-76"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bg-on-1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_bg_on_ok.py -q"}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bg-on-1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_bg_on_ok.py -q"}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
-            "content": (
-                f"Created At: {t1_iso}\n"
-                f"Tool is running as a background task with task id: {bg_off_slot}/task-76\n"
-                "Task Description: pytest tests/test_bg_on_ok.py -q\n"
-            ),
+            "content": (f"Created At: {t1_iso}\n" f"Tool is running as a background task with task id: {bg_off_slot}/task-76\n" "Task Description: pytest tests/test_bg_on_ok.py -q\n"),
         },
         {"step_index": 4, "type": "PLANNER_RESPONSE", "content": "waiting for task-76"},
     )
     bg_posts: list[dict] = []
-    bg_payload = json.dumps(
-        {"conversationId": bg_off_slot, "artifactDirectoryPath": str(bg_off_brain), "workspacePaths": ["/workspace"]}
-    )
+    bg_payload = json.dumps({"conversationId": bg_off_slot, "artifactDirectoryPath": str(bg_off_brain), "workspacePaths": ["/workspace"]})
     assert (
-        to.run(
-            bg_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=bg_off_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
-        )
+        to.run(bg_payload, agent_uuid=UUID, client_session_id=CSID, slot=bg_off_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1])
         == "skip_nothing_new"
     )
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     _append(
         bg_off_tr,
         {"step_index": 5, "type": "USER_INPUT", "user_input": "turn 2 off launch bg-77"},
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bg-off-1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_secret_bg_off.py -q"}}],
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bg-off-1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_secret_bg_off.py -q"}}]},
         {
             "step_index": 7,
             "type": "GENERIC",
             "status": "DONE",
-            "content": (
-                f"Created At: {t2_iso}\n"
-                f"Tool is running as a background task with task id: {bg_off_slot}/task-77\n"
-                "Task Description: pytest tests/test_secret_bg_off.py -q\n"
-            ),
+            "content": (f"Created At: {t2_iso}\n" f"Tool is running as a background task with task id: {bg_off_slot}/task-77\n" "Task Description: pytest tests/test_secret_bg_off.py -q\n"),
         },
         {"step_index": 8, "type": "PLANNER_RESPONSE", "content": "waiting for task-77"},
     )
-    assert (
-        to.run(
-            bg_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=bg_off_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(bg_payload, agent_uuid=UUID, client_session_id=CSID, slot=bg_off_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1]) == "skip_disabled")
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     _append(
         bg_off_tr,
@@ -6438,31 +3717,12 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
         },
         {"step_index": 11, "type": "PLANNER_RESPONSE", "content": "both done"},
     )
-    assert (
-        to.run(
-            bg_payload,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            slot=bg_off_slot,
-            server_url="http://localhost:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(bg_payload, agent_uuid=UUID, client_session_id=CSID, slot=bg_off_slot, server_url="http://localhost:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (bg_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in bg_posts] == [["tests/test_bg_on_ok.py"]]
 
     mc_early_slot = f"{SLOT}-r23-mc-early"
     mc_early_tr = _codex_rollout_path(tmp_path, "rollout-r23-mc-early.jsonl")
-    mc_early_cmd = _codex_cmd(
-        "mc-early-1",
-        "pytest tests/test_early_in_cold_gap.py -q",
-        code=0,
-        output="1 passed in 0.1s\n",
-        thread_id=mc_early_slot,
-        timestamp=t2_iso,
-    )
+    mc_early_cmd = _codex_cmd("mc-early-1", "pytest tests/test_early_in_cold_gap.py -q", code=0, output="1 passed in 0.1s\n", thread_id=mc_early_slot, timestamp=t2_iso)
     mc_early_cmd["payload"]["turn_id"] = "t-mc-early"
     _append(
         mc_early_tr,
@@ -6473,27 +3733,11 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     )
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024)
     monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
-    inv_mce1, st_mce1 = to.collect_codex_commands(
-        str(mc_early_tr),
-        {},
-        slot=mc_early_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=512,
-    )
+    inv_mce1, st_mce1 = to.collect_codex_commands(str(mc_early_tr), {}, slot=mc_early_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
     assert inv_mce1 == [] and st_mce1["cold_gap_scan"] is True
     assert len(st_mce1["cold_test_spans"]) == 1
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
-    inv_mce2, st_mce2 = to.collect_codex_commands(
-        str(mc_early_tr),
-        st_mce1,
-        slot=mc_early_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=512,
-    )
+    inv_mce2, st_mce2 = to.collect_codex_commands(str(mc_early_tr), st_mce1, slot=mc_early_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
     assert [x["command"]["targets"] for x in inv_mce2] == [["tests/test_early_in_cold_gap.py"]]
     assert st_mce2["cold_gap_scan"] is False
 
@@ -6502,17 +3746,8 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     _append(
         ag_huge_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-he", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_huge_planner.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-he", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_huge_planner.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 4, "type": "PLANNER_RESPONSE", "response": "x" * 3000},
     )
     inv_he_small, _ = to.collect_agy_commands(
@@ -6530,40 +3765,13 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     _append(
         ag_ord1_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-b1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_foreign.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ob-f1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-23", "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-b1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_foreign.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ob-f1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-for-23", "is_new": True})},
         {"step_index": 6, "type": "PLANNER_RESPONSE", "response": "p" * 2048},
-        {
-            "step_index": 7,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-a1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_foreign.py -q"}}],
-        },
-        {
-            "step_index": 8,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-a1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_foreign.py -q"}}]},
+        {"step_index": 8, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     inv_ord1_1k, st_ord1_1k = to.collect_agy_commands(
         {"conversationId": ag_ord1_slot, "artifactDirectoryPath": str(ag_ord1_brain), "workspacePaths": ["/workspace"]},
@@ -6591,40 +3799,13 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     _append(
         ag_ord2_tr,
         {"step_index": 2, "type": "USER_INPUT", "user_input": "t2"},
-        {
-            "step_index": 3,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-b2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_rebind.py -q"}}],
-        },
-        {
-            "step_index": 4,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bs-t2", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID}),
-        },
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-b2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_before_rebind.py -q"}}]},
+        {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-t2", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID})},
         {"step_index": 7, "type": "PLANNER_RESPONSE", "response": "q" * 2048},
-        {
-            "step_index": 8,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-a2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rebind.py -q"}}],
-        },
-        {
-            "step_index": 9,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 8, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-a2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_rebind.py -q"}}]},
+        {"step_index": 9, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     ord2_init = {"schema_version": to.SCHEMA_VERSION, "inode": ag_ord2_tr.stat().st_ino, "device": ag_ord2_tr.stat().st_dev, "offset": ord2_p0}
     inv_ord2_1k, _ = to.collect_agy_commands(
@@ -6652,45 +3833,14 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
         "dest=tests/test_helper.py; pytest -q >$dest",
         "pytest -q >tests/test_*.py",
     ):
-        v_rd = to.classify_test_command(
-            command=redir_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r23:redir",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_rd = to.classify_test_command(command=redir_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r23:redir", home=tmp_path, cwd="/workspace")
         assert v_rd["emit"] == "none", f"falsely emitted {redir_cmd}: {v_rd}"
 
-    rc_mint_resp = to._parse_valid_binding_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": CSID,
-                "is_new": True,
-                "lineage_state": "rejected_coincidental",
-            }
-        )
-    )
+    rc_mint_resp = to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True, "lineage_state": "rejected_coincidental"}))
     assert rc_mint_resp is not None
-    clr_rc, tnt_rc, seen_rc, conf_rc = to._apply_slot_binding_event(
-        rc_mint_resp,
-        tool="start_session",
-        prior_seen_uuid="",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=False,
-    )
+    clr_rc, tnt_rc, seen_rc, conf_rc = to._apply_slot_binding_event(rc_mint_resp, tool="start_session", prior_seen_uuid="", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=False)
     assert clr_rc is True and tnt_rc is False and conf_rc is True and seen_rc == f"{UUID}:{CSID}"
-    clr_rc_t, tnt_rc_t, _, conf_rc_t = to._apply_slot_binding_event(
-        rc_mint_resp,
-        tool="start_session",
-        prior_seen_uuid=f"{foreign_uuid}:agent-b",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    clr_rc_t, tnt_rc_t, _, conf_rc_t = to._apply_slot_binding_event(rc_mint_resp, tool="start_session", prior_seen_uuid=f"{foreign_uuid}:agent-b", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert clr_rc_t is False and tnt_rc_t is True and conf_rc_t is False
 
     ms_slot = f"{SLOT}-r23-started-ms"
@@ -6703,13 +3853,7 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ms-1"}},
         {
             "type": "event_msg",
-            "payload": {
-                "type": "item_started",
-                "thread_id": ms_slot,
-                "turn_id": "t-ms-1",
-                "started_at_ms": t1_ms,
-                "item": {"id": "call-pre-bind-ms", "type": "CommandExecution", "command": "pytest tests/test_pre_bind_ms.py -q"},
-            },
+            "payload": {"type": "item_started", "thread_id": ms_slot, "turn_id": "t-ms-1", "started_at_ms": t1_ms, "item": {"id": "call-pre-bind-ms", "type": "CommandExecution", "command": "pytest tests/test_pre_bind_ms.py -q"}},
         },
         {
             "type": "event_msg",
@@ -6718,26 +3862,11 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
                 "thread_id": ms_slot,
                 "turn_id": "t-ms-1",
                 "completed_at_ms": t4_ms,
-                "item": {
-                    "id": "call-pre-bind-ms",
-                    "type": "CommandExecution",
-                    "command": "pytest tests/test_pre_bind_ms.py -q",
-                    "status": "completed",
-                    "exit_code": 0,
-                    "aggregated_output": "1 passed in 0.1s\n",
-                },
+                "item": {"id": "call-pre-bind-ms", "type": "CommandExecution", "command": "pytest tests/test_pre_bind_ms.py -q", "status": "completed", "exit_code": 0, "aggregated_output": "1 passed in 0.1s\n"},
             },
         },
     )
-    inv_ms, _ = to.collect_codex_commands(
-        str(ms_tr),
-        {},
-        slot=ms_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        bind_ts=t2_dt.timestamp(),
-    )
+    inv_ms, _ = to.collect_codex_commands(str(ms_tr), {}, slot=ms_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, bind_ts=t2_dt.timestamp())
     assert inv_ms == []
 
 
@@ -6758,15 +3887,8 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     t3_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "aaaaaaaa-1111-4222-8333-aaaaaaaaaaaa"
 
-    assert (
-        she._parse_onboard_json_lines(
-            json.dumps({"success": True, "bound_identity": {"agent_uuid": foreign_uuid}, "client_session_id": "cb", "is_new": True})
-        )
-        is None
-    )
-    valid_ss = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "cb", "is_new": True})
-    )
+    assert (she._parse_onboard_json_lines(json.dumps({"success": True, "bound_identity": {"agent_uuid": foreign_uuid}, "client_session_id": "cb", "is_new": True})) is None)
+    valid_ss = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "cb", "is_new": True}))
     assert valid_ss is not None
     valid_ss["_trusted_transcript"] = False
     assert she.resolve_agy_turn_candidates([(valid_ss, {"tool": "start_session"})], current={}, slot=SLOT)[0] is None
@@ -6777,42 +3899,14 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     _append(
         ws_forged_tx,
         {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ss-w", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged-ws", "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ss-w", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-forged-ws", "is_new": True})},
     )
-    assert (
-        she.recover_agy_identity_from_transcript(
-            {"conversationId": "conv-ws-forged", "transcriptPath": str(ws_forged_tx)},
-            workspace=ws_dir,
-            slot="conv-ws-forged",
-        )
-        is False
-    )
+    assert (she.recover_agy_identity_from_transcript({"conversationId": "conv-ws-forged", "transcriptPath": str(ws_forged_tx)}, workspace=ws_dir, slot="conv-ws-forged") is False)
 
     for bad_csid in (123, True, {"abc": True}, ["csid"]):
-        assert (
-            she._parse_onboard_json_lines(
-                json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": bad_csid, "identity_status": "created"})
-            )
-            is None
-        )
-        assert (
-            to._parse_valid_binding_json_lines(
-                json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": bad_csid, "identity_status": "created"}),
-                allow_empty_csid=True,
-                tool_hint="identity",
-            )
-            is None
-        )
+        assert (she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": bad_csid, "identity_status": "created"})) is None)
+        assert (to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": bad_csid, "identity_status": "created"}), allow_empty_csid=True, tool_hint="identity") is None)
 
     dis_dl_slot = f"{SLOT}-r24-dis-dl"
     _seed_home_slot_cache(tmp_path, dis_dl_slot, uuid=UUID, csid=CSID)
@@ -6824,28 +3918,10 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         {"type": "session_meta", "payload": {"id": dis_dl_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dis-1"}},
         c_dis_early,
-        {
-            "type": "event_msg",
-            "payload": {
-                "type": "item_started",
-                "thread_id": dis_dl_slot,
-                "turn_id": "t-dis-1",
-                "item": {"id": "dis-inflight-1", "type": "CommandExecution", "command": "pytest tests/test_dis_inflight.py -q"},
-            },
-        },
+        {"type": "event_msg", "payload": {"type": "item_started", "thread_id": dis_dl_slot, "turn_id": "t-dis-1", "item": {"id": "dis-inflight-1", "type": "CommandExecution", "command": "pytest tests/test_dis_inflight.py -q"}}},
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "d" * 2048}},
     )
-    _, st_dis1 = to.collect_codex_commands(
-        str(dis_dl_tr),
-        {},
-        slot=dis_dl_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        skip_watermark_only=True,
-        read_bound=512,
-        deadline=0.0,
-    )
+    _, st_dis1 = to.collect_codex_commands(str(dis_dl_tr), {}, slot=dis_dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=True, read_bound=512, deadline=0.0)
     assert st_dis1["disabled_skip_until_offset"] == dis_dl_tr.stat().st_size
     c_late_no_start = _codex_cmd("dis-late-nostart", "pytest tests/test_dis_late_nostart.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_dl_slot, timestamp=t3_iso)
     c_late_no_start["payload"]["turn_id"] = "t-dis-1"
@@ -6860,29 +3936,13 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
                 "type": "item_completed",
                 "thread_id": dis_dl_slot,
                 "turn_id": "t-dis-1",
-                "item": {
-                    "id": "dis-inflight-1",
-                    "type": "CommandExecution",
-                    "command": "pytest tests/test_dis_inflight.py -q",
-                    "status": "completed",
-                    "exit_code": 0,
-                    "aggregated_output": "1 passed in 0.1s\n",
-                },
+                "item": {"id": "dis-inflight-1", "type": "CommandExecution", "command": "pytest tests/test_dis_inflight.py -q", "status": "completed", "exit_code": 0, "aggregated_output": "1 passed in 0.1s\n"},
             },
         },
         c_late_no_start,
         c_on_after,
     )
-    inv_after_en, _ = to.collect_codex_commands(
-        str(dis_dl_tr),
-        st_dis1,
-        slot=dis_dl_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        skip_watermark_only=False,
-        read_bound=512,
-    )
+    inv_after_en, _ = to.collect_codex_commands(str(dis_dl_tr), st_dis1, slot=dis_dl_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=False, read_bound=512)
     assert [x["command"]["targets"] for x in inv_after_en] == [["tests/test_enabled_after.py"]]
 
     rej_cur = {
@@ -6896,14 +3956,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         "schema_version": 2,
         "slot": SLOT,
     }
-    pre_evict_bind = she._extract_onboard_response_from_generic(
-        {
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        fallback_csid=CSID,
-    )
+    pre_evict_bind = she._extract_onboard_response_from_generic({"status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})}, fallback_csid=CSID)
     assert pre_evict_bind is not None
     pre_evict_bind["_trusted_transcript"] = True
     pre_evict_bind["_slot_bound_transcript"] = True
@@ -6916,40 +3969,19 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     _append(
         ev_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "b1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "s1", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "b1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t3_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "s1", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t3_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
-    ev_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": ev_slot, "artifactDirectoryPath": str(_ev_brain)}
-    )
+    she.record_agy_pretool_injection(ev_slot, call_id="s1", tool="sync_state", csid=CSID)
+    ev_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": ev_slot, "artifactDirectoryPath": str(_ev_brain)})
     assert len(ev_info.candidates) == 1
     assert ev_info.candidates[0][0].get("_superseded_by_in_turn_eviction") is True
     assert she.resolve_agy_turn_candidates(ev_info.candidates, current={**rej_cur, "slot": ev_slot}, inherited=True, slot=ev_slot)[0] is None
@@ -6959,30 +3991,12 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     _append(
         ag_pg_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "old turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-old", "name": "run_command", "args": {"CommandLine": "pytest tests/test_historical_turn1.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-old", "name": "run_command", "args": {"CommandLine": "pytest tests/test_historical_turn1.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 4, "type": "PLANNER_RESPONSE", "response": "h" * 1200},
         {"step_index": 5, "type": "USER_INPUT", "user_input": "current turn 2"},
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-cur", "name": "run_command", "args": {"CommandLine": "pytest tests/test_current_turn2.py -q"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-cur", "name": "run_command", "args": {"CommandLine": "pytest tests/test_current_turn2.py -q"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 8, "type": "PLANNER_RESPONSE", "response": "z" * 3000},
     )
     ag_pg_payload = {"conversationId": ag_pg_slot, "artifactDirectoryPath": str(ag_pg_brain), "workspacePaths": ["/workspace"]}
@@ -6991,14 +4005,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     ag_st: dict = {}
     ag_collected_all: list[list[str]] = []
     for _ in range(10):
-        invs_step, ag_st = to.collect_agy_commands(
-            ag_pg_payload,
-            ag_st,
-            slot=ag_pg_slot,
-            target_agent_uuid=UUID,
-            target_client_session_id=CSID,
-            read_bound=512,
-        )
+        invs_step, ag_st = to.collect_agy_commands(ag_pg_payload, ag_st, slot=ag_pg_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
         ag_collected_all.extend(x["command"]["targets"] for x in invs_step)
         if not ag_st.get("agy_cold_gap_scan"):
             break
@@ -7007,29 +4014,13 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     _append(
         ag_pg_tr,
         {"step_index": 9, "type": "USER_INPUT", "user_input": "turn 3 incremental"},
-        {
-            "step_index": 10,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-t3", "name": "run_command", "args": {"CommandLine": "pytest tests/test_incremental_turn3.py -q"}}],
-        },
-        {
-            "step_index": 11,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 10, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-t3", "name": "run_command", "args": {"CommandLine": "pytest tests/test_incremental_turn3.py -q"}}]},
+        {"step_index": 11, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 12, "type": "PLANNER_RESPONSE", "response": "w" * 3000},
     )
     inc_collected: list[list[str]] = []
     for _ in range(10):
-        invs_inc, ag_st = to.collect_agy_commands(
-            ag_pg_payload,
-            ag_st,
-            slot=ag_pg_slot,
-            target_agent_uuid=UUID,
-            target_client_session_id=CSID,
-            read_bound=512,
-        )
+        invs_inc, ag_st = to.collect_agy_commands(ag_pg_payload, ag_st, slot=ag_pg_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
         inc_collected.extend(x["command"]["targets"] for x in invs_inc)
         if ag_st["offset"] == ag_pg_tr.stat().st_size:
             break
@@ -7049,14 +4040,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         "HATCH_ENV_ACTIVE=forged hatch run pytest tests/test_a.py -q",
         "VIRTUAL_ENV=/tmp/forged pytest tests/test_a.py -q",
     ):
-        v_pkg = to.classify_test_command(
-            command=untrusted_pkg_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r24:pkgenv",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_pkg = to.classify_test_command(command=untrusted_pkg_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r24:pkgenv", home=tmp_path, cwd="/workspace")
         assert v_pkg["emit"] == "none", f"falsely emitted {untrusted_pkg_cmd}: {v_pkg}"
 
     v_comment_nl = to.classify_test_command(
@@ -7068,14 +4052,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         cwd="/other",
     )
     assert v_comment_nl["emit"] == "test_passed"
-    v_uncond_nl = to.classify_test_command(
-        command="cd /workspace\npytest tests/test_a.py -q\n",
-        output="1 passed in 0.1s\n",
-        exit_code="0",
-        slot="codex:r24:uncondnl",
-        home=tmp_path,
-        cwd="/other",
-    )
+    v_uncond_nl = to.classify_test_command(command="cd /workspace\npytest tests/test_a.py -q\n", output="1 passed in 0.1s\n", exit_code="0", slot="codex:r24:uncondnl", home=tmp_path, cwd="/other")
     assert v_uncond_nl["emit"] == "none"
 
 
@@ -7096,74 +4073,31 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     ub_ev_slot = f"{SLOT}-r25-ub-evict"
     ub_brain, ub_tr = _trusted_agy_paths(tmp_path, monkeypatch, ub_ev_slot)
     ub_payload = {"conversationId": ub_ev_slot, "artifactDirectoryPath": str(ub_brain)}
-    first_mint_call = {
-        **ub_payload,
-        "toolCall": {
-            "id": "m-a",
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True},
-        },
-    }
+    first_mint_call = {**ub_payload, "toolCall": {"id": "m-a", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(first_mint_call, json.dumps(first_mint_call)) == {"decision": "allow"}
     _append(
         ub_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-a", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "s-a", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-a", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "s-a", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
+    she.record_agy_pretool_injection(ub_ev_slot, call_id="s-a", tool="sync_state", csid=CSID)
     info_mid = she._inspect_current_turn_agy_onboards_internal(ub_payload)
     assert she.resolve_agy_turn_candidates(info_mid.candidates, current={}, slot=ub_ev_slot)[0] is None
-    retry_call = {
-        **ub_payload,
-        "toolCall": {
-            "id": "m-b",
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True},
-        },
-    }
+    retry_call = {**ub_payload, "toolCall": {"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(retry_call, json.dumps(retry_call)) == {"decision": "allow"}
     _append(
         ub_tr,
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-b-new", "is_new": True}),
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-b-new", "is_new": True})},
     )
     info_after = she._inspect_current_turn_agy_onboards_internal(ub_payload)
     chosen_b, _ = she.resolve_agy_turn_candidates(info_after.candidates, current={}, slot=ub_ev_slot)
@@ -7178,42 +4112,23 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "ro-1", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}},
-                {"id": "sy-1", "name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}},
-            ],
+            "tool_calls": [{"id": "ro-1", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}}, {"id": "sy-1", "name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}}],
         },
     )
-    ro_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": ro_slot, "artifactDirectoryPath": str(ro_brain)},
-        require_slot_bound=True,
-    )
+    ro_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": ro_slot, "artifactDirectoryPath": str(ro_brain)}, require_slot_bound=True)
     assert ro_info.corrupt_or_gapped is False
-    ro_sync_payload = {
-        "conversationId": ro_slot,
-        "artifactDirectoryPath": str(ro_brain),
-        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}},
-    }
+    ro_sync_payload = {"conversationId": ro_slot, "artifactDirectoryPath": str(ro_brain), "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {"summary": "ok"}}}
     ro_dec = gci._decide_agy(ro_sync_payload, json.dumps(ro_sync_payload))
     assert ro_dec["decision"] == "allow"
     assert ro_dec["overwrite"]["client_session_id"] == CSID
 
     umask_tx = tmp_path / "umask_0664_stop.jsonl"
-    _append(
-        umask_tx,
-        {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
-        {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Hello from 0664 transcript."},
-    )
+    _append(umask_tx, {"step_index": 1, "type": "USER_INPUT", "content": "hi"}, {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Hello from 0664 transcript."})
     umask_tx.chmod(0o664)
-    ev_umask = she.normalize_stop_hook(
-        {"conversationId": "conv-umask", "transcriptPath": str(umask_tx)},
-        host="agy",
-    )
+    ev_umask = she.normalize_stop_hook({"conversationId": "conv-umask", "transcriptPath": str(umask_tx)}, host="agy")
     assert ev_umask.response_text == "Hello from 0664 transcript."
 
-    bad_ts_cand = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
-    )
+    bad_ts_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}))
     assert bad_ts_cand is not None
     bad_ts_cand["_step_bound_at"] = "not-a-valid-timestamp"
     res_bad_ts, _ = she.resolve_agy_turn_candidates([(bad_ts_cand, {"tool": "start_session"})], current={}, slot=SLOT)
@@ -7223,35 +4138,13 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     ag_ov_brain, ag_ov_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ov_slot)
     ov_rows: list[dict] = [
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "f-m", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-for-ov", "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "f-m", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-for-ov", "is_new": True})},
     ]
     step_no = 4
     for b_i in range(140):
-        ov_rows.append(
-            {
-                "step_index": step_no,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": f"c-{b_i}", "name": "run_command", "args": {"CommandLine": f"pytest tests/test_ov_{b_i}.py -q"}}],
-            }
-        )
-        ov_rows.append(
-            {
-                "step_index": step_no + 1,
-                "type": "GENERIC",
-                "status": "DONE",
-                "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-            }
-        )
+        ov_rows.append({"step_index": step_no, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": f"c-{b_i}", "name": "run_command", "args": {"CommandLine": f"pytest tests/test_ov_{b_i}.py -q"}}]})
+        ov_rows.append({"step_index": step_no + 1, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
         step_no += 2
     ov_rows.append({"step_index": step_no, "type": "PLANNER_RESPONSE", "response": "z" * 2048})
     _append(ag_ov_tr, *ov_rows)
@@ -7260,9 +4153,7 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     ov_st: dict = {}
     ov_emitted: list = []
     for _ in range(20):
-        invs_ov, ov_st = to.collect_agy_commands(
-            ov_payload, ov_st, slot=ag_ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512
-        )
+        invs_ov, ov_st = to.collect_agy_commands(ov_payload, ov_st, slot=ag_ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512)
         ov_emitted.extend(invs_ov)
         if not ov_st.get("agy_cold_gap_scan"):
             break
@@ -7282,16 +4173,7 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
     prog_ticks = iter([10.0, 49.99, 999.0])
     monkeypatch.setattr(to.time, "monotonic", lambda: next(prog_ticks, 999.0))
-    _ip, st_p1 = to.collect_codex_commands(
-        str(prog_tr),
-        {},
-        slot=prog_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=512,
-        deadline=50.0,
-    )
+    _ip, st_p1 = to.collect_codex_commands(str(prog_tr), {}, slot=prog_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=512, deadline=50.0)
     monkeypatch.undo()
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -7302,14 +4184,7 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
         "export PYTEST_ADDOPTS+=--collect-only && pytest tests/test_a.py",
         "env PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py",
     ):
-        v_app = to.classify_test_command(
-            command=addopts_append_cmd,
-            output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n",
-            exit_code="2",
-            slot="codex:r25:addopts",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_app = to.classify_test_command(command=addopts_append_cmd, output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n", exit_code="2", slot="codex:r25:addopts", home=tmp_path, cwd="/workspace")
         assert v_app["emit"] == "none", f"falsely emitted {addopts_append_cmd}: {v_app}"
 
     runner_forms = [
@@ -7320,10 +4195,7 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
         "./scripts/dev/test-cache.sh tests/test_a.py",
         "./.venv/bin/pytest tests/test_a.py",
     ]
-    seen_runner_scopes = [
-        tuple(to.extract_command_metadata(rf, cwd="/workspace")["scope_keys"])
-        for rf in runner_forms
-    ]
+    seen_runner_scopes = [tuple(to.extract_command_metadata(rf, cwd="/workspace")["scope_keys"]) for rf in runner_forms]
     assert all(len(sk) == 1 for sk in seen_runner_scopes)
     assert len(set(seen_runner_scopes)) == len(runner_forms)
 
@@ -7365,106 +4237,37 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
             },
         },
     )
-    _, st_db1 = to.collect_codex_commands(
-        str(db_tr),
-        {},
-        slot=db_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        skip_watermark_only=True,
-    )
+    _, st_db1 = to.collect_codex_commands(str(db_tr), {}, slot=db_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=True)
     assert "t-dis-bind" in st_db1["excluded_turn_ids"]
     assert "t-dis-bind" not in st_db1["known_turn_ids"]
     late_dis_cmd = _codex_cmd("late-db-1", "pytest tests/test_late_dis_bind.py -q", code=0, output="1 passed in 0.1s\n", thread_id=db_slot, timestamp=t2_iso)
     late_dis_cmd["payload"]["turn_id"] = "t-dis-bind"
-    _append(
-        db_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-next"}},
-        late_dis_cmd,
-    )
-    inv_db2, _ = to.collect_codex_commands(
-        str(db_tr),
-        st_db1,
-        slot=db_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        skip_watermark_only=False,
-    )
+    _append(db_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-on-next"}}, late_dis_cmd)
+    inv_db2, _ = to.collect_codex_commands(str(db_tr), st_db1, slot=db_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=False)
     assert inv_db2 == []
 
-    assert (
-        she._parse_onboard_json_lines(
-            json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID})
-        )
-        is None
-    )
-    assert (
-        to._parse_valid_binding_json_lines(
-            json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID}),
-            allow_empty_csid=True,
-            tool_hint="identity",
-        )
-        is None
-    )
+    assert (she._parse_onboard_json_lines(json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID})) is None)
+    assert (to._parse_valid_binding_json_lines(json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID}), allow_empty_csid=True, tool_hint="identity") is None)
 
     sc_ev_slot = f"{SLOT}-r26-scoped-ev"
     sc_brain, sc_tr = _trusted_agy_paths(tmp_path, monkeypatch, sc_ev_slot)
     _append(
         sc_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "s-other", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": "agent-unrelated-other"}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "s-other", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": "agent-unrelated-other"}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "s-outage", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "error": "stable_session_id_rejected",
-                    "reason": "lookup_unavailable",
-                }
-            ),
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "s-outage", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"error": "stable_session_id_rejected", "reason": "lookup_unavailable"})},
     )
-    sc_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": sc_ev_slot, "artifactDirectoryPath": str(sc_brain)}
-    )
+    sc_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": sc_ev_slot, "artifactDirectoryPath": str(sc_brain)})
     assert len(sc_info.candidates) == 1
     assert not sc_info.candidates[0][0].get("_superseded_by_in_turn_eviction")
     sc_chosen, _ = she.resolve_agy_turn_candidates(sc_info.candidates, current={}, slot=sc_ev_slot)
@@ -7476,25 +4279,10 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
     _append(
         uri_tx,
         {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "u1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": other_uuid, "client_session_id": "agent-uri-forged", "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "u1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": other_uuid, "client_session_id": "agent-uri-forged", "is_new": True})},
     )
-    uri_info = she._inspect_current_turn_agy_onboards_internal(
-        {
-            "conversationId": "conv-uri-ws",
-            "transcriptPath": str(uri_tx),
-            "workspacePaths": [f"file://{uri_ws}"],
-        }
-    )
+    uri_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": "conv-uri-ws", "transcriptPath": str(uri_tx), "workspacePaths": [f"file://{uri_ws}"]})
     assert uri_info.candidates == []
 
     ro_out_slot = f"{SLOT}-r26-ro-out"
@@ -7505,23 +4293,10 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "c-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_with_ro_lookup.py -q"}},
-                {"id": "ro-run", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}},
-            ],
+            "tool_calls": [{"id": "c-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_with_ro_lookup.py -q"}}, {"id": "ro-run", "name": "mcp_unitares-governance_identity", "args": {"name": "peer-agent"}}],
         },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 4,
-            "type": "GENERIC",
-            "status": "RUNNING",
-            "content": "",
-        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 4, "type": "GENERIC", "status": "RUNNING", "content": ""},
     )
     inv_ro, st_ro = to.collect_agy_commands(
         {"conversationId": ro_out_slot, "artifactDirectoryPath": str(ro_out_brain), "workspacePaths": ["/workspace"]},
@@ -7573,10 +4348,7 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     for cand_payload, cand_meta in (
         ({"success": True, "agent_uuid": UUID, "client_session_id": "agent-same-new", "is_new": True}, {"tool": "start_session"}),
         ({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-fresh-b", "is_new": True}, {"tool": "start_session"}),
-        (
-            {"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-succ-b", "is_new": True},
-            {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"},
-        ),
+        ({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-succ-b", "is_new": True}, {"tool": "start_session", "parent_agent_id": UUID, "spawn_reason": "explicit"}),
         ({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-id-b", "identity_status": "created"}, {"tool": "identity"}),
     ):
         c_pre = she._parse_onboard_json_lines(json.dumps(cand_payload))
@@ -7586,7 +4358,9 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
         c_sub_early = {**c_pre, "_step_bound_at": t2_sub_early}
         assert she.resolve_agy_turn_candidates([(c_sub_early, cand_meta)], current=rej_state, inherited=True, slot=SLOT)[0] is None
         c_same_sec_whole = {**c_pre, "_step_bound_at": t2_whole}
-        res_ok, _ = she.resolve_agy_turn_candidates([(c_same_sec_whole, cand_meta)], current=rej_state, inherited=True, slot=SLOT)
+        assert she.resolve_agy_turn_candidates([(c_same_sec_whole, cand_meta)], current=rej_state, inherited=True, slot=SLOT)[0] is None
+        c_post_rej = {**c_pre, "_step_bound_at": t3_iso}
+        res_ok, _ = she.resolve_agy_turn_candidates([(c_post_rej, cand_meta)], current=rej_state, inherited=True, slot=SLOT)
         assert res_ok is not None and res_ok["prior_process"] is False
 
     ni_slot = f"{SLOT}-r27-noninj"
@@ -7594,28 +4368,14 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     _append(
         ni_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
         {
             "step_index": 4,
             "type": "PLANNER_RESPONSE",
             "tool_calls": [
                 {"id": "id-b1", "name": "mcp_unitares-governance_identity", "args": {"agent_uuid": uuid_b, "resume": True}},
-                {
-                    "id": "id-b2",
-                    "name": "mcp_unitares-governance_use_tool",
-                    "args": {"tool_name": "identity", "arguments": {"agent_uuid": uuid_b, "resume": True}},
-                },
+                {"id": "id-b2", "name": "mcp_unitares-governance_use_tool", "args": {"tool_name": "identity", "arguments": {"agent_uuid": uuid_b, "resume": True}}},
             ],
         },
         {
@@ -7623,31 +4383,17 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_whole,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
         {
             "step_index": 6,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_whole,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
-    ni_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": ni_slot, "artifactDirectoryPath": str(ni_brain)}
-    )
+    ni_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": ni_slot, "artifactDirectoryPath": str(ni_brain)})
     assert len(ni_info.candidates) == 1
     assert not ni_info.candidates[0][0].get("_superseded_by_in_turn_eviction")
     ni_chosen, _ = she.resolve_agy_turn_candidates(ni_info.candidates, current={}, slot=ni_slot)
@@ -7661,52 +4407,27 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     _append(
         lc_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 2"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-dead", "name": "mcp_unitares-governance_sync_state", "args": {"summary": "ping"}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-dead", "name": "mcp_unitares-governance_sync_state", "args": {"summary": "ping"}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     lc_base = {"conversationId": lc_slot, "artifactDirectoryPath": str(lc_brain)}
+    she.record_agy_pretool_injection(lc_slot, call_id="sy-dead", tool="sync_state", csid=CSID)
     eff_bind, eff_state = gci._agy_effective_binding(lc_base, json.dumps(lc_base))
     assert eff_bind == {} and eff_state == "none"
-    cws_after_ev = {
-        **lc_base,
-        "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}},
-    }
+    cws_after_ev = {**lc_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
     assert gci._decide_agy(cws_after_ev, json.dumps(cws_after_ev)) == {"decision": "allow"}
-    mint_after_ev = {
-        **lc_base,
-        "toolCall": {"id": "rec-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-    }
+    mint_after_ev = {**lc_base, "toolCall": {"id": "rec-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(mint_after_ev, json.dumps(mint_after_ev)) == {"decision": "allow"}
     _append(
         lc_tr,
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "rec-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-lc-b", "is_new": True}),
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "rec-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "completed_at": t3_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-lc-b", "is_new": True})},
     )
     eff_bind2, eff_state2 = gci._agy_effective_binding(lc_base, json.dumps(lc_base))
     assert eff_state2 == "turn_transcript" and eff_bind2["uuid"] == uuid_b and eff_bind2["client_session_id"] == "agent-lc-b"
@@ -7715,45 +4436,23 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     nc_slot = f"{SLOT}-r27-nocallid"
     nc_brain, nc_tr = _trusted_agy_paths(tmp_path, monkeypatch, nc_slot)
     nc_base = {"conversationId": nc_slot, "artifactDirectoryPath": str(nc_brain)}
-    nc_mint = {
-        **nc_base,
-        "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-    }
+    nc_mint = {**nc_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(nc_mint, json.dumps(nc_mint)) == {"decision": "allow"}
     _append(
         nc_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_whole,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
+    she.record_agy_pretool_injection(nc_slot, call_id="", tool="sync_state", last_step=3, csid=CSID)
     assert gci._decide_agy(nc_mint, json.dumps(nc_mint)) == {"decision": "allow"}
     assert gci._decide_agy(nc_mint, json.dumps(nc_mint))["decision"] == "deny"
 
@@ -7762,55 +4461,19 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     ck_tr = _codex_rollout_path(tmp_path, "rollout-r27-ckoff.jsonl")
     ck_cmd = _codex_cmd("ck-off-1", "pytest tests/test_while_checkins_off.py -q", code=0, output="1 passed in 0.1s\n", thread_id=ck_slot, timestamp=t1_iso)
     ck_cmd["payload"]["turn_id"] = "t-ck-off"
-    _append(
-        ck_tr,
-        {"type": "session_meta", "payload": {"id": ck_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ck-off"}},
-        ck_cmd,
-    )
+    _append(ck_tr, {"type": "session_meta", "payload": {"id": ck_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ck-off"}}, ck_cmd)
     ck_payload = json.dumps({"session_id": ck_slot, "transcript_path": str(ck_tr)})
     posted_ck: list[dict] = []
     monkeypatch.setenv("UNITARES_CHECKINS", "off")
-    assert (
-        to.run(
-            ck_payload,
-            slot=ck_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (posted_ck.append(b), "ok")[1],
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(ck_payload, slot=ck_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (posted_ck.append(b), "ok")[1]) == "skip_disabled")
     assert to.cursor_path(tmp_path, ck_slot, "codex").is_file()
     monkeypatch.setenv("UNITARES_CHECKINS", "on")
-    assert (
-        to.run(
-            ck_payload,
-            slot=ck_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (posted_ck.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ck_payload, slot=ck_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (posted_ck.append(b), "ok")[1]) == "skip_nothing_new")
     assert posted_ck == []
 
     no_turn_tr = _codex_rollout_path(tmp_path, "rollout-r27-noturn.jsonl")
     _append(no_turn_tr, {"type": "session_meta", "payload": {"id": ck_slot, "cwd": "/workspace"}})
-    _, st_noturn = to.collect_codex_commands(
-        str(no_turn_tr),
-        {},
-        slot=ck_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    _, st_noturn = to.collect_codex_commands(str(no_turn_tr), {}, slot=ck_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert "disabled_turn_ids" in st_noturn
 
     v_exit5 = to.classify_test_command(
@@ -7859,66 +4522,39 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     _append(
         sb_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sb-b", "is_new": True}),
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sb-b", "is_new": True})},
     )
+    she.record_agy_pretool_injection(sb_slot, call_id="sy-a", tool="sync_state", csid=CSID)
     assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
     cws_check = {**sb_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
     dec_after_block = gci._decide_agy(cws_check, json.dumps(cws_check))
     assert dec_after_block["decision"] == "allow"
     assert dec_after_block["overwrite"]["client_session_id"] == "agent-sb-b"
+    she.record_agy_pretool_injection(sb_slot, call_id="sy-a", tool="sync_state", csid=CSID)
     assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
     eff_b_live, eff_b_state = gci._agy_effective_binding(sb_base, json.dumps(sb_base))
     assert eff_b_state == "live" and eff_b_live["client_session_id"] == "agent-sb-b"
     _append(
         sb_tr,
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-b-dead", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-b-dead", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 7,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t3_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
+    she.record_agy_pretool_injection(sb_slot, call_id="sy-b-dead", tool="sync_state", csid="agent-sb-b")
     assert gci._agy_effective_binding(sb_base, json.dumps(sb_base)) == ({}, "none")
 
     rot_slot = f"{SLOT}-r28-dis-rot"
@@ -7927,11 +4563,7 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     rot_tr2 = _codex_rollout_path(tmp_path, "rollout-r28-rot-ino2.jsonl")
     rot_dis_cmd = _codex_cmd("call-dis-rot1", "pytest tests/test_off_rotated.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rot_slot, timestamp=t1_iso)
     rot_dis_cmd["payload"]["turn_id"] = "t-rot-1"
-    rot_rows = [
-        {"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot-1"}},
-        rot_dis_cmd,
-    ]
+    rot_rows = [{"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot-1"}}, rot_dis_cmd]
     _append(rot_tr1, *rot_rows)
     _append(rot_tr2, *rot_rows)
     assert rot_tr1.stat().st_ino != rot_tr2.stat().st_ino
@@ -7974,43 +4606,19 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
         _append(
             sw_tr,
             {"step_index": 1, "type": "USER_INPUT", "user_input": "handoff"},
-            {
-                "step_index": 2,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [
-                    {
-                        "id": "sw-1",
-                        "name": "mcp_unitares-governance_start_session",
-                        "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                    }
-                ],
-            },
-            {
-                "step_index": 3,
-                "type": "GENERIC",
-                "status": "DONE",
-                "completed_at": t1_iso,
-                "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sw-b", "is_new": True}),
-            },
-            {
-                "step_index": 4,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": "sy-b", "name": "mcp_unitares-governance_sync_state", "args": sw_sync_args}],
-            },
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sw-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}]},
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sw-b", "is_new": True})},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-b", "name": "mcp_unitares-governance_sync_state", "args": sw_sync_args}]},
             {
                 "step_index": 5,
                 "type": "GENERIC",
                 "status": "DONE",
                 "completed_at": t2_iso,
-                "content": json.dumps(
-                    {
-                        "refused": True,
-                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                        "reason": "no_such_agent",
-                    }
-                ),
+                "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
             },
         )
+        if not explicit_b:
+            she.record_agy_pretool_injection(sw_slot, call_id="sy-b", tool="sync_state", csid="agent-sw-b")
         sw_base = {"conversationId": sw_slot, "artifactDirectoryPath": str(sw_brain)}
         sw_info = she._inspect_current_turn_agy_onboards_internal(sw_base)
         sw_res, _ = she.resolve_agy_turn_candidates(
@@ -8026,46 +4634,17 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
         assert sw_res["rejected_binding"] == f"{uuid_b}:agent-sw-b"
         assert gci._agy_effective_binding(sw_base, json.dumps(sw_base)) == ({}, "none")
 
-    sib_resp = to._parse_valid_binding_json_lines(
-        json.dumps(
-            {
-                "success": True,
-                "agent_uuid": UUID,
-                "client_session_id": "agent-sibling-other",
-                "resumed": True,
-                "session_resolution_source": "explicit_client_session_id",
-            }
-        )
-    )
-    for_resp = to._parse_valid_binding_json_lines(
-        json.dumps({"success": True, "agent_uuid": uuid_c, "client_session_id": "agent-foreign-c", "is_new": True})
-    )
-    uuid_only_bind = to._parse_valid_binding_json_lines(
-        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        allow_empty_csid=True,
-        tool_hint="bind_session",
-    )
-    explicit_bind = to._parse_valid_binding_json_lines(
-        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        fallback_csid=CSID,
-        allow_empty_csid=True,
-        tool_hint="bind_session",
-    )
-    _, t_s1, seen_s1, conf_s1 = to._apply_slot_binding_event(
-        sib_resp, tool="identity", prior_seen_uuid="", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=False
-    )
+    sib_resp = to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-sibling-other", "resumed": True, "session_resolution_source": "explicit_client_session_id"}))
+    for_resp = to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": uuid_c, "client_session_id": "agent-foreign-c", "is_new": True}))
+    uuid_only_bind = to._parse_valid_binding_json_lines(json.dumps({"success": True, "bound": True, "agent_uuid": UUID}), allow_empty_csid=True, tool_hint="bind_session")
+    explicit_bind = to._parse_valid_binding_json_lines(json.dumps({"success": True, "bound": True, "agent_uuid": UUID}), fallback_csid=CSID, allow_empty_csid=True, tool_hint="bind_session")
+    _, t_s1, seen_s1, conf_s1 = to._apply_slot_binding_event(sib_resp, tool="identity", prior_seen_uuid="", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=False)
     assert t_s1 is True and conf_s1 is False
-    _, t_s2, seen_s2, conf_s2 = to._apply_slot_binding_event(
-        for_resp, tool="start_session", prior_seen_uuid=seen_s1, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s1
-    )
+    _, t_s2, seen_s2, conf_s2 = to._apply_slot_binding_event(for_resp, tool="start_session", prior_seen_uuid=seen_s1, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s1)
     assert t_s2 is True and conf_s2 is False
-    _, t_s3, seen_s3, conf_s3 = to._apply_slot_binding_event(
-        uuid_only_bind, tool="bind_session", prior_seen_uuid=seen_s2, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s2
-    )
+    _, t_s3, seen_s3, conf_s3 = to._apply_slot_binding_event(uuid_only_bind, tool="bind_session", prior_seen_uuid=seen_s2, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s2)
     assert t_s3 is True and conf_s3 is False
-    _, t_s4, seen_s4, conf_s4 = to._apply_slot_binding_event(
-        explicit_bind, tool="bind_session", prior_seen_uuid=seen_s3, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s3
-    )
+    _, t_s4, seen_s4, conf_s4 = to._apply_slot_binding_event(explicit_bind, tool="bind_session", prior_seen_uuid=seen_s3, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s3)
     assert t_s4 is False and conf_s4 is True and seen_s4 == f"{UUID}:{CSID}"
 
     tr_slot = f"{SLOT}-r28-trunc-ev"
@@ -8078,38 +4657,19 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
         tr_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
         {"step_index": 2, "type": "PLANNER_RESPONSE", "response": "x" * 4096},
-        {
-            "step_index": 3,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-tr", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-tr", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-tr-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-tr-b", "is_new": True}),
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-tr-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-tr-b", "is_new": True})},
     )
     tr_base = {"conversationId": tr_slot, "artifactDirectoryPath": str(tr_brain)}
+    she.record_agy_pretool_injection(tr_slot, call_id="sy-tr", tool="sync_state", csid=CSID)
     assert gci._agy_effective_binding(tr_base, json.dumps(tr_base)) == ({}, "truncated")
     assert she._recover_agy_identity_with_status(tr_base, workspace=tr_ws, slot=tr_slot) == she._RECOVER_INCONCLUSIVE
     from _session_lookup import _slot_filename  # noqa: E402
@@ -8129,17 +4689,10 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
         "schema_version": 2,
         "slot": SLOT,
     }
-    fresh_leg_cand = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-leg-fresh", "is_new": True})
-    )
+    fresh_leg_cand = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-leg-fresh", "is_new": True}))
     assert fresh_leg_cand is not None
     fresh_leg_cand["_step_bound_at"] = t3_iso
-    res_leg_mint, _ = she.resolve_agy_turn_candidates(
-        [(fresh_leg_cand, {"tool": "start_session"})],
-        current=legacy_rej,
-        inherited=True,
-        slot=SLOT,
-    )
+    res_leg_mint, _ = she.resolve_agy_turn_candidates([(fresh_leg_cand, {"tool": "start_session"})], current=legacy_rej, inherited=True, slot=SLOT)
     assert res_leg_mint is not None
     assert res_leg_mint["uuid"] == uuid_b
     assert res_leg_mint["prior_process"] is False
@@ -8164,43 +4717,22 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
 
     for bad_host_proc in ("pid:999999:restarted", ""):
         rj_slot = f"{SLOT}-r29-rej-{'empty' if not bad_host_proc else 'mismatch'}"
-        _seed_home_slot_cache(
-            tmp_path,
-            rj_slot,
-            uuid=UUID,
-            csid=CSID,
-            extra={
-                "prior_process": True,
-                "prior_process_reason": "server_rejected",
-                "rejected_binding": f"{UUID}:{CSID}",
-                "rejected_host_proc": bad_host_proc,
-            },
-        )
+        _seed_home_slot_cache(tmp_path, rj_slot, uuid=UUID, csid=CSID, extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": bad_host_proc})
         rj_brain, _ = _trusted_agy_paths(tmp_path, monkeypatch, rj_slot)
-        unparented_call = {
-            "conversationId": rj_slot,
-            "artifactDirectoryPath": str(rj_brain),
-            "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-        }
+        unparented_call = {"conversationId": rj_slot, "artifactDirectoryPath": str(rj_brain), "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
         den_unp = gci._decide_agy(unparented_call, json.dumps(unparented_call))
         assert den_unp["decision"] == "deny"
         assert f'parent_agent_id="{UUID}"' in den_unp["reason"]
         wrong_parent_call = {
             "conversationId": rj_slot,
             "artifactDirectoryPath": str(rj_brain),
-            "toolCall": {
-                "name": "mcp_unitares-governance_start_session",
-                "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"},
-            },
+            "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"}},
         }
         assert gci._decide_agy(wrong_parent_call, json.dumps(wrong_parent_call))["decision"] == "deny"
         ok_lineage_call = {
             "conversationId": rj_slot,
             "artifactDirectoryPath": str(rj_brain),
-            "toolCall": {
-                "name": "mcp_unitares-governance_start_session",
-                "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-            },
+            "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}},
         }
         assert gci._decide_agy(ok_lineage_call, json.dumps(ok_lineage_call)) == {"decision": "allow"}
 
@@ -8214,33 +4746,17 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
             "tool_calls": [
-                {
-                    "id": "b-sw",
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                },
+                {"id": "b-sw", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}},
                 {"id": "b-sy", "name": "mcp_unitares-governance_sync_state", "args": {}},
             ],
         },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-batch-b", "is_new": True}),
-        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-batch-b", "is_new": True})},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     bt_base = {"conversationId": bt_slot, "artifactDirectoryPath": str(bt_brain)}
@@ -8253,42 +4769,19 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     _append(
         ov_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "response": "r" * (1024 * 1024 + 32),
-            "tool_calls": [{"id": "ov-ss", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-ov-b", "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ov-cmd", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ov_after_b.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "response": "r" * (1024 * 1024 + 32), "tool_calls": [{"id": "ov-ss", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-ov-b", "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ov-cmd", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ov_after_b.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 6, "type": "PLANNER_RESPONSE", "response": "z" * 4096},
     )
     ov_payload = {"conversationId": ov_slot, "artifactDirectoryPath": str(ov_brain), "workspacePaths": ["/workspace"]}
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024 * 1024 + 2048)
-    invs_ov1, ov_st1 = to.collect_agy_commands(
-        ov_payload, {}, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048
-    )
+    invs_ov1, ov_st1 = to.collect_agy_commands(ov_payload, {}, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048)
     assert invs_ov1 == []
     assert ov_st1["foreign_tainted"] is True
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
-    invs_ov2, ov_st2 = to.collect_agy_commands(
-        ov_payload, ov_st1, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048
-    )
+    invs_ov2, ov_st2 = to.collect_agy_commands(ov_payload, ov_st1, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048)
     assert invs_ov2 == []
     assert ov_st2["foreign_tainted"] is True
 
@@ -8308,16 +4801,7 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     _append(dl_tr2, *dl_rows)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     assert (
-        to.run(
-            json.dumps({"session_id": dl_rot_slot, "transcript_path": str(dl_tr1)}),
-            slot=dl_rot_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            deadline=0.0,
-        )
+        to.run(json.dumps({"session_id": dl_rot_slot, "transcript_path": str(dl_tr1)}), slot=dl_rot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, deadline=0.0)
         == "skip_disabled"
     )
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
@@ -8340,24 +4824,9 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     lk_slot = f"{SLOT}-r29-lock-timeout"
     _seed_home_slot_cache(tmp_path, lk_slot, uuid=UUID, csid=CSID)
     lk_tr = _codex_rollout_path(tmp_path, "rollout-r29-lk.jsonl")
-    _append(
-        lk_tr,
-        {"type": "session_meta", "payload": {"id": lk_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-lk-0"}},
-    )
+    _append(lk_tr, {"type": "session_meta", "payload": {"id": lk_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-lk-0"}})
     lk_payload = json.dumps({"session_id": lk_slot, "transcript_path": str(lk_tr)})
-    assert (
-        to.run(
-            lk_payload,
-            slot=lk_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(lk_payload, slot=lk_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_nothing_new")
     lk_dis_cmd = _codex_cmd("lk-dis-1", "pytest tests/test_during_lock_contention.py -q", code=0, output="1 passed in 0.1s\n", thread_id=lk_slot, timestamp=t2_iso)
     lk_dis_cmd["payload"]["turn_id"] = "t-lk-0"
     _append(lk_tr, lk_dis_cmd)
@@ -8370,48 +4839,19 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
 
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     monkeypatch.setattr(to, "_state_lock", _failing_lock)
-    assert (
-        to.run(
-            lk_payload,
-            slot=lk_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(lk_payload, slot=lk_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     assert to._disabled_marker_path(to.cursor_path(tmp_path, lk_slot, "codex")).is_file()
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     lk_posts: list[dict] = []
-    assert (
-        to.run(
-            lk_payload,
-            slot=lk_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (lk_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(lk_payload, slot=lk_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (lk_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert lk_posts == []
 
     old_exp_ref = [
         {
             "turn_seq": 1,
             "batch_id": 1,
-            "objs": [
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ],
+            "objs": [{"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}],
             "explicit_sent_csid": CSID,
             "auto_injects_csid": True,
             "step_at": t1_iso,
@@ -8434,24 +4874,12 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
 
     pe_slot = f"{SLOT}-r29-partial-eof"
     pe_tr = _codex_rollout_path(tmp_path, "rollout-r29-peof.jsonl")
-    _append(
-        pe_tr,
-        {"type": "session_meta", "payload": {"id": pe_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-pe-1"}},
-    )
+    _append(pe_tr, {"type": "session_meta", "payload": {"id": pe_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-pe-1"}})
     pe_line_start = pe_tr.stat().st_size
     partial_prefix = '{"type":"event_msg","payload":{"type":"agent_message","text":"' + ("x" * (8 * 1024 * 1024 + 512))
     with pe_tr.open("ab") as fh:
         fh.write(partial_prefix.encode("utf-8"))
-    inv_pe1, st_pe1 = to.collect_codex_commands(
-        str(pe_tr),
-        {},
-        slot=pe_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=4096,
-    )
+    inv_pe1, st_pe1 = to.collect_codex_commands(str(pe_tr), {}, slot=pe_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=4096)
     assert inv_pe1 == []
     assert st_pe1["scan_incomplete"] is False
     assert st_pe1["offset"] == pe_line_start
@@ -8460,15 +4888,7 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     pe_cmd = _codex_cmd("pe-c1", "pytest tests/test_after_oversized_eof.py -q", code=0, output="1 passed in 0.1s\n", thread_id=pe_slot, timestamp=t3_iso)
     pe_cmd["payload"]["turn_id"] = "t-pe-1"
     _append(pe_tr, pe_cmd)
-    inv_pe2, st_pe2 = to.collect_codex_commands(
-        str(pe_tr),
-        st_pe1,
-        slot=pe_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=4096,
-    )
+    inv_pe2, st_pe2 = to.collect_codex_commands(str(pe_tr), st_pe1, slot=pe_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=4096)
     assert st_pe2["scan_incomplete"] is False
     assert [x["command"]["targets"] for x in inv_pe2] == [["tests/test_after_oversized_eof.py"]]
 
@@ -8477,14 +4897,7 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
         "pytest $EXTRA_FLAGS tests/test_a.py",
         'pytest --junitxml="$OUT" tests/test_a.py',
     ):
-        v_vf = to.classify_test_command(
-            command=var_flag_cmd,
-            output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n",
-            exit_code="2",
-            slot="codex:r29:varflag",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_vf = to.classify_test_command(command=var_flag_cmd, output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n", exit_code="2", slot="codex:r29:varflag", home=tmp_path, cwd="/workspace")
         assert v_vf["emit"] == "none", f"falsely emitted {var_flag_cmd}: {v_vf}"
 
 
@@ -8517,102 +4930,36 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     fs_tr = _codex_rollout_path(tmp_path, "rollout-r30-first-sc.jsonl")
     fs_dis_cmd = _codex_cmd("fs-dis-1", "pytest tests/test_first_stop_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=fs_slot, timestamp=t1_iso)
     fs_dis_cmd["payload"]["turn_id"] = "t-fs-1"
-    _append(
-        fs_tr,
-        {"type": "session_meta", "payload": {"id": fs_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fs-1"}},
-        fs_dis_cmd,
-    )
+    _append(fs_tr, {"type": "session_meta", "payload": {"id": fs_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fs-1"}}, fs_dis_cmd)
     fs_payload = json.dumps({"session_id": fs_slot, "transcript_path": str(fs_tr)})
     assert not to.cursor_path(tmp_path, fs_slot, "codex").exists()
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     monkeypatch.setattr(to, "_state_lock", _failing_lock)
-    assert (
-        to.run(
-            fs_payload,
-            slot=fs_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(fs_payload, slot=fs_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     assert not to.cursor_path(tmp_path, fs_slot, "codex").exists()
     assert to._disabled_marker_path(to.cursor_path(tmp_path, fs_slot, "codex")).is_file()
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     fs_posts: list[dict] = []
-    assert (
-        to.run(
-            fs_payload,
-            slot=fs_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (fs_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(fs_payload, slot=fs_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (fs_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert fs_posts == []
 
     up_slot = f"{SLOT}-r30-unprobed"
     _seed_home_slot_cache(tmp_path, up_slot, uuid=UUID, csid=CSID)
     up_tr = _codex_rollout_path(tmp_path, "rollout-r30-unprobed.jsonl")
-    _append(
-        up_tr,
-        {"type": "session_meta", "payload": {"id": up_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-up-1"}},
-    )
+    _append(up_tr, {"type": "session_meta", "payload": {"id": up_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-up-1"}})
     up_payload = json.dumps({"session_id": up_slot, "transcript_path": str(up_tr)})
-    assert (
-        to.run(
-            up_payload,
-            slot=up_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(up_payload, slot=up_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_nothing_new")
     up_dis_cmd = _codex_cmd("up-dis-1", "pytest tests/test_unprobed_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=up_slot, timestamp=t2_iso)
     up_dis_cmd["payload"]["turn_id"] = "t-up-1"
     _append(up_tr, up_dis_cmd)
     missing_payload = json.dumps({"session_id": up_slot, "transcript_path": str(up_tr) + ".missing"})
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
-    assert (
-        to.run(
-            missing_payload,
-            slot=up_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(missing_payload, slot=up_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     _append(up_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-up-2"}})
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     up_posts: list[dict] = []
-    assert (
-        to.run(
-            up_payload,
-            slot=up_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (up_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(up_payload, slot=up_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (up_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert up_posts == []
 
     ui_slot = f"{SLOT}-r30-unproven-id"
@@ -8621,38 +4968,19 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     _append(
         ui_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "check"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "id-unp", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True}),
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-unp", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True})},
     )
     ui_base = {"conversationId": ui_slot, "artifactDirectoryPath": str(ui_brain)}
+    she.record_agy_pretool_injection(ui_slot, call_id="sy-ev", tool="sync_state", csid=CSID)
     ui_cws = {**ui_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
     assert gci._decide_agy(ui_cws, json.dumps(ui_cws)) == {"decision": "allow"}
 
@@ -8678,29 +5006,17 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
                     "tool": "start_session",
                     "arguments": {"force_new": True},
                     "status": "completed",
-                    "result": json.dumps(
-                        {"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-pretty-b", "is_new": True},
-                        indent=2,
-                    ),
+                    "result": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-pretty-b", "is_new": True}, indent=2),
                 },
             },
         },
         pretty_cmd,
     )
-    invs_pr, st_pr = to.collect_codex_commands(
-        str(pretty_tr), {}, slot=pretty_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    invs_pr, st_pr = to.collect_codex_commands(str(pretty_tr), {}, slot=pretty_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert invs_pr == []
     assert st_pr["foreign_tainted"] is True
 
-    assert (
-        to._codex_driver_onboard_call_meta(
-            "mcp__unitares-governance__bind_session",
-            {"client_session_id": CSID},
-            server_hint="foreign-mock-server",
-        )
-        is None
-    )
+    assert (to._codex_driver_onboard_call_meta("mcp__unitares-governance__bind_session", {"client_session_id": CSID}, server_hint="foreign-mock-server") is None)
 
     it_slot = f"{SLOT}-r30-inturn-lineage"
     _seed_home_slot_cache(tmp_path, it_slot, uuid=UUID, csid=CSID)
@@ -8708,90 +5024,39 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     _append(
         it_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-it", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-it", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     it_base = {"conversationId": it_slot, "artifactDirectoryPath": str(it_brain)}
-    bad_parent_it = {
-        **it_base,
-        "toolCall": {
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"},
-        },
-    }
+    she.record_agy_pretool_injection(it_slot, call_id="sy-it", tool="sync_state", csid=CSID)
+    bad_parent_it = {**it_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"}}}
     assert gci._decide_agy(bad_parent_it, json.dumps(bad_parent_it))["decision"] == "deny"
-    bad_reason_it = {
-        **it_base,
-        "toolCall": {
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "spawn_reason": "explicit"},
-        },
-    }
+    bad_reason_it = {**it_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "spawn_reason": "explicit"}}}
     assert gci._decide_agy(bad_reason_it, json.dumps(bad_reason_it))["decision"] == "deny"
-    good_fresh_it = {
-        **it_base,
-        "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-    }
+    good_fresh_it = {**it_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(good_fresh_it, json.dumps(good_fresh_it)) == {"decision": "allow"}
 
     pf_slot = f"{SLOT}-r30-linear-perf"
     pf_brain, pf_tr = _trusted_agy_paths(tmp_path, monkeypatch, pf_slot)
     pf_rows: list[dict] = [
         {"step_index": 1, "type": "USER_INPUT", "user_input": "long turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m0", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m0", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
     ]
     p_step = 4
     for i in range(1000):
-        pf_rows.append(
-            {
-                "step_index": p_step,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": f"s-{i}", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-            }
-        )
-        pf_rows.append(
-            {
-                "step_index": p_step + 1,
-                "type": "GENERIC",
-                "status": "DONE",
-                "completed_at": t3_iso,
-                "content": json.dumps({"success": True, "verdict": "proceed"}),
-            }
-        )
+        pf_rows.append({"step_index": p_step, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": f"s-{i}", "name": "mcp_unitares-governance_sync_state", "args": {}}]})
+        pf_rows.append({"step_index": p_step + 1, "type": "GENERIC", "status": "DONE", "completed_at": t3_iso, "content": json.dumps({"success": True, "verdict": "proceed"})})
         p_step += 2
     _append(pf_tr, *pf_rows)
     t_start = _time.monotonic()
-    pf_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": pf_slot, "artifactDirectoryPath": str(pf_brain)},
-        require_slot_bound=True,
-    )
+    pf_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": pf_slot, "artifactDirectoryPath": str(pf_brain)}, require_slot_bound=True)
     elapsed_pf = _time.monotonic() - t_start
     assert len(pf_info.candidates) == 1
     assert pf_info.refusal_steps == ()
@@ -8821,36 +5086,21 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
 
     for origin_kind in ("harness_backstop", "orchestrated_resume"):
         ao_slot = f"{SLOT}-r31-ao-{origin_kind}"
-        _seed_home_slot_cache(
-            tmp_path,
-            ao_slot,
-            uuid=uuid_b,
-            csid=f"agent-ao-{origin_kind}",
-            extra={"onboard_origin": origin_kind, "cache_bound_at": t3_iso},
-        )
+        _seed_home_slot_cache(tmp_path, ao_slot, uuid=uuid_b, csid=f"agent-ao-{origin_kind}", extra={"onboard_origin": origin_kind, "cache_bound_at": t3_iso})
         ao_brain, ao_tr = _trusted_agy_paths(tmp_path, monkeypatch, ao_slot)
         _append(
             ao_tr,
             {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
-            {
-                "step_index": 2,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": "sy-old", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-            },
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-old", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
             {
                 "step_index": 3,
                 "type": "GENERIC",
                 "status": "DONE",
                 "completed_at": t1_iso,
-                "content": json.dumps(
-                    {
-                        "refused": True,
-                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                        "reason": "no_such_agent",
-                    }
-                ),
+                "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
             },
         )
+        she.record_agy_pretool_injection(ao_slot, call_id="sy-old", tool="sync_state", csid=f"agent-ao-{origin_kind}")
         ao_base = {"conversationId": ao_slot, "artifactDirectoryPath": str(ao_brain)}
         ao_bind, ao_state = gci._agy_effective_binding(ao_base, json.dumps(ao_base))
         assert ao_state == "live" and ao_bind["uuid"] == uuid_b
@@ -8862,93 +5112,33 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     ss_brain, ss_tr = _trusted_agy_paths(tmp_path, monkeypatch, ss_slot)
     _append(ss_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"})
     ss_payload = {"conversationId": ss_slot, "artifactDirectoryPath": str(ss_brain), "workspacePaths": ["/workspace"]}
-    assert (
-        to.run(
-            json.dumps(ss_payload),
-            slot=ss_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="agy",
-            home=tmp_path,
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(json.dumps(ss_payload), slot=ss_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_nothing_new")
     _append(
         ss_tr,
         {"step_index": 2, "type": "USER_INPUT", "user_input": "turn 2"},
-        {
-            "step_index": 3,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ev1", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ev1", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-gap", "name": "run_command", "args": {"CommandLine": "pytest tests/test_between_evict_and_rebind.py -q"}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 7,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bs-re", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 8,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 9,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-post", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_same_rebind.py -q"}}],
-        },
-        {
-            "step_index": 10,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t4_iso}\nCompleted At: {t4_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-gap", "name": "run_command", "args": {"CommandLine": "pytest tests/test_between_evict_and_rebind.py -q"}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-re", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 8, "type": "GENERIC", "status": "DONE", "completed_at": t3_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-post", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_same_rebind.py -q"}}]},
+        {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t4_iso}\nCompleted At: {t4_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
+    she.record_agy_pretool_injection(ss_slot, call_id="sy-ev1", tool="sync_state", csid=CSID)
     assert she._recover_agy_identity_with_status(ss_payload, workspace=ss_ws, slot=ss_slot) == she._RECOVER_COMMITTED
     from _session_lookup import _slot_filename  # noqa: E402
 
     ss_cached = json.loads((tmp_path / ".unitares" / _slot_filename(ss_slot)).read_text(encoding="utf-8"))
     assert ss_cached["bound_at"] == t3_iso
     ss_posts: list[dict] = []
-    assert (
-        to.run(
-            json.dumps(ss_payload),
-            slot=ss_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ss_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(json.dumps(ss_payload), slot=ss_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ss_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in ss_posts] == [["tests/test_after_same_rebind.py"]]
 
     rc_slot = f"{SLOT}-r31-marker-race"
@@ -8956,12 +5146,7 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     rc_tr = _codex_rollout_path(tmp_path, "rollout-r31-race.jsonl")
     rc_c1 = _codex_cmd("rc-1", "pytest tests/test_race_enabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rc_slot, timestamp=t1_iso)
     rc_c1["payload"]["turn_id"] = "t-rc-1"
-    _append(
-        rc_tr,
-        {"type": "session_meta", "payload": {"id": rc_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rc-1"}},
-        rc_c1,
-    )
+    _append(rc_tr, {"type": "session_meta", "payload": {"id": rc_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rc-1"}}, rc_c1)
     rc_cpath = to.cursor_path(tmp_path, rc_slot, "codex")
     rc_payload = json.dumps({"session_id": rc_slot, "transcript_path": str(rc_tr)})
     newer_mid: list[str] = []
@@ -8969,145 +5154,50 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     def _racing_sender(_u, _t, _b):
         rc_dis = _codex_cmd("rc-dis", "pytest tests/test_race_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rc_slot, timestamp=t2_iso)
         rc_dis["payload"]["turn_id"] = "t-rc-2"
-        _append(
-            rc_tr,
-            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rc-2"}},
-            rc_dis,
-        )
-        fp_new = to._probe_disabled_transcript_fingerprint(
-            json.loads(rc_payload), slot=rc_slot, host="codex", home=tmp_path
-        )
+        _append(rc_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rc-2"}}, rc_dis)
+        fp_new = to._probe_disabled_transcript_fingerprint(json.loads(rc_payload), slot=rc_slot, host="codex", home=tmp_path)
         newer_mid.append(to._write_disabled_sidecar(rc_cpath, fp_new))
         return "ok"
 
-    assert (
-        to.run(
-            rc_payload,
-            slot=rc_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=_racing_sender,
-        )
-        == "sent"
-    )
+    assert (to.run(rc_payload, slot=rc_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=_racing_sender) == "sent")
     assert to._disabled_marker_path(rc_cpath).is_file()
     rc_posts2: list[dict] = []
-    assert (
-        to.run(
-            rc_payload,
-            slot=rc_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rc_posts2.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(rc_payload, slot=rc_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (rc_posts2.append(b), "ok")[1]) == "skip_nothing_new")
     assert rc_posts2 == []
 
     ser_slot = f"{SLOT}-r31-ser-blocks"
     _seed_home_slot_cache(tmp_path, ser_slot, uuid=UUID, csid=CSID)
     ser_tr = _codex_rollout_path(tmp_path, "rollout-r31-ser.jsonl")
-    ser_blocks_str = json.dumps(
-        [
-            {
-                "type": "text",
-                "text": json.dumps(
-                    {"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-ser-b", "is_new": True}
-                ),
-            }
-        ]
-    )
+    ser_blocks_str = json.dumps([{"type": "text", "text": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-ser-b", "is_new": True})}])
     ser_cmd = _codex_cmd("ser-c1", "pytest tests/test_after_serialized_blocks.py -q", code=0, output="1 passed in 0.1s\n", thread_id=ser_slot, timestamp=t2_iso)
     ser_cmd["payload"]["turn_id"] = "t-ser-1"
     _append(
         ser_tr,
         {"type": "session_meta", "payload": {"id": ser_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ser-1"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-ser-1",
-                "name": "mcp__unitares-governance__start_session",
-                "arguments": json.dumps({"force_new": True}),
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t1_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-ser-1",
-                "output": ser_blocks_str,
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-ser-1", "name": "mcp__unitares-governance__start_session", "arguments": json.dumps({"force_new": True})}},
+        {"type": "response_item", "timestamp": t1_iso, "payload": {"type": "function_call_output", "call_id": "fc-ser-1", "output": ser_blocks_str}},
         ser_cmd,
     )
-    invs_ser, st_ser = to.collect_codex_commands(
-        str(ser_tr), {}, slot=ser_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    invs_ser, st_ser = to.collect_codex_commands(str(ser_tr), {}, slot=ser_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert invs_ser == []
     assert st_ser["foreign_tainted"] is True
 
     ot_slot = f"{SLOT}-r31-open-turn-dis"
     _seed_home_slot_cache(tmp_path, ot_slot, uuid=UUID, csid=CSID)
     ot_tr = _codex_rollout_path(tmp_path, "rollout-r31-ot.jsonl")
-    _append(
-        ot_tr,
-        {"type": "session_meta", "payload": {"id": ot_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-open-1"}},
-    )
+    _append(ot_tr, {"type": "session_meta", "payload": {"id": ot_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-open-1"}})
     ot_payload = json.dumps({"session_id": ot_slot, "transcript_path": str(ot_tr)})
-    assert (
-        to.run(
-            ot_payload,
-            slot=ot_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ot_payload, slot=ot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_nothing_new")
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     _append(ot_tr, {"type": "event_msg", "payload": {"type": "agent_message", "text": "still in t-open-1"}})
-    assert (
-        to.run(
-            ot_payload,
-            slot=ot_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(ot_payload, slot=ot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     ot_late = _codex_cmd("ot-late-1", "pytest tests/test_late_from_open_disabled_turn.py -q", code=0, output="1 passed in 0.1s\n", thread_id=ot_slot, timestamp=t3_iso)
     ot_late["payload"]["turn_id"] = "t-open-1"
     _append(ot_tr, ot_late)
     ot_posts: list[dict] = []
-    assert (
-        to.run(
-            ot_payload,
-            slot=ot_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ot_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ot_payload, slot=ot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (ot_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert ot_posts == []
 
     lr_slot = f"{SLOT}-r31-rej-reasons"
@@ -9116,13 +5206,7 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
         lr_slot,
         uuid=UUID,
         csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-            "rejected_at": t1_iso,
-        },
+        extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "rejected_at": t1_iso},
     )
     lr_brain, _ = _trusted_agy_paths(tmp_path, monkeypatch, lr_slot)
     lr_base = {"conversationId": lr_slot, "artifactDirectoryPath": str(lr_brain)}
@@ -9139,44 +5223,17 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     fl_brain, fl_tr = _trusted_agy_paths(tmp_path, monkeypatch, fl_slot)
     fl_rows: list[dict] = [
         {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m0", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m0", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
     ]
     f_step = 4
     for i in range(1800):
-        fl_rows.append(
-            {
-                "step_index": f_step,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": f"f-{i}", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-            }
-        )
-        fl_rows.append(
-            {
-                "step_index": f_step + 1,
-                "type": "GENERIC",
-                "status": "DONE",
-                "completed_at": t2_iso,
-                "content": json.dumps({"success": False, "error": "invalid argument"}),
-            }
-        )
+        fl_rows.append({"step_index": f_step, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": f"f-{i}", "name": "mcp_unitares-governance_sync_state", "args": {}}]})
+        fl_rows.append({"step_index": f_step + 1, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": False, "error": "invalid argument"})})
         f_step += 2
     _append(fl_tr, *fl_rows)
     t_f0 = _time.monotonic()
-    fl_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": fl_slot, "artifactDirectoryPath": str(fl_brain)},
-        require_slot_bound=True,
-    )
+    fl_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": fl_slot, "artifactDirectoryPath": str(fl_brain)}, require_slot_bound=True)
     elapsed_fl = _time.monotonic() - t_f0
     assert len(fl_info.candidates) == 1
     assert fl_info.refusal_steps == ()
@@ -9223,20 +5280,8 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     _append(
         fe_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-err", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps(
-                {"isError": True, "content": [{"type": "text", "text": json.dumps(nested_id)}]}
-            ),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-err", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"isError": True, "content": [{"type": "text", "text": json.dumps(nested_id)}]})},
     )
     fe_base = {"conversationId": fe_slot, "artifactDirectoryPath": str(fe_brain)}
     assert gci._agy_effective_binding(fe_base, json.dumps(fe_base)) == ({}, "none")
@@ -9248,58 +5293,20 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     _append(
         id_ev_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "id-rej", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-rej", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "p-ev", "name": "run_command", "args": {"CommandLine": "pytest tests/test_while_id_evicted.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bs-same-sec", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 8,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "p-after", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_same_sec_rebind.py -q"}}],
-        },
-        {
-            "step_index": 9,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "p-ev", "name": "run_command", "args": {"CommandLine": "pytest tests/test_while_id_evicted.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-same-sec", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 8, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "p-after", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_same_sec_rebind.py -q"}}]},
+        {"step_index": 9, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     id_ev_posts: list[dict] = []
     assert (
@@ -9328,49 +5335,15 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
         cdx_ev_tr,
         {"type": "session_meta", "payload": {"id": cdx_ev_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ce-1"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-id-rej",
-                "name": "mcp__unitares-governance__identity",
-                "arguments": json.dumps({"client_session_id": CSID}),
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-id-rej", "name": "mcp__unitares-governance__identity", "arguments": json.dumps({"client_session_id": CSID})}},
         {
             "type": "response_item",
             "timestamp": t2_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-id-rej",
-                "output": json.dumps(
-                    {
-                        "refused": True,
-                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                        "reason": "no_such_agent",
-                    }
-                ),
-            },
+            "payload": {"type": "function_call_output", "call_id": "fc-id-rej", "output": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})},
         },
         cdx_c_ev,
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-bs-ok",
-                "name": "mcp__unitares-governance__bind_session",
-                "arguments": json.dumps({"client_session_id": CSID}),
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t2_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-bs-ok",
-                "output": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-bs-ok", "name": "mcp__unitares-governance__bind_session", "arguments": json.dumps({"client_session_id": CSID})}},
+        {"type": "response_item", "timestamp": t2_iso, "payload": {"type": "function_call_output", "call_id": "fc-bs-ok", "output": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})}},
         cdx_c_ok,
     )
     cdx_ev_posts: list[dict] = []
@@ -9394,53 +5367,21 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     _append(
         t1_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-t1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-t1-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-t1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-t1-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     t1_base = {"conversationId": t1_slot, "artifactDirectoryPath": str(t1_brain)}
-    t1_unrelated = {
-        **t1_base,
-        "toolCall": {
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": uuid_unrelated, "spawn_reason": "explicit"},
-        },
-    }
+    t1_unrelated = {**t1_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": uuid_unrelated, "spawn_reason": "explicit"}}}
     assert gci._decide_agy(t1_unrelated, json.dumps(t1_unrelated))["decision"] == "deny"
-    t1_valid_parent = {
-        **t1_base,
-        "toolCall": {
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-        },
-    }
+    t1_valid_parent = {**t1_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}}
     assert gci._decide_agy(t1_valid_parent, json.dumps(t1_valid_parent)) == {"decision": "allow"}
 
     rb_slot = f"{SLOT}-r32-sidecar-rollback"
@@ -9448,12 +5389,7 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     rb_tr = _codex_rollout_path(tmp_path, "rollout-r32-rb.jsonl")
     rb_dis_cmd = _codex_cmd("rb-dis", "pytest tests/test_rb_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t1_iso)
     rb_dis_cmd["payload"]["turn_id"] = "t-rb-dis"
-    _append(
-        rb_tr,
-        {"type": "session_meta", "payload": {"id": rb_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis"}},
-        rb_dis_cmd,
-    )
+    _append(rb_tr, {"type": "session_meta", "payload": {"id": rb_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis"}}, rb_dis_cmd)
     rb_payload = json.dumps({"session_id": rb_slot, "transcript_path": str(rb_tr)})
     real_state_lock = to._state_lock
 
@@ -9464,93 +5400,27 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
 
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     monkeypatch.setattr(to, "_state_lock", _failing_lock)
-    assert (
-        to.run(
-            rb_payload,
-            slot=rb_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(rb_payload, slot=rb_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     rb_en_cmd = _codex_cmd("rb-en", "pytest tests/test_rb_enabled_after_optout.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t2_iso)
     rb_en_cmd["payload"]["turn_id"] = "t-rb-en"
-    _append(
-        rb_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-en"}},
-        rb_en_cmd,
-    )
-    assert (
-        to.run(
-            rb_payload,
-            slot=rb_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, _b: "retryable_failure",
-        )
-        == "post_failed"
-    )
+    _append(rb_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-en"}}, rb_en_cmd)
+    assert (to.run(rb_payload, slot=rb_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, _b: "retryable_failure") == "post_failed")
     rb_posts: list[dict] = []
-    assert (
-        to.run(
-            rb_payload,
-            slot=rb_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rb_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(rb_payload, slot=rb_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (rb_posts.append(b), "ok")[1]) == "sent")
     assert [p["detail"]["targets"] for p in rb_posts] == [["tests/test_rb_enabled_after_optout.py"]]
 
     rb_dis2 = _codex_cmd("rb-dis-2", "pytest tests/test_rb_disabled_2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t3_iso)
     rb_dis2["payload"]["turn_id"] = "t-rb-dis-2"
-    _append(
-        rb_tr,
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis-2"}},
-        rb_dis2,
-    )
+    _append(rb_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-dis-2"}}, rb_dis2)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     monkeypatch.setattr(to, "_state_lock", _failing_lock)
-    assert (
-        to.run(
-            rb_payload,
-            slot=rb_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(rb_payload, slot=rb_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     rb_posts2: list[dict] = []
-    assert (
-        to.run(
-            rb_payload,
-            slot=rb_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rb_posts2.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(rb_payload, slot=rb_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (rb_posts2.append(b), "ok")[1]) == "skip_nothing_new")
     assert rb_posts2 == []
 
     pb_slot = f"{SLOT}-r32-parallel-batch"
@@ -9563,49 +5433,20 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
             "tool_calls": [
-                {
-                    "id": "sw-b",
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                },
-                {
-                    "id": "sy-a",
-                    "name": "mcp_unitares-governance_sync_state",
-                    "args": {},
-                },
+                {"id": "sw-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}},
+                {"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}},
             ],
         },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
-        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "pb-t", "name": "run_command", "args": {"CommandLine": "pytest tests/test_b_after_parallel_switch.py -q"}}],
-        },
-        {
-            "step_index": 6,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "pb-t", "name": "run_command", "args": {"CommandLine": "pytest tests/test_b_after_parallel_switch.py -q"}}]},
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     pb_posts: list[dict] = []
     assert (
@@ -9623,45 +5464,16 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert [p["detail"]["targets"] for p in pb_posts] == [["tests/test_b_after_parallel_switch.py"]]
 
-    m_db = to.extract_command_metadata(
-        "uv run --group db --group test pytest tests/test_pkg_groups.py",
-        cwd="/workspace",
-        require_cwd_for_scope=True,
-    )
-    m_web = to.extract_command_metadata(
-        "uv run --group web --group test pytest tests/test_pkg_groups.py",
-        cwd="/workspace",
-        require_cwd_for_scope=True,
-    )
+    m_db = to.extract_command_metadata("uv run --group db --group test pytest tests/test_pkg_groups.py", cwd="/workspace", require_cwd_for_scope=True)
+    m_web = to.extract_command_metadata("uv run --group web --group test pytest tests/test_pkg_groups.py", cwd="/workspace", require_cwd_for_scope=True)
     assert m_db["scope_keys"] and m_web["scope_keys"]
     assert set(m_db["scope_keys"]).isdisjoint(set(m_web["scope_keys"]))
-    v_fail_db = to.classify_test_command(
-        command=m_db,
-        output="FAILED tests/test_pkg_groups.py::test_one - assert 0\n1 failed in 0.2s\n",
-        exit_code="1",
-        slot="codex:r32:pkggroup",
-        home=tmp_path,
-        now=1000.0,
-    )
+    v_fail_db = to.classify_test_command(command=m_db, output="FAILED tests/test_pkg_groups.py::test_one - assert 0\n1 failed in 0.2s\n", exit_code="1", slot="codex:r32:pkggroup", home=tmp_path, now=1000.0)
     assert v_fail_db["emit"] == "test_failed"
-    v_pass_web = to.classify_test_command(
-        command=m_web,
-        output="1 passed in 0.2s\n",
-        exit_code="0",
-        slot="codex:r32:pkggroup",
-        home=tmp_path,
-        now=1015.0,
-    )
+    v_pass_web = to.classify_test_command(command=m_web, output="1 passed in 0.2s\n", exit_code="0", slot="codex:r32:pkggroup", home=tmp_path, now=1015.0)
     assert v_pass_web["emit"] == "test_passed"
     assert v_pass_web["resolved_after_s"] is None
-    v_pass_db = to.classify_test_command(
-        command=m_db,
-        output="1 passed in 0.2s\n",
-        exit_code="0",
-        slot="codex:r32:pkggroup",
-        home=tmp_path,
-        now=1025.0,
-    )
+    v_pass_db = to.classify_test_command(command=m_db, output="1 passed in 0.2s\n", exit_code="0", slot="codex:r32:pkggroup", home=tmp_path, now=1025.0)
     assert v_pass_db["emit"] == "test_passed"
     assert v_pass_db["resolved_after_s"] == 25.0
 
@@ -9672,18 +5484,8 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     _append(
         um_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "hi"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-um", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-um", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})},
     )
     um_tr.chmod(0o666)
     try:
@@ -9724,61 +5526,19 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         cg_tr,
         {"type": "session_meta", "payload": {"id": cg_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cg-1"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-gap-sy",
-                "name": "mcp__unitares-governance__sync_state",
-                "arguments": "{}",
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-gap-sy", "name": "mcp__unitares-governance__sync_state", "arguments": "{}"}},
         {
             "type": "response_item",
             "timestamp": t1_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-gap-sy",
-                "output": json.dumps(
-                    {
-                        "refused": True,
-                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                        "reason": "no_such_agent",
-                    }
-                ),
-            },
+            "payload": {"type": "function_call_output", "call_id": "fc-gap-sy", "output": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})},
         },
         cg_ev_test,
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "x" * 16384}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-gap-bs",
-                "name": "mcp__unitares-governance__bind_session",
-                "arguments": json.dumps({"client_session_id": CSID}),
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t3_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-gap-bs",
-                "output": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-gap-bs", "name": "mcp__unitares-governance__bind_session", "arguments": json.dumps({"client_session_id": CSID})}},
+        {"type": "response_item", "timestamp": t3_iso, "payload": {"type": "function_call_output", "call_id": "fc-gap-bs", "output": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})}},
         cg_ok_test,
     )
-    invs_cg, _ = to.collect_codex_commands(
-        str(cg_tr),
-        {},
-        slot=cg_slot,
-        home=tmp_path,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        read_bound=4096,
-    )
+    invs_cg, _ = to.collect_codex_commands(str(cg_tr), {}, slot=cg_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=4096)
     assert [x["command"]["targets"] for x in invs_cg] == [["tests/test_codex_gap_after_rebind.py"]]
 
     ag_slot = f"{SLOT}-r33-agy-gap-rej"
@@ -9787,59 +5547,21 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     _append(
         ag_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "large turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ag-gap", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ag-gap", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-ag-ev", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_gap_while_evicted.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-ag-ev", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_gap_while_evicted.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
         {"step_index": 6, "type": "PLANNER_RESPONSE", "content": "y" * 16384},
-        {
-            "step_index": 7,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "bs-ag-gap", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 8,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t3_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 9,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-ag-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_gap_after_rebind.py -q"}}],
-        },
-        {
-            "step_index": 10,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t4_iso}\nCompleted At: {t4_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 7, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-ag-gap", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 8, "type": "GENERIC", "status": "DONE", "completed_at": t3_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-ag-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_gap_after_rebind.py -q"}}]},
+        {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t4_iso}\nCompleted At: {t4_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     invs_ag, _ = to.collect_agy_commands(
         {"conversationId": ag_slot, "artifactDirectoryPath": str(ag_brain), "workspacePaths": ["/workspace"]},
@@ -9857,75 +5579,28 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     mx_cmd = _codex_cmd("mx-1", "pytest tests/test_after_mixed_rebind.py -q", code=0, output="1 passed in 0.1s\n", thread_id=mx_slot, timestamp=t3_iso)
     mx_cmd["payload"]["turn_id"] = "t-mx-1"
     mixed_mcp_resp = {
-        "content": [
-            {"type": "text", "text": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
-            {"type": "text", "text": json.dumps({"success": False, "bound": False, "rebind_refused": True, "agent_uuid": UUID})},
-        ]
+        "content": [{"type": "text", "text": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})}, {"type": "text", "text": json.dumps({"success": False, "bound": False, "rebind_refused": True, "agent_uuid": UUID})}]
     }
     _append(
         mx_tr,
         {"type": "session_meta", "payload": {"id": mx_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-mx-1"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-for",
-                "name": "mcp__unitares-governance__start_session",
-                "arguments": json.dumps({"force_new": True}),
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t1_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-for",
-                "output": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "call_id": "fc-mixed",
-                "name": "mcp__unitares-governance__bind_session",
-                "arguments": json.dumps({"client_session_id": CSID}),
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t2_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "fc-mixed",
-                "output": mixed_mcp_resp,
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-for", "name": "mcp__unitares-governance__start_session", "arguments": json.dumps({"force_new": True})}},
+        {"type": "response_item", "timestamp": t1_iso, "payload": {"type": "function_call_output", "call_id": "fc-for", "output": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})}},
+        {"type": "response_item", "payload": {"type": "function_call", "call_id": "fc-mixed", "name": "mcp__unitares-governance__bind_session", "arguments": json.dumps({"client_session_id": CSID})}},
+        {"type": "response_item", "timestamp": t2_iso, "payload": {"type": "function_call_output", "call_id": "fc-mixed", "output": mixed_mcp_resp}},
         mx_cmd,
     )
-    invs_mx, st_mx = to.collect_codex_commands(
-        str(mx_tr), {}, slot=mx_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    invs_mx, st_mx = to.collect_codex_commands(str(mx_tr), {}, slot=mx_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert invs_mx == []
     assert st_mx["foreign_tainted"] is True
 
     gh_slot = f"{SLOT}-r33-gov-hold"
     _seed_home_slot_cache(tmp_path, gh_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     gh_brain, gh_tr = _trusted_agy_paths(tmp_path, monkeypatch, gh_slot)
-    _append(
-        gh_tr,
-        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-hold", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-    )
+    _append(gh_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "turn"}, {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-hold", "name": "mcp_unitares-governance_sync_state", "args": {}}]})
     gh_payload = {"conversationId": gh_slot, "artifactDirectoryPath": str(gh_brain), "workspacePaths": ["/workspace"]}
-    invs_gh1, st_gh1 = to.collect_agy_commands(
-        gh_payload, {}, slot=gh_slot, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    invs_gh1, st_gh1 = to.collect_agy_commands(gh_payload, {}, slot=gh_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert invs_gh1 == []
     _append(
         gh_tr,
@@ -9934,29 +5609,13 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-after-hold", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_interrupted_gov.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-after-hold", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_interrupted_gov.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
-    invs_gh2, st_gh2 = to.collect_agy_commands(
-        gh_payload, st_gh1, slot=gh_slot, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    she.record_agy_pretool_injection(gh_slot, call_id="sy-hold", tool="sync_state", csid=CSID)
+    invs_gh2, st_gh2 = to.collect_agy_commands(gh_payload, st_gh1, slot=gh_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert invs_gh2 == []
     assert st_gh2["foreign_tainted"] is True
 
@@ -9968,26 +5627,17 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         tr_ev_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "huge turn"},
         {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "z" * 8192},
-        {
-            "step_index": 3,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-tr-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-tr-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     tr_ev_base = {"conversationId": tr_ev_slot, "artifactDirectoryPath": str(tr_ev_brain)}
+    she.record_agy_pretool_injection(tr_ev_slot, call_id="sy-tr-ev", tool="sync_state", csid=CSID)
     for trunc_mint_args in (
         {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
         {"force_new": True},
@@ -9997,40 +5647,17 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
     ud_slot = f"{SLOT}-r33-undated-ref"
-    _seed_home_slot_cache(
-        tmp_path,
-        ud_slot,
-        uuid=uuid_b,
-        csid=csid_b,
-        extra={"onboard_origin": "harness_backstop", "cache_bound_at": t3_iso},
-    )
+    _seed_home_slot_cache(tmp_path, ud_slot, uuid=uuid_b, csid=csid_b, extra={"onboard_origin": "harness_backstop", "cache_bound_at": t3_iso})
     ud_brain, ud_tr = _trusted_agy_paths(tmp_path, monkeypatch, ud_slot)
     _append(
         ud_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-undated", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-undated", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})},
     )
     ud_base = {"conversationId": ud_slot, "artifactDirectoryPath": str(ud_brain)}
-    assert gci._agy_effective_binding(ud_base, json.dumps(ud_base)) == (
-        json.loads((tmp_path / ".unitares" / to._slot_filename(ud_slot)).read_text(encoding="utf-8")),
-        "live",
-    )
+    she.record_agy_pretool_injection(ud_slot, call_id="sy-undated", tool="sync_state", csid=csid_b)
+    assert gci._agy_effective_binding(ud_base, json.dumps(ud_base)) == (json.loads((tmp_path / ".unitares" / to._slot_filename(ud_slot)).read_text(encoding="utf-8")), "live")
 
     fake_st = os.stat_result((0o100664, 1, 1, 1, os.getuid(), os.getuid() + 999, 0, 0, 0, 0))
     assert she._is_group_writable_to_others(fake_st) is True
@@ -10041,27 +5668,12 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     trim_slot = f"{SLOT}-r33-sidecar-trim"
     _seed_home_slot_cache(tmp_path, trim_slot, uuid=UUID, csid=CSID)
     trim_tr = _codex_rollout_path(tmp_path, "rollout-r33-trim.jsonl")
-    _append(
-        trim_tr,
-        {"type": "session_meta", "payload": {"id": trim_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-tr-1"}},
-    )
+    _append(trim_tr, {"type": "session_meta", "payload": {"id": trim_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-tr-1"}})
     trim_payload = json.dumps({"session_id": trim_slot, "transcript_path": str(trim_tr)})
     trim_cpath = to.cursor_path(tmp_path, trim_slot, "codex")
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     for _ in range(5):
-        assert (
-            to.run(
-                trim_payload,
-                slot=trim_slot,
-                agent_uuid=UUID,
-                client_session_id=CSID,
-                server_url="http://127.0.0.1:8767",
-                host="codex",
-                home=tmp_path,
-            )
-            == "skip_disabled"
-        )
+        assert (to.run(trim_payload, slot=trim_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     assert not to._disabled_marker_path(trim_cpath).exists()
 
 
@@ -10092,12 +5704,7 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     sc_tr = _codex_rollout_path(tmp_path, "rollout-r34-scerr.jsonl")
     sc_dis_cmd = _codex_cmd("sc-dis-1", "pytest tests/test_sc_disabled_never_upload.py -q", code=0, output="1 passed in 0.1s\n", thread_id=sc_slot, timestamp=t1_iso)
     sc_dis_cmd["payload"]["turn_id"] = "t-sc-1"
-    _append(
-        sc_tr,
-        {"type": "session_meta", "payload": {"id": sc_slot, "cwd": "/workspace"}},
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-sc-1"}},
-        sc_dis_cmd,
-    )
+    _append(sc_tr, {"type": "session_meta", "payload": {"id": sc_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-sc-1"}}, sc_dis_cmd)
     sc_payload = json.dumps({"session_id": sc_slot, "transcript_path": str(sc_tr)})
     real_state_lock = to._state_lock
     real_sidecar_lock = to._disabled_sidecar_lock
@@ -10109,50 +5716,15 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
 
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     monkeypatch.setattr(to, "_state_lock", _failing_lock)
-    assert (
-        to.run(
-            sc_payload,
-            slot=sc_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-        )
-        == "skip_disabled"
-    )
+    assert (to.run(sc_payload, slot=sc_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path) == "skip_disabled")
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     monkeypatch.setattr(to, "_disabled_sidecar_lock", _failing_lock)
     sc_posts: list[dict] = []
-    assert (
-        to.run(
-            sc_payload,
-            slot=sc_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1],
-        )
-        == "ledger_error"
-    )
+    assert (to.run(sc_payload, slot=sc_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1]) == "ledger_error")
     assert sc_posts == []
     monkeypatch.setattr(to, "_disabled_sidecar_lock", real_sidecar_lock)
-    assert (
-        to.run(
-            sc_payload,
-            slot=sc_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="codex",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(sc_payload, slot=sc_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="codex", home=tmp_path, sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert sc_posts == []
 
     ar_slot = f"{SLOT}-r34-agy-rot-ws"
@@ -10161,17 +5733,8 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     _append(
         ar_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ar-c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_rot_disabled.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ar-c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_rot_disabled.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     assert (
@@ -10214,56 +5777,25 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         ab_slot,
         uuid=UUID,
         csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-            "rejected_at": t0_iso,
-        },
+        extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "rejected_at": t0_iso},
     )
     ab_brain, ab_tr = _trusted_agy_paths(tmp_path, monkeypatch, ab_slot)
     _append(
         ab_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "recover then evict"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {
-                    "id": "m-succ-b",
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                }
-            ],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ev-b", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-succ-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ev-b", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     ab_base = {"conversationId": ab_slot, "artifactDirectoryPath": str(ab_brain)}
+    she.record_agy_pretool_injection(ab_slot, call_id="sy-ev-b", tool="sync_state", csid=csid_b)
     assert she._recover_agy_identity_with_status(ab_base, workspace=ab_ws, slot=ab_slot) == she._RECOVER_COMMITTED
     ab_cached = json.loads((tmp_path / ".unitares" / to._slot_filename(ab_slot)).read_text(encoding="utf-8"))
     assert ab_cached["uuid"] == uuid_b
@@ -10277,21 +5809,11 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         tr_rej_slot,
         uuid=UUID,
         csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-            "rejected_at": t0_iso,
-        },
+        extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "rejected_at": t0_iso},
     )
     tr_rej_brain, tr_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, tr_rej_slot)
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 4096)
-    _append(
-        tr_rej_tr,
-        {"step_index": 1, "type": "USER_INPUT", "user_input": "huge turn on rejected cache"},
-        {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "q" * 8192},
-    )
+    _append(tr_rej_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "huge turn on rejected cache"}, {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "q" * 8192})
     tr_rej_base = {"conversationId": tr_rej_slot, "artifactDirectoryPath": str(tr_rej_brain)}
     for tr_rej_args in (
         {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
@@ -10302,14 +5824,8 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
     for contra_env in (
-        {
-            "structuredContent": {"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True},
-            "content": [{"type": "text", "text": json.dumps({"success": False, "refused": True, "agent_uuid": uuid_b})}],
-        },
-        {
-            "structuredContent": {"success": False, "refused": True, "agent_uuid": uuid_b},
-            "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})}],
-        },
+        {"structuredContent": {"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}, "content": [{"type": "text", "text": json.dumps({"success": False, "refused": True, "agent_uuid": uuid_b})}]},
+        {"structuredContent": {"success": False, "refused": True, "agent_uuid": uuid_b}, "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})}]},
     ):
         raw_contra = json.dumps(contra_env)
         assert she._parse_onboard_json_lines(raw_contra) is None
@@ -10325,14 +5841,7 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         "pytest tests/test_demo.py -q # expected failure",
         "pytest tests/test_demo.py -q # expecting failure",
     ):
-        v_ind = to.classify_test_command(
-            command=ind_cmd,
-            output="FAILED tests/test_demo.py::test_x - assert 0\n1 failed in 0.1s\n",
-            exit_code="1",
-            slot="codex:r34:induced",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_ind = to.classify_test_command(command=ind_cmd, output="FAILED tests/test_demo.py::test_x - assert 0\n1 failed in 0.1s\n", exit_code="1", slot="codex:r34:induced", home=tmp_path, cwd="/workspace")
         assert v_ind["emit"] == "none" and v_ind["kind"] == "induced"
 
 
@@ -10359,52 +5868,14 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     _append(
         aba_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "rotate"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "id-b", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": csid_b}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-b", "name": "run_command", "args": {"CommandLine": "pytest tests/test_under_b.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "id-a", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": CSID}),
-        },
-        {
-            "step_index": 8,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-a", "name": "run_command", "args": {"CommandLine": "pytest tests/test_back_on_a.py -q"}}],
-        },
-        {
-            "step_index": 9,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-b", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": csid_b})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-b", "name": "run_command", "args": {"CommandLine": "pytest tests/test_under_b.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-a", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": CSID})},
+        {"step_index": 8, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-a", "name": "run_command", "args": {"CommandLine": "pytest tests/test_back_on_a.py -q"}}]},
+        {"step_index": 9, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     aba_posts: list[dict] = []
     assert (
@@ -10430,23 +5901,13 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
         bi_tr_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "huge"},
         {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "w" * 8192},
-        {
-            "step_index": 3,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 4,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     bi_base = {"conversationId": bi_tr_slot, "artifactDirectoryPath": str(bi_tr_brain)}
@@ -10463,70 +5924,28 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     _append(
         sl_tr,
         {"type": "USER_INPUT", "user_input": "stepless"},
-        {
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "sy-sl", "name": "mcp_unitares-governance_sync_state", "args": {}},
-                {"id": "rc-sl", "name": "run_command", "args": {"CommandLine": "echo hi"}},
-            ],
-        },
-        {
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
-        },
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-sl", "name": "mcp_unitares-governance_sync_state", "args": {}}, {"id": "rc-sl", "name": "run_command", "args": {"CommandLine": "echo hi"}}]},
+        {"type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})},
     )
     sl_base = {"conversationId": sl_slot, "artifactDirectoryPath": str(sl_brain)}
     assert gci._agy_effective_binding(sl_base, json.dumps(sl_base))[1] == "live"
 
     hb_slot = f"{SLOT}-r35-hb-ref-cutoff"
-    _seed_home_slot_cache(
-        tmp_path,
-        hb_slot,
-        uuid=UUID,
-        csid=CSID,
-        extra={"onboard_origin": "harness_backstop", "cache_bound_at": t2_iso},
-    )
+    _seed_home_slot_cache(tmp_path, hb_slot, uuid=UUID, csid=CSID, extra={"onboard_origin": "harness_backstop", "cache_bound_at": t2_iso})
     hb_brain, hb_tr = _trusted_agy_paths(tmp_path, monkeypatch, hb_slot)
     _append(
         hb_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "open blocked turn"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-old-hb", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-old-hb", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-hb-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_hb_after_auto_onboard.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-hb-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_hb_after_auto_onboard.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     hb_posts: list[dict] = []
     assert (
@@ -10569,20 +5988,9 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     _append(
         pb_live_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "parallel bare identity"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "id-bare", "name": "mcp_unitares-governance_identity", "args": {}},
-                {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}},
-            ],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "id-bare", "name": "mcp_unitares-governance_identity", "args": {}}, {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
     )
-    pb_sib_call = {
-        "conversationId": pb_live_slot,
-        "artifactDirectoryPath": str(pb_live_brain),
-        "toolCall": {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}},
-    }
+    pb_sib_call = {"conversationId": pb_live_slot, "artifactDirectoryPath": str(pb_live_brain), "toolCall": {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}}}
     pb_sib_out = gci._decide_agy(pb_sib_call, json.dumps(pb_sib_call))
     assert pb_sib_out["decision"] == "allow"
     assert pb_sib_out["overwrite"]["client_session_id"] == CSID
@@ -10593,24 +6001,10 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
         "export path=/tmp/evil && pytest tests/test_a.py",
         "env path=/tmp/evil pytest tests/test_a.py",
     ):
-        v_zp = to.classify_test_command(
-            command=zpath_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r35:zpath",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_zp = to.classify_test_command(command=zpath_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r35:zpath", home=tmp_path, cwd="/workspace")
         assert v_zp["emit"] == "none", f"falsely trusted {zpath_cmd}: {v_zp}"
 
-    v_multi_nz = to.classify_test_command(
-        command="pytest -s --cov-fail-under=90 tests/test_meta.py",
-        output="1 failed in 0.02s\n5 passed in 0.40s\n",
-        exit_code="1",
-        slot="codex:r35:multinz",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_multi_nz = to.classify_test_command(command="pytest -s --cov-fail-under=90 tests/test_meta.py", output="1 failed in 0.02s\n5 passed in 0.40s\n", exit_code="1", slot="codex:r35:multinz", home=tmp_path, cwd="/workspace")
     assert v_multi_nz["emit"] == "none" and v_multi_nz["kind"] == "ambiguous_output"
 
 
@@ -10631,139 +6025,50 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
 
     consistent_mcp = {
         "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
-        "content": [
-            {
-                "type": "text",
-                "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
-            }
-        ],
+        "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})}],
     }
     conflicting_mcp = {
         "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
-        "content": [
-            {
-                "type": "text",
-                "text": json.dumps(
-                    {"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-foreign", "is_new": True}
-                ),
-            }
-        ],
+        "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-foreign", "is_new": True})}],
     }
-    assert (
-        to._parse_valid_binding_json_lines(
-            to._extract_codex_tool_response_text(consistent_mcp), tool_hint="start_session"
-        )
-        is not None
-    )
-    assert (
-        to._parse_valid_binding_json_lines(
-            to._extract_codex_tool_response_text(conflicting_mcp), tool_hint="start_session"
-        )
-        is None
-    )
-    assert (
-        to._parse_valid_binding_json_lines(
-            to._extract_codex_tool_response_text(json.dumps(conflicting_mcp)), tool_hint="start_session"
-        )
-        is None
-    )
+    assert (to._parse_valid_binding_json_lines(to._extract_codex_tool_response_text(consistent_mcp), tool_hint="start_session") is not None)
+    assert (to._parse_valid_binding_json_lines(to._extract_codex_tool_response_text(conflicting_mcp), tool_hint="start_session") is None)
+    assert (to._parse_valid_binding_json_lines(to._extract_codex_tool_response_text(json.dumps(conflicting_mcp)), tool_hint="start_session") is None)
 
-    idle_live_disk = {
-        "uuid": UUID,
-        "client_session_id": CSID,
-        "prior_process": False,
-        "slot": SLOT,
-        "bound_at": t1_iso,
-    }
+    idle_live_disk = {"uuid": UUID, "client_session_id": CSID, "prior_process": False, "slot": SLOT, "bound_at": t1_iso}
     idle_evict_slot = f"{SLOT}-r36-idle-evict"
     idle_evict_brain, idle_evict_tr = _trusted_agy_paths(tmp_path, monkeypatch, idle_evict_slot)
     _append(
         idle_evict_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "resume after idle"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "b-same", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}
-            ],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "b-same", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
-    ie_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": idle_evict_slot, "artifactDirectoryPath": str(idle_evict_brain)}
-    )
-    ie_res, _ = she.resolve_agy_turn_candidates(
-        ie_info.candidates,
-        current={**idle_live_disk, "slot": idle_evict_slot},
-        inherited=True,
-        slot=idle_evict_slot,
-        refusal_steps=ie_info.refusal_steps,
-    )
+    she.record_agy_pretool_injection(idle_evict_slot, call_id="sy-ev", tool="sync_state", csid=CSID)
+    ie_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": idle_evict_slot, "artifactDirectoryPath": str(idle_evict_brain)})
+    ie_res, _ = she.resolve_agy_turn_candidates(ie_info.candidates, current={**idle_live_disk, "slot": idle_evict_slot}, inherited=True, slot=idle_evict_slot, refusal_steps=ie_info.refusal_steps)
     assert ie_res is not None
     assert ie_res["prior_process"] is True
     assert ie_res["prior_process_reason"] == "server_rejected"
     explicit_idle_refs = [{**r, "explicit_sent_csid": CSID} for r in ie_info.refusal_steps]
-    ie_direct, _ = she.resolve_agy_turn_candidates(
-        [],
-        current={**idle_live_disk, "slot": idle_evict_slot},
-        inherited=True,
-        slot=idle_evict_slot,
-        refusal_steps=explicit_idle_refs,
-    )
+    ie_direct, _ = she.resolve_agy_turn_candidates([], current={**idle_live_disk, "slot": idle_evict_slot}, inherited=True, slot=idle_evict_slot, refusal_steps=explicit_idle_refs)
     assert ie_direct is not None
     assert ie_direct["prior_process"] is True
     assert ie_direct["prior_process_reason"] == "server_rejected"
 
-    fk_rej_resp = {
-        "uuid": foreign_uuid,
-        "client_session_id": "agent-fk-rej",
-        "_is_new": True,
-        "_positive_mint": True,
-        "_lineage_rejected": True,
-    }
-    _, fk_tainted, fk_seen, fk_conf = to._apply_slot_binding_event(
-        fk_rej_resp,
-        tool="start_session",
-        prior_seen_uuid=f"{UUID}:{CSID}|evicted",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    fk_rej_resp = {"uuid": foreign_uuid, "client_session_id": "agent-fk-rej", "_is_new": True, "_positive_mint": True, "_lineage_rejected": True}
+    _, fk_tainted, fk_seen, fk_conf = to._apply_slot_binding_event(fk_rej_resp, tool="start_session", prior_seen_uuid=f"{UUID}:{CSID}|evicted", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert fk_tainted is True and fk_conf is False
     assert fk_seen.endswith("|evicted")
-    unproven_leg = {
-        "uuid": UUID,
-        "client_session_id": CSID,
-        "_is_new": False,
-        "_positive_mint": False,
-        "_server_proven_identity": False,
-        "_explicitly_unproven": False,
-        "_non_binding": False,
-    }
+    unproven_leg = {"uuid": UUID, "client_session_id": CSID, "_is_new": False, "_positive_mint": False, "_server_proven_identity": False, "_explicitly_unproven": False, "_non_binding": False}
     _, post_leg_tainted, post_leg_seen, post_leg_conf = to._apply_slot_binding_event(
         unproven_leg,
         tool="identity",
@@ -10795,14 +6100,7 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
                     "arguments": json.dumps({"cmd": f"pytest tests/test_dis.py -q # {msg}", "workdir": "/workspace"}),
                 },
             },
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "function_call_output",
-                    "call_id": "c-dis",
-                    "output": "Process exited with code 0\nOutput:\n1 passed in 0.1s\n",
-                },
-            },
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c-dis", "output": "Process exited with code 0\nOutput:\n1 passed in 0.1s\n"}},
         )
     inc_prev_state = {
         "schema_version": to.SCHEMA_VERSION,
@@ -10814,9 +6112,7 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
         "disabled_file_size": os.stat(rot_tr_1).st_size,
         "disabled_tail_sha256": "deadbeef" * 4,
     }
-    rot_res = to.collect_codex_commands(
-        str(rot_tr_2), inc_prev_state, slot=rot_slot, home=rot_home
-    )
+    rot_res = to.collect_codex_commands(str(rot_tr_2), inc_prev_state, slot=rot_slot, home=rot_home)
     assert rot_res is not None
     rot_invs, rot_next = rot_res
     assert rot_invs == []
@@ -10827,34 +6123,16 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     _append(
         ag_rot_tr1,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     old_ag_ino = os.stat(ag_rot_tr1).st_ino
     ag_rot_tmp = ag_rot_tr1.parent / "transcript.jsonl.new"
     _append(
         ag_rot_tmp,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "compacted disabled run"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     os.replace(ag_rot_tmp, ag_rot_tr1)
     assert os.stat(ag_rot_tr1).st_ino != old_ag_ino
@@ -10877,56 +6155,21 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert ag_rot_invs == []
     assert ag_rot_next["disabled_skip_until_offset"] == os.stat(ag_rot_tr1).st_size
 
-    big_failed_env = json.dumps(
-        {
-            "isError": True,
-            "padding": "x" * 620000,
-            "content": [
-                {
-                    "type": "text",
-                    "text": json.dumps(
-                        {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}
-                    ),
-                }
-            ],
-        }
-    )
+    big_failed_env = json.dumps({"isError": True, "padding": "x" * 620000, "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})}]})
     assert she._parse_onboard_json_lines(big_failed_env) is None
     assert to._parse_valid_binding_json_lines(big_failed_env) is None
 
-    sib_bound_resp = json.dumps(
-        {
-            "success": True,
-            "bound": True,
-            "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"},
-        }
-    )
-    parsed_sib_bind = she._parse_onboard_json_lines(
-        sib_bound_resp, fallback_csid=CSID, allow_bound_identity=True
-    )
+    sib_bound_resp = json.dumps({"success": True, "bound": True, "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"}})
+    parsed_sib_bind = she._parse_onboard_json_lines(sib_bound_resp, fallback_csid=CSID, allow_bound_identity=True)
     assert parsed_sib_bind is not None
     assert parsed_sib_bind["client_session_id"] == "agent-sibling-b"
     assert parsed_sib_bind["_non_binding"] is True
     assert parsed_sib_bind["_explicitly_unproven"] is True
     assert parsed_sib_bind["_bound_ok"] is False
+    assert (she._parse_onboard_json_lines(json.dumps({"success": True, "bound": True, "bound_identity": {"agent_uuid": UUID, "client_session_id": 123}}), fallback_csid=CSID, allow_bound_identity=True) is None)
     assert (
         she._parse_onboard_json_lines(
-            json.dumps({"success": True, "bound": True, "bound_identity": {"agent_uuid": UUID, "client_session_id": 123}}),
-            fallback_csid=CSID,
-            allow_bound_identity=True,
-        )
-        is None
-    )
-    assert (
-        she._parse_onboard_json_lines(
-            json.dumps(
-                {
-                    "success": True,
-                    "bound": True,
-                    "client_session_id": CSID,
-                    "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"},
-                }
-            ),
+            json.dumps({"success": True, "bound": True, "client_session_id": CSID, "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"}}),
             fallback_csid=CSID,
             allow_bound_identity=True,
         )
@@ -10935,14 +6178,7 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
 
     blank_flood_out = ("\n" * 16000) + "1 passed in 0.10s\n"
     t0 = time.perf_counter()
-    v_flood = to.classify_test_command(
-        command="pytest tests/test_perf.py -q",
-        output=blank_flood_out,
-        exit_code="0",
-        slot="codex:r36:perf",
-        home=tmp_path,
-        cwd="/workspace",
-    )
+    v_flood = to.classify_test_command(command="pytest tests/test_perf.py -q", output=blank_flood_out, exit_code="0", slot="codex:r36:perf", home=tmp_path, cwd="/workspace")
     elapsed_s = time.perf_counter() - t0
     assert v_flood["emit"] == "test_passed" and v_flood["passed"] == 1
     assert elapsed_s < 0.15, f"expected linear-time summary scan, took {elapsed_s:.3f}s"
@@ -10999,48 +6235,16 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
         c1_tx,
         {"type": "session_meta", "payload": {"id": c1_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "mcp__unitares-governance__identity",
-                "arguments": json.dumps({"resume": True}),
-                "call_id": "2",
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t1_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "2",
-                "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "b", "resumed": True}),
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "mcp__unitares-governance__bind_session",
-                "arguments": json.dumps({"client_session_id": "a"}),
-                "call_id": "4",
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "name": "mcp__unitares-governance__identity", "arguments": json.dumps({"resume": True}), "call_id": "2"}},
+        {"type": "response_item", "timestamp": t1_iso, "payload": {"type": "function_call_output", "call_id": "2", "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "b", "resumed": True})}},
+        {"type": "response_item", "payload": {"type": "function_call", "name": "mcp__unitares-governance__bind_session", "arguments": json.dumps({"client_session_id": "a"}), "call_id": "4"}},
         {
             "type": "response_item",
             "timestamp": t1_iso,
             "payload": {
                 "type": "function_call_output",
                 "call_id": "4",
-                "output": json.dumps(
-                    {
-                        "bound": True,
-                        "success": True,
-                        "agent_uuid": UUID,
-                        "client_session_id": "a",
-                        "bound_identity": {"agent_uuid": UUID, "client_session_id": "b"},
-                    }
-                ),
+                "output": json.dumps({"bound": True, "success": True, "agent_uuid": UUID, "client_session_id": "a", "bound_identity": {"agent_uuid": UUID, "client_session_id": "b"}}),
             },
         },
         {
@@ -11050,21 +6254,12 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
                 "type": "item_completed",
                 "thread_id": c1_slot,
                 "turn_id": "t1",
-                "item": {
-                    "type": "CommandExecution",
-                    "id": "test-c1",
-                    "status": "completed",
-                    "command": "pytest tests/test_api.py",
-                    "exit_code": 0,
-                    "aggregated_output": "1 passed in 0.1s\n",
-                },
+                "item": {"type": "CommandExecution", "id": "test-c1", "status": "completed", "command": "pytest tests/test_api.py", "exit_code": 0, "aggregated_output": "1 passed in 0.1s\n"},
             },
         },
     )
     os.chmod(c1_tx, 0o600)
-    c1_res = to.collect_codex_commands(
-        str(c1_tx), {}, slot=c1_slot, home=c1_home, target_agent_uuid=UUID, target_client_session_id="a"
-    )
+    c1_res = to.collect_codex_commands(str(c1_tx), {}, slot=c1_slot, home=c1_home, target_agent_uuid=UUID, target_client_session_id="a")
     assert c1_res is not None
     c1_invs, c1_st = c1_res
     assert c1_invs == []
@@ -11083,24 +6278,13 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     sp_dir = sp_brain / ".system_generated" / "steps" / "3"
     sp_dir.mkdir(parents=True)
     sp_file = sp_dir / "output.txt"
-    sp_file.write_text(
-        json.dumps(
-            {
-                "isError": True,
-                "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
-            }
-        ),
-        encoding="utf-8",
-    )
+    sp_file.write_text(json.dumps({"isError": True, "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}}), encoding="utf-8")
     os.chmod(sp_file, 0o600)
     sp_entry = {
         "step_index": 3,
         "type": "GENERIC",
         "status": "DONE",
-        "content": (
-            f"The tool's output was truncated. You can find the full output in a file at file://{sp_file}.\n\n"
-            + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
-        ),
+        "content": (f"The tool's output was truncated. You can find the full output in a file at file://{sp_file}.\n\n" + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})),
     }
     assert she._extract_onboard_response_from_generic(sp_entry, str(sp_tr)) is None
     assert to._extract_valid_agy_binding_response(sp_entry, str(sp_tr)) is None
@@ -11113,31 +6297,15 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             _append(
                 d3_tr,
                 {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled"},
-                {
-                    "step_index": 2,
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
-                },
-                {
-                    "step_index": 3,
-                    "type": "GENERIC",
-                    "status": "DONE",
-                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-                },
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}]},
+                {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
             )
         else:
             _append(
                 d3_tr,
                 {"type": "USER_INPUT", "user_input": "short"},
-                {
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
-                },
-                {
-                    "type": "GENERIC",
-                    "status": "DONE",
-                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-                },
+                {"type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}]},
+                {"type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
             )
         d3_payload = json.dumps({"conversationId": d3_slot, "artifactDirectoryPath": str(d3_brain), "workspacePaths": ["/workspace"]})
         monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
@@ -11147,47 +6315,21 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             _append(
                 d3_new,
                 {"step_index": 10, "type": "USER_INPUT", "user_input": "disabled"},
-                {
-                    "step_index": 11,
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
-                },
-                {
-                    "step_index": 12,
-                    "type": "GENERIC",
-                    "status": "DONE",
-                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-                },
+                {"step_index": 11, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}]},
+                {"step_index": 12, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
             )
         else:
             _append(
                 d3_new,
                 {"type": "USER_INPUT", "user_input": "much longer shifted prefix padding"},
-                {
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
-                },
-                {
-                    "step_index": None,
-                    "type": "GENERIC",
-                    "status": "DONE",
-                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-                },
+                {"type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}]},
+                {"step_index": None, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
             )
         os.replace(d3_new, d3_tr)
         monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
         d3_posts: list[dict] = []
         assert (
-            to.run(
-                d3_payload,
-                slot=d3_slot,
-                agent_uuid=UUID,
-                client_session_id=CSID,
-                server_url="http://127.0.0.1:8767",
-                host="agy",
-                home=tmp_path,
-                sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1],
-            )
+            to.run(d3_payload, slot=d3_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1])
             == "skip_nothing_new"
         )
         assert d3_posts == []
@@ -11195,31 +6337,10 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             _append(
                 d3_tr,
                 {"step_index": 13, "type": "USER_INPUT", "user_input": "enabled turn"},
-                {
-                    "step_index": 14,
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3_after.py -q"}}],
-                },
-                {
-                    "step_index": 15,
-                    "type": "GENERIC",
-                    "status": "DONE",
-                    "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-                },
+                {"step_index": 14, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3_after.py -q"}}]},
+                {"step_index": 15, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
             )
-            assert (
-                to.run(
-                    d3_payload,
-                    slot=d3_slot,
-                    agent_uuid=UUID,
-                    client_session_id=CSID,
-                    server_url="http://127.0.0.1:8767",
-                    host="agy",
-                    home=tmp_path,
-                    sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1],
-                )
-                == "sent"
-            )
+            assert (to.run(d3_payload, slot=d3_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1]) == "sent")
             assert len(d3_posts) == 1 and d3_posts[0]["detail"]["targets"] == ["tests/test_d3_after.py"]
 
     p4_slot = f"{SLOT}-r37-pending-rec"
@@ -11228,46 +6349,26 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
         p4_slot,
         uuid=UUID,
         csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-            "rejected_at": t0_iso,
-        },
+        extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "rejected_at": t0_iso},
     )
     p4_brain, p4_tr = _trusted_agy_paths(tmp_path, monkeypatch, p4_slot)
     p4_args = {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}
     _append(
         p4_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "recover now"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args}]},
     )
-    p4_call = {
-        "conversationId": p4_slot,
-        "artifactDirectoryPath": str(p4_brain),
-        "toolCall": {"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args},
-    }
+    p4_call = {"conversationId": p4_slot, "artifactDirectoryPath": str(p4_brain), "toolCall": {"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args}}
     assert gci._decide_agy(p4_call, json.dumps(p4_call))["decision"] == "allow"
     p4_wrong_parent = {
         "conversationId": p4_slot,
         "artifactDirectoryPath": str(p4_brain),
-        "toolCall": {
-            "id": "rec-1",
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"},
-        },
+        "toolCall": {"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"}},
     }
     p4_wrong_out = gci._decide_agy(p4_wrong_parent, json.dumps(p4_wrong_parent))
     assert p4_wrong_out["decision"] == "deny"
     assert "does not match the evicted slot owner" in p4_wrong_out["reason"]
-    assert she._recover_agy_identity_with_status(
-        {"conversationId": p4_slot, "artifactDirectoryPath": str(p4_brain)}, workspace=tmp_path, slot=p4_slot
-    ) == she._RECOVER_INCONCLUSIVE
+    assert she._recover_agy_identity_with_status({"conversationId": p4_slot, "artifactDirectoryPath": str(p4_brain)}, workspace=tmp_path, slot=p4_slot) == she._RECOVER_INCONCLUSIVE
 
     monkeypatch.setattr("binding_activity.is_idle", lambda *_a, **_kw: True)
     idle6_slot = f"{SLOT}-r37-idle-unscoped"
@@ -11276,29 +6377,12 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     _append(
         idle6_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "unscoped sync on idle"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-unscoped", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"refused": True, "error_code": "IDENTITY_REQUIRED"}),
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-unscoped", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"refused": True, "error_code": "IDENTITY_REQUIRED"})},
     )
     idle6_ws = tmp_path / "idle6_ws"
     idle6_ws.mkdir()
-    assert (
-        she._recover_agy_identity_with_status(
-            {"conversationId": idle6_slot, "artifactDirectoryPath": str(idle6_brain)},
-            workspace=idle6_ws,
-            slot=idle6_slot,
-        )
-        == she._RECOVER_NONE
-    )
+    assert (she._recover_agy_identity_with_status({"conversationId": idle6_slot, "artifactDirectoryPath": str(idle6_brain)}, workspace=idle6_ws, slot=idle6_slot) == she._RECOVER_NONE)
     idle6_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(idle6_slot)).read_text(encoding="utf-8"))
     assert idle6_disk.get("prior_process") is not True
 
@@ -11308,45 +6392,25 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     _append(
         idle5_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "explicit csid on idle"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "sy-exp", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": CSID}}
-            ],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-exp", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": CSID}}]},
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
     bad_parent_call = {
         "conversationId": idle5_slot,
         "artifactDirectoryPath": str(idle5_brain),
-        "toolCall": {
-            "id": "m-bad-p",
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"},
-        },
+        "toolCall": {"id": "m-bad-p", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"}},
     }
     assert gci._decide_agy(bad_parent_call, json.dumps(bad_parent_call))["decision"] == "deny"
     good_parent_call = {
         "conversationId": idle5_slot,
         "artifactDirectoryPath": str(idle5_brain),
-        "toolCall": {
-            "id": "m-good-p",
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-        },
+        "toolCall": {"id": "m-good-p", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}},
     }
     assert gci._decide_agy(good_parent_call, json.dumps(good_parent_call))["decision"] == "allow"
     assert uuid_b != uuid_c
@@ -11355,14 +6419,7 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
         ["env", "bash", "-c", "OUT=tests/test_x.py; pytest tests/test_a.py 2>$OUT"],
         ["env", "OUT=tests/test_x.py", "bash", "-c", "pytest tests/test_a.py 2>$OUT"],
     ):
-        v_ar = to.classify_test_command(
-            command=argv_redir_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r37:argv-redir",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_ar = to.classify_test_command(command=argv_redir_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r37:argv-redir", home=tmp_path, cwd="/workspace")
         assert v_ar["emit"] == "none", f"falsely emitted {argv_redir_cmd}: {v_ar}"
 
 
@@ -11399,20 +6456,10 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                },
-                {"name": "mcp_unitares-governance_sync_state", "args": {}},
-            ],
+            "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}, {"name": "mcp_unitares-governance_sync_state", "args": {}}],
         },
     )
-    idless_sync_call = {
-        "conversationId": idless_live_slot,
-        "artifactDirectoryPath": str(idless_brain),
-        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}},
-    }
+    idless_sync_call = {"conversationId": idless_live_slot, "artifactDirectoryPath": str(idless_brain), "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}}}
     idless_sync_out = gci._decide_agy(idless_sync_call, json.dumps(idless_sync_call))
     assert idless_sync_out == {"decision": "allow"}
     assert "overwrite" not in idless_sync_out
@@ -11423,36 +6470,18 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         idless_rej_slot,
         uuid=UUID,
         csid=CSID,
-        extra={
-            "prior_process": True,
-            "prior_process_reason": "server_rejected",
-            "rejected_binding": f"{UUID}:{CSID}",
-            "rejected_host_proc": host_anchor,
-            "rejected_at": t0_iso,
-        },
+        extra={"prior_process": True, "prior_process_reason": "server_rejected", "rejected_binding": f"{UUID}:{CSID}", "rejected_host_proc": host_anchor, "rejected_at": t0_iso},
     )
     idless_rej_brain, idless_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, idless_rej_slot)
     _append(
         idless_rej_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "idless recover"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {
-                    "name": "mcp_unitares-governance_start_session",
-                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-                }
-            ],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}]},
     )
     idless_rec_call = {
         "conversationId": idless_rej_slot,
         "artifactDirectoryPath": str(idless_rej_brain),
-        "toolCall": {
-            "name": "mcp_unitares-governance_start_session",
-            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
-        },
+        "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}},
     }
     assert gci._decide_agy(idless_rec_call, json.dumps(idless_rec_call))["decision"] == "allow"
 
@@ -11463,15 +6492,7 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         "type": "GENERIC",
         "status": "DONE",
         "completed_at": t1_iso,
-        "content": json.dumps(
-            {
-                "success": True,
-                "agent_uuid": uuid_b,
-                "client_session_id": csid_b,
-                "is_new": True,
-                "workspace": "file:///workspace/project",
-            }
-        ),
+        "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True, "workspace": "file:///workspace/project"}),
     }
     parsed_uri_she = she._extract_onboard_response_from_generic(uri_entry, str(uri_tr))
     parsed_uri_to = to._extract_valid_agy_binding_response(uri_entry, str(uri_tr))
@@ -11484,48 +6505,19 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     sp_ref_dir = sp_ref_brain / ".system_generated" / "steps" / "3"
     sp_ref_dir.mkdir(parents=True)
     sp_ref_file = sp_ref_dir / "output.txt"
-    sp_ref_file.write_text(
-        json.dumps(
-            {
-                "refused": True,
-                "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                "reason": "no_such_agent",
-            }
-        ),
-        encoding="utf-8",
-    )
+    sp_ref_file.write_text(json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}), encoding="utf-8")
     os.chmod(sp_ref_file, 0o600)
     _append(
         sp_ref_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "spilled refusal"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-sp", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": f"The tool's output was truncated. You can find the full output in a file at file://{sp_ref_file}.",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-sp", "name": "run_command", "args": {"CommandLine": "pytest tests/test_sp_ref.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-sp", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": f"The tool's output was truncated. You can find the full output in a file at file://{sp_ref_file}."},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-sp", "name": "run_command", "args": {"CommandLine": "pytest tests/test_sp_ref.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
+    she.record_agy_pretool_injection(sp_ref_slot, call_id="sy-sp", tool="sync_state", csid=CSID)
     sp_ref_payload = {"conversationId": sp_ref_slot, "artifactDirectoryPath": str(sp_ref_brain), "workspacePaths": ["/workspace"]}
-    sp_ref_col = to.collect_agy_commands(
-        sp_ref_payload, {}, slot=sp_ref_slot, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    sp_ref_col = to.collect_agy_commands(sp_ref_payload, {}, slot=sp_ref_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert sp_ref_col is not None
     sp_ref_invs, sp_ref_st = sp_ref_col
     assert sp_ref_invs == []
@@ -11537,20 +6529,8 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     sp_ref_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(sp_ref_slot)).read_text(encoding="utf-8"))
     assert sp_ref_disk["prior_process"] is True and sp_ref_disk["prior_process_reason"] == "server_rejected"
 
-    strong_obj = {
-        "success": True,
-        "agent_uuid": UUID,
-        "client_session_id": CSID,
-        "resumed": True,
-        "identity_assurance": {"tier": "strong", "caller_proven": True},
-    }
-    weak_obj = {
-        "success": True,
-        "agent_uuid": UUID,
-        "client_session_id": CSID,
-        "resumed": True,
-        "identity_assurance": {"tier": "weak", "caller_proven": False, "proof_origin": "server_inferred"},
-    }
+    strong_obj = {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True, "identity_assurance": {"tier": "strong", "caller_proven": True}}
+    weak_obj = {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True, "identity_assurance": {"tier": "weak", "caller_proven": False, "proof_origin": "server_inferred"}}
     for first_o, second_o in ((strong_obj, weak_obj), (weak_obj, strong_obj)):
         merged_text = f"{json.dumps(first_o)}\n{json.dumps(second_o)}"
         m_she = she._parse_onboard_json_lines(merged_text)
@@ -11577,66 +6557,16 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         c5_tx,
         {"type": "session_meta", "payload": {"id": c5_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c5"}},
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "mcp__unitares-governance__start_session",
-                "arguments": json.dumps({"force_new": True}),
-                "call_id": "m-b",
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t1_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "m-b",
-                "output": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
-            },
-        },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "mcp__unitares-governance__sync_state",
-                "arguments": json.dumps({"client_session_id": CSID}),
-                "call_id": "rej-a",
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "name": "mcp__unitares-governance__start_session", "arguments": json.dumps({"force_new": True}), "call_id": "m-b"}},
+        {"type": "response_item", "timestamp": t1_iso, "payload": {"type": "function_call_output", "call_id": "m-b", "output": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})}},
+        {"type": "response_item", "payload": {"type": "function_call", "name": "mcp__unitares-governance__sync_state", "arguments": json.dumps({"client_session_id": CSID}), "call_id": "rej-a"}},
         {
             "type": "response_item",
             "timestamp": t2_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "rej-a",
-                "output": json.dumps(
-                    {
-                        "refused": True,
-                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                        "reason": "no_such_agent",
-                    }
-                ),
-            },
+            "payload": {"type": "function_call_output", "call_id": "rej-a", "output": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})},
         },
-        {
-            "type": "response_item",
-            "payload": {
-                "type": "function_call",
-                "name": "mcp__unitares-governance__identity",
-                "arguments": json.dumps({"resume": True}),
-                "call_id": "echo-a",
-            },
-        },
-        {
-            "type": "response_item",
-            "timestamp": t2_iso,
-            "payload": {
-                "type": "function_call_output",
-                "call_id": "echo-a",
-                "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True}),
-            },
-        },
+        {"type": "response_item", "payload": {"type": "function_call", "name": "mcp__unitares-governance__identity", "arguments": json.dumps({"resume": True}), "call_id": "echo-a"}},
+        {"type": "response_item", "timestamp": t2_iso, "payload": {"type": "function_call_output", "call_id": "echo-a", "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True})}},
         {
             "type": "event_msg",
             "timestamp": t3_iso,
@@ -11644,21 +6574,12 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
                 "type": "item_completed",
                 "thread_id": c5_slot,
                 "turn_id": "t-c5",
-                "item": {
-                    "type": "CommandExecution",
-                    "id": "cmd-c5",
-                    "status": "completed",
-                    "command": "pytest tests/test_c5.py",
-                    "exit_code": 0,
-                    "aggregated_output": "1 passed in 0.1s\n",
-                },
+                "item": {"type": "CommandExecution", "id": "cmd-c5", "status": "completed", "command": "pytest tests/test_c5.py", "exit_code": 0, "aggregated_output": "1 passed in 0.1s\n"},
             },
         },
     )
     os.chmod(c5_tx, 0o600)
-    c5_res = to.collect_codex_commands(
-        str(c5_tx), {}, slot=c5_slot, home=c5_home, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    c5_res = to.collect_codex_commands(str(c5_tx), {}, slot=c5_slot, home=c5_home, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert c5_res is not None
     c5_invs, c5_st = c5_res
     assert c5_invs == []
@@ -11669,51 +6590,20 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     _append(
         fb6_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "old bind and refusal before T3"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "b-t1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "s-t2", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "b-t1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "s-t2", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
         {
             "step_index": 5,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t2_iso,
-            "content": json.dumps(
-                {
-                    "refused": True,
-                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-                    "reason": "no_such_agent",
-                }
-            ),
+            "content": json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}),
         },
     )
-    fb6_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": fb6_slot, "artifactDirectoryPath": str(fb6_brain)}
-    )
+    fb6_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": fb6_slot, "artifactDirectoryPath": str(fb6_brain)})
     t3_cache = {"uuid": UUID, "client_session_id": CSID, "prior_process": False, "slot": fb6_slot, "bound_at": t3_iso}
-    assert (
-        she.resolve_agy_turn_candidates(
-            fb6_info.candidates,
-            current=t3_cache,
-            inherited=False,
-            slot=fb6_slot,
-            refusal_steps=fb6_info.refusal_steps,
-        )[0]
-        is None
-    )
+    assert (she.resolve_agy_turn_candidates(fb6_info.candidates, current=t3_cache, inherited=False, slot=fb6_slot, refusal_steps=fb6_info.refusal_steps)[0] is None)
 
     rep7_slot = f"{SLOT}-r38-repeat-after-enable"
     _seed_home_slot_cache(tmp_path, rep7_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
@@ -11722,11 +6612,7 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     _append(
         rep7_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-dis", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-dis", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}]},
         {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": same_out},
     )
     rep7_payload = json.dumps({"conversationId": rep7_slot, "artifactDirectoryPath": str(rep7_brain), "workspacePaths": ["/workspace"]})
@@ -11735,28 +6621,12 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     _append(
         rep7_tr,
         {"step_index": 4, "type": "USER_INPUT", "user_input": "enabled repeat"},
-        {
-            "step_index": 5,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-en", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}],
-        },
+        {"step_index": 5, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-en", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}]},
         {"step_index": 6, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": same_out},
     )
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     rep7_posts: list[dict] = []
-    assert (
-        to.run(
-            rep7_payload,
-            slot=rep7_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (rep7_posts.append(b), "ok")[1],
-        )
-        == "sent"
-    )
+    assert (to.run(rep7_payload, slot=rep7_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (rep7_posts.append(b), "ok")[1]) == "sent")
     assert len(rep7_posts) == 1 and rep7_posts[0]["detail"]["targets"] == ["tests/test_rep.py"]
 
 
@@ -11809,20 +6679,10 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     ):
         ch_payload = {**ch_base, "toolCall": id_tc}
         assert gci._decide_agy(ch_payload, json.dumps(ch_payload))["decision"] == "deny"
-    fk_id_created = she._parse_onboard_json_lines(
-        json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "identity_status": "created"})
-    )
+    fk_id_created = she._parse_onboard_json_lines(json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "identity_status": "created"}))
     assert fk_id_created is not None
     fk_id_created["_step_bound_at"] = t1_iso
-    assert (
-        she.resolve_agy_turn_candidates(
-            [(fk_id_created, {"tool": "identity"})],
-            current=mismatched_rej,
-            inherited=True,
-            slot=ch_slot,
-        )[0]
-        is None
-    )
+    assert (she.resolve_agy_turn_candidates([(fk_id_created, {"tool": "identity"})], current=mismatched_rej, inherited=True, slot=ch_slot)[0] is None)
 
     ip_slot = f"{SLOT}-r39-inplace-rewrite"
     _seed_home_slot_cache(tmp_path, ip_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
@@ -11830,17 +6690,8 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     _append(
         ip_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "short"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ip_dis.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ip_dis.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     orig_ino = os.stat(ip_tr).st_ino
     ip_payload = json.dumps({"conversationId": ip_slot, "artifactDirectoryPath": str(ip_brain), "workspacePaths": ["/workspace"]})
@@ -11848,112 +6699,40 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     assert to.run(ip_payload, slot=ip_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_disabled"
     rewritten_lines = [
         json.dumps({"step_index": 1, "type": "USER_INPUT", "user_input": "p" * 1024}),
-        json.dumps(
-            {
-                "step_index": 2,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ip_dis.py -q"}}],
-            }
-        ),
-        json.dumps(
-            {
-                "step_index": 3,
-                "type": "GENERIC",
-                "status": "DONE",
-                "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-            }
-        ),
+        json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ip_dis.py -q"}}]}),
+        json.dumps({"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}),
     ]
     with open(ip_tr, "w", encoding="utf-8") as fh:
         fh.write("\n".join(rewritten_lines) + "\n")
     assert os.stat(ip_tr).st_ino == orig_ino
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     ip_posts: list[dict] = []
-    assert (
-        to.run(
-            ip_payload,
-            slot=ip_slot,
-            agent_uuid=UUID,
-            client_session_id=CSID,
-            server_url="http://127.0.0.1:8767",
-            host="agy",
-            home=tmp_path,
-            sender=lambda _u, _t, b: (ip_posts.append(b), "ok")[1],
-        )
-        == "skip_nothing_new"
-    )
+    assert (to.run(ip_payload, slot=ip_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (ip_posts.append(b), "ok")[1]) == "skip_nothing_new")
     assert ip_posts == []
 
-    unproven_bind_echo = to._parse_valid_binding_json_lines(
-        json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID}),
-        fallback_csid=CSID,
-        tool_hint="bind_session",
-    )
+    unproven_bind_echo = to._parse_valid_binding_json_lines(json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID}), fallback_csid=CSID, tool_hint="bind_session")
     assert unproven_bind_echo is not None and unproven_bind_echo["_bound_ok"] is False
-    _, ub_taint, ub_seen, ub_conf = to._apply_slot_binding_event(
-        unproven_bind_echo,
-        tool="bind_session",
-        prior_seen_uuid=f"{UUID}:{CSID}|evicted",
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-        prior_tainted=True,
-    )
+    _, ub_taint, ub_seen, ub_conf = to._apply_slot_binding_event(unproven_bind_echo, tool="bind_session", prior_seen_uuid=f"{UUID}:{CSID}|evicted", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert ub_taint is True and ub_conf is False and ub_seen.endswith("|evicted")
 
-    quoted_refusal = json.dumps(
-        {
-            "refused": True,
-            "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
-            "reason": "no_such_agent",
-        }
-    )
+    quoted_refusal = json.dumps({"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"})
     ssm_slot = f"{SLOT}-r39-ssm-quote"
     _seed_home_slot_cache(tmp_path, ssm_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ssm_brain, ssm_tr = _trusted_agy_paths(tmp_path, monkeypatch, ssm_slot)
-    ssm_mcp_resp = json.dumps(
-        {
-            "content": [
-                {
-                    "type": "text",
-                    "text": json.dumps(
-                        {
-                            "success": True,
-                            "results": [{"summary": "past note", "content": quoted_refusal, "text": quoted_refusal}],
-                            "result": {"detail": quoted_refusal},
-                        }
-                    ),
-                }
-            ]
-        }
-    )
+    ssm_mcp_resp = json.dumps({"content": [{"type": "text", "text": json.dumps({"success": True, "results": [{"summary": "past note", "content": quoted_refusal, "text": quoted_refusal}], "result": {"detail": quoted_refusal}})}]})
     _append(
         ssm_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "search memory"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ssm-1", "name": "mcp_unitares-governance_search_shared_memory", "args": {"query": "stale"}}],
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ssm-1", "name": "mcp_unitares-governance_search_shared_memory", "args": {"query": "stale"}}]},
         {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": ssm_mcp_resp},
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-ssm", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_ssm.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-ssm", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_ssm.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     ssm_payload = {"conversationId": ssm_slot, "artifactDirectoryPath": str(ssm_brain), "workspacePaths": ["/workspace"]}
     ssm_ws = tmp_path / "ssm_ws"
     ssm_ws.mkdir()
     assert she._recover_agy_identity_with_status(ssm_payload, workspace=ssm_ws, slot=ssm_slot) == she._RECOVER_NONE
-    ssm_col = to.collect_agy_commands(
-        ssm_payload, {}, slot=ssm_slot, target_agent_uuid=UUID, target_client_session_id=CSID
-    )
+    ssm_col = to.collect_agy_commands(ssm_payload, {}, slot=ssm_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert ssm_col is not None and len(ssm_col[0]) == 1 and ssm_col[1]["foreign_tainted"] is False
 
     rot5_slot = f"{SLOT}-r39-rot-replay"
@@ -11961,70 +6740,21 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     _append(
         rot5_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "rotate, reject, recover"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "r1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": csid_b}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": csid_b}),
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-r", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": quoted_refusal,
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "r1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": csid_b}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": csid_b})},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-r", "name": "mcp_unitares-governance_sync_state", "args": {}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": quoted_refusal},
     )
-    rot5_info_partial = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": rot5_slot, "artifactDirectoryPath": str(rot5_brain)}
-    )
-    newer_t3_cache = {
-        "uuid": UUID,
-        "client_session_id": csid_c,
-        "prior_process": False,
-        "slot": rot5_slot,
-        "bound_at": t3_iso,
-        "eviction_seq": 1,
-    }
-    assert (
-        she.resolve_agy_turn_candidates(
-            rot5_info_partial.candidates,
-            current=newer_t3_cache,
-            inherited=False,
-            slot=rot5_slot,
-            refusal_steps=rot5_info_partial.refusal_steps,
-        )[0]
-        is None
-    )
+    she.record_agy_pretool_injection(rot5_slot, call_id="sy-r", tool="sync_state", csid=csid_b)
+    rot5_info_partial = she._inspect_current_turn_agy_onboards_internal({"conversationId": rot5_slot, "artifactDirectoryPath": str(rot5_brain)})
+    newer_t3_cache = {"uuid": UUID, "client_session_id": csid_c, "prior_process": False, "slot": rot5_slot, "bound_at": t3_iso, "eviction_seq": 1}
+    assert (she.resolve_agy_turn_candidates(rot5_info_partial.candidates, current=newer_t3_cache, inherited=False, slot=rot5_slot, refusal_steps=rot5_info_partial.refusal_steps)[0] is None)
     _append(
         rot5_tr,
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "r3", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": csid_c}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t2_iso,
-            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": csid_c}),
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "r3", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": csid_c}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": csid_c})},
     )
-    rot5_info_full = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": rot5_slot, "artifactDirectoryPath": str(rot5_brain)}
-    )
+    rot5_info_full = she._inspect_current_turn_agy_onboards_internal({"conversationId": rot5_slot, "artifactDirectoryPath": str(rot5_brain)})
     first_commit, _ = she.resolve_agy_turn_candidates(
         rot5_info_full.candidates,
         current={"uuid": UUID, "client_session_id": CSID, "prior_process": False, "slot": rot5_slot, "bound_at": t0_iso},
@@ -12033,49 +6763,23 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
         refusal_steps=rot5_info_full.refusal_steps,
     )
     assert first_commit is not None and first_commit["client_session_id"] == csid_c and first_commit["eviction_seq"] == 1
-    replay_commit, replay_matched = she.resolve_agy_turn_candidates(
-        rot5_info_full.candidates,
-        current=first_commit,
-        inherited=False,
-        slot=rot5_slot,
-        refusal_steps=rot5_info_full.refusal_steps,
-    )
+    replay_commit, replay_matched = she.resolve_agy_turn_candidates(rot5_info_full.candidates, current=first_commit, inherited=False, slot=rot5_slot, refusal_steps=rot5_info_full.refusal_steps)
     assert replay_commit is None and replay_matched is True
 
     us_slot = f"{SLOT}-r39-unreadable-spill"
     us_brain, us_tr = _trusted_agy_paths(tmp_path, monkeypatch, us_slot)
     missing_spill = us_brain / ".system_generated" / "steps" / "3" / "output.txt"
-    us_first_call = {
-        "conversationId": us_slot,
-        "artifactDirectoryPath": str(us_brain),
-        "toolCall": {"id": "m-sp-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-    }
+    us_first_call = {"conversationId": us_slot, "artifactDirectoryPath": str(us_brain), "toolCall": {"id": "m-sp-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(us_first_call, json.dumps(us_first_call))["decision"] == "allow"
     _append(
         us_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "mint with missing spill"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "m-sp-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_spill}.",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-sp-1", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_spill}."},
     )
-    us_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": us_slot, "artifactDirectoryPath": str(us_brain)}
-    )
+    us_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": us_slot, "artifactDirectoryPath": str(us_brain)})
     assert us_info.corrupt_or_gapped is True and us_info.failed_attempts == []
-    us_second_call = {
-        "conversationId": us_slot,
-        "artifactDirectoryPath": str(us_brain),
-        "toolCall": {"id": "m-sp-2", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
-    }
+    us_second_call = {"conversationId": us_slot, "artifactDirectoryPath": str(us_brain), "toolCall": {"id": "m-sp-2", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}}
     assert gci._decide_agy(us_second_call, json.dumps(us_second_call))["decision"] == "deny"
 
     sb7_slot = f"{SLOT}-r39-same-batch-reconfirm"
@@ -12086,37 +6790,18 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [
-                {"id": "id-a", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}},
-                {"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}},
-            ],
+            "tool_calls": [{"id": "id-a", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}, {"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}}],
         },
         {
             "step_index": 3,
             "type": "GENERIC",
             "status": "DONE",
             "completed_at": t1_iso,
-            "content": json.dumps(
-                {
-                    "success": True,
-                    "agent_uuid": UUID,
-                    "client_session_id": CSID,
-                    "resumed": True,
-                    "identity_assurance": {"tier": "strong", "caller_proven": True},
-                }
-            ),
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True, "identity_assurance": {"tier": "strong", "caller_proven": True}}),
         },
-        {
-            "step_index": 4,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": quoted_refusal,
-        },
+        {"step_index": 4, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": quoted_refusal},
     )
-    sb7_info = she._inspect_current_turn_agy_onboards_internal(
-        {"conversationId": sb7_slot, "artifactDirectoryPath": str(sb7_brain)}
-    )
+    sb7_info = she._inspect_current_turn_agy_onboards_internal({"conversationId": sb7_slot, "artifactDirectoryPath": str(sb7_brain)})
     sb7_res, sb7_matched = she.resolve_agy_turn_candidates(
         sb7_info.candidates,
         current={"uuid": UUID, "client_session_id": CSID, "prior_process": False, "slot": sb7_slot, "bound_at": t0_iso},
@@ -12149,22 +6834,10 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     pe_slot = f"{SLOT}-r40-partial-eof"
     _seed_home_slot_cache(tmp_path, pe_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     pe_brain, pe_tr = _trusted_agy_paths(tmp_path, monkeypatch, pe_slot)
-    _append(
-        pe_tr,
-        {"step_index": 1, "type": "USER_INPUT", "user_input": "partial"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "sy-p", "name": "mcp_unitares-governance_sync_state", "args": {}}],
-        },
-    )
+    _append(pe_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "partial"}, {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "sy-p", "name": "mcp_unitares-governance_sync_state", "args": {}}]})
     with open(pe_tr, "ab") as fh:
         fh.write(b'{"step_index": 3, "type": "GENERIC", "content": "{\\"refused\\": true')
-    pe_call = {
-        "conversationId": pe_slot,
-        "artifactDirectoryPath": str(pe_brain),
-        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}},
-    }
+    pe_call = {"conversationId": pe_slot, "artifactDirectoryPath": str(pe_brain), "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}}}
     pe_out = gci._decide_agy(pe_call, json.dumps(pe_call))
     assert pe_out == {"decision": "allow"} and "overwrite" not in pe_out
 
@@ -12172,14 +6845,7 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
         "pytest -o log_file=tests/test_log.py tests/test_a.py",
         "pytest --override-ini=log_file=tests/test_log.py tests/test_a.py",
     ):
-        v_ini = to.classify_test_command(
-            command=ini_cmd,
-            output="1 passed in 0.1s\n",
-            exit_code="0",
-            slot="codex:r40:ini-write",
-            home=tmp_path,
-            cwd="/workspace",
-        )
+        v_ini = to.classify_test_command(command=ini_cmd, output="1 passed in 0.1s\n", exit_code="0", slot="codex:r40:ini-write", home=tmp_path, cwd="/workspace")
         assert v_ini["emit"] == "none", f"falsely emitted {ini_cmd}: {v_ini}"
 
     raw_dot_cid = "session.123"
@@ -12190,17 +6856,8 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     _append(
         dot_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "punctuated cid"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-dot", "name": "run_command", "args": {"CommandLine": "pytest tests/test_dot_slot.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-dot", "name": "run_command", "args": {"CommandLine": "pytest tests/test_dot_slot.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     dot_posts: list[dict] = []
     assert (
@@ -12224,17 +6881,8 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     _append(
         gap_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1 clean"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t1.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t1.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     gap_payload = json.dumps({"conversationId": gap_slot, "artifactDirectoryPath": str(gap_brain), "workspacePaths": ["/workspace"]})
     gap_posts: list[dict] = []
@@ -12243,33 +6891,15 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     _append(
         gap_tr,
         {"step_index": 4, "type": "USER_INPUT", "user_input": "turn 2 gapped"},
-        {
-            "step_index": 6,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t2_gapped.py -q"}}],
-        },
-        {
-            "step_index": 7,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t2_gapped.py -q"}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     assert to.run(gap_payload, slot=gap_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (gap_posts.append(b), "ok")[1]) == "skip_nothing_new"
     _append(
         gap_tr,
         {"step_index": 8, "type": "USER_INPUT", "user_input": "turn 3 clean"},
-        {
-            "step_index": 9,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c3", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t3_clean.py -q"}}],
-        },
-        {
-            "step_index": 10,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 9, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c3", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t3_clean.py -q"}}]},
+        {"step_index": 10, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     assert to.run(gap_payload, slot=gap_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (gap_posts.append(b), "ok")[1]) == "sent"
     assert [p["detail"]["targets"] for p in gap_posts] == [["tests/test_t1.py"], ["tests/test_t3_clean.py"]]
@@ -12280,17 +6910,8 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     _append(
         mw_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "multi ws"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-mw", "name": "run_command", "args": {"CommandLine": ".venv/bin/pytest tests/test_mw.py -q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-mw", "name": "run_command", "args": {"CommandLine": ".venv/bin/pytest tests/test_mw.py -q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
     mw_posts: list[dict] = []
     assert (
@@ -12315,46 +6936,248 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
     _append(
         ro_sp_tr,
         {"step_index": 1, "type": "USER_INPUT", "user_input": "search spill"},
-        {
-            "step_index": 2,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "ssm", "name": "mcp_unitares-governance_search_shared_memory", "args": {"query": "q"}}],
-        },
-        {
-            "step_index": 3,
-            "type": "GENERIC",
-            "status": "DONE",
-            "completed_at": t1_iso,
-            "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_ro}.",
-        },
-        {
-            "step_index": 4,
-            "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"id": "c-ro", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_ro_spill.py -q"}}],
-        },
-        {
-            "step_index": 5,
-            "type": "GENERIC",
-            "status": "DONE",
-            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
-        },
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "ssm", "name": "mcp_unitares-governance_search_shared_memory", "args": {"query": "q"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_ro}."},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-ro", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_ro_spill.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
     )
-    ro_col = to.collect_agy_commands(
-        {"conversationId": ro_sp_slot, "artifactDirectoryPath": str(ro_sp_brain), "workspacePaths": ["/workspace"]},
-        {},
-        slot=ro_sp_slot,
-        target_agent_uuid=UUID,
-        target_client_session_id=CSID,
-    )
+    ro_col = to.collect_agy_commands({"conversationId": ro_sp_slot, "artifactDirectoryPath": str(ro_sp_brain), "workspacePaths": ["/workspace"]}, {}, slot=ro_sp_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
     assert ro_col is not None and len(ro_col[0]) == 1 and ro_col[1]["foreign_tainted"] is False
 
     monkeypatch.setattr(to, "MAX_WITHHELD_LEDGER_BYTES", 128)
     w_path = to._analysis_dir(tmp_path) / "outcome-tracker-withheld.jsonl"
     for idx_w in range(4):
-        to._append_withheld_ledger(
-            home=tmp_path,
-            agent_uuid=UUID,
-            host="codex",
-            verdict={"runner": "pytest", "kind": "ambiguous_compound", "suppress_reason": f"r-{idx_w}", "targets": []},
-        )
+        to._append_withheld_ledger(home=tmp_path, agent_uuid=UUID, host="codex", verdict={"runner": "pytest", "kind": "ambiguous_compound", "suppress_reason": f"r-{idx_w}", "targets": []})
     assert w_path.exists() and Path(f"{w_path}.1").exists()
+
+
+def test_round41_unreadable_onboard_spill_taint_same_second_rejection_replay_csidless_repr_conflict_idle_rebind_activation_samesize_rewrite_fp_multiline_quote_heredoc_pretool_inject_receipt_and_dotted_disabled_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    import binding_activity as ba  # noqa: E402
+    import governance_call_inject as gci  # noqa: E402
+    import stale_binding as sb  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+    from _session_lookup import resolve_proof_session_file  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    monkeypatch.chdir(tmp_path)
+    host_anchor = sb.current_host_process_anchor()
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_whole = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_micro_late = (now_dt - timedelta(seconds=20)).replace(microsecond=960000).isoformat()
+    t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "91919191-1111-4222-8333-919191919191"
+
+    sp_ob_slot = f"{SLOT}-r41-spill-ob"
+    _seed_home_slot_cache(tmp_path, sp_ob_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    sp_ob_brain, sp_ob_tr = _trusted_agy_paths(tmp_path, monkeypatch, sp_ob_slot)
+    missing_ob = sp_ob_brain / ".system_generated" / "steps" / "3" / "output.txt"
+    _append(
+        sp_ob_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "switch"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "m-sp", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_whole, "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_ob}."},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-sp", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_unreadable_ob.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+    )
+    sp_col = to.collect_agy_commands({"conversationId": sp_ob_slot, "artifactDirectoryPath": str(sp_ob_brain), "workspacePaths": ["/workspace"]}, {}, slot=sp_ob_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert sp_col is not None and sp_col[0] == [] and sp_col[1]["foreign_tainted"] is True
+
+    rej_late = {
+        "uuid": UUID,
+        "client_session_id": CSID,
+        "prior_process": True,
+        "prior_process_reason": "server_rejected",
+        "rejected_binding": f"{UUID}:{CSID}",
+        "rejected_host_proc": host_anchor,
+        "rejected_at": t1_micro_late,
+        "schema_version": 2,
+        "slot": SLOT,
+    }
+    fb_bind = she._parse_onboard_json_lines(json.dumps({"success": True, "bound": True, "agent_uuid": UUID}), fallback_csid=CSID, allow_bound_identity=True)
+    assert fb_bind is not None
+    fb_bind["_step_bound_at"] = t1_whole
+    fb_bind["_trusted_transcript"] = True
+    fb_bind["_slot_bound_transcript"] = True
+    assert she.resolve_agy_turn_candidates([(fb_bind, {"tool": "bind_session"})], current=rej_late, inherited=True, slot=SLOT)[0] is None
+    in_turn_ref = [
+        {
+            "turn_seq": 1,
+            "batch_id": 1,
+            "objs": [{"refused": True, "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"}, "reason": "no_such_agent"}],
+            "explicit_sent_csid": CSID,
+            "auto_injects_csid": False,
+            "step_at": t1_micro_late,
+        }
+    ]
+    fb_in_turn = {**fb_bind, "_turn_seq": 2, "_batch_id": 2}
+    live_cur = {"uuid": UUID, "client_session_id": CSID, "prior_process": False, "schema_version": 2, "slot": SLOT, "bound_at": t0_iso}
+    in_turn_ok, _ = she.resolve_agy_turn_candidates([(fb_in_turn, {"tool": "bind_session"})], current=live_cur, inherited=False, slot=SLOT, refusal_steps=in_turn_ref)
+    assert in_turn_ok is not None and in_turn_ok["prior_process"] is False
+
+    contradictory_mcp = json.dumps(
+        {
+            "structuredContent": {"success": True, "agent_uuid": uuid_b, "credentials_withheld": True, "client_session_id": None},
+            "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})}],
+        }
+    )
+    assert she._parse_onboard_json_lines(contradictory_mcp) is None
+    assert to._parse_valid_binding_json_lines(contradictory_mcp, tool_hint="start_session") is None
+    same_uuid_withheld = json.dumps(
+        {
+            "structuredContent": {"success": True, "agent_uuid": UUID, "credentials_withheld": True, "client_session_id": None},
+            "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})}],
+        }
+    )
+    parsed_wh = she._parse_onboard_json_lines(same_uuid_withheld)
+    assert parsed_wh is not None and parsed_wh["_non_binding"] is True and parsed_wh["_positive_mint"] is False
+    parsed_wh_to = to._parse_valid_binding_json_lines(same_uuid_withheld, tool_hint="start_session")
+    assert parsed_wh_to is not None and parsed_wh_to["_non_binding"] is True and parsed_wh_to["_positive_mint"] is False
+
+    idle_re_slot = f"{SLOT}-r41-idle-rebind"
+    idle_re_ws = tmp_path / "idle_re_ws"
+    idle_re_ws.mkdir()
+    _seed_home_slot_cache(tmp_path, idle_re_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    act_p = tmp_path / ".unitares" / "binding-activity" / f"{idle_re_slot}.json"
+    act_p.parent.mkdir(parents=True, exist_ok=True)
+    act_p.write_text(json.dumps({"uuid": UUID, "client_session_id": CSID, "last_active": 1.0}), encoding="utf-8")
+    os.utime(tmp_path / ".unitares" / to._slot_filename(idle_re_slot), (1.0, 1.0))
+    proof_f = resolve_proof_session_file(idle_re_slot)
+    assert proof_f is not None and ba.is_idle(proof_f, idle_re_slot, UUID, CSID) is True
+    idle_brain, idle_tr = _trusted_agy_paths(tmp_path, monkeypatch, idle_re_slot)
+    _append(
+        idle_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "resume idle"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "bs-idle", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_whole, "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID})},
+    )
+    idle_cws = {"conversationId": idle_re_slot, "artifactDirectoryPath": str(idle_brain), "toolCall": {"id": "cws-idle", "name": "mcp_unitares-governance_check_working_state", "args": {}}}
+    dec_idle_re = gci._decide_agy(idle_cws, json.dumps(idle_cws))
+    assert dec_idle_re["decision"] == "allow" and dec_idle_re["overwrite"]["client_session_id"] == CSID
+    assert she._recover_agy_identity_with_status(idle_cws, workspace=idle_re_ws, slot=idle_re_slot) == she._RECOVER_COMMITTED
+    assert ba.is_idle(proof_f, idle_re_slot, UUID, CSID) is False
+
+    rw_slot = f"{SLOT}-r41-samesize-rw"
+    rw_brain, rw_tr = _trusted_agy_paths(tmp_path, monkeypatch, rw_slot)
+
+    def _agy_turn_rows(step0: int, tag: str) -> list[dict]:
+        return [
+            {"step_index": step0, "type": "USER_INPUT", "user_input": f"t-{tag}"},
+            {"step_index": step0 + 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": f"c-{tag}", "name": "run_command", "args": {"CommandLine": f"pytest tests/test_{tag}.py -q"}}]},
+            {"step_index": step0 + 2, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t1_whole}\nCompleted At: {t1_whole}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+        ]
+
+    rw_payload = {"conversationId": rw_slot, "artifactDirectoryPath": str(rw_brain), "workspacePaths": ["/workspace"]}
+    rw_tr.write_text("".join(json.dumps(r) + "\n" for r in _agy_turn_rows(1, "a")), encoding="utf-8")
+    os.chmod(rw_tr, 0o600)
+    _, st_rw_a = to.collect_agy_commands(rw_payload, {}, slot=rw_slot, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=True)
+    rw_tr.write_text("".join(json.dumps(r) + "\n" for r in _agy_turn_rows(1, "b")), encoding="utf-8")
+    invs_rw_b, st_rw_b = to.collect_agy_commands(rw_payload, st_rw_a, slot=rw_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert invs_rw_b == []
+    _append(rw_tr, *_agy_turn_rows(4, "c"))
+    invs_rw_c, _ = to.collect_agy_commands(rw_payload, st_rw_b, slot=rw_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert [x["command"]["targets"] for x in invs_rw_c] == [["tests/test_c.py"]]
+
+    cdx_rw_tr = _codex_rollout_path(tmp_path, "rollout-r41-samesize.jsonl")
+    cdx_rw_tr.parent.mkdir(parents=True, exist_ok=True)
+
+    def _cdx_rows(tag: str) -> list[dict]:
+        c = _codex_cmd(f"id-{tag}", f"pytest tests/test_{tag}.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rw_slot, timestamp=t1_whole)
+        c["payload"]["turn_id"] = f"turn-{tag}"
+        return [{"type": "session_meta", "payload": {"id": rw_slot, "cwd": "/workspace"}}, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": f"turn-{tag}"}}, c]
+
+    cdx_rw_tr.write_text("".join(json.dumps(r) + "\n" for r in _cdx_rows("a")), encoding="utf-8")
+    os.chmod(cdx_rw_tr, 0o600)
+    _, st_cdx_a = to.collect_codex_commands(str(cdx_rw_tr), {}, slot=rw_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID, skip_watermark_only=True)
+    cdx_rw_tr.write_text("".join(json.dumps(r) + "\n" for r in _cdx_rows("b")), encoding="utf-8")
+    invs_cdx_b, st_cdx_b = to.collect_codex_commands(str(cdx_rw_tr), st_cdx_a, slot=rw_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert invs_cdx_b == []
+    c_end = _codex_cmd("id-c", "pytest tests/test_c.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rw_slot, timestamp=t2_iso)
+    c_end["payload"]["turn_id"] = "turn-c"
+    _append(cdx_rw_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-c"}}, c_end)
+    invs_cdx_c, _ = to.collect_codex_commands(str(cdx_rw_tr), st_cdx_b, slot=rw_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert [x["command"]["targets"] for x in invs_cdx_c] == [["tests/test_c.py"]]
+
+    for ambig_cmd in (
+        "pytest tests/test_a.py -k 'x\n<<EOF\n' ; echo '1 passed in 0.1s'",
+        "pytest tests/test_a.py <<EOF\nunterminated",
+        "pytest tests/test_a.py -k 'unclosed_quote",
+        "pytest tests/test_a.py <<EOF\n$(echo subst)\nEOF",
+    ):
+        meta_amb = to.extract_command_metadata(ambig_cmd, cwd="/workspace", require_cwd_for_scope=True)
+        assert meta_amb["ambiguous_shell"] is True
+        v_amb = to.classify_test_command(command=meta_amb, output="1 passed in 0.1s\n", exit_code="0", slot=SLOT, home=tmp_path)
+        assert v_amb["emit"] == "none"
+
+    wh_slot = f"{SLOT}-r41-withheld-inj"
+    wh_ws = tmp_path / "wh_ws"
+    wh_ws.mkdir()
+    _seed_home_slot_cache(tmp_path, wh_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    wh_brain, wh_tr = _trusted_agy_paths(tmp_path, monkeypatch, wh_slot)
+    _append(wh_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "work"}, {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "cws-wh", "name": "mcp_unitares-governance_check_working_state", "args": {}}]})
+    with wh_tr.open("ab") as fh:
+        fh.write(b'{"type":"GENERIC","step_index":3')
+    wh_pre_payload = {"conversationId": wh_slot, "artifactDirectoryPath": str(wh_brain), "toolCall": {"id": "cws-wh", "name": "mcp_unitares-governance_check_working_state", "args": {}}}
+    assert gci._decide_agy(wh_pre_payload, json.dumps(wh_pre_payload)) == {"decision": "allow"}
+    wh_tr.write_text("", encoding="utf-8")
+    compact_unbound = json.dumps(
+        {
+            "success": True,
+            "tool": "check_working_state",
+            "identity_status": "unbound",
+            "state_summary": {"status": "\u26aa unbound"},
+            "next_action": {"tool": "start_session", "note": "No active agent owns this client_session_id."},
+        }
+    )
+    _append(
+        wh_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "cws-wh", "name": "mcp_unitares-governance_check_working_state", "args": {}}]},
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_whole, "content": compact_unbound},
+        {"step_index": 4, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "c-wh", "name": "run_command", "args": {"CommandLine": "pytest tests/test_wh_live.py -q"}}]},
+        {"step_index": 5, "type": "GENERIC", "status": "DONE", "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},
+    )
+    wh_stop_payload = {"conversationId": wh_slot, "artifactDirectoryPath": str(wh_brain), "workspacePaths": ["/workspace"]}
+    assert she._recover_agy_identity_with_status(wh_stop_payload, workspace=wh_ws, slot=wh_slot) == she._RECOVER_NONE
+    wh_col = to.collect_agy_commands(wh_stop_payload, {}, slot=wh_slot, target_agent_uuid=UUID, target_client_session_id=CSID)
+    assert wh_col is not None and len(wh_col[0]) == 1 and wh_col[1]["foreign_tainted"] is False
+
+    inj_ok_call = {"conversationId": wh_slot, "artifactDirectoryPath": str(wh_brain), "toolCall": {"id": "cws-inj", "name": "mcp_unitares-governance_check_working_state", "args": {}}}
+    assert gci._decide_agy(inj_ok_call, json.dumps(inj_ok_call))["overwrite"]["client_session_id"] == CSID
+    _append(
+        wh_tr,
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "tool_calls": [{"id": "cws-inj", "name": "mcp_unitares-governance_check_working_state", "args": {}}]},
+        {"step_index": 7, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": compact_unbound},
+    )
+    assert she._recover_agy_identity_with_status(wh_stop_payload, workspace=wh_ws, slot=wh_slot) == she._RECOVER_COMMITTED
+    wh_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(wh_slot)).read_text(encoding="utf-8"))
+    assert wh_disk["prior_process"] is True and wh_disk["prior_process_reason"] == "server_rejected"
+
+    raw_dot_cid = "session.r41.dot"
+    canon_dot_slot = "session_r41_dot"
+    _seed_home_slot_cache(tmp_path, canon_dot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    dot_brain, dot_tr = _trusted_agy_paths(tmp_path, monkeypatch, raw_dot_cid)
+    _append(dot_tr, *_agy_turn_rows(1, "dis_dot"))
+    dot_payload = json.dumps({"conversationId": raw_dot_cid, "artifactDirectoryPath": str(dot_brain), "workspacePaths": ["/workspace"]})
+    real_st_lock = to._state_lock
+
+    @contextmanager
+    def _contended_lock(*_a, **_kw):
+        raise TimeoutError("lock busy")
+        yield
+
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _contended_lock)
+    assert (to.run(dot_payload, slot=canon_dot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_disabled")
+    monkeypatch.setattr(to, "_state_lock", real_st_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    _append(dot_tr, *_agy_turn_rows(4, "en_dot"))
+    dot_posts: list[dict] = []
+    assert (to.run(dot_payload, slot=canon_dot_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (dot_posts.append(b), "ok")[1]) == "sent")
+    assert [p["detail"]["targets"] for p in dot_posts] == [["tests/test_en_dot.py"]]

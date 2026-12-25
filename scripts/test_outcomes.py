@@ -99,6 +99,7 @@ from stop_hook_event import (  # noqa: E402
     _UUID_RE,
     _agy_current_turn_slice_detailed,
     _agy_driver_onboard_call_meta,
+    _agy_extract_planner_gov_tool_suffix,
     _agy_governance_call_sent_csid,
     _agy_transcript_candidates,
     _dir_is_safe_owned,
@@ -109,6 +110,7 @@ from stop_hook_event import (  # noqa: E402
     _filter_dead_binding_candidate_objs,
     _has_conflicting_agy_slot_ids,
     _is_agy_stop_hook_block,
+    _match_agy_pretool_injected_csid,
     _open_regular_transcript_fd,
     _parse_onboard_json_lines,
     _read_agy_full_spilled_text,
@@ -116,6 +118,7 @@ from stop_hook_event import (  # noqa: E402
     _unwrap_agy_arg_string,
     _unwrap_agy_system_message_strict,
     _unwrap_json_text_blocks,
+    load_agy_pretool_injections,
 )
 from tool_outcomes import (  # noqa: E402
     READ_BOUND_BYTES,
@@ -171,7 +174,9 @@ _UNTRUSTED_ENV_KEYS = frozenset({
 })
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_HEREDOC_DELIM_RE = re.compile(r"^<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_HEREDOC_DELIM_RE = re.compile(
+    r"^<<(-?)[ \t]*(?:(['\"])([A-Za-z0-9_.-]+)\2|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))"
+)
 _SUMMARY_ITEM = (
     r"\d+[ \t]+(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed"
     r"|warnings?|rerun|subtests?[ \t]+passed)"
@@ -929,10 +934,19 @@ def _extract_py_paths_linear(text: str) -> list[str]:
     return found
 
 
-def _find_unquoted_heredoc(line: str) -> tuple[int, str] | None:
-    """Locate an unquoted shell heredoc ``<<`` (excluding ``<<<`` and ``1 << n``)."""
-    in_single = False
-    in_double = False
+def _scan_line_for_unquoted_heredoc(
+    line: str,
+    *,
+    in_single: bool = False,
+    in_double: bool = False,
+) -> tuple[tuple[int, str, bool, bool] | None, bool, bool, bool]:
+    """Scan one physical line carrying quote state across newlines.
+
+    Returns ``(heredoc_info, next_in_single, next_in_double, malformed_heredoc)``
+    where ``heredoc_info`` is ``(h_start, delimiter, is_dash, delim_quoted)``.
+    """
+    found: tuple[int, str, bool, bool] | None = None
+    malformed = False
     idx = 0
     n = len(line)
     while idx < n:
@@ -961,7 +975,7 @@ def _find_unquoted_heredoc(line: str) -> tuple[int, str] | None:
             in_double = True
             idx += 1
             continue
-        if ch == "#":
+        if ch == "#" and (idx == 0 or line[idx - 1] in " \t\r;()|&"):
             break
         if ch == "<" and idx + 1 < n and line[idx + 1] == "<":
             if idx + 2 < n and line[idx + 2] == "<":
@@ -973,9 +987,30 @@ def _find_unquoted_heredoc(line: str) -> tuple[int, str] | None:
                 continue
             match = _HEREDOC_DELIM_RE.match(line[idx:])
             if match:
-                return idx, match.group(2)
+                if found is None:
+                    is_dash = bool(match.group(1))
+                    q_delim = match.group(3) or match.group(4)
+                    delim_quoted = q_delim is not None
+                    delimiter = q_delim if q_delim is not None else (match.group(5) or "")
+                    found = (idx, delimiter, is_dash, delim_quoted)
+                else:
+                    # Multiple heredocs on the same command line are treated conservatively.
+                    malformed = True
+                idx += match.end()
+                continue
+            malformed = True
+            idx += 2
+            continue
         idx += 1
-    return None
+    return found, in_single, in_double, malformed
+
+
+def _find_unquoted_heredoc(line: str) -> tuple[int, str] | None:
+    """Locate an unquoted shell heredoc ``<<`` on a single self-contained line."""
+    found, _s, _d, _m = _scan_line_for_unquoted_heredoc(line)
+    if found is None:
+        return None
+    return found[0], found[1]
 
 
 def _strip_heredocs(command: str) -> tuple[str, list[tuple[str, str]], bool]:
@@ -984,18 +1019,41 @@ def _strip_heredocs(command: str) -> tuple[str, list[tuple[str, str]], bool]:
     lines = bounded.split("\n")
     kept: list[str] = []
     bodies: list[tuple[str, str]] = []
+    in_single = False
+    in_double = False
     idx = 0
     while idx < len(lines):
         line = lines[idx]
         kept.append(line)
-        found = _find_unquoted_heredoc(line)
+        found, in_single, in_double, malformed_hd = _scan_line_for_unquoted_heredoc(
+            line, in_single=in_single, in_double=in_double
+        )
+        if malformed_hd:
+            oversized = True
         if found is not None:
-            h_start, delimiter = found
+            if in_single or in_double:
+                # A newline inside an open quote on a heredoc line is ambiguous.
+                oversized = True
+            h_start, delimiter, is_dash, delim_quoted = found
             prefix = line[:h_start]
             body: list[str] = []
             body_chars = 0
             idx += 1
-            while idx < len(lines) and lines[idx].strip() != delimiter:
+            closed = False
+            while idx < len(lines):
+                cand_line = lines[idx].rstrip("\r")
+                exact_close = (
+                    (cand_line.lstrip("\t") == delimiter)
+                    if is_dash
+                    else (cand_line == delimiter)
+                )
+                if exact_close:
+                    closed = True
+                    break
+                if cand_line.strip() == delimiter:
+                    oversized = True
+                if not delim_quoted and ("$(" in cand_line or "`" in cand_line):
+                    oversized = True
                 if body_chars < MAX_COMMAND_SCAN_CHARS:
                     chunk = lines[idx][: MAX_COMMAND_SCAN_CHARS - body_chars]
                     body.append(chunk)
@@ -1003,8 +1061,12 @@ def _strip_heredocs(command: str) -> tuple[str, list[tuple[str, str]], bool]:
                 else:
                     oversized = True
                 idx += 1
+            if not closed:
+                oversized = True
             bodies.append((prefix, "\n".join(body)))
         idx += 1
+    if in_single or in_double:
+        oversized = True
     joined_kept = "\n".join(kept)
     if len(joined_kept) > MAX_COMMAND_SCAN_CHARS:
         oversized = True
@@ -1106,6 +1168,8 @@ def _split_shell_clauses_with_redirects(
                     has_var_expansion = True
             rbuf.append(rc)
             pos += 1
+        if r_single or r_double:
+            has_cmd_subst = True
         return "".join(rbuf), pos
 
     while idx < length:
@@ -1234,6 +1298,8 @@ def _split_shell_clauses_with_redirects(
         token_started = True
         idx += 1
 
+    if in_single or in_double:
+        has_cmd_subst = True
     flush_clause()
     return clauses, operators, output_redirects, has_cmd_subst, has_var_expansion
 
@@ -3694,7 +3760,151 @@ def _parse_valid_binding_json_lines(
             return None
 
     parsed_results: list[dict[str, Any]] = []
+    extra_uuids: set[str] = set()
+    csidless_non_binding = False
+    csidless_weak = False
+    csidless_lineage_rej = False
+    csidless_archived = False
+    csidless_resumed_false = False
     for raw_obj in decoded_objs:
+        canon_pre = (
+            raw_obj.get("raw_governance")
+            if isinstance(raw_obj.get("raw_governance"), dict)
+            else {}
+        )
+        bound_id_pre = (
+            raw_obj.get("bound_identity")
+            if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict))
+            else {}
+        )
+        canon_bound_pre = (
+            canon_pre.get("bound_identity")
+            if (tool_hint == "bind_session" and isinstance(canon_pre.get("bound_identity"), dict))
+            else {}
+        )
+        pre_succ = raw_obj.get("success")
+        if pre_succ is None:
+            pre_succ = canon_pre.get("success", True)
+        if pre_succ is True:
+            for raw_u_cand in (
+                raw_obj.get("agent_uuid"),
+                raw_obj.get("uuid"),
+                canon_pre.get("agent_uuid"),
+                canon_pre.get("uuid"),
+                bound_id_pre.get("agent_uuid"),
+                bound_id_pre.get("uuid"),
+                canon_bound_pre.get("agent_uuid"),
+                canon_bound_pre.get("uuid"),
+            ):
+                if isinstance(raw_u_cand, str) and _UUID_RE.fullmatch(raw_u_cand.strip()):
+                    extra_uuids.add(raw_u_cand.strip())
+            pre_id_status = str(
+                raw_obj.get("identity_status") or canon_pre.get("identity_status") or ""
+            ).strip().lower()
+            pre_id_ctx = (
+                raw_obj.get("identity_context")
+                if isinstance(raw_obj.get("identity_context"), dict)
+                else {}
+            )
+            pre_canon_ctx = (
+                canon_pre.get("identity_context")
+                if isinstance(canon_pre.get("identity_context"), dict)
+                else {}
+            )
+            pre_assur = [
+                d
+                for d in (
+                    raw_obj.get("identity_assurance"),
+                    canon_pre.get("identity_assurance"),
+                    pre_id_ctx.get("identity_assurance"),
+                    pre_canon_ctx.get("identity_assurance"),
+                )
+                if isinstance(d, dict)
+            ]
+            pre_weak = any(
+                d.get("caller_proven") is False
+                or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
+                or str(d.get("tier") or "").strip().lower() == "weak"
+                for d in pre_assur
+            )
+            pre_withheld = bool(
+                raw_obj.get("credentials_withheld")
+                or canon_pre.get("credentials_withheld")
+            )
+            pre_arch = bool(
+                raw_obj.get("archived")
+                or canon_pre.get("archived")
+                or pre_id_status == "archived"
+            )
+            pre_created = bool(
+                raw_obj.get("is_new") is True
+                or canon_pre.get("is_new") is True
+                or pre_id_status == "created"
+            )
+            pre_res_false = bool(
+                (raw_obj.get("resumed") is False or canon_pre.get("resumed") is False)
+                and not pre_created
+            )
+            pre_summary = (
+                raw_obj.get("state_summary")
+                if isinstance(raw_obj.get("state_summary"), dict)
+                else {}
+            )
+            pre_canon_sum = (
+                canon_pre.get("state_summary")
+                if isinstance(canon_pre.get("state_summary"), dict)
+                else {}
+            )
+            pre_lin_st = str(
+                raw_obj.get("lineage_state")
+                or canon_pre.get("lineage_state")
+                or pre_summary.get("lineage_state")
+                or pre_canon_sum.get("lineage_state")
+                or raw_obj.get("lineage_disposition")
+                or canon_pre.get("lineage_disposition")
+                or ""
+            ).strip().lower()
+            pre_lin_rej = (
+                pre_lin_st.startswith("rejected")
+                or pre_lin_st in {"denied", "invalid", "failed", "error"}
+                or bool(
+                    raw_obj.get("lineage_rejected")
+                    or canon_pre.get("lineage_rejected")
+                )
+            )
+            has_pre_signal = bool(
+                any(
+                    isinstance(v, str) and _UUID_RE.fullmatch(v.strip())
+                    for v in (
+                        raw_obj.get("agent_uuid"),
+                        raw_obj.get("uuid"),
+                        canon_pre.get("agent_uuid"),
+                        canon_pre.get("uuid"),
+                        bound_id_pre.get("agent_uuid"),
+                        bound_id_pre.get("uuid"),
+                        canon_bound_pre.get("agent_uuid"),
+                        canon_bound_pre.get("uuid"),
+                    )
+                )
+                or pre_withheld
+                or pre_arch
+                or pre_res_false
+                or pre_id_status
+                or pre_assur
+                or pre_lin_rej
+            )
+            if has_pre_signal:
+                csidless_non_binding = csidless_non_binding or bool(
+                    pre_withheld or pre_arch or pre_res_false
+                )
+                csidless_weak = csidless_weak or pre_weak
+                csidless_lineage_rej = csidless_lineage_rej or pre_lin_rej
+                csidless_archived = csidless_archived or pre_arch
+                csidless_resumed_false = csidless_resumed_false or bool(
+                    pre_res_false
+                    or raw_obj.get("is_new") is False
+                    or canon_pre.get("is_new") is False
+                )
         parsed = _parse_onboard_json_lines(
             json.dumps(raw_obj),
             fallback_csid=fallback_csid,
@@ -3943,6 +4153,8 @@ def _parse_valid_binding_json_lines(
     if not parsed_results:
         return None
     chosen_res = dict(parsed_results[0])
+    if any(u != chosen_res["uuid"] for u in extra_uuids):
+        return None
     chosen_csid = str(chosen_res.get("client_session_id") or "").strip()
     for alt in parsed_results[1:]:
         if alt["uuid"] != chosen_res["uuid"]:
@@ -3990,6 +4202,27 @@ def _parse_valid_binding_json_lines(
                 chosen_res["_identity_status"] = "archived"
             elif not chosen_res["_positive_mint"] and chosen_res.get("_identity_status") == "created":
                 chosen_res["_identity_status"] = str(alt.get("_identity_status") or "")
+    if csidless_lineage_rej:
+        chosen_res["_lineage_rejected"] = True
+        if chosen_res.get("_used_fallback_csid"):
+            return None
+    if csidless_non_binding:
+        chosen_res["_non_binding"] = True
+        chosen_res["_explicitly_unproven"] = True
+        chosen_res["_positive_mint"] = False
+        chosen_res["_server_proven_identity"] = False
+        chosen_res["_bound_ok"] = False
+        if csidless_archived:
+            chosen_res["_identity_status"] = "archived"
+        elif chosen_res.get("_identity_status") == "created":
+            chosen_res["_identity_status"] = ""
+    if csidless_resumed_false and chosen_res.get("_is_new") is not False:
+        chosen_res["_is_new"] = False
+    if csidless_weak:
+        if not chosen_res.get("_positive_mint"):
+            chosen_res["_explicitly_unproven"] = True
+        chosen_res["_server_proven_identity"] = False
+        chosen_res["_bound_ok"] = False
     return chosen_res
 
 
@@ -4710,7 +4943,7 @@ def collect_codex_commands(
             disabled_file_size = disabled_skip_until
             disabled_tail_sha256 = (
                 prev_dis_tail_sha
-                if (prev_dis_fsize == disabled_skip_until and prev_dis_tail_sha)
+                if (same and prev_dis_fsize == disabled_skip_until and prev_dis_tail_sha)
                 else hashlib.sha256(
                     _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
                 ).hexdigest()[:32]
@@ -6172,23 +6405,10 @@ def _resolve_agy_run_command_cwd(
     return default_cwd, default_bad
 
 
-def collect_agy_commands(
-    payload: Mapping[str, Any],
-    state: Mapping[str, Any] | None,
-    *,
-    slot: str,
-    target_agent_uuid: str = "",
-    target_client_session_id: str = "",
-    bind_ts: float | None = None,
-    refusal_cutoff_ts: float | None = None,
-    is_auto_origin: bool = False,
-    identity_changed: bool = False,
-    ignore_pre_turn_binds: bool = False,
-    skip_watermark_only: bool = False,
-    read_bound: int = _AGY_TRANSCRIPT_TAIL_BYTES,
-    deadline: float | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
-    """Extract unread Antigravity run_command executions for ``slot``."""
+def _resolve_agy_raw_session_id_for_slot(
+    payload: Mapping[str, Any], slot: str
+) -> str | None:
+    """Validate Antigravity raw vs sanitized canonical slot identity."""
     if _has_conflicting_agy_slot_ids(payload):
         return None
     raw_sid = payload.get("session_id")
@@ -6209,8 +6429,34 @@ def collect_agy_commands(
         or (raw_session_id != slot and canonical_slot != slot)
     ):
         return None
+    return raw_session_id
+
+
+def collect_agy_commands(
+    payload: Mapping[str, Any],
+    state: Mapping[str, Any] | None,
+    *,
+    slot: str,
+    target_agent_uuid: str = "",
+    target_client_session_id: str = "",
+    bind_ts: float | None = None,
+    refusal_cutoff_ts: float | None = None,
+    is_auto_origin: bool = False,
+    identity_changed: bool = False,
+    ignore_pre_turn_binds: bool = False,
+    skip_watermark_only: bool = False,
+    read_bound: int = _AGY_TRANSCRIPT_TAIL_BYTES,
+    deadline: float | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    """Extract unread Antigravity run_command executions for ``slot``."""
+    raw_session_id = _resolve_agy_raw_session_id_for_slot(payload, slot)
+    if raw_session_id is None:
+        return None
 
     agy_cwd, agy_cwd_bad = _resolve_agy_payload_cwd(payload)
+    agy_pretool_records = (
+        load_agy_pretool_injections(slot) if target_client_session_id else []
+    )
     transcript_path = ""
     fd: int | None = None
     for cand in _agy_transcript_candidates(payload, raw_session_id, require_slot_bound=True):
@@ -6317,7 +6563,7 @@ def collect_agy_commands(
             agy_dis_fsize = disabled_skip_until
             agy_dis_sha = (
                 prev_agy_dis_sha
-                if (prev_agy_dis_fsize == disabled_skip_until and prev_agy_dis_sha)
+                if (same and prev_agy_dis_fsize == disabled_skip_until and prev_agy_dis_sha)
                 else hashlib.sha256(
                     _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
                 ).hexdigest()[:32]
@@ -6439,6 +6685,16 @@ def collect_agy_commands(
         ent_start: int = 0,
     ) -> tuple[dict[str, Any] | None, bool]:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, last_target_bind_ts, awaiting_in_delta_bind
+        if ent.get("status") not in {"RUNNING", "ERROR"} and not ent.get("error"):
+            ob_is_sp, ob_sp_txt = _read_agy_full_spilled_text(
+                str(ent.get("content") or ""), transcript_path
+            )
+            if ob_is_sp and ob_sp_txt is None:
+                if ob_meta.get("readonly_lookup") != "1":
+                    foreign_tainted = True
+                    scan_incomplete = True
+                    pending_tasks.clear()
+                return None, False
         tool_n = str(ob_meta.get("tool") or "")
         is_rebind = tool_n in {"bind_session", "identity"}
         fb_csid = str(ob_meta.get("requested_csid") or "").strip() if is_rebind else ""
@@ -6533,18 +6789,27 @@ def collect_agy_commands(
             g_idx = 0
             p_step = None
             exp_stepless = False
-        p_gov: dict[str, tuple[str, bool]] = {}
+        p_gov: dict[str, tuple[str, bool, str, str]] = {}
+        sl_consumed_pretool: set[int] = set()
+        sl_last_logged_step: int | None = None
+        sl_batch_prev_step: int | None = None
+        sl_batch_planner_step: int | None = None
         sl_batch_id = 0
         sl_target_batch_id = 0
         for s_start, s_end, s_ent in slice_entries:
             if stop_when_empty and not p_ob and not p_gov:
                 break
+            c_step = _step_int(s_ent)
+            prev_sl_logged = sl_last_logged_step
+            if c_step is not None:
+                sl_last_logged_step = c_step
             if established_cursor and s_end <= prev_offset:
                 continue
             s_type = s_ent.get("type")
-            c_step = _step_int(s_ent)
             if s_type == "PLANNER_RESPONSE":
                 sl_batch_id += 1
+                sl_batch_prev_step = prev_sl_logged
+                sl_batch_planner_step = c_step
                 if _has_binding_ob(p_ob):
                     foreign_tainted = True
                     sl_target_batch_id = 0
@@ -6565,7 +6830,9 @@ def collect_agy_commands(
                         if isinstance(g_c, Mapping):
                             is_g_s, sent_c_s, auto_c_s = _agy_governance_call_sent_csid(g_c)
                             if is_g_s:
-                                p_gov[str(g_i)] = (sent_c_s, auto_c_s)
+                                g_cid_s = str(g_c.get("id") or g_c.get("toolUseId") or "").strip()
+                                g_suf_s = _agy_extract_planner_gov_tool_suffix(g_c)
+                                p_gov[str(g_i)] = (sent_c_s, auto_c_s, g_cid_s, g_suf_s)
                 if p_ob or p_gov:
                     if c_step is not None:
                         p_step = c_step
@@ -6606,6 +6873,22 @@ def collect_agy_commands(
                 ob_m = p_ob.pop(str(g_idx), None)
                 gov_m = p_gov.pop(str(g_idx), None)
                 g_idx += 1
+                obs_inj_sl = ""
+                if (
+                    gov_m is not None
+                    and gov_m[1]
+                    and not gov_m[0]
+                    and agy_pretool_records
+                ):
+                    obs_inj_sl = _match_agy_pretool_injected_csid(
+                        agy_pretool_records,
+                        call_id=gov_m[2],
+                        tool=gov_m[3],
+                        prev_logged_step=sl_batch_prev_step,
+                        planner_step=sl_batch_planner_step,
+                        generic_step=c_step,
+                        consumed_indices=sl_consumed_pretool,
+                    )
                 sl_resp_info: dict[str, Any] | None = None
                 if ob_m is not None:
                     if s_ent.get("status") == "RUNNING":
@@ -6642,7 +6925,7 @@ def collect_agy_commands(
                         except Exception:
                             _sl_cls_dead = None  # type: ignore[assignment]
                         if _sl_cls_dead is not None:
-                            exp_cs, auto_cs = gov_m
+                            exp_cs, auto_cs, _g_cid_s, _g_suf_s = gov_m
                             if _agy_refusal_predates_target_bind(s_ent, exp_cs):
                                 continue
                             same_sl_b = bool(
@@ -6652,7 +6935,13 @@ def collect_agy_commands(
                             in_m_sl = (
                                 (exp_cs == target_client_session_id)
                                 if exp_cs
-                                else bool(auto_cs and not foreign_tainted and not same_sl_b)
+                                else bool(
+                                    auto_cs
+                                    and obs_inj_sl
+                                    and obs_inj_sl == target_client_session_id
+                                    and not foreign_tainted
+                                    and not same_sl_b
+                                )
                             )
                             for d_o in dead_sl_objs:
                                 if (
@@ -7117,6 +7406,10 @@ def collect_agy_commands(
     generic_idx = 0
     planner_batch_id = 0
     target_bind_batch_id = 0
+    main_consumed_pretool: set[int] = set()
+    main_last_logged_step: int | None = None
+    main_batch_prev_step: int | None = None
+    main_batch_planner_step: int | None = None
     prev_batch_step: int | None = None
     expect_stepless_batch = False
     processed_end = init_cursor_floor
@@ -7135,8 +7428,13 @@ def collect_agy_commands(
             break
         step_type = entry.get("type")
         curr_step = _step_int(entry)
+        prev_main_logged = main_last_logged_step
+        if curr_step is not None:
+            main_last_logged_step = curr_step
         if step_type == "PLANNER_RESPONSE":
             planner_batch_id += 1
+            main_batch_prev_step = prev_main_logged
+            main_batch_planner_step = curr_step
             if _has_binding_ob(pending_onboard_batch) and (
                 not established_cursor or abs_end > prev_offset
             ):
@@ -7169,7 +7467,9 @@ def collect_agy_commands(
                     if isinstance(g_call, Mapping):
                         is_g, sent_c, auto_c = _agy_governance_call_sent_csid(g_call)
                         if is_g:
-                            pending_gov_batch[str(g_i)] = (sent_c, auto_c)
+                            g_cid_m = str(g_call.get("id") or g_call.get("toolUseId") or "").strip()
+                            g_suf_m = _agy_extract_planner_gov_tool_suffix(g_call)
+                            pending_gov_batch[str(g_i)] = (sent_c, auto_c, g_cid_m, g_suf_m)
             has_tracked_call = bool(pending_onboard_batch or pending_gov_batch)
             if isinstance(raw_calls, list):
                 for idx, call in enumerate(raw_calls):
@@ -7256,6 +7556,22 @@ def collect_agy_commands(
             gov_meta = pending_gov_batch.pop(slot_key_str, None)
             cmd_meta = pending_batch.pop(slot_key_str, None)
             generic_idx += 1
+            obs_inj_main = ""
+            if (
+                gov_meta is not None
+                and gov_meta[1]
+                and not gov_meta[0]
+                and agy_pretool_records
+            ):
+                obs_inj_main = _match_agy_pretool_injected_csid(
+                    agy_pretool_records,
+                    call_id=gov_meta[2],
+                    tool=gov_meta[3],
+                    prev_logged_step=main_batch_prev_step,
+                    planner_step=main_batch_planner_step,
+                    generic_step=curr_step,
+                    consumed_indices=main_consumed_pretool,
+                )
             if abs_end <= effective_agy_floor:
                 continue
             onboard_resp_info: dict[str, Any] | None = None
@@ -7267,52 +7583,66 @@ def collect_agy_commands(
                         invocations.clear()
                         pending_tasks.clear()
                 else:
-                    ob_tool = str(onboard_meta.get("tool") or "")
-                    is_agy_rebind = ob_tool in {"bind_session", "identity"}
-                    fb_agy_csid = (
-                        str(onboard_meta.get("requested_csid") or "").strip()
-                        if is_agy_rebind
-                        else ""
-                    )
-                    onboard_resp_info = _extract_valid_agy_binding_response(
-                        entry,
-                        transcript_path,
-                        fallback_csid=fb_agy_csid,
-                        allow_empty_csid=is_agy_rebind,
-                        tool_hint=ob_tool,
-                    )
-                    was_agy_tainted = foreign_tainted
-                    changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
-                        onboard_resp_info,
-                        tool=onboard_meta["tool"],
-                        prior_seen_uuid=seen_bound_uuid,
-                        target_agent_uuid=target_agent_uuid,
-                        target_client_session_id=target_client_session_id,
-                        prior_tainted=foreign_tainted,
-                        legacy_identity_resume=(
-                            onboard_meta.get("legacy_identity_resume") == "1"
-                        ),
-                    )
-                    if foreign_tainted:
-                        target_bind_batch_id = 0
-                    if changed:
-                        invocations.clear()
-                        pending_tasks.clear()
-                    if changed or (was_agy_tainted and confirmed):
-                        _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
-                            entry, str(entry.get("content") or "")
+                    ob_main_sp = False
+                    ob_main_sp_txt: str | None = None
+                    if entry.get("status") != "ERROR" and not entry.get("error"):
+                        ob_main_sp, ob_main_sp_txt = _read_agy_full_spilled_text(
+                            str(entry.get("content") or ""), transcript_path
                         )
-                        if ob_end_ts is not None:
-                            last_target_bind_ts = (
-                                ob_end_ts
-                                if last_target_bind_ts is None
-                                else max(last_target_bind_ts, ob_end_ts)
+                    if ob_main_sp and ob_main_sp_txt is None:
+                        if onboard_meta.get("readonly_lookup") != "1":
+                            foreign_tainted = True
+                            scan_incomplete = True
+                            target_bind_batch_id = 0
+                            invocations.clear()
+                            pending_tasks.clear()
+                    else:
+                        ob_tool = str(onboard_meta.get("tool") or "")
+                        is_agy_rebind = ob_tool in {"bind_session", "identity"}
+                        fb_agy_csid = (
+                            str(onboard_meta.get("requested_csid") or "").strip()
+                            if is_agy_rebind
+                            else ""
+                        )
+                        onboard_resp_info = _extract_valid_agy_binding_response(
+                            entry,
+                            transcript_path,
+                            fallback_csid=fb_agy_csid,
+                            allow_empty_csid=is_agy_rebind,
+                            tool_hint=ob_tool,
+                        )
+                        was_agy_tainted = foreign_tainted
+                        changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
+                            onboard_resp_info,
+                            tool=onboard_meta["tool"],
+                            prior_seen_uuid=seen_bound_uuid,
+                            target_agent_uuid=target_agent_uuid,
+                            target_client_session_id=target_client_session_id,
+                            prior_tainted=foreign_tainted,
+                            legacy_identity_resume=(
+                                onboard_meta.get("legacy_identity_resume") == "1"
+                            ),
+                        )
+                        if foreign_tainted:
+                            target_bind_batch_id = 0
+                        if changed:
+                            invocations.clear()
+                            pending_tasks.clear()
+                        if changed or (was_agy_tainted and confirmed):
+                            _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
+                                entry, str(entry.get("content") or "")
                             )
-                    if confirmed:
-                        target_bind_batch_id = planner_batch_id
-                        awaiting_in_delta_bind = False
-                        if max_corrupt_offset is None or abs_start > max_corrupt_offset:
-                            scan_incomplete = False
+                            if ob_end_ts is not None:
+                                last_target_bind_ts = (
+                                    ob_end_ts
+                                    if last_target_bind_ts is None
+                                    else max(last_target_bind_ts, ob_end_ts)
+                                )
+                        if confirmed:
+                            target_bind_batch_id = planner_batch_id
+                            awaiting_in_delta_bind = False
+                            if max_corrupt_offset is None or abs_start > max_corrupt_offset:
+                                scan_incomplete = False
             if (
                 gov_meta is not None
                 and onboard_resp_info is None
@@ -7334,7 +7664,7 @@ def collect_agy_commands(
                     except Exception:
                         _agy_cls_dead = None  # type: ignore[assignment]
                     if _agy_cls_dead is not None:
-                        exp_c, auto_c = gov_meta
+                        exp_c, auto_c, _g_cid_m, _g_suf_m = gov_meta
                         if not _agy_refusal_predates_target_bind(entry, exp_c):
                             same_batch_as_target_bind = bool(
                                 target_bind_batch_id > 0
@@ -7343,7 +7673,13 @@ def collect_agy_commands(
                             in_match = (
                                 (exp_c == target_client_session_id)
                                 if exp_c
-                                else bool(auto_c and not foreign_tainted and not same_batch_as_target_bind)
+                                else bool(
+                                    auto_c
+                                    and obs_inj_main
+                                    and obs_inj_main == target_client_session_id
+                                    and not foreign_tainted
+                                    and not same_batch_as_target_bind
+                                )
                             )
                             for d_obj in dead_agy_objs:
                                 if (
@@ -8145,14 +8481,10 @@ def _probe_disabled_transcript_fingerprint(
                 return None
             fd = _open_trusted_codex_jsonl_fd(t_path, home=home)
         elif host == "agy":
-            if _has_conflicting_agy_slot_ids(payload):
+            raw_sess_id = _resolve_agy_raw_session_id_for_slot(payload, slot)
+            if raw_sess_id is None:
                 return None
-            sess_id = str(
-                payload.get("conversationId") or payload.get("session_id") or ""
-            ).strip()
-            if not sess_id or sess_id != slot:
-                return None
-            for cand in _agy_transcript_candidates(payload, slot, require_slot_bound=True):
+            for cand in _agy_transcript_candidates(payload, raw_sess_id, require_slot_bound=True):
                 opened = _open_regular_transcript_fd(cand, check_write_bits=True)
                 if opened is not None:
                     fd = opened

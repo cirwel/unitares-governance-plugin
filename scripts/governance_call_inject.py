@@ -1254,12 +1254,33 @@ def _agy_effective_binding_with_eviction(
     data: dict, raw: str, *, in_flight_tool_suffix: str = ""
 ) -> tuple[dict, str, dict | None]:
     """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
+    binding, state, evicted, _slot, _cid, _lstep = _agy_effective_binding_with_meta(
+        data, raw, in_flight_tool_suffix=in_flight_tool_suffix
+    )
+    return binding, state, evicted
+
+
+def _agy_effective_binding_with_meta(
+    data: dict, raw: str, *, in_flight_tool_suffix: str = ""
+) -> tuple[dict, str, dict | None, str, str, int | None]:
+    """Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step)``."""
     try:
         from stop_hook_event import _has_conflicting_agy_slot_ids
     except ModuleNotFoundError:
         from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
     if _has_conflicting_agy_slot_ids(data):
-        return {}, "conflicting_slot", None
+        return {}, "conflicting_slot", None, "", "", None
+
+    raw_tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
+    raw_if_id = (
+        raw_tc.get("id")
+        or raw_tc.get("toolUseId")
+        or data.get("tool_use_id")
+        or data.get("toolUseId")
+        or ""
+    )
+    in_flight_call_id = raw_if_id.strip() if isinstance(raw_if_id, str) else ""
+    last_step: int | None = None
 
     cached: dict = {}
     prior_cached: dict = {}
@@ -1303,6 +1324,7 @@ def _agy_effective_binding_with_eviction(
         is_idle_cache = False
         slot = None
 
+    slot_str = slot or ""
     if slot:
         try:
             try:
@@ -1316,16 +1338,6 @@ def _agy_effective_binding_with_eviction(
                     resolve_agy_turn_candidates,
                 )
 
-            raw_tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
-            raw_if_id = (
-                raw_tc.get("id")
-                or raw_tc.get("toolUseId")
-                or data.get("tool_use_id")
-                or data.get("toolUseId")
-                or ""
-            )
-            in_flight_call_id = raw_if_id.strip() if isinstance(raw_if_id, str) else ""
-
             inspection = _inspect_current_turn_agy_onboards_internal(
                 data,
                 require_slot_bound=True,
@@ -1333,6 +1345,7 @@ def _agy_effective_binding_with_eviction(
                 in_flight_call_id=in_flight_call_id,
                 in_flight_tool_suffix=in_flight_tool_suffix,
             )
+            last_step = inspection.last_step
             prior_is_rejected = bool(
                 isinstance(prior_cached, dict)
                 and prior_cached.get("prior_process") is True
@@ -1341,10 +1354,17 @@ def _agy_effective_binding_with_eviction(
             )
             if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
-                    return cached, "truncated", None
+                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle", None
-                return {}, "truncated", (prior_cached if prior_is_rejected else None)
+                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
+                return (
+                    {},
+                    "truncated",
+                    (prior_cached if prior_is_rejected else None),
+                    slot_str,
+                    in_flight_call_id,
+                    last_step,
+                )
             candidates = inspection.candidates
             refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
@@ -1361,17 +1381,17 @@ def _agy_effective_binding_with_eviction(
                         refusal_steps=refusal_steps,
                     )
                     if chosen and chosen.get("prior_process") is True:
-                        return {}, "truncated", chosen
+                        return {}, "truncated", chosen, slot_str, in_flight_call_id, last_step
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()
                         and str(chosen.get("client_session_id") or "").strip()
                     ):
-                        return chosen, "turn_transcript", None
+                        return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step
                     if matched:
-                        return cached, "live", None
+                        return cached, "live", None, slot_str, in_flight_call_id, last_step
                 elif is_idle_cache and cached and (candidates or refusal_steps):
-                    chosen_idle, _ = resolve_agy_turn_candidates(
+                    chosen_idle, matched_idle = resolve_agy_turn_candidates(
                         candidates,
                         current=cached,
                         inherited=True,
@@ -1381,7 +1401,15 @@ def _agy_effective_binding_with_eviction(
                         return_in_turn_eviction=True,
                     )
                     if chosen_idle and chosen_idle.get("prior_process") is True:
-                        return {}, "truncated", chosen_idle
+                        return {}, "truncated", chosen_idle, slot_str, in_flight_call_id, last_step
+                    if (
+                        chosen_idle
+                        and str(chosen_idle.get("uuid") or "").strip()
+                        and str(chosen_idle.get("client_session_id") or "").strip()
+                    ):
+                        return chosen_idle, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                    if matched_idle:
+                        return cached, "turn_transcript", None, slot_str, in_flight_call_id, last_step
                 elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
                     chosen_tr, _ = resolve_agy_turn_candidates(
                         candidates,
@@ -1393,14 +1421,21 @@ def _agy_effective_binding_with_eviction(
                         return_in_turn_eviction=True,
                     )
                     if chosen_tr and chosen_tr.get("prior_process") is True:
-                        return {}, "truncated", chosen_tr
+                        return {}, "truncated", chosen_tr, slot_str, in_flight_call_id, last_step
                 if is_live_cache and cached:
-                    return cached, "truncated", None
+                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle", None
-                return {}, "truncated", (prior_cached if prior_is_rejected else None)
+                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
+                return (
+                    {},
+                    "truncated",
+                    (prior_cached if prior_is_rejected else None),
+                    slot_str,
+                    in_flight_call_id,
+                    last_step,
+                )
             if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
-                chosen, _ = resolve_agy_turn_candidates(
+                chosen, matched = resolve_agy_turn_candidates(
                     candidates,
                     current=(
                         cached
@@ -1413,25 +1448,34 @@ def _agy_effective_binding_with_eviction(
                     return_in_turn_eviction=True,
                 )
                 if chosen and chosen.get("prior_process") is True:
-                    return {}, "none", chosen
+                    return {}, "none", chosen, slot_str, in_flight_call_id, last_step
                 if (
                     chosen
                     and str(chosen.get("uuid") or "").strip()
                     and str(chosen.get("client_session_id") or "").strip()
                 ):
-                    return chosen, "turn_transcript", None
+                    return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                if matched and (is_live_cache or is_idle_cache) and cached:
+                    return (
+                        cached,
+                        ("live" if is_live_cache else "turn_transcript"),
+                        None,
+                        slot_str,
+                        in_flight_call_id,
+                        last_step,
+                    )
         except Exception:
             if is_live_cache and cached:
-                return cached, "truncated", None
+                return cached, "truncated", None, slot_str, in_flight_call_id, last_step
             if is_idle_cache and cached:
-                return cached, "truncated_idle", None
-            return {}, "truncated", None
+                return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
+            return {}, "truncated", None, slot_str, in_flight_call_id, last_step
 
     if is_live_cache and cached:
-        return cached, "live", None
+        return cached, "live", None, slot_str, in_flight_call_id, last_step
     if is_idle_cache and cached:
-        return cached, "idle", None
-    return {}, "none", None
+        return cached, "idle", None, slot_str, in_flight_call_id, last_step
+    return {}, "none", None, slot_str, in_flight_call_id, last_step
 
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
@@ -1483,7 +1527,14 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if gw_inner:
             eff_in_flight_suffix = gw_inner
 
-    binding, binding_state, evicted_binding = _agy_effective_binding_with_eviction(
+    (
+        binding,
+        binding_state,
+        evicted_binding,
+        obs_slot,
+        obs_call_id,
+        obs_last_step,
+    ) = _agy_effective_binding_with_meta(
         data, raw, in_flight_tool_suffix=eff_in_flight_suffix
     )
     if binding_state == "conflicting_slot":
@@ -1714,11 +1765,30 @@ def _decide_agy(data: dict, raw: str) -> dict:
         except Exception:
             updated = dict(tool_input)
 
-    if not _has_proof_field(tool_input) and can_inject:
+    injected_sid = ""
+    has_caller_proof = _has_proof_field(tool_input)
+    if not has_caller_proof and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
             updated["client_session_id"] = sid
+            injected_sid = sid
             changed = True
+
+    if not has_caller_proof and obs_slot:
+        try:
+            try:
+                from stop_hook_event import record_agy_pretool_injection
+            except ModuleNotFoundError:
+                from scripts.stop_hook_event import record_agy_pretool_injection
+            record_agy_pretool_injection(
+                obs_slot,
+                call_id=obs_call_id,
+                tool=eff_in_flight_suffix,
+                last_step=obs_last_step,
+                csid=injected_sid,
+            )
+        except Exception:
+            pass
 
     if not changed:
         return allow
