@@ -1152,7 +1152,7 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                         refusal_steps=refusal_steps,
                     )
                     if chosen and chosen.get("prior_process") is True:
-                        return {}, "none"
+                        return {}, ("truncated" if candidates else "none")
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()

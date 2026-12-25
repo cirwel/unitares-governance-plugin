@@ -8252,3 +8252,332 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     assert v_exit5["emit"] == "none"
     assert v_exit5["kind"] == "no_run"
     assert v_exit5["suppress_reason"] == "pytest_no_tests_collected"
+
+
+def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switch_eviction_sibling_ambiguity_sticky_truncated_eviction_and_legacy_rejected_mint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stale_binding as sb  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    host_anchor = sb.current_host_process_anchor()
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "eeeeeeee-1111-4222-8333-eeeeeeeeeeee"
+    uuid_c = "ffffffff-1111-4222-8333-ffffffffffff"
+
+    # 1) Claude P1: Keep-turn-open Stop-hook block after A's refusal + mint B + Stop #1 committing B:
+    #    - Subsequent PreToolUse and Stop #2 in the still-open turn MUST keep B (not replay A's old refusal)!
+    #    - A new refusal AFTER B's mint (`seq=3 > seq=2`) MUST still evict B!
+    sb_slot = f"{SLOT}-r28-stop-block"
+    sb_ws = tmp_path / "sb_ws"
+    sb_ws.mkdir()
+    _seed_home_slot_cache(tmp_path, sb_slot, uuid=UUID, csid=CSID)
+    sb_brain, sb_tr = _trusted_agy_paths(tmp_path, monkeypatch, sb_slot)
+    sb_base = {"conversationId": sb_slot, "artifactDirectoryPath": str(sb_brain)}
+    _append(
+        sb_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-a", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sb-b", "is_new": True}),
+        },
+    )
+    # Stop #1 commits B:
+    assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
+    # Another Stop hook blocks termination so the turn stays open (no new USER_INPUT); PreToolUse & Stop #2 run with current=B:
+    cws_check = {**sb_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
+    dec_after_block = gci._decide_agy(cws_check, json.dumps(cws_check))
+    assert dec_after_block["decision"] == "allow"
+    assert dec_after_block["overwrite"]["client_session_id"] == "agent-sb-b"
+    assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
+    eff_b_live, eff_b_state = gci._agy_effective_binding(sb_base, json.dumps(sb_base))
+    assert eff_b_state == "live" and eff_b_live["client_session_id"] == "agent-sb-b"
+    # Now a NEW refusal of B arrives at steps 6-7 (`turn_seq > B._turn_seq`): B MUST be evicted!
+    _append(
+        sb_tr,
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-b-dead", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t3_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    assert gci._agy_effective_binding(sb_base, json.dumps(sb_base)) == ({}, "none")
+
+    # 2) Codex P1 #1: Disabled test outcomes MUST NOT be uploaded after transcript inode rotation!
+    rot_slot = f"{SLOT}-r28-dis-rot"
+    _seed_home_slot_cache(tmp_path, rot_slot, uuid=UUID, csid=CSID)
+    rot_tr1 = _codex_rollout_path(tmp_path, "rollout-r28-rot-ino1.jsonl")
+    rot_tr2 = _codex_rollout_path(tmp_path, "rollout-r28-rot-ino2.jsonl")
+    rot_dis_cmd = _codex_cmd("call-dis-rot1", "pytest tests/test_off_rotated.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rot_slot, timestamp=t1_iso)
+    rot_dis_cmd["payload"]["turn_id"] = "t-rot-1"
+    rot_rows = [
+        {"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rot-1"}},
+        rot_dis_cmd,
+    ]
+    _append(rot_tr1, *rot_rows)
+    _append(rot_tr2, *rot_rows)
+    assert rot_tr1.stat().st_ino != rot_tr2.stat().st_ino
+    rot_posts: list[dict] = []
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert (
+        to.run(
+            json.dumps({"session_id": rot_slot, "transcript_path": str(rot_tr1)}),
+            slot=rot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: rot_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    assert (
+        to.run(
+            json.dumps({"session_id": rot_slot, "transcript_path": str(rot_tr2)}),
+            slot=rot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: rot_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_nothing_new"
+    )
+    assert rot_posts == []
+
+    # 3) Codex P1 #2: Live identity A -> legitimate declared lineage switch to B -> terminal refusal of B
+    #    (both explicit B CSID and auto-injected CSID) evicts B without leaving or blaming A!
+    for explicit_b in (True, False):
+        sw_slot = f"{SLOT}-r28-sw-ev-{'exp' if explicit_b else 'inj'}"
+        _seed_home_slot_cache(tmp_path, sw_slot, uuid=UUID, csid=CSID)
+        sw_brain, sw_tr = _trusted_agy_paths(tmp_path, monkeypatch, sw_slot)
+        sw_sync_args = {"client_session_id": "agent-sw-b"} if explicit_b else {}
+        _append(
+            sw_tr,
+            {"step_index": 1, "type": "USER_INPUT", "user_input": "handoff"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "sw-1",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "completed_at": t1_iso,
+                "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sw-b", "is_new": True}),
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"id": "sy-b", "name": "mcp_unitares-governance_sync_state", "args": sw_sync_args}],
+            },
+            {
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "DONE",
+                "completed_at": t2_iso,
+                "content": json.dumps(
+                    {
+                        "refused": True,
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                        "reason": "no_such_agent",
+                    }
+                ),
+            },
+        )
+        sw_base = {"conversationId": sw_slot, "artifactDirectoryPath": str(sw_brain)}
+        sw_info = she._inspect_current_turn_agy_onboards_internal(sw_base)
+        sw_res, _ = she.resolve_agy_turn_candidates(
+            sw_info.candidates,
+            current={"uuid": UUID, "client_session_id": CSID, "prior_process": False, "schema_version": 2, "slot": sw_slot},
+            inherited=False,
+            slot=sw_slot,
+            refusal_steps=sw_info.refusal_steps,
+        )
+        assert sw_res is not None
+        assert sw_res["prior_process"] is True
+        assert sw_res["uuid"] == uuid_b
+        assert sw_res["rejected_binding"] == f"{uuid_b}:agent-sw-b"
+        assert gci._agy_effective_binding(sw_base, json.dumps(sw_base)) == ({}, "none")
+
+    # 4) Codex P1 #3: Sibling session `(UUID, "cs-sibling")` -> intervening foreign `(uuid_c, "cs-c")` ->
+    #    UUID-only `bind_session` response MUST NOT confirm `(UUID, CSID)`, whereas explicit `CSID` does!
+    sib_resp = to._parse_valid_binding_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": UUID,
+                "client_session_id": "agent-sibling-other",
+                "resumed": True,
+                "session_resolution_source": "explicit_client_session_id",
+            }
+        )
+    )
+    for_resp = to._parse_valid_binding_json_lines(
+        json.dumps({"success": True, "agent_uuid": uuid_c, "client_session_id": "agent-foreign-c", "is_new": True})
+    )
+    uuid_only_bind = to._parse_valid_binding_json_lines(
+        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+        allow_empty_csid=True,
+        tool_hint="bind_session",
+    )
+    explicit_bind = to._parse_valid_binding_json_lines(
+        json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+        fallback_csid=CSID,
+        allow_empty_csid=True,
+        tool_hint="bind_session",
+    )
+    _, t_s1, seen_s1, conf_s1 = to._apply_slot_binding_event(
+        sib_resp, tool="identity", prior_seen_uuid="", target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=False
+    )
+    assert t_s1 is True and conf_s1 is False
+    _, t_s2, seen_s2, conf_s2 = to._apply_slot_binding_event(
+        for_resp, tool="start_session", prior_seen_uuid=seen_s1, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s1
+    )
+    assert t_s2 is True and conf_s2 is False
+    _, t_s3, seen_s3, conf_s3 = to._apply_slot_binding_event(
+        uuid_only_bind, tool="bind_session", prior_seen_uuid=seen_s2, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s2
+    )
+    assert t_s3 is True and conf_s3 is False
+    _, t_s4, seen_s4, conf_s4 = to._apply_slot_binding_event(
+        explicit_bind, tool="bind_session", prior_seen_uuid=seen_s3, target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=t_s3
+    )
+    assert t_s4 is False and conf_s4 is True and seen_s4 == f"{UUID}:{CSID}"
+
+    # 5) Codex P1 #4: Truncated turn (`truncated_without_start=True`) with visible terminal eviction of live A
+    #    followed by a recovery candidate B MUST NOT discard A's eviction!
+    tr_slot = f"{SLOT}-r28-trunc-ev"
+    tr_ws = tmp_path / "tr_ws"
+    tr_ws.mkdir()
+    _seed_home_slot_cache(tmp_path, tr_slot, uuid=UUID, csid=CSID)
+    tr_brain, tr_tr = _trusted_agy_paths(tmp_path, monkeypatch, tr_slot)
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2048)
+    _append(
+        tr_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "start"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "response": "x" * 4096},
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-tr", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m-tr-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-tr-b", "is_new": True}),
+        },
+    )
+    tr_base = {"conversationId": tr_slot, "artifactDirectoryPath": str(tr_brain)}
+    assert gci._agy_effective_binding(tr_base, json.dumps(tr_base)) == ({}, "truncated")
+    assert she._recover_agy_identity_with_status(tr_base, workspace=tr_ws, slot=tr_slot) == she._RECOVER_INCONCLUSIVE
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    tr_home_cache = json.loads((tmp_path / ".unitares" / _slot_filename(tr_slot)).read_text(encoding="utf-8"))
+    assert tr_home_cache["prior_process"] is True
+    assert tr_home_cache["prior_process_reason"] == "server_rejected"
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
+
+    # 6) Codex P2 #5: Pre-upgrade `server_rejected` cache lacking `rejected_at` CAN recover via a fresh
+    #    distinct-identity mint (`start_session(force_new=True)`), while still rejecting same-UUID `bind_session`:
+    legacy_rej = {
+        "uuid": UUID,
+        "client_session_id": CSID,
+        "prior_process": True,
+        "prior_process_reason": "server_rejected",
+        "rejected_binding": f"{UUID}:{CSID}",
+        "rejected_host_proc": host_anchor,
+        "schema_version": 2,
+        "slot": SLOT,
+    }
+    fresh_leg_cand = she._parse_onboard_json_lines(
+        json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-leg-fresh", "is_new": True})
+    )
+    assert fresh_leg_cand is not None
+    fresh_leg_cand["_step_bound_at"] = t3_iso
+    res_leg_mint, _ = she.resolve_agy_turn_candidates(
+        [(fresh_leg_cand, {"tool": "start_session"})],
+        current=legacy_rej,
+        inherited=True,
+        slot=SLOT,
+    )
+    assert res_leg_mint is not None
+    assert res_leg_mint["uuid"] == uuid_b
+    assert res_leg_mint["prior_process"] is False

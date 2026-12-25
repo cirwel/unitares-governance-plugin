@@ -3513,6 +3513,9 @@ def _extract_valid_agy_binding_response(
     return None
 
 
+_SIBLING_AMBIGUOUS_TAG = "|sibling_ambiguous"
+
+
 def _apply_slot_binding_event(
     resp_info: Mapping[str, Any] | None,
     *,
@@ -3538,11 +3541,29 @@ def _apply_slot_binding_event(
         if (target_agent_uuid and target_client_session_id)
         else target_agent_uuid
     )
-    same_uuid_sibling_taint = (
+    had_sibling_tag = prior_seen_uuid.endswith(_SIBLING_AMBIGUOUS_TAG)
+    base_prior_seen = (
+        prior_seen_uuid[: -len(_SIBLING_AMBIGUOUS_TAG)]
+        if had_sibling_tag
+        else prior_seen_uuid
+    )
+    same_uuid_sibling_taint = bool(
         prior_tainted
         and bool(target_client_session_id)
-        and prior_seen_uuid.startswith(f"{target_agent_uuid}:")
-        and prior_seen_uuid != target_pair
+        and (
+            had_sibling_tag
+            or (
+                base_prior_seen.startswith(f"{target_agent_uuid}:")
+                and base_prior_seen != target_pair
+            )
+        )
+    )
+    is_current_sibling = bool(
+        target_agent_uuid
+        and target_client_session_id
+        and cand_uuid == target_agent_uuid
+        and bool(cand_csid)
+        and cand_csid != target_client_session_id
     )
     matches_target = bool(
         target_agent_uuid
@@ -3559,6 +3580,17 @@ def _apply_slot_binding_event(
         else (target_client_session_id if matches_target else "")
     )
     cand_pair = f"{cand_uuid}:{eff_csid}" if target_client_session_id else cand_uuid
+
+    def _tainted_pair(pair: str) -> str:
+        base_p = (
+            pair[: -len(_SIBLING_AMBIGUOUS_TAG)]
+            if pair.endswith(_SIBLING_AMBIGUOUS_TAG)
+            else pair
+        )
+        if same_uuid_sibling_taint or is_current_sibling:
+            return f"{base_p}{_SIBLING_AMBIGUOUS_TAG}"
+        return base_p
+
     is_new = resp_info.get("_is_new")
     non_binding = bool(resp_info.get("_non_binding"))
     explicitly_unproven = bool(resp_info.get("_explicitly_unproven"))
@@ -3572,7 +3604,7 @@ def _apply_slot_binding_event(
     )
     if resp_info.get("_lineage_rejected"):
         if target_agent_uuid and not matches_target:
-            return False, True, cand_pair, False
+            return False, True, _tainted_pair(cand_pair), False
         if (
             not prior_tainted
             and positive_mint
@@ -3580,7 +3612,12 @@ def _apply_slot_binding_event(
             and (not target_agent_uuid or matches_target)
         ):
             return True, False, cand_pair, True
-        return False, prior_tainted, prior_seen_uuid, False
+        return (
+            False,
+            prior_tainted,
+            (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+            False,
+        )
     is_fresh_mint = bool(
         not non_binding
         and not explicitly_unproven
@@ -3630,20 +3667,30 @@ def _apply_slot_binding_event(
     if target_agent_uuid:
         if not matches_target:
             if not proven_bind and tool == "identity":
-                return False, prior_tainted, prior_seen_uuid, False
-            return False, True, cand_pair, False
+                return (
+                    False,
+                    prior_tainted,
+                    (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+                    False,
+                )
+            return False, True, _tainted_pair(cand_pair), False
         if not proven_bind:
-            return False, prior_tainted, prior_seen_uuid, False
+            return (
+                False,
+                prior_tainted,
+                (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+                False,
+            )
         if (
             is_fresh_mint
             or (
                 tool == "bind_session"
-                and prior_seen_uuid != target_pair
+                and base_prior_seen != target_pair
                 and not prior_tainted
             )
             or (
-                prior_seen_uuid
-                and prior_seen_uuid != target_pair
+                base_prior_seen
+                and base_prior_seen != target_pair
                 and not prior_tainted
             )
         ):
@@ -3653,9 +3700,9 @@ def _apply_slot_binding_event(
         return False, prior_tainted, prior_seen_uuid, False
     if is_fresh_mint:
         return True, False, cand_pair, True
-    if prior_seen_uuid and cand_pair != prior_seen_uuid:
+    if base_prior_seen and cand_pair != base_prior_seen:
         return True, False, cand_pair, True
-    return False, False, (cand_pair or prior_seen_uuid), True
+    return False, False, (cand_pair or base_prior_seen), True
 
 
 def _codex_raw_command_passes_prefilter(raw_cmd: Any) -> str | list[str] | None:
@@ -4057,7 +4104,7 @@ def collect_codex_commands(
             if isinstance(raw_cl_start, int) and not isinstance(raw_cl_start, bool) and raw_cl_start >= 0
             else 0
         )
-        raw_prev_dis_ts = previous.get("disabled_skip_until_ts") if same else None
+        raw_prev_dis_ts = previous.get("disabled_skip_until_ts")
         disabled_skip_until_ts: float | None = (
             float(raw_prev_dis_ts)
             if isinstance(raw_prev_dis_ts, (int, float)) and not isinstance(raw_prev_dis_ts, bool)
@@ -4120,6 +4167,13 @@ def collect_codex_commands(
         if same and isinstance(previous.get("known_turn_ids"), list)
         else []
     )
+    disabled_turn_ids = (
+        [str(x) for x in previous.get("disabled_turn_ids", []) if isinstance(x, str) and x][
+            -MAX_EXCLUDED_TURNS:
+        ]
+        if isinstance(previous.get("disabled_turn_ids"), list)
+        else []
+    )
     excluded_turn_ids = (
         [str(x) for x in previous.get("excluded_turn_ids", []) if isinstance(x, str) and x][
             -MAX_EXCLUDED_TURNS:
@@ -4127,13 +4181,8 @@ def collect_codex_commands(
         if same and isinstance(previous.get("excluded_turn_ids"), list)
         else []
     )
-    disabled_turn_ids = (
-        [str(x) for x in previous.get("disabled_turn_ids", []) if isinstance(x, str) and x][
-            -MAX_EXCLUDED_TURNS:
-        ]
-        if same and isinstance(previous.get("disabled_turn_ids"), list)
-        else []
-    )
+    for dtid in disabled_turn_ids:
+        _append_bounded_unique(excluded_turn_ids, dtid, MAX_EXCLUDED_TURNS)
     awaiting_post_rebind_turn = bool(
         same and previous.get("awaiting_post_rebind_turn") is True
     )
@@ -4152,7 +4201,7 @@ def collect_codex_commands(
             for x in previous.get("tainted_call_ids", [])
             if isinstance(x, str) and x
         ][-128:]
-        if same and isinstance(previous.get("tainted_call_ids"), list)
+        if isinstance(previous.get("tainted_call_ids"), list)
         else []
     )
     seen_bound_uuid = (
@@ -4549,6 +4598,22 @@ def collect_codex_commands(
                 ):
                     it_done = p.get("item")
                     it_tid = str(p.get("turn_id") or "").strip()
+                    if (
+                        (skip_watermark_only or _gs < disabled_skip_until)
+                        and isinstance(it_done, dict)
+                        and it_done.get("type") == "CommandExecution"
+                    ):
+                        dis_cid = it_done.get("id")
+                        if (
+                            isinstance(dis_cid, str)
+                            and dis_cid
+                            and _codex_raw_command_passes_prefilter(it_done.get("command"))
+                            is not None
+                        ):
+                            dis_key = hashlib.sha256(dis_cid.encode("utf-8")).hexdigest()
+                            _append_bounded_unique(
+                                completed, dis_key, MAX_COMPLETED_TEST_IDS
+                            )
                     if (
                         not skip_watermark_only
                         and _gs >= disabled_skip_until
@@ -4963,14 +5028,19 @@ def collect_codex_commands(
             if isinstance(item_tid_raw, str) and item_tid_raw.strip()
             else ""
         )
+        is_disabled_turn_item = bool(item_tid and item_tid in disabled_turn_set)
         if known_turn_ids or excluded_set:
-            if not item_tid or item_tid in excluded_set:
+            if not item_tid or (item_tid in excluded_set and not is_disabled_turn_item):
                 processed_end = max(processed_end, entry_end)
                 continue
-            if known_turn_ids and item_tid not in known_turn_ids:
+            if (
+                known_turn_ids
+                and item_tid not in known_turn_ids
+                and not is_disabled_turn_item
+            ):
                 processed_end = max(processed_end, entry_end)
                 continue
-        elif item_tid and item_tid in excluded_set:
+        elif item_tid and item_tid in excluded_set and not is_disabled_turn_item:
             processed_end = max(processed_end, entry_end)
             continue
 
@@ -5054,6 +5124,7 @@ def collect_codex_commands(
         if (
             skip_watermark_only
             or entry_start < disabled_skip_until
+            or is_disabled_turn_item
             or foreign_tainted
             or scan_incomplete
             or was_tainted_start
@@ -6145,6 +6216,17 @@ def collect_agy_commands(
             if bg_match:
                 task_id = bg_match.group(1).rstrip(".,;:)")
                 if (
+                    skip_watermark_only
+                    or batch_planner_start < disabled_skip_until
+                    or abs_start < disabled_skip_until
+                ) and task_id.startswith(f"{slot}/task-"):
+                    dis_bg_key = hashlib.sha256(
+                        f"bg:{task_id}".encode("utf-8")
+                    ).hexdigest()
+                    if dis_bg_key not in seen:
+                        seen.add(dis_bg_key)
+                        completed.append(dis_bg_key)
+                elif (
                     not skip_watermark_only
                     and batch_planner_start >= disabled_skip_until
                     and abs_start >= disabled_skip_until

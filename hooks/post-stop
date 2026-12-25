@@ -254,7 +254,7 @@ if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_
       --recover-agy-identity \
       --workspace "${LOOKUP_WORKSPACE}" \
       --slot "${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
-  if [[ "${AGY_RECOVER_RC}" -eq 0 ]]; then
+  if [[ "${AGY_RECOVER_RC}" -eq 0 || "${AGY_RECOVER_RC}" -eq 3 ]]; then
     eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
   fi
 fi
