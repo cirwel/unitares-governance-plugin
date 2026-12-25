@@ -414,6 +414,7 @@ def run_onboard(
     bootstrap: bool = False,
     host_harness: str | None = None,
     host_session_id: str | None = None,
+    raw_host_session_id: str | None = None,
     host_session_dir: Path | None = None,
     post_json: Callable[[str, dict, float, str | None], dict] = _post_json,
     read_cache: Callable[..., dict] = _read_cache,
@@ -446,19 +447,30 @@ def run_onboard(
     """
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
-    clean_req_hsid = (host_session_id or "").strip()
+    raw_req_candidate = (raw_host_session_id or host_session_id or "").strip()
+    if len(raw_req_candidate) > 256 or any(
+        ord(ch) < 32 or ord(ch) == 127 for ch in raw_req_candidate
+    ):
+        clean_req_hsid = ""
+    else:
+        clean_req_hsid = raw_req_candidate
+    has_hook_harness = bool((host_harness or "").strip())
 
     def _is_active_slot_collision(cur_cache: Any) -> str:
-        if not isinstance(cur_cache, dict) or not clean_req_hsid:
+        if not isinstance(cur_cache, dict):
             return ""
         cur_hsid = str(cur_cache.get("host_session_id") or "").strip()
         if (
             not cur_hsid
-            or cur_hsid == clean_req_hsid
             or cur_cache.get("prior_process") is True
             or not str(cur_cache.get("uuid") or "").strip()
             or not str(cur_cache.get("client_session_id") or "").strip()
         ):
+            return ""
+        if clean_req_hsid:
+            if cur_hsid == clean_req_hsid:
+                return ""
+        elif not (has_hook_harness and not force_new):
             return ""
         if slot:
             try:
@@ -477,7 +489,7 @@ def run_onboard(
                 pass
         return cur_hsid
 
-    if native_cache_io and clean_req_hsid:
+    if native_cache_io and (clean_req_hsid or (has_hook_harness and not force_new)):
         peek_cache, _ = _update_cache_transaction(
             workspace, lambda _cur: None, slot
         )
@@ -584,9 +596,8 @@ def run_onboard(
     }
     now_iso = datetime.now(timezone.utc).isoformat()
     new_cache["cache_bound_at"] = now_iso
-    clean_host_sid = (host_session_id or "").strip()
-    if clean_host_sid and _HOST_SESSION_ID_RE.match(clean_host_sid):
-        new_cache["host_session_id"] = clean_host_sid
+    if clean_req_hsid:
+        new_cache["host_session_id"] = clean_req_hsid
     if parsed.get("is_new") is not False and effective_origin not in {
         HARNESS_BACKSTOP_ORIGIN,
         ORCHESTRATED_RESUME_ORIGIN,
@@ -720,6 +731,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory the host session resumes from (the vendor's project "
              "directory). Declared with --host-harness.",
     )
+    parser.add_argument(
+        "--raw-host-session-id",
+        default="",
+        help="Unsanitized raw vendor session ID for local slot-collision isolation.",
+    )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
 
@@ -750,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap=args.bootstrap,
         host_harness=(args.host_harness or "").strip() or None,
         host_session_id=(args.host_session_id or "").strip() or None,
+        raw_host_session_id=(args.raw_host_session_id or "").strip() or None,
         host_session_dir=_optional_dir(args.host_session_dir),
     )
     print(json.dumps(result))

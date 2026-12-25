@@ -26,10 +26,18 @@ from typing import Any, NamedTuple
 
 try:
     from _redact import redact_secrets
-    from _slot_from_stdin import host_session_id_from_payload, slot_from_payload
+    from _slot_from_stdin import (
+        host_session_id_from_payload,
+        raw_vendor_session_id_from_payload,
+        slot_from_payload,
+    )
 except ModuleNotFoundError:  # Imported as ``scripts.stop_hook_event`` in tests.
     from scripts._redact import redact_secrets
-    from scripts._slot_from_stdin import host_session_id_from_payload, slot_from_payload
+    from scripts._slot_from_stdin import (
+        host_session_id_from_payload,
+        raw_vendor_session_id_from_payload,
+        slot_from_payload,
+    )
 
 
 SUPPORTED_HOSTS = ("claude", "codex", "agy")
@@ -1770,7 +1778,7 @@ def _extract_dead_binding_transport_objs(
     domain fields (such as a ``search_shared_memory`` result quoting a historical
     refusal) and prose-embedded JSON snippets can never evict a live session.
     """
-    if raw_val is None or _depth > 3:
+    if raw_val is None or _depth > 8:
         return []
     if isinstance(raw_val, str):
         stripped = (
@@ -1785,7 +1793,7 @@ def _extract_dead_binding_transport_objs(
         try:
             parsed = json.loads(stripped)
         except (ValueError, RecursionError):
-            if _depth > 0 or not stripped.startswith("{"):
+            if _depth > 6 or not stripped.startswith("{"):
                 return []
             nd_objs: list[dict[str, Any]] = []
             for ln in stripped.splitlines():
@@ -1829,13 +1837,16 @@ def _extract_dead_binding_transport_objs(
                 app_out.append(canon)
             return app_out
         trans_out: list[dict[str, Any]] = []
+        saw_wrapper = False
         if isinstance(raw_val.get("structuredContent"), (dict, list, str)):
+            saw_wrapper = True
             trans_out.extend(
                 _extract_dead_binding_transport_objs(
                     raw_val["structuredContent"], _depth=_depth + 1
                 )
             )
         if isinstance(raw_val.get("content"), list):
+            saw_wrapper = True
             trans_out.extend(
                 _extract_dead_binding_transport_objs(
                     raw_val["content"], _depth=_depth + 1
@@ -1843,12 +1854,13 @@ def _extract_dead_binding_transport_objs(
             )
         for w_key in ("result", "output", "Ok", "Err"):
             if w_key in raw_val and isinstance(raw_val[w_key], (dict, list, str)):
+                saw_wrapper = True
                 trans_out.extend(
                     _extract_dead_binding_transport_objs(
                         raw_val[w_key], _depth=_depth + 1
                     )
                 )
-        return trans_out or [raw_val]
+        return trans_out if saw_wrapper else (trans_out or [raw_val])
     return []
 
 
@@ -2998,8 +3010,9 @@ def _atomic_write_agy_pretool_payload(path: Path, encoded: bytes) -> None:
         raise
 
 
-def _open_agy_pretool_lock_fd(path: Path) -> int | None:
-    lock_path = Path(f"{path}.lock")
+def _open_agy_pretool_lock_fd(path: Path, *, timeout_s: float = 0.25) -> int | None:
+    shard_hex = hashlib.sha256(path.name.encode("utf-8")).hexdigest()[0]
+    lock_path = path.parent / f".shard-{shard_hex}.lock"
     flags = os.O_RDWR | os.O_CREAT
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -3014,7 +3027,16 @@ def _open_agy_pretool_lock_fd(path: Path) -> int | None:
             return None
         if (st.st_mode & 0o077) != 0:
             os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + max(0.02, timeout_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    return None
+                time.sleep(0.002)
         try:
             os.utime(fd, None)
         except OSError:
@@ -5159,12 +5181,18 @@ def normalize_stop_hook(
 _SHELL_VAR_NAME_RE = re.compile(r"^STOP_[A-Z0-9_]+$")
 
 
-def format_shell_vars(event: StopHookEvent, *, host_session_id: str = "") -> str:
+def format_shell_vars(
+    event: StopHookEvent,
+    *,
+    host_session_id: str = "",
+    raw_host_session_id: str = "",
+) -> str:
     """Format ``event`` as POSIX-safe ``STOP_*`` shell variable assignments."""
     pairs: tuple[tuple[str, str], ...] = (
         ("STOP_WORKSPACE_DIR", event.workspace_dir),
         ("STOP_IS_SUBAGENT", "true" if event.is_subagent else "false"),
         ("STOP_HOST_SESSION_ID", host_session_id),
+        ("STOP_RAW_HOST_SESSION_ID", raw_host_session_id),
         (
             "STOP_FLOOR_TOOLS",
             str(event.tool_count if event.tool_count is not None else 0),
@@ -5340,6 +5368,7 @@ def main(argv: list[str] | None = None, stdin_text: str | None = None) -> int:
             format_shell_vars(
                 event,
                 host_session_id=host_session_id_from_payload(raw),
+                raw_host_session_id=raw_vendor_session_id_from_payload(raw),
             )
         )
     else:

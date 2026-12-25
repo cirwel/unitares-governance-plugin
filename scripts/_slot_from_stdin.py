@@ -70,6 +70,28 @@ _HOST_SESSION_ID_CHARS = frozenset(
 )
 
 
+def raw_vendor_session_id_from_payload(payload: str) -> str:
+    """Return the stripped raw ``session_id`` or ``conversationId`` for local slot-collision checks."""
+    try:
+        data = json.loads(payload) if payload else None
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    chosen = sid or cid
+    if not chosen or len(chosen) > 256:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in chosen):
+        return ""
+    return chosen
+
+
 def host_session_id_from_payload(payload: str) -> str:
     """The host's own session id, unsanitized, or "" when there is none.
 

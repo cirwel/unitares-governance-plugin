@@ -201,6 +201,7 @@ elif [[ "${HOOK_HOST}" == "codex" ]]; then
   HOOK_STOP_WORKSPACE="${PWD}"
 fi
 unset STOP_FORMAT_OK STOP_WORKSPACE_DIR STOP_IS_SUBAGENT STOP_HOST_SESSION_ID \
+  STOP_RAW_HOST_SESSION_ID \
   STOP_FLOOR_TOOLS STOP_FLOOR_SUMMARY STOP_SUMMARY STOP_COMPLEXITY \
   STOP_MODEL STOP_MODEL_PROVIDER STOP_MODEL_SOURCE \
   STOP_HARNESS_TYPE STOP_HARNESS_VERSION STOP_HARNESS_SOURCE
@@ -368,6 +369,7 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
       --client-session-id "${UNITARES_CLIENT_SESSION_ID:-}" \
       --host-harness "${HOST_MODEL_TYPE}" \
       --host-session-id "${STOP_HOST_SESSION_ID:-}" \
+      --raw-host-session-id "${STOP_RAW_HOST_SESSION_ID:-}" \
       --host-session-dir "${WORKSPACE_DIR}" \
       --timeout "${ONBOARD_TIMEOUT}" \
       2>/dev/null) || true

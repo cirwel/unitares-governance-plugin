@@ -3910,7 +3910,9 @@ def test_round45_ansi_c_quoting_hash_token_lock_retention_kwargs_foreign_proof_n
  assert to._parse_token_from_env_text("UNITARES_OPERATOR_TOKEN=abc#123 # comment\n",allow_bare=False)=="abc#123"
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  she.record_agy_pretool_injection(SLOT,call_id="lk-1",tool="sync_state",csid=CSID)
- lk_path=Path(f"{she._agy_pretool_inject_path(SLOT)}.lock")
+ import hashlib
+ inj_p45=she._agy_pretool_inject_path(SLOT)
+ lk_path=inj_p45.parent/f".shard-{hashlib.sha256(inj_p45.name.encode('utf-8')).hexdigest()[0]}.lock"
  assert lk_path.exists()
  old_lk_t=_time.time()-(she._AGY_PRETOOL_INJECT_PINNED_TTL_S+300.0)
  os.utime(lk_path,(old_lk_t,old_lk_t))
@@ -3955,3 +3957,134 @@ def test_round45_ansi_c_quoting_hash_token_lock_retention_kwargs_foreign_proof_n
  _,g_before=oh._read_cache_snapshot(tmp_path,gen_slot)
  assert oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="a",model_type="antigravity",workspace=tmp_path,slot=gen_slot,host_harness="agy",host_session_id=gen_slot)["status"]=="slot_collision"
  assert scio.read_cache_generation_unlocked(home_gen_file)==g_before[0]
+def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import fcntl
+ import hashlib
+ import _session_cache_io as scio
+ import _session_lookup as sl
+ from _slot_from_stdin import host_session_id_from_payload, raw_vendor_session_id_from_payload
+ import governance_call_inject as gci
+ import onboard_helper as oh
+ import stop_hook_event as she
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t3_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-2222-4222-8222-222222222222"
+ csid_b="agent-bbbb2222"
+ # 1. Codex #1: session+123 vs session_123 slot collision in both directions
+ raw_plus=json.dumps({"conversationId":"session+123"})
+ slot_plus=sl._extract_slot(raw_plus)
+ assert slot_plus=="session_123"
+ assert host_session_id_from_payload(raw_plus)==""
+ assert raw_vendor_session_id_from_payload(raw_plus)=="session+123"
+ _seed_home_slot_cache(tmp_path,slot_plus,uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session_123"})
+ assert oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="ex",model_type="antigravity",workspace=tmp_path,slot=slot_plus,host_harness="antigravity",host_session_id=host_session_id_from_payload(raw_plus))["status"]=="slot_collision"
+ slot_rev="session_rev_123"
+ raw_rev_plus=json.dumps({"conversationId":"session+rev+123"})
+ sent_reqs:list[dict]=[]
+ res_first=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="ex",model_type="antigravity",workspace=tmp_path,slot=slot_rev,host_harness="antigravity",host_session_id=host_session_id_from_payload(raw_rev_plus),raw_host_session_id=raw_vendor_session_id_from_payload(raw_rev_plus),post_json=lambda _u,p,*_a:(sent_reqs.append(p),{"result":{"success":True,"uuid":UUID,"agent_id":"a","client_session_id":CSID,"is_new":True}})[1])
+ assert res_first["status"]=="ok" and "host_session" not in sent_reqs[0]["arguments"]
+ assert oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="ex",model_type="antigravity",workspace=tmp_path,slot=slot_rev,host_harness="antigravity",host_session_id=slot_rev)["status"]=="slot_collision"
+ # 2. Codex #2: Wrapped multi-block MCP content refusal
+ wr_slot=f"{SLOT}-r46-wrap-ref"
+ _seed_home_slot_cache(tmp_path,wr_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ wr_b,wr_t=_trusted_agy_paths(tmp_path,monkeypatch,wr_slot)
+ wrapped_refusal={"result":{"content":[{"type":"text","text":"informational banner"},{"type":"text","text":json.dumps({"success":False,"resume_failed":True,"client_session_id":CSID,"error":"session_resolve_miss"})}]}}
+ _append(wr_t,{"step_index":1,"type":"USER_INPUT","user_input":"wr"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"wr-s","name":"mcp_unitares-governance_sync_state","args":{"client_session_id":CSID}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n"+json.dumps(wrapped_refusal)},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"wr-c","name":"run_command","args":{"CommandLine":"pytest tests/test_after_wrapped_refusal.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ wr_invs,wr_st=to.collect_agy_commands({"conversationId":wr_slot,"artifactDirectoryPath":str(wr_b),"workspacePaths":["/workspace"]},{},slot=wr_slot,target_agent_uuid=UUID,target_client_session_id=CSID,bind_ts=to._parse_entry_timestamp(t0_iso))
+ assert wr_invs==[] and wr_st["foreign_tainted"] is True
+ # 3. Codex #3: Pre-binding test before two undated identity(resume=True) responses for different CSIDs of same UUID
+ pb_slot=f"{SLOT}-r46-prebind-two-csids"
+ pb_b,pb_t=_trusted_agy_paths(tmp_path,monkeypatch,pb_slot)
+ _append(pb_t,{"step_index":1,"type":"USER_INPUT","user_input":"pb"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-c0","name":"run_command","args":{"CommandLine":"pytest tests/test_pre_first_bind.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-i1","name":"mcp_unitares-governance_identity","args":{"client_session_id":"agent-earlier-csid","resume":True}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":"agent-earlier-csid","identity_assurance":{"tier":"strong","caller_proven":True}})},{"step_index":6,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-i2","name":"mcp_unitares-governance_identity","args":{"client_session_id":CSID,"resume":True}}]},{"step_index":7,"type":"GENERIC","status":"DONE","content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"identity_assurance":{"tier":"strong","caller_proven":True}})},{"step_index":8,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-c1","name":"run_command","args":{"CommandLine":"pytest tests/test_post_second_bind.py -q"}}]},{"step_index":9,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ pb_invs,_=to.collect_agy_commands({"conversationId":pb_slot,"artifactDirectoryPath":str(pb_b),"workspacePaths":["/workspace"]},{},slot=pb_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
+ assert [x["command"]["targets"] for x in pb_invs]==[["tests/test_post_second_bind.py"]]
+ # 4. Codex #4: ID-less Antigravity command deduplicated across step renumbering (both in-place and os.replace)
+ rn_slot=f"{SLOT}-r46-renumber"
+ rn_b,rn_t=_trusted_agy_paths(tmp_path,monkeypatch,rn_slot)
+ rn_rows_1=[{"step_index":1,"type":"USER_INPUT","user_input":"rn"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_renum.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}]
+ _append(rn_t,*rn_rows_1)
+ rn_i1,rn_st1=to.collect_agy_commands({"conversationId":rn_slot,"artifactDirectoryPath":str(rn_b),"workspacePaths":["/workspace"]},{},slot=rn_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
+ assert len(rn_i1)==1
+ rn_rows_2=[{**r,"step_index":r["step_index"]+20} for r in rn_rows_1]
+ rn_t.write_text("\n".join(json.dumps(x) for x in rn_rows_2)+"\n",encoding="utf-8")
+ rn_i2,rn_st2=to.collect_agy_commands({"conversationId":rn_slot,"artifactDirectoryPath":str(rn_b),"workspacePaths":["/workspace"]},rn_st1,slot=rn_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
+ assert rn_i2==[]
+ rn_tmp=rn_t.parent/"transcript_rot.jsonl"
+ rn_tmp.write_text("\n".join(json.dumps({**r,"step_index":r["step_index"]+100}) for r in rn_rows_1)+"\n",encoding="utf-8")
+ os.replace(rn_tmp,rn_t)
+ rn_i3,_=to.collect_agy_commands({"conversationId":rn_slot,"artifactDirectoryPath":str(rn_b),"workspacePaths":["/workspace"]},rn_st2,slot=rn_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
+ assert rn_i3==[]
+ # 5. Codex #5: kwargs.arguments="{}" retains JSON string serialization on gateway rewrite
+ monkeypatch.setenv("UNITARES_ORCHESTRATED","1")
+ monkeypatch.setenv("UNITARES_CLIENT_SESSION_ID","agent:/thread-r46")
+ monkeypatch.setenv("UNITARES_ORCHESTRATED_OWNER_PID",str(os.getpid()))
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ gw_str_slot=f"{SLOT}-r46-gw-str"
+ gws_b,gws_t=_trusted_agy_paths(tmp_path,monkeypatch,gw_str_slot)
+ _append(gws_t,{"step_index":1,"type":"USER_INPUT","user_input":"gws"})
+ gw_str_in={"conversationId":gw_str_slot,"artifactDirectoryPath":str(gws_b),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"kwargs":{"tool_name":"start_session","arguments":"{}"}}}}
+ gw_str_out=gci._decide_agy(gw_str_in,json.dumps(gw_str_in))
+ assert gw_str_out["decision"]=="allow" and isinstance(gw_str_out["overwrite"]["kwargs"]["arguments"],str)
+ assert json.loads(gw_str_out["overwrite"]["kwargs"]["arguments"])["client_session_id"]=="agent:/thread-r46"
+ monkeypatch.delenv("UNITARES_ORCHESTRATED",raising=False)
+ monkeypatch.delenv("UNITARES_CLIENT_SESSION_ID",raising=False)
+ monkeypatch.delenv("UNITARES_ORCHESTRATED_OWNER_PID",raising=False)
+ monkeypatch.delenv("UNITARES_HOOK_HOST_PID",raising=False)
+ # 6. Codex #6: pytest -o python_files=test_good.py emits test_passed
+ v_pyfiles=to.classify_test_command(command="pytest -o python_files=test_good.py",output="1 passed in 0.1s\n",exit_code="0",slot="codex:r46:pyfiles",home=tmp_path,cwd="/workspace")
+ assert v_pyfiles["emit"]=="test_passed"
+ # 7. Claude #1: scan_incomplete writes withheld ledger + recovers after positive target gov response
+ rec_slot=f"{SLOT}-r46-recover-inc"
+ _seed_home_slot_cache(tmp_path,rec_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ rec_tr=_codex_rollout_path(tmp_path,"rollout-r46-rec.jsonl")
+ _append(rec_tr,{"type":"session_meta","payload":{"id":rec_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-r1"}})
+ with rec_tr.open("a",encoding="utf-8") as fh:
+  fh.write("{corrupt json row\n")
+ c_drop=_codex_cmd("rec-c1","pytest tests/test_dropped_inc.py -q",code=0,output="1 passed in 0.1s\n",thread_id=rec_slot,timestamp=t1_iso)
+ c_drop["payload"]["turn_id"]="t-r1"
+ _append(rec_tr,c_drop)
+ rec_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":rec_slot,"transcript_path":str(rec_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=rec_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rec_posts.append(b),"ok")[1])=="withheld"
+ assert rec_posts==[]
+ wh_lines=[json.loads(ln) for ln in (tmp_path/".unitares"/"analysis"/"outcome-tracker-withheld.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+ assert any(r.get("kind")=="scan_incomplete" for r in wh_lines)
+ c_ok=_codex_cmd("rec-c2","pytest tests/test_recovered_inc.py -q",code=0,output="1 passed in 0.1s\n",thread_id=rec_slot,timestamp=t3_iso)
+ c_ok["payload"]["turn_id"]="t-r2"
+ _append(rec_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-r2"}},{"type":"event_msg","timestamp":t2_iso,"payload":{"type":"item_completed","thread_id":rec_slot,"turn_id":"t-r2","item":{"type":"McpToolCall","server":"unitares-governance","tool":"sync_state","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"verdict":"proceed"})}}},c_ok)
+ assert to.run(json.dumps({"session_id":rec_slot,"transcript_path":str(rec_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=rec_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rec_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in rec_posts]==[["tests/test_recovered_inc.py"]]
+ # 8. Claude #2: Harness auto-onboard replacement identity B not permanently tainted by pre-cutoff mint A
+ hb_slot=f"{SLOT}-r46-harness-repl"
+ _seed_home_slot_cache(tmp_path,hb_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t2_iso,"onboard_origin":"harness_backstop"})
+ hb_b,hb_t=_trusted_agy_paths(tmp_path,monkeypatch,hb_slot)
+ _append(hb_t,{"step_index":1,"type":"USER_INPUT","user_input":"t1"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"hb-m","name":"mcp_unitares-governance_start_session","args":{"force_new":True}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n"+json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"hb-r","name":"mcp_unitares-governance_sync_state","args":{"client_session_id":CSID}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n"+json.dumps({"success":False,"resume_failed":True,"error_code":"SESSION_NOT_FOUND","client_session_id":CSID,"error":"rejected"})})
+ hb_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":hb_slot,"artifactDirectoryPath":str(hb_b),"workspacePaths":["/workspace"]}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(hb_posts.append(b),"ok")[1])=="skip_nothing_new"
+ _append(hb_t,{"step_index":6,"type":"USER_INPUT","user_input":"t2"},{"step_index":7,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"hb-c","name":"run_command","args":{"CommandLine":"pytest tests/test_under_harness_b.py -q"}}]},{"step_index":8,"type":"GENERIC","status":"DONE","content":f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ assert to.run(json.dumps({"conversationId":hb_slot,"artifactDirectoryPath":str(hb_b),"workspacePaths":["/workspace"]}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(hb_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in hb_posts]==[["tests/test_under_harness_b.py"]]
+ # 9. Claude #3: Fixed shard lock pool + non-blocking timeout
+ lock_dir=tmp_path/"agy-locks"
+ lock_dir.mkdir(mode=0o700)
+ for idx in range(25):
+  p_i=lock_dir/f"inj-slot-{idx}.json"
+  lfd=she._open_agy_pretool_lock_fd(p_i)
+  assert lfd is not None
+  os.close(lfd)
+ lock_names=[p.name for p in lock_dir.iterdir()]
+ assert all(n.startswith(".shard-") and n.endswith(".lock") for n in lock_names)
+ assert len(lock_names)<=16
+ target_inj=lock_dir/"inj-timeout.json"
+ shard_h=hashlib.sha256(target_inj.name.encode("utf-8")).hexdigest()[0]
+ held_fd=os.open(str(lock_dir/f".shard-{shard_h}.lock"),os.O_RDWR|os.O_CREAT,0o600)
+ try:
+  fcntl.flock(held_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  assert she._open_agy_pretool_lock_fd(target_inj,timeout_s=0.03) is None
+ finally:
+  os.close(held_fd)

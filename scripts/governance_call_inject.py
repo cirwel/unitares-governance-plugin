@@ -1193,8 +1193,56 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
 
     Returns ``(parsed_dict_or_None, was_json_str, field_key)``.
     """
+def _peel_kwargs_only(tool_input: dict) -> dict | None:
+    """Unwrap ``kwargs`` containers without decoding ``arguments`` / ``args``."""
+    cur: object = tool_input
+    for _ in range(10):
+        if not isinstance(cur, dict):
+            return None
+        if "arguments" in cur or "args" in cur or "kwargs" not in cur:
+            return cur
+        raw_kw = cur.get("kwargs")
+        if isinstance(raw_kw, dict):
+            cur = raw_kw
+        elif isinstance(raw_kw, str):
+            if not raw_kw.strip():
+                return {}
+            try:
+                parsed_kw = json.loads(raw_kw)
+            except ValueError:
+                return None
+            if not isinstance(parsed_kw, dict):
+                return None
+            cur = parsed_kw
+        else:
+            return None
+    return cur if isinstance(cur, dict) else None
+
+
+def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
+    """Return ``(inner_args_dict_or_None, was_json_string, field_key)`` for ``use_tool``.
+
+    ``inner_args_dict_or_None`` is ``None`` when ``arguments``/``args`` is present
+    with a non-dict, non-empty-string, or unparseable JSON string (fail closed),
+    including ``kwargs``-wrapped gateway shapes.
+    """
+    pre_was_str = False
+    pre_field_key = ""
     source_map: dict = tool_input
     if "kwargs" in tool_input:
+        peeled = (
+            _peel_kwargs_only(tool_input)
+            if ("arguments" not in tool_input and "args" not in tool_input)
+            else tool_input
+        )
+        if isinstance(peeled, dict):
+            pre_field_key = (
+                "arguments"
+                if "arguments" in peeled or "args" not in peeled
+                else "args"
+            )
+            if isinstance(peeled.get(pre_field_key), str):
+                pre_was_str = True
         try:
             try:
                 from stop_hook_event import _flatten_onboard_tool_args
@@ -1204,18 +1252,22 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
         except Exception:
             outer_flat = None
         if outer_flat is None:
-            return None, False, "arguments"
+            return None, pre_was_str, (pre_field_key or "arguments")
         source_map = outer_flat
     field_key = (
-        "arguments"
-        if "arguments" in source_map or "args" not in source_map
-        else "args"
+        pre_field_key
+        if pre_field_key
+        else (
+            "arguments"
+            if "arguments" in source_map or "args" not in source_map
+            else "args"
+        )
     )
     raw_inner = source_map.get(field_key)
     if raw_inner is None:
-        return {}, False, field_key
+        return {}, pre_was_str, field_key
     if isinstance(raw_inner, dict):
-        return raw_inner, False, field_key
+        return raw_inner, pre_was_str, field_key
     if isinstance(raw_inner, str):
         if not raw_inner.strip():
             return {}, True, field_key
@@ -1225,7 +1277,39 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
             return None, True, field_key
         if isinstance(parsed, dict):
             return parsed, True, field_key
-    return None, False, field_key
+    return None, pre_was_str, field_key
+
+
+def _set_in_kwargs_chain(
+    container: dict, field_key: str, encoded_inner: object, *, _depth: int = 0
+) -> dict | None:
+    if _depth > 10:
+        return None
+    updated = dict(container)
+    if field_key in container or "kwargs" not in container:
+        updated[field_key] = encoded_inner
+        return updated
+    raw_kw = container.get("kwargs")
+    if isinstance(raw_kw, dict):
+        rewritten_kw = _set_in_kwargs_chain(
+            raw_kw, field_key, encoded_inner, _depth=_depth + 1
+        )
+        if rewritten_kw is None:
+            return None
+        updated["kwargs"] = rewritten_kw
+        return updated
+    if isinstance(raw_kw, str):
+        kw_dict = json.loads(raw_kw) if raw_kw.strip() else {}
+        if not isinstance(kw_dict, dict):
+            return None
+        rewritten_kw = _set_in_kwargs_chain(
+            kw_dict, field_key, encoded_inner, _depth=_depth + 1
+        )
+        if rewritten_kw is None:
+            return None
+        updated["kwargs"] = json.dumps(rewritten_kw)
+        return updated
+    return None
 
 
 def _rewrite_agy_gateway_outer_with_inner(
@@ -1239,19 +1323,11 @@ def _rewrite_agy_gateway_outer_with_inner(
     encoded_inner: object = (
         json.dumps(updated_inner) if inner_was_str else updated_inner
     )
+    if field_key not in tool_input and "kwargs" in tool_input:
+        rewritten = _set_in_kwargs_chain(tool_input, field_key, encoded_inner)
+        if rewritten is not None:
+            return rewritten
     updated_outer = dict(tool_input)
-    if (
-        field_key not in tool_input
-        and "kwargs" in tool_input
-        and isinstance(tool_input.get("kwargs"), (dict, str))
-    ):
-        raw_kw = tool_input["kwargs"]
-        kw_was_str = isinstance(raw_kw, str)
-        kw_dict = json.loads(raw_kw) if kw_was_str else dict(raw_kw)  # type: ignore[arg-type]
-        if isinstance(kw_dict, dict):
-            kw_dict[field_key] = encoded_inner
-            updated_outer["kwargs"] = json.dumps(kw_dict) if kw_was_str else kw_dict
-            return updated_outer
     updated_outer[field_key] = encoded_inner
     return updated_outer
 
