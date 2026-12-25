@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple
 
@@ -1320,6 +1321,141 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
     return None if "kwargs" in layer else flat
 
 
+def _strict_str_id(val: Any) -> str:
+    """Return stripped string identifier, rejecting numbers, booleans, dicts, and lists."""
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _parse_iso_timestamp_s(raw: Any) -> float | None:
+    """Parse an ISO-8601 timestamp string into POSIX epoch seconds."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.timestamp()
+
+
+def _agy_call_targets_governance_server(call: Mapping[str, Any]) -> bool:
+    """Return True when an agy tool_calls item invokes any unitares-governance MCP tool."""
+    name = _strict_str_id(call.get("name"))
+    if not name:
+        return False
+    if name == "call_mcp_tool":
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        server = str(_unwrap_agy_arg_string(args.get("ServerName")) or "").strip().casefold()
+        return server in _AGY_GOVERNANCE_SERVERS
+    lowered = name.casefold()
+    for prefix in ("mcp__", "mcp_"):
+        if lowered.startswith(prefix):
+            rest = lowered[len(prefix) :]
+            for server in _AGY_GOVERNANCE_SERVERS:
+                if rest.startswith(f"{server}__") or rest.startswith(f"{server}_"):
+                    return True
+    return False
+
+
+def _generic_has_stale_binding_eviction(entry: Mapping[str, Any]) -> bool:
+    """Return True when a governance GENERIC response reports server stale-binding rejection."""
+    content = entry.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return False
+    if "resume_failed" not in content and "stable_session_id_rejected" not in content:
+        return False
+    for line in reversed(content.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith("{") or not stripped.endswith("}"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        canon = obj.get("raw_governance") if isinstance(obj.get("raw_governance"), dict) else {}
+        err = _strict_str_id(obj.get("error")) or _strict_str_id(canon.get("error"))
+        if (
+            obj.get("resume_failed") is True
+            or canon.get("resume_failed") is True
+            or err == "stable_session_id_rejected"
+        ):
+            return True
+    return False
+
+
+def _is_non_workspace_verified_transcript(
+    transcript_path: str,
+    payload: Mapping[str, Any],
+    workspace: str | Path | None = None,
+) -> bool:
+    """Verify a fallback Stop transcript is a safe regular file outside all workspace/repo roots."""
+    if not transcript_path or not transcript_path.startswith("/"):
+        return False
+    if transcript_path.startswith("/workspace/") or transcript_path == "/workspace":
+        return False
+    fd = _open_regular_transcript_fd(transcript_path, check_write_bits=True)
+    if fd is None:
+        return False
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    cand_real = os.path.realpath(transcript_path)
+    if cand_real.startswith("/workspace/") or cand_real == "/workspace":
+        return False
+    ws_roots: list[str] = []
+    if workspace is not None and str(workspace).strip():
+        ws_roots.append(str(workspace).strip())
+    for key in ("workspace", "cwd"):
+        raw_v = payload.get(key)
+        if isinstance(raw_v, str) and raw_v.strip():
+            ws_roots.append(raw_v.strip())
+    raw_ws_list = payload.get("workspacePaths")
+    if isinstance(raw_ws_list, list):
+        for item in raw_ws_list:
+            if isinstance(item, str) and item.strip():
+                ws_roots.append(item.strip())
+    home_real = os.path.realpath(str(Path.home())).rstrip("/")
+    cand_parts = Path(cand_real).parts
+    is_slot_brain_layout = bool(
+        len(cand_parts) >= 5
+        and cand_parts[-4:] == (
+            str(payload.get("conversationId") or payload.get("session_id") or "").strip(),
+            ".system_generated",
+            "logs",
+            "transcript.jsonl",
+        )
+        and cand_parts[-5] == "brain"
+    )
+    for raw_root in ws_roots:
+        if not raw_root.startswith("/"):
+            continue
+        root_real = os.path.realpath(raw_root).rstrip("/")
+        if not root_real:
+            continue
+        if root_real == home_real and is_slot_brain_layout:
+            continue
+        if cand_real == root_real or cand_real.startswith(root_real + "/"):
+            return False
+    cur_parent = Path(cand_real).parent
+    for _ in range(32):
+        try:
+            if (cur_parent / ".git").exists():
+                return False
+        except OSError:
+            return False
+        if cur_parent.parent == cur_parent:
+            break
+        cur_parent = cur_parent.parent
+    return True
+
+
 def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[str, str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
     raw_calls = entry.get("tool_calls")
@@ -1414,20 +1550,32 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
         if spawn_reason == "subagent":
             continue
+        has_legacy_resume_arg = bool(
+            matched_tool == "identity"
+            and (
+                tool_args.get("resume") is True
+                or bool(_strict_str_id(tool_args.get("continuity_token")))
+                or bool(_strict_str_id(tool_args.get("client_session_id")))
+            )
+        )
         is_bare_identity = bool(
             matched_tool == "identity"
             and not (
-                tool_args.get("resume") is True
-                or tool_args.get("continuity_token")
-                or tool_args.get("client_session_id")
-                or tool_args.get("agent_uuid")
-                or tool_args.get("uuid")
-                or tool_args.get("name")
+                has_legacy_resume_arg
+                or bool(_strict_str_id(tool_args.get("agent_uuid")))
+                or bool(_strict_str_id(tool_args.get("uuid")))
+                or bool(_strict_str_id(tool_args.get("name")))
             )
         )
-        parent_agent_id = str(tool_args.get("parent_agent_id") or "").strip()
-        requested_csid = str(tool_args.get("client_session_id") or "").strip()
-        call_id = str(call.get("id") or "").strip()
+        raw_parent = tool_args.get("parent_agent_id")
+        if raw_parent is not None and not isinstance(raw_parent, str):
+            continue
+        raw_req_csid = tool_args.get("client_session_id")
+        if raw_req_csid is not None and not isinstance(raw_req_csid, str):
+            continue
+        parent_agent_id = _strict_str_id(raw_parent)
+        requested_csid = _strict_str_id(raw_req_csid)
+        call_id = _strict_str_id(call.get("id"))
         matched[idx] = {
             "tool": matched_tool,
             "parent_agent_id": parent_agent_id,
@@ -1435,6 +1583,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             "requested_csid": requested_csid,
             "call_id": call_id,
             "bare_identity": "1" if is_bare_identity else "",
+            "legacy_identity_resume": "1" if has_legacy_resume_arg else "",
         }
     return matched
 
@@ -1484,7 +1633,10 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
 
 
 def _parse_onboard_json_lines(
-    text: str, *, fallback_csid: str = ""
+    text: str,
+    *,
+    fallback_csid: str = "",
+    allow_bound_identity: bool = False,
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard/identity JSON object from lines of text."""
     for line in reversed(text.splitlines()):
@@ -1507,36 +1659,48 @@ def _parse_onboard_json_lines(
             success = canonical.get("success", True)
         if success is not True:
             continue
-        bound_id = (
-            resp.get("bound_identity")
-            if isinstance(resp.get("bound_identity"), dict)
-            else (
-                canonical.get("bound_identity")
-                if isinstance(canonical.get("bound_identity"), dict)
-                else {}
-            )
+        bound_id: dict[str, Any] = {}
+        if allow_bound_identity:
+            if isinstance(resp.get("bound_identity"), dict):
+                bound_id = resp["bound_identity"]
+            elif isinstance(canonical.get("bound_identity"), dict):
+                bound_id = canonical["bound_identity"]
+        malformed_id_type = False
+        for src_d, id_k in (
+            (resp, "agent_uuid"),
+            (resp, "uuid"),
+            (canonical, "agent_uuid"),
+            (canonical, "uuid"),
+            (bound_id, "agent_uuid"),
+            (bound_id, "uuid"),
+            (resp, "client_session_id"),
+            (canonical, "client_session_id"),
+        ):
+            if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k], str):
+                malformed_id_type = True
+                break
+        if malformed_id_type:
+            continue
+        uuid_val = (
+            _strict_str_id(resp.get("agent_uuid"))
+            or _strict_str_id(resp.get("uuid"))
+            or _strict_str_id(canonical.get("agent_uuid"))
+            or _strict_str_id(canonical.get("uuid"))
+            or _strict_str_id(bound_id.get("agent_uuid"))
+            or _strict_str_id(bound_id.get("uuid"))
         )
-        uuid_val = str(
-            resp.get("agent_uuid")
-            or resp.get("uuid")
-            or canonical.get("agent_uuid")
-            or canonical.get("uuid")
-            or bound_id.get("agent_uuid")
-            or bound_id.get("uuid")
-            or ""
-        ).strip()
-        raw_csid = str(
-            resp.get("client_session_id")
-            or canonical.get("client_session_id")
-            or ""
-        ).strip()
+        raw_csid = (
+            _strict_str_id(resp.get("client_session_id"))
+            or _strict_str_id(canonical.get("client_session_id"))
+        )
         used_fallback_csid = False
+        fb_clean = _strict_str_id(fallback_csid)
         if raw_csid:
             csid_val = raw_csid
-        elif fallback_csid and (
+        elif fb_clean and (
             resp.get("bound") is True or canonical.get("bound") is True
         ):
-            csid_val = fallback_csid.strip()
+            csid_val = fb_clean
             used_fallback_csid = True
         else:
             csid_val = ""
@@ -1721,6 +1885,7 @@ def _extract_onboard_response_from_generic(
     transcript_path: str = "",
     *,
     fallback_csid: str = "",
+    allow_bound_identity: bool = False,
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
     if entry.get("status") in ("RUNNING", "ERROR") or entry.get("error"):
@@ -1729,7 +1894,11 @@ def _extract_onboard_response_from_generic(
     if not isinstance(content, str) or not content.strip():
         return None
     step_ts = _extract_agy_step_timestamp_iso(entry)
-    inline = _parse_onboard_json_lines(content, fallback_csid=fallback_csid)
+    inline = _parse_onboard_json_lines(
+        content,
+        fallback_csid=fallback_csid,
+        allow_bound_identity=allow_bound_identity,
+    )
     if inline is not None:
         if step_ts:
             inline["_step_bound_at"] = step_ts
@@ -1762,7 +1931,9 @@ def _extract_onboard_response_from_generic(
                                 except OSError:
                                     pass
                             parsed_spill = _parse_onboard_json_lines(
-                                spilled_text, fallback_csid=fallback_csid
+                                spilled_text,
+                                fallback_csid=fallback_csid,
+                                allow_bound_identity=allow_bound_identity,
                             )
                             if parsed_spill is not None and step_ts:
                                 parsed_spill["_step_bound_at"] = step_ts
@@ -1821,6 +1992,7 @@ def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
     *,
     require_slot_bound: bool = False,
+    workspace: str | Path | None = None,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     if _has_conflicting_agy_slot_ids(payload):
@@ -1894,12 +2066,25 @@ def _inspect_current_turn_agy_onboards_internal(
             last_step=last_step,
         )
 
-    is_trusted_tx = bool(session_id) and _is_trusted_slot_bound_transcript(
+    is_slot_bound_tx = bool(session_id) and _is_trusted_slot_bound_transcript(
         transcript_path_used, session_id
+    )
+    # PreToolUse (`require_slot_bound=True`) and newly added recovery surfaces
+    # (`bind_session`, `bound_identity`, bare/named `identity()`, `server_rejected`
+    # reactivation) strictly require a slot-bound app-data transcript. For Stop's
+    # legacy `transcriptPath` fallback (#490), accept `start_session` / `onboard` /
+    # explicit-resume `identity` only from verified regular files outside all
+    # workspace and Git repository roots.
+    is_trusted_tx = is_slot_bound_tx or (
+        not require_slot_bound
+        and _is_non_workspace_verified_transcript(
+            transcript_path_used, payload, workspace=workspace
+        )
     )
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
+    pending_gov_offsets: set[int] = set()
     prev_batch_step: int | None = None
     allow_stepless_single = False
     generic_idx = 0
@@ -1911,11 +2096,20 @@ def _inspect_current_turn_agy_onboards_internal(
             if pending_meta:
                 batch_discontinuity = True
             pending_meta = _agy_driver_onboard_call_meta(entry)
+            raw_calls = entry.get("tool_calls")
+            pending_gov_offsets = (
+                {
+                    c_i
+                    for c_i, c_obj in enumerate(raw_calls)
+                    if isinstance(c_obj, Mapping) and _agy_call_targets_governance_server(c_obj)
+                }
+                if isinstance(raw_calls, list)
+                else set()
+            )
             generic_idx = 0
             allow_stepless_single = False
             prev_batch_step = _int_step_or_none(entry) if pending_meta else None
             if pending_meta and prev_batch_step is None:
-                raw_calls = entry.get("tool_calls")
                 if isinstance(raw_calls, list) and len(raw_calls) == 1:
                     allow_stepless_single = True
                 else:
@@ -1944,26 +2138,38 @@ def _inspect_current_turn_agy_onboards_internal(
                 prev_batch_step = curr_step
 
         if step_type == "GENERIC":
+            is_gov_call = generic_idx in pending_gov_offsets
+            pending_gov_offsets.discard(generic_idx)
             call_meta = pending_meta.pop(generic_idx, None)
+            if is_gov_call and candidates and _generic_has_stale_binding_eviction(entry):
+                for prev_cand, _prev_meta in candidates:
+                    prev_cand["_superseded_by_in_turn_eviction"] = True
             if call_meta is not None:
+                tool_kind = call_meta.get("tool")
+                needs_slot_bound = tool_kind == "bind_session" or (
+                    tool_kind == "identity"
+                    and call_meta.get("legacy_identity_resume") != "1"
+                )
                 if entry.get("status") == "RUNNING":
                     batch_discontinuity = True
-                elif (
-                    call_meta.get("tool") in ("identity", "bind_session")
-                    and not is_trusted_tx
-                ):
+                elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
                     pass
                 else:
+                    is_trusted_bind = tool_kind == "bind_session" and is_slot_bound_tx
                     fb_csid = (
-                        str(call_meta.get("requested_csid") or "").strip()
-                        if (call_meta.get("tool") == "bind_session" and is_trusted_tx)
+                        _strict_str_id(call_meta.get("requested_csid"))
+                        if is_trusted_bind
                         else ""
                     )
                     candidate = _extract_onboard_response_from_generic(
-                        entry, transcript_path_used, fallback_csid=fb_csid
+                        entry,
+                        transcript_path_used,
+                        fallback_csid=fb_csid,
+                        allow_bound_identity=is_trusted_bind,
                     )
                     if candidate is not None:
                         candidate["_trusted_transcript"] = is_trusted_tx
+                        candidate["_slot_bound_transcript"] = is_slot_bound_tx
                         candidates.append((candidate, call_meta))
                     else:
                         failed_attempts.append(
@@ -2038,8 +2244,8 @@ def resolve_agy_turn_candidates(
     Returns ``(chosen_state_or_None, matched_existing)``.
     """
     state = dict(current or {})
-    state_uuid = str(state.get("uuid") or "").strip()
-    state_csid = str(state.get("client_session_id") or "").strip()
+    state_uuid = _strict_str_id(state.get("uuid"))
+    state_csid = _strict_str_id(state.get("client_session_id"))
     state_inherited = bool(inherited)
 
     mutated = False
@@ -2048,14 +2254,22 @@ def resolve_agy_turn_candidates(
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        cand_uuid = str(candidate.get("uuid") or "").strip()
-        cand_csid = str(candidate.get("client_session_id") or "").strip()
-        if not cand_uuid or not cand_csid:
+        if candidate.get("_trusted_transcript", True) is not True:
+            continue
+        raw_cu = candidate.get("uuid")
+        raw_cc = candidate.get("client_session_id")
+        if not isinstance(raw_cu, str) or not isinstance(raw_cc, str):
+            continue
+        cand_uuid = raw_cu.strip()
+        cand_csid = raw_cc.strip()
+        if not _UUID_RE.fullmatch(cand_uuid) or not cand_csid:
             continue
         is_new = candidate.get("_is_new")
         lineage_rejected = bool(candidate.get("_lineage_rejected"))
         used_fallback_csid = bool(candidate.get("_used_fallback_csid"))
-        step_bound_at = str(candidate.get("_step_bound_at") or "").strip()
+        step_bound_at = _strict_str_id(candidate.get("_step_bound_at"))
+        superseded_by_eviction = bool(candidate.get("_superseded_by_in_turn_eviction"))
+        is_slot_bound_cand = candidate.get("_slot_bound_transcript", True) is True
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
             **public_fields,
@@ -2066,7 +2280,7 @@ def resolve_agy_turn_candidates(
         }
         if step_bound_at:
             entry_cache["bound_at"] = step_bound_at
-        prior_reason = str(state.get("prior_process_reason") or "").strip()
+        prior_reason = _strict_str_id(state.get("prior_process_reason"))
         host_anchor = ""
         if prior_reason == "server_rejected":
             try:
@@ -2089,19 +2303,30 @@ def resolve_agy_turn_candidates(
             has_server_rejected_reason
             and bool(state_uuid)
             and bool(state_csid)
-            and str(state.get("rejected_binding") or "") == f"{state_uuid}:{state_csid}"
+            and _strict_str_id(state.get("rejected_binding")) == f"{state_uuid}:{state_csid}"
             and bool(host_anchor)
-            and str(state.get("rejected_host_proc") or "") == host_anchor
+            and _strict_str_id(state.get("rejected_host_proc")) == host_anchor
         )
-        tool_name = str(meta.get("tool") or "").strip()
+        rejected_cutoff_ts = _parse_iso_timestamp_s(state.get("rejected_at"))
+        cand_step_ts = _parse_iso_timestamp_s(step_bound_at)
+        rebind_proven_after_eviction = (
+            not superseded_by_eviction
+            and rejected_cutoff_ts is not None
+            and cand_step_ts is not None
+            and cand_step_ts >= rejected_cutoff_ts
+        )
+        tool_name = _strict_str_id(meta.get("tool"))
+        if tool_name == "bind_session" and not is_slot_bound_cand:
+            continue
         if (
-            tool_name in ("identity", "bind_session")
-            and candidate.get("_trusted_transcript", True) is not True
+            tool_name == "identity"
+            and meta.get("legacy_identity_resume") != "1"
+            and not is_slot_bound_cand
         ):
             continue
         if used_fallback_csid:
             if not (
-                candidate.get("_trusted_transcript", True) is True
+                is_slot_bound_cand
                 and not candidate.get("_non_binding")
                 and tool_name == "bind_session"
                 and candidate.get("_bound_ok") is True
@@ -2109,7 +2334,7 @@ def resolve_agy_turn_candidates(
                 and cand_uuid == state_uuid
                 and not lineage_rejected
                 and (
-                    slot_is_server_rejected
+                    (slot_is_server_rejected and rebind_proven_after_eviction)
                     or (
                         not has_server_rejected_reason
                         and not state_inherited
@@ -2129,6 +2354,7 @@ def resolve_agy_turn_candidates(
                 "prior_process_reason",
                 "rejected_binding",
                 "rejected_host_proc",
+                "rejected_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:
@@ -2139,12 +2365,13 @@ def resolve_agy_turn_candidates(
             continue
         if has_server_rejected_reason:
             if (
-                candidate.get("_trusted_transcript", True) is not True
+                not is_slot_bound_cand
                 or candidate.get("_non_binding")
                 or candidate.get("_explicitly_unproven")
+                or superseded_by_eviction
             ):
                 continue
-            rejected_pair = str(state.get("rejected_binding") or "").strip()
+            rejected_pair = _strict_str_id(state.get("rejected_binding"))
             cand_pair = f"{cand_uuid}:{cand_csid}"
             if cand_uuid == state_uuid:
                 creates_new_identity = (
@@ -2164,6 +2391,7 @@ def resolve_agy_turn_candidates(
                 )
                 proven_rebind = (
                     slot_is_server_rejected
+                    and rebind_proven_after_eviction
                     and not lineage_rejected
                     and (
                         (
@@ -2223,6 +2451,7 @@ def resolve_agy_turn_candidates(
                 "prior_process_reason",
                 "rejected_binding",
                 "rejected_host_proc",
+                "rejected_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:
@@ -2238,6 +2467,7 @@ def resolve_agy_turn_candidates(
             if tool_name == "identity" and not (
                 candidate.get("_positive_mint") is True
                 or candidate.get("_server_proven_identity") is True
+                or meta.get("legacy_identity_resume") == "1"
             ):
                 continue
             if truncated_without_start:
@@ -2249,6 +2479,7 @@ def resolve_agy_turn_candidates(
                 "prior_process_reason",
                 "rejected_binding",
                 "rejected_host_proc",
+                "rejected_at",
             ):
                 state.pop(stale_key, None)
             if not step_bound_at:
@@ -2265,6 +2496,7 @@ def resolve_agy_turn_candidates(
                 if tool_name == "identity" and not (
                     candidate.get("_positive_mint") is True
                     or candidate.get("_server_proven_identity") is True
+                    or meta.get("legacy_identity_resume") == "1"
                 ):
                     continue
                 matched_existing = True
@@ -2272,6 +2504,7 @@ def resolve_agy_turn_candidates(
             if tool_name == "identity" and not (
                 candidate.get("_positive_mint") is True
                 or candidate.get("_server_proven_identity") is True
+                or meta.get("legacy_identity_resume") == "1"
             ):
                 continue
             if (
@@ -2325,7 +2558,7 @@ def _recover_agy_identity_with_status(
     if not slot_clean:
         return _RECOVER_NONE
     payload = _decode_payload(raw)
-    info = _inspect_current_turn_agy_onboards_internal(payload)
+    info = _inspect_current_turn_agy_onboards_internal(payload, workspace=workspace)
     candidates = info.candidates
     truncated_without_start = info.truncated_without_start
     corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write

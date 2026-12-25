@@ -1067,6 +1067,7 @@ def evict_if_stale(
             current["prior_process_reason"] = "server_rejected"
             current["rejected_binding"] = f"{cached_uuid}:{cached_csid}"
             current["rejected_host_proc"] = host_proc_anchor
+            current["rejected_at"] = datetime.now(timezone.utc).isoformat()
             return current
 
         try:

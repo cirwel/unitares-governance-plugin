@@ -647,6 +647,7 @@ if payload.get("prior_process") is False:
     payload["prior_process_reason"] = ""
     payload["rejected_binding"] = ""
     payload["rejected_host_proc"] = ""
+    payload["rejected_at"] = ""
 
 print(session_id)
 print(_refresh_binding)
