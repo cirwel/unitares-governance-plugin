@@ -103,6 +103,7 @@ from stop_hook_event import (  # noqa: E402
     _agy_transcript_candidates,
     _dir_is_safe_owned,
     _extract_agy_generic_dead_binding_objs,
+    _extract_dead_binding_transport_objs,
     _extract_onboard_response_from_generic,
     _extract_top_level_json_dicts,
     _filter_dead_binding_candidate_objs,
@@ -4152,7 +4153,8 @@ def _apply_slot_binding_event(
             and (
                 resp_info.get("_bound_ok") is True
                 or (
-                    bool(cand_csid)
+                    not (prior_tainted and had_eviction_tag)
+                    and bool(cand_csid)
                     and not resp_info.get("_used_fallback_csid")
                 )
             )
@@ -4627,6 +4629,13 @@ def collect_codex_commands(
                 and raw_any_prev_dis > 0
             )
         )
+        if same and prev_dis_fsize > 0 and prev_dis_tail_sha:
+            if info.st_size < prev_dis_fsize:
+                offset, same = 0, False
+            else:
+                same_tail = _read_range(fd, max(0, prev_dis_fsize - 4096), prev_dis_fsize)
+                if hashlib.sha256(same_tail).hexdigest()[:32] != prev_dis_tail_sha:
+                    offset, same = 0, False
         raw_prev_dis = raw_any_prev_dis if same else 0
         prev_disabled_skip = (
             raw_prev_dis
@@ -5000,7 +5009,7 @@ def collect_codex_commands(
         ):
             return
         dead_c_objs = _filter_dead_binding_candidate_objs(
-            _unwrap_json_text_blocks(raw_out_obj)
+            _extract_dead_binding_transport_objs(raw_out_obj)
         )
         if not dead_c_objs:
             return
@@ -6203,6 +6212,15 @@ def collect_agy_commands(
                 and raw_any_prev_agy_dis > 0
             )
         )
+        if same and prev_agy_dis_fsize > 0 and prev_agy_dis_sha:
+            if info.st_size < prev_agy_dis_fsize:
+                prev_offset, same = 0, False
+            else:
+                same_agy_tail = _read_range(
+                    fd, max(0, prev_agy_dis_fsize - 4096), prev_agy_dis_fsize
+                )
+                if hashlib.sha256(same_agy_tail).hexdigest()[:32] != prev_agy_dis_sha:
+                    prev_offset, same = 0, False
         raw_prev_agy_dis = raw_any_prev_agy_dis if same else 0
         prev_agy_disabled_skip = (
             raw_prev_agy_dis

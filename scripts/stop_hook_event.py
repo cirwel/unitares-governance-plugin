@@ -1721,6 +1721,113 @@ def _filter_dead_binding_candidate_objs(
     return kept
 
 
+_DEAD_BIND_APP_MARKERS = frozenset({
+    "success",
+    "resume_failed",
+    "error_code",
+    "identity_status",
+    "refused",
+    "unbound_reason",
+    "surface_context",
+    "state_summary",
+    "agent_uuid",
+    "uuid",
+    "bound_identity",
+    "raw_governance",
+})
+
+
+def _extract_dead_binding_transport_objs(
+    raw_val: Any, *, _depth: int = 0
+) -> list[dict[str, Any]]:
+    """Unwrap ONLY outer MCP / JSON-RPC transport envelopes for dead-binding checks.
+
+    Stops immediately once a dictionary carries any application payload marker so
+    domain fields (such as a ``search_shared_memory`` result quoting a historical
+    refusal) and prose-embedded JSON snippets can never evict a live session.
+    """
+    if raw_val is None or _depth > 3:
+        return []
+    if isinstance(raw_val, str):
+        stripped = (
+            _AGY_SPILL_META_PREFIX_RE.sub("", raw_val, count=1).strip()
+            if _depth == 0
+            else raw_val.strip()
+        )
+        if not stripped or len(stripped) > _MAX_JSON_EXTRACT_CHARS:
+            return []
+        if stripped[0] not in ("{", "["):
+            return []
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, RecursionError):
+            if _depth > 0 or not stripped.startswith("{"):
+                return []
+            nd_objs: list[dict[str, Any]] = []
+            for ln in stripped.splitlines():
+                ln_s = ln.strip()
+                if not ln_s:
+                    continue
+                if not (ln_s.startswith("{") and ln_s.endswith("}")):
+                    return []
+                try:
+                    ln_obj = json.loads(ln_s)
+                except (ValueError, RecursionError):
+                    return []
+                if not isinstance(ln_obj, dict):
+                    return []
+                nd_objs.extend(
+                    _extract_dead_binding_transport_objs(ln_obj, _depth=_depth + 1)
+                )
+            return nd_objs
+        return _extract_dead_binding_transport_objs(parsed, _depth=_depth + 1)
+    if isinstance(raw_val, list):
+        out_l: list[dict[str, Any]] = []
+        for item in raw_val:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("text"), str)
+                and not any(m in item for m in _DEAD_BIND_APP_MARKERS)
+            ):
+                out_l.extend(
+                    _extract_dead_binding_transport_objs(item["text"], _depth=_depth + 1)
+                )
+            elif isinstance(item, (dict, list)):
+                out_l.extend(
+                    _extract_dead_binding_transport_objs(item, _depth=_depth + 1)
+                )
+        return out_l
+    if isinstance(raw_val, dict):
+        if any(m in raw_val for m in _DEAD_BIND_APP_MARKERS):
+            app_out: list[dict[str, Any]] = [raw_val]
+            canon = raw_val.get("raw_governance")
+            if isinstance(canon, dict) and raw_val.get("success") is not True:
+                app_out.append(canon)
+            return app_out
+        trans_out: list[dict[str, Any]] = []
+        if isinstance(raw_val.get("structuredContent"), (dict, list, str)):
+            trans_out.extend(
+                _extract_dead_binding_transport_objs(
+                    raw_val["structuredContent"], _depth=_depth + 1
+                )
+            )
+        if isinstance(raw_val.get("content"), list):
+            trans_out.extend(
+                _extract_dead_binding_transport_objs(
+                    raw_val["content"], _depth=_depth + 1
+                )
+            )
+        for w_key in ("result", "output", "Ok", "Err"):
+            if w_key in raw_val and isinstance(raw_val[w_key], (dict, list, str)):
+                trans_out.extend(
+                    _extract_dead_binding_transport_objs(
+                        raw_val[w_key], _depth=_depth + 1
+                    )
+                )
+        return trans_out or [raw_val]
+    return []
+
+
 def _extract_agy_generic_dead_binding_objs(
     entry: Mapping[str, Any], transcript_path: str = ""
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -1733,16 +1840,20 @@ def _extract_agy_generic_dead_binding_objs(
         if spilled_text is not None:
             return (
                 _filter_dead_binding_candidate_objs(
-                    _extract_top_level_json_dicts(spilled_text)
+                    _extract_dead_binding_transport_objs(spilled_text)
                 ),
                 False,
             )
         return (
-            _filter_dead_binding_candidate_objs(_extract_top_level_json_dicts(raw_c)),
+            _filter_dead_binding_candidate_objs(
+                _extract_dead_binding_transport_objs(raw_c)
+            ),
             True,
         )
     return (
-        _filter_dead_binding_candidate_objs(_extract_top_level_json_dicts(raw_c)),
+        _filter_dead_binding_candidate_objs(
+            _extract_dead_binding_transport_objs(raw_c)
+        ),
         False,
     )
 
@@ -2881,18 +2992,27 @@ def _inspect_current_turn_agy_onboards_internal(
                 elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
                     pass
                 else:
-                    is_trusted_bind = tool_kind == "bind_session" and is_slot_bound_tx
-                    fb_csid = (
-                        _strict_str_id(call_meta.get("requested_csid"))
-                        if is_trusted_bind
-                        else ""
+                    raw_ob_content = str(entry.get("content") or "")
+                    ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(
+                        raw_ob_content, transcript_path_used
                     )
-                    candidate = _extract_onboard_response_from_generic(
-                        entry,
-                        transcript_path_used,
-                        fallback_csid=fb_csid,
-                        allow_bound_identity=is_trusted_bind,
-                    )
+                    if ob_is_spilled and ob_spilled_text is None:
+                        if call_meta.get("readonly_lookup") != "1":
+                            batch_discontinuity = True
+                        candidate = None
+                    else:
+                        is_trusted_bind = tool_kind == "bind_session" and is_slot_bound_tx
+                        fb_csid = (
+                            _strict_str_id(call_meta.get("requested_csid"))
+                            if is_trusted_bind
+                            else ""
+                        )
+                        candidate = _extract_onboard_response_from_generic(
+                            entry,
+                            transcript_path_used,
+                            fallback_csid=fb_csid,
+                            allow_bound_identity=is_trusted_bind,
+                        )
                     if candidate is not None:
                         candidate["_trusted_transcript"] = is_trusted_tx
                         candidate["_slot_bound_transcript"] = is_slot_bound_tx
@@ -2906,7 +3026,10 @@ def _inspect_current_turn_agy_onboards_internal(
                             and not candidate.get("_explicitly_unproven")
                         ):
                             has_live_slot_so_far = True
-                    elif call_meta.get("readonly_lookup") != "1":
+                    elif (
+                        not (ob_is_spilled and ob_spilled_text is None)
+                        and call_meta.get("readonly_lookup") != "1"
+                    ):
                         failed_attempts.append(
                             {
                                 "call_id": call_meta.get("call_id", ""),
@@ -3044,38 +3167,63 @@ def resolve_agy_turn_candidates(
 
     initial_state_seq = 0
     initial_state_batch_id = 0
-    if initial_was_live:
+    cached_bound_at_str = _strict_str_id(state.get("bound_at"))
+    if initial_cache_was_usable:
         for init_cand, init_meta in candidates:
             if (
                 init_cand.get("_trusted_transcript", True) is not True
+                or init_cand.get("_superseded_by_in_turn_eviction")
                 or init_cand.get("_non_binding")
                 or init_cand.get("_explicitly_unproven")
                 or init_cand.get("_lineage_rejected")
             ):
                 continue
             init_tool = _strict_str_id(init_meta.get("tool"))
+            raw_ib_at = _strict_str_id(init_cand.get("_step_bound_at"))
             if init_tool == "bind_session":
-                continue
-            if (
-                init_tool == "identity"
-                and init_meta.get("legacy_identity_resume") != "1"
-                and init_cand.get("_slot_bound_transcript", True) is not True
-            ):
-                continue
-            init_parent = _strict_str_id(init_meta.get("parent_agent_id"))
-            is_fresh_creation = bool(
-                init_cand.get("_positive_mint") is True
-                or init_cand.get("_identity_status") == "created"
-                or (
-                    init_tool in ("onboard", "start_session")
-                    and init_cand.get("_is_new") is not False
-                    and bool(init_parent)
-                    and init_parent != state_uuid
-                    and init_meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+                if (
+                    init_cand.get("_slot_bound_transcript", True) is not True
+                    or init_cand.get("_bound_ok") is not True
+                    or not cached_bound_at_str
+                    or raw_ib_at != cached_bound_at_str
+                ):
+                    continue
+            else:
+                if (
+                    init_tool == "identity"
+                    and init_meta.get("legacy_identity_resume") != "1"
+                    and init_cand.get("_slot_bound_transcript", True) is not True
+                ):
+                    continue
+                init_parent = _strict_str_id(init_meta.get("parent_agent_id"))
+                is_fresh_creation = bool(
+                    init_cand.get("_positive_mint") is True
+                    or init_cand.get("_identity_status") == "created"
+                    or (
+                        init_tool in ("onboard", "start_session")
+                        and init_cand.get("_is_new") is not False
+                        and bool(init_parent)
+                        and init_parent != state_uuid
+                        and init_meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+                    )
                 )
-            )
-            if not is_fresh_creation:
-                continue
+                is_committed_proven_resume = bool(
+                    init_cand.get("_server_proven_identity") is True
+                    and bool(cached_bound_at_str)
+                    and raw_ib_at == cached_bound_at_str
+                )
+                if not (is_fresh_creation or is_committed_proven_resume):
+                    continue
+            if initial_bound_ts is not None and raw_ib_at:
+                ib_ts = _parse_iso_timestamp_s(raw_ib_at)
+                if ib_ts is not None:
+                    eff_ib_cut = (
+                        initial_bound_ts
+                        if ("." in raw_ib_at or "," in raw_ib_at)
+                        else float(math.floor(initial_bound_ts))
+                    )
+                    if ib_ts < eff_ib_cut:
+                        continue
             if (
                 _strict_str_id(init_cand.get("uuid")) == state_uuid
                 and _strict_str_id(init_cand.get("client_session_id")) == state_csid
@@ -3300,6 +3448,30 @@ def resolve_agy_turn_candidates(
         raw_step_bound_at = _strict_str_id(candidate.get("_step_bound_at"))
         cand_step_ts = _parse_iso_timestamp_s(raw_step_bound_at)
         step_bound_at = raw_step_bound_at if cand_step_ts is not None else ""
+        if not mutated and initial_cache_was_usable:
+            if (
+                initial_state_seq > 0
+                and cand_seq_int is not None
+                and cand_seq_int < initial_state_seq
+            ):
+                continue
+            if (
+                initial_state_seq > 0
+                and cand_seq_int is not None
+                and cand_seq_int == initial_state_seq
+            ):
+                state_inherited = False
+                matched_existing = True
+                state_batch_id = cand_batch_int
+                continue
+            if initial_bound_ts is not None and cand_step_ts is not None:
+                eff_cand_init_cut = (
+                    initial_bound_ts
+                    if ("." in raw_step_bound_at or "," in raw_step_bound_at)
+                    else float(math.floor(initial_bound_ts))
+                )
+                if cand_step_ts < eff_cand_init_cut:
+                    continue
         is_slot_bound_cand = candidate.get("_slot_bound_transcript", True) is True
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
@@ -3507,7 +3679,8 @@ def resolve_agy_turn_candidates(
                 if not proven_mint_after_eviction:
                     continue
                 inherited_id_created = (
-                    tool_name == "identity"
+                    slot_is_server_rejected
+                    and tool_name == "identity"
                     and candidate.get("_identity_status") == "created"
                     and not lineage_rejected
                     and cand_pair != rejected_pair
@@ -3597,6 +3770,7 @@ def resolve_agy_turn_candidates(
                 ):
                     continue
                 matched_existing = True
+                state_batch_id = cand_batch_int
                 continue
             if tool_name == "identity" and not (
                 candidate.get("_positive_mint") is True

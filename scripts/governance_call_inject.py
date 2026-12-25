@@ -406,6 +406,76 @@ def _identity_call_mints_without_proof(tool_input: dict) -> bool:
     return True
 
 
+def _agy_rejected_slot_identity_mint_reason(
+    tool_input: dict,
+    raw: str,
+    *,
+    binding: dict | None = None,
+    evicted_binding: dict | None = None,
+) -> str:
+    """Block unparented ``identity()`` / ``identity(force_new=True)`` on cross-host ``server_rejected`` slots."""
+    if binding or not _identity_call_mints_without_proof(tool_input):
+        return ""
+    in_turn_evicted = evicted_binding is not None
+    if in_turn_evicted:
+        auth_rec = dict(evicted_binding or {})
+    else:
+        try:
+            from _session_lookup import load_authoritative_session_for_hook
+
+            auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+        except Exception:
+            auth_rec = {}
+    rej_uuid = str(auth_rec.get("uuid") or "").strip()
+    rej_csid = str(auth_rec.get("client_session_id") or "").strip()
+    if not (
+        auth_rec.get("prior_process") is True
+        and str(auth_rec.get("prior_process_reason") or "").strip()
+        == "server_rejected"
+        and rej_uuid
+        and rej_csid
+    ):
+        return ""
+    parent_raw = tool_input.get("parent_agent_id")
+    parent = parent_raw.strip() if isinstance(parent_raw, str) else ""
+    if parent:
+        return (
+            f"Slot binding {rej_uuid} is marked server_rejected; recover lineage "
+            f'with start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+            'spawn_reason="explicit") rather than identity().'
+        )
+    if not in_turn_evicted:
+        try:
+            try:
+                from stale_binding import (
+                    current_host_process_anchor as _id_rej_anchor_fn,
+                )
+            except ModuleNotFoundError:
+                from scripts.stale_binding import (
+                    current_host_process_anchor as _id_rej_anchor_fn,
+                )
+            cur_host_anchor = _id_rej_anchor_fn()
+        except Exception:
+            cur_host_anchor = ""
+        slot_matches_live_rejection = (
+            str(auth_rec.get("rejected_binding") or "").strip()
+            == f"{rej_uuid}:{rej_csid}"
+            and bool(cur_host_anchor)
+            and str(auth_rec.get("rejected_host_proc") or "").strip()
+            == cur_host_anchor
+        )
+        if not slot_matches_live_rejection:
+            return (
+                f"Slot binding {rej_uuid} was marked server_rejected under a prior "
+                "or unverified host process, so an unparented identity() mint cannot "
+                "silently replace the slot owner. Recover explicitly with "
+                f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+                'spawn_reason="explicit"), or pass spawn_reason="subagent" only '
+                "when spawning a separate subagent."
+            )
+    return ""
+
+
 def _proofless_identity_reason(
     tool_input: dict, raw: str, *, binding: dict | None = None
 ) -> str:
@@ -1527,6 +1597,14 @@ def _decide_agy(data: dict, raw: str) -> dict:
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
+            rej_id_err = _agy_rejected_slot_identity_mint_reason(
+                merged_inner,
+                raw,
+                binding=binding,
+                evicted_binding=evicted_binding,
+            )
+            if rej_id_err:
+                return _deny_output(rej_id_err, host="agy")
             duplicate = _proofless_identity_reason(merged_inner, raw, binding=binding)
             if duplicate:
                 return _deny_output(duplicate, host="agy")
@@ -1572,6 +1650,14 @@ def _decide_agy(data: dict, raw: str) -> dict:
         )
         if mismatch:
             return _deny_output(mismatch, host="agy")
+        rej_id_err = _agy_rejected_slot_identity_mint_reason(
+            tool_input,
+            raw,
+            binding=binding,
+            evicted_binding=evicted_binding,
+        )
+        if rej_id_err:
+            return _deny_output(rej_id_err, host="agy")
         duplicate = _proofless_identity_reason(tool_input, raw, binding=binding)
         if duplicate:
             return _deny_output(duplicate, host="agy")
