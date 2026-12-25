@@ -2883,39 +2883,41 @@ def _compute_agy_turn_fp_from_lines(
     lines: Sequence[bytes],
     *,
     truncated_at_start: bool,
-    turn_boundary_step: int | None,
-    found_turn_start: bool,
+    turn_boundary_step: int | None = None,
+    found_turn_start: bool = False,
     transcript_path: str = "",
     has_partial_eof_write: bool = False,
 ) -> str:
-    """Compute a turn-scoped fingerprint invariant across 2 MiB rollover."""
-    if truncated_at_start and not found_turn_start:
-        return ""
-    last_boundary_idx: int | None = None
-    last_boundary_entry: dict[str, Any] | None = None
+    """Compute a turn-scoped fingerprint anchored strictly to the latest USER_INPUT."""
+    _ = (turn_boundary_step, found_turn_start)
+    last_user_idx: int | None = None
+    last_user_entry: dict[str, Any] | None = None
     for idx, raw in enumerate(lines):
         if not raw.strip():
             continue
         parsed = _decode_agy_transcript_line(raw)
         if parsed is None:
             continue
-        etype = parsed.get("type")
-        if etype == "USER_INPUT" or (
-            etype == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(parsed)
-        ):
-            last_boundary_idx = idx
-            last_boundary_entry = parsed
-    if turn_boundary_step is not None:
+        if parsed.get("type") == "USER_INPUT":
+            last_user_idx = idx
+            last_user_entry = parsed
+    if last_user_entry is None:
+        if truncated_at_start:
+            return ""
         return _agy_turn_fp_from_boundary(
-            last_boundary_entry,
-            boundary_step=turn_boundary_step,
+            None, boundary_step=None, boundary_offset=0
+        )
+    user_step = _int_step_or_none(last_user_entry)
+    if user_step is not None:
+        return _agy_turn_fp_from_boundary(
+            last_user_entry,
+            boundary_step=user_step,
             boundary_offset=None,
         )
     boundary_offset: int | None = None
-    if last_boundary_idx is None:
-        boundary_offset = 0 if not truncated_at_start else None
-    elif not truncated_at_start:
-        boundary_offset = sum(len(ln) + 1 for ln in lines[:last_boundary_idx])
+    assert last_user_idx is not None
+    if not truncated_at_start:
+        boundary_offset = sum(len(ln) + 1 for ln in lines[:last_user_idx])
     elif transcript_path:
         fd = _open_regular_transcript_fd(transcript_path, check_write_bits=False)
         if fd is not None:
@@ -2936,15 +2938,15 @@ def _compute_agy_turn_fp_from_lines(
                 if complete_end >= 0:
                     if ends_with_nl:
                         comp_lines = lines[:-1] if (lines and lines[-1] == b"") else lines
-                        if last_boundary_idx < len(comp_lines):
+                        if last_user_idx < len(comp_lines):
                             dist = sum(
-                                len(ln) + 1 for ln in comp_lines[last_boundary_idx:]
+                                len(ln) + 1 for ln in comp_lines[last_user_idx:]
                             )
                             if complete_end >= dist:
                                 boundary_offset = complete_end - dist
-                    elif last_boundary_idx < len(lines):
+                    elif last_user_idx < len(lines):
                         dist = sum(
-                            len(ln) + 1 for ln in lines[last_boundary_idx:-1]
+                            len(ln) + 1 for ln in lines[last_user_idx:-1]
                         ) + len(lines[-1])
                         if complete_end >= dist:
                             boundary_offset = complete_end - dist
@@ -2956,7 +2958,7 @@ def _compute_agy_turn_fp_from_lines(
                 except OSError:
                     pass
     return _agy_turn_fp_from_boundary(
-        last_boundary_entry,
+        last_user_entry,
         boundary_step=None,
         boundary_offset=boundary_offset,
     )
@@ -3364,12 +3366,21 @@ def _match_agy_pretool_injected_csid(
     tfp_clean = _strict_str_id(turn_fp)
     if cid_clean:
         for r_idx in range(len(records) - 1, -1, -1):
+            if r_idx in consumed_indices:
+                continue
             rec = records[r_idx]
-            if _strict_str_id(rec.get("call_id")) == cid_clean:
-                consumed_indices.add(r_idx)
-                if matched_out is not None:
-                    matched_out.append(dict(rec))
-                return _strict_str_id(rec.get("csid"))
+            if _strict_str_id(rec.get("call_id")) != cid_clean:
+                continue
+            if tool_clean and _strict_str_id(rec.get("tool")).casefold() != tool_clean:
+                continue
+            rec_tfp = _strict_str_id(rec.get("turn_fp"))
+            if tfp_clean and rec_tfp and rec_tfp != tfp_clean:
+                continue
+            consumed_indices.add(r_idx)
+            if matched_out is not None:
+                matched_out.append(dict(rec))
+            return _strict_str_id(rec.get("csid"))
+        return ""
     eligible_idxs: list[int] = []
     for r_idx, rec in enumerate(records):
         if r_idx in consumed_indices:
@@ -3833,7 +3844,9 @@ def _inspect_current_turn_agy_onboards_internal(
                     tool_kind == "identity"
                     and call_meta.get("legacy_identity_resume") != "1"
                 )
-                if entry.get("status") == "RUNNING":
+                if call_meta.get("readonly_lookup") == "1":
+                    pass
+                elif entry.get("status") == "RUNNING":
                     if call_meta.get("readonly_lookup") != "1":
                         batch_discontinuity = True
                 elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
@@ -3912,10 +3925,10 @@ def _inspect_current_turn_agy_onboards_internal(
                 if matching_indices:
                     trailing_self_idx = max(matching_indices)
         if trailing_self_idx is not None:
-            prior_pending = {
-                k: v for k, v in pending_meta.items() if k < trailing_self_idx
+            sibling_pending = {
+                k: v for k, v in pending_meta.items() if k != trailing_self_idx
             }
-            if _has_binding_pending(prior_pending):
+            if _has_binding_pending(sibling_pending):
                 batch_discontinuity = True
         else:
             batch_discontinuity = True
@@ -4270,6 +4283,8 @@ def resolve_agy_turn_candidates(
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
+        if meta.get("readonly_lookup") == "1":
+            continue
         raw_cseq = candidate.get("_turn_seq")
         cand_seq_int = (
             raw_cseq

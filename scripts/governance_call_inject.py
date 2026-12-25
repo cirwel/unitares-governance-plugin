@@ -1336,18 +1336,16 @@ def _agy_effective_binding_with_meta(
     try:
         from _session_lookup import (
             _extract_slot,
+            colliding_slot_owner_for_hook,
             load_authoritative_session_for_hook,
             resolve_proof_session_file,
         )
 
         slot = _extract_slot(raw)
+        colliding_owner = colliding_slot_owner_for_hook(raw)
+        if colliding_owner:
+            return {}, f"colliding_slot:{colliding_owner}", None, "", "", None, ""
         auth_cached = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
-        raw_conv_id = str(
-            data.get("conversationId") or data.get("session_id") or ""
-        ).strip()
-        cached_hsid = str(auth_cached.get("host_session_id") or "").strip()
-        if cached_hsid and raw_conv_id and cached_hsid != raw_conv_id:
-            return {}, "conflicting_slot", None, "", "", None, ""
         raw_uuid = auth_cached.get("uuid")
         raw_csid = auth_cached.get("client_session_id")
         uuid = raw_uuid.strip() if isinstance(raw_uuid, str) else ""
@@ -1606,6 +1604,58 @@ def _decide_agy(data: dict, raw: str) -> dict:
     ) = _agy_effective_binding_with_meta(
         data, raw, in_flight_tool_suffix=eff_in_flight_suffix
     )
+    if binding_state.startswith("colliding_slot:"):
+        owner_cid = binding_state.split(":", 1)[1]
+        collide_msg = (
+            f"Refusing driver slot identity or proof call because sanitized slot "
+            f"cache is currently owned by active conversation '{owner_cid}'."
+        )
+        if suffix in GATEWAY_SUFFIXES:
+            inner_tool = (
+                eff_in_flight_suffix
+                if eff_in_flight_suffix != suffix
+                else str(tool_input.get("tool_name") or tool_input.get("name") or "")
+                .strip()
+                .casefold()
+            )
+            inner_args, _, _ = _parse_agy_gateway_args(tool_input)
+            merged_coll = (
+                _merge_agy_gateway_inner_args(tool_input, inner_args)
+                if isinstance(inner_args, dict)
+                else None
+            )
+            is_sub_gw = (
+                isinstance(merged_coll, dict)
+                and str(merged_coll.get("spawn_reason") or "").strip().casefold()
+                == "subagent"
+                and not _has_slot_bound_proof(merged_coll)
+                and not _has_slot_bound_proof(tool_input)
+            )
+            if is_sub_gw:
+                return allow
+            if (
+                inner_tool in ANCHORED_MINT_SUFFIXES
+                or inner_tool in IDENTITY_ASSERT_SUFFIXES
+                or inner_args is None
+                or merged_coll is None
+                or _has_slot_bound_proof(tool_input)
+                or _has_slot_bound_proof(merged_coll)
+            ):
+                return _deny_output(collide_msg, host="agy")
+            return allow
+        is_sub_direct = (
+            str(tool_input.get("spawn_reason") or "").strip().casefold() == "subagent"
+            and not _has_slot_bound_proof(tool_input)
+        )
+        if is_sub_direct:
+            return allow
+        if (
+            suffix in ANCHORED_MINT_SUFFIXES
+            or suffix in IDENTITY_ASSERT_SUFFIXES
+            or _has_slot_bound_proof(tool_input)
+        ):
+            return _deny_output(collide_msg, host="agy")
+        return allow
     if binding_state == "conflicting_slot":
         ambiguous_msg = (
             "Refusing governance identity or proof call because hook payload "

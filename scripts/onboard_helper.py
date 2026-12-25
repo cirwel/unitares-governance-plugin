@@ -452,6 +452,43 @@ def run_onboard(
     else:
         cache = read_cache(workspace, slot)
 
+    clean_req_hsid = (host_session_id or "").strip()
+    cached_hsid = (
+        str(cache.get("host_session_id") or "").strip()
+        if isinstance(cache, dict)
+        else ""
+    )
+    if (
+        cached_hsid
+        and clean_req_hsid
+        and cached_hsid != clean_req_hsid
+        and isinstance(cache, dict)
+        and cache.get("prior_process") is not True
+        and str(cache.get("uuid") or "").strip()
+        and str(cache.get("client_session_id") or "").strip()
+    ):
+        collision_idle = False
+        if slot:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle
+
+                proof_p = resolve_proof_session_file(slot)
+                if proof_p is not None and is_idle(
+                    proof_p,
+                    slot,
+                    str(cache.get("uuid") or "").strip(),
+                    str(cache.get("client_session_id") or "").strip(),
+                ):
+                    collision_idle = True
+            except Exception:
+                collision_idle = False
+        if not collision_idle:
+            return {
+                "status": "slot_collision",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {cached_hsid!r}",
+            }
+
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT
     # ``force_new``, and declare no parent. ``force_new`` (explicit operator

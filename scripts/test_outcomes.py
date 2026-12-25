@@ -998,7 +998,6 @@ def _scan_line_for_unquoted_heredoc(
                     delimiter = q_delim if q_delim is not None else (match.group(5) or "")
                     found = (idx, delimiter, is_dash, delim_quoted)
                 else:
-                    # Multiple heredocs on the same command line are treated conservatively.
                     malformed = True
                 idx += match.end()
                 continue
@@ -1036,7 +1035,6 @@ def _strip_heredocs(command: str) -> tuple[str, list[tuple[str, str]], bool]:
             oversized = True
         if found is not None:
             if in_single or in_double:
-                # A newline inside an open quote on a heredoc line is ambiguous.
                 oversized = True
             h_start, delimiter, is_dash, delim_quoted = found
             prefix = line[:h_start]
@@ -1377,8 +1375,6 @@ def _runner_path_is_trusted(
     if cwd_unknown or _is_untrusted_tmp_dir(effective_cwd):
         return False
     if "/" not in head:
-        # `test-cache.sh` is a repository script (`scripts/dev/test-cache.sh`),
-        # never a bare `$PATH` binary (`bash test-cache.sh` in `/tmp` is untrusted).
         return base != "test-cache.sh"
     if head.startswith("~") or ".." in Path(head).parts:
         return False
@@ -1745,7 +1741,6 @@ def _parse_python_interpreter_invocation(
                 continue
             return {"other"}, None, 0, [], [], False, untrusted_env, set()
 
-        # Short option cluster (`-u`, `-c"..."`, `-Buc`, `-mpytest`, `-Wignore`, etc.)
         cluster = tok[1:]
         c_pos = 0
         advance_idx = 1
@@ -1793,9 +1788,6 @@ def _parse_python_interpreter_invocation(
                     return {"other"}, None, 0, [], [], False, untrusted_env, set()
                 if mod_name not in {"pytest", "py.test"}:
                     return {"other"}, None, 0, [], [], False, untrusted_env, set()
-                # `python -m` prepends `cwd` to `sys.path[0]`; require a known,
-                # non-temporary working directory so a planted `pytest.py` in `/tmp`
-                # or an unknown directory cannot forge a test summary.
                 if not py_trusted or not eff_cwd or _is_untrusted_tmp_dir(eff_cwd):
                     return {"test"}, mod_name, 1, [], [], False, True, set()
                 py_runner_ctx = f"py:{py_head_norm}:{' '.join(py_cli_opts)}:{mod_name}"
@@ -1818,7 +1810,6 @@ def _parse_python_interpreter_invocation(
                     is_bad,
                     out_paths,
                 )
-            # Unrecognized short Python interpreter option -> fail closed.
             return {"other"}, None, 0, [], [], False, untrusted_env, set()
         idx += advance_idx
 
@@ -1892,7 +1883,6 @@ def _inspect_clause(
             clause_env[k_name] = k_val
         pos += 1
     if pos >= n:
-        # Standalone shell assignment persists into subsequent clauses of the command.
         return (
             {"setup"},
             None,
@@ -3566,7 +3556,6 @@ def _codex_governance_call_sent_csid(
             and isinstance(inner_flat.get("client_session_id"), str)
             else ""
         )
-        # Codex PreToolUse only rewrites `CODEX_REWRITE_SUFFIXES` (never `use_tool`).
         return True, (inner_csid or outer_csid), False
     auto_inj = bool(
         matched_tool in _CODEX_AUTO_INJECT_TOOLS
@@ -4383,7 +4372,11 @@ def _apply_slot_binding_event(
         and (
             not target_client_session_id
             or cand_csid == target_client_session_id
-            or (not cand_csid and not same_uuid_sibling_taint)
+            or (
+                not cand_csid
+                and not same_uuid_sibling_taint
+                and not (prior_tainted and had_eviction_tag)
+            )
         )
     )
     eff_csid = (
@@ -4463,6 +4456,11 @@ def _apply_slot_binding_event(
         proven_bind = bool(
             not non_binding
             and not explicitly_unproven
+            and (
+                not (prior_tainted and had_eviction_tag)
+                or not target_client_session_id
+                or bool(cand_csid)
+            )
             and (
                 resp_info.get("_bound_ok") is True
                 or (
@@ -4651,8 +4649,6 @@ def _scan_codex_gap_candidate_rows(
             if nl_pos < 0:
                 rem = window_check[-64:]
                 if cur == gap_end:
-                    # Unterminated oversized record still being written at EOF:
-                    # hold `scanned_end` at the line start without marking corrupt.
                     break
                 continue
             ov_end = (cur - len(chunk)) + nl_pos + 1
@@ -4670,8 +4666,10 @@ def _scan_codex_gap_candidate_rows(
             rem_head = b""
             rem_has_bind_marker = False
             after_nl = chunk[nl_pos + 1 :]
-            if not after_nl or scanned_end > gap_start and cur >= scan_limit:
-                break
+            if not after_nl:
+                if scanned_end > gap_start and cur >= scan_limit:
+                    break
+                continue
             buf = after_nl
         else:
             buf = rem + chunk
@@ -4713,8 +4711,6 @@ def _scan_codex_gap_candidate_rows(
             else:
                 saw_corrupt = True
                 rows.append((l_start, l_end, {"__corrupt_jsonl__": True}))
-    if cur == gap_end and not rem and not rem_overflow:
-        scanned_end = gap_end
     return rows, min(scanned_end, gap_end), saw_corrupt
 
 
@@ -4779,8 +4775,10 @@ def _scan_agy_gap_onboard_entries(
             rem_head = b""
             rem_has_marker = False
             after_nl = chunk[nl_pos + 1 :]
-            if not after_nl or (line_offset > gap_start and cur >= scan_limit):
-                break
+            if not after_nl:
+                if line_offset > gap_start and cur >= scan_limit:
+                    break
+                continue
             buf = after_nl
         else:
             buf = rem + chunk
@@ -4862,8 +4860,6 @@ def _scan_agy_gap_onboard_entries(
                     capture_batch = False
             elif stype in ("USER_INPUT", "SYSTEM_MESSAGE"):
                 entries.append((l_start, l_end, ent))
-    if cur == gap_end and not rem:
-        line_offset = gap_end
     return entries, min(line_offset, gap_end), False
 
 
@@ -6249,18 +6245,23 @@ def collect_codex_commands(
             or item.get("started_at")
             or item.get("created_at")
         )
+        item_completed_ts = _parse_entry_timestamp(
+            p.get("completed_at_ms")
+            or item.get("completed_at_ms")
+            or item.get("completed_at")
+            or entry.get("timestamp")
+        )
+        eff_codex_ts = item_started_ts if item_started_ts is not None else item_completed_ts
         if bind_ts is not None and item_started_ts is not None and item_started_ts < bind_ts:
             was_tainted_start = True
-        if (
-            last_target_bind_ts is not None
-            and item_started_ts is not None
-            and item_started_ts < last_target_bind_ts
+        if last_target_bind_ts is not None and (
+            eff_codex_ts is None or eff_codex_ts < last_target_bind_ts
         ):
             was_tainted_start = True
         if (
             disabled_skip_until_ts is not None
-            and item_started_ts is not None
-            and item_started_ts <= disabled_skip_until_ts
+            and eff_codex_ts is not None
+            and eff_codex_ts <= disabled_skip_until_ts
         ):
             was_tainted_start = True
 
@@ -6292,12 +6293,6 @@ def collect_codex_commands(
             or was_tainted_start
         ):
             continue
-        item_completed_ts = _parse_entry_timestamp(
-            p.get("completed_at_ms")
-            or item.get("completed_at_ms")
-            or item.get("completed_at")
-            or entry.get("timestamp")
-        )
         invocations.append({
             "command": extract_command_metadata(
                 raw_cmd,
@@ -6790,6 +6785,8 @@ def collect_agy_commands(
         ent_start: int = 0,
     ) -> tuple[dict[str, Any] | None, bool]:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, last_target_bind_ts, awaiting_in_delta_bind
+        if ob_meta.get("readonly_lookup") == "1":
+            return None, False
         if ent.get("status") not in {"RUNNING", "ERROR"} and not ent.get("error"):
             ob_is_sp, ob_sp_txt = _read_agy_full_spilled_text(
                 str(ent.get("content") or ""), transcript_path
@@ -6924,9 +6921,7 @@ def collect_agy_commands(
             )
             for _ss, _se, s_pre in slice_entries:
                 stp_p = s_pre.get("type")
-                if stp_p == "USER_INPUT" or (
-                    stp_p == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(s_pre)
-                ):
+                if stp_p == "USER_INPUT":
                     scan_tfp = _agy_span_turn_fp(s_pre, _ss, _step_int(s_pre))
                 if established_cursor and _se <= prev_offset:
                     continue
@@ -6962,10 +6957,7 @@ def collect_agy_commands(
             if stop_when_empty and not p_ob and not p_gov:
                 break
             c_step = _step_int(s_ent)
-            s_type_early = s_ent.get("type")
-            if s_type_early == "USER_INPUT" or (
-                s_type_early == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(s_ent)
-            ):
+            if s_ent.get("type") == "USER_INPUT":
                 sl_turn_fp = _agy_span_turn_fp(s_ent, s_start, c_step)
             prev_sl_logged = sl_last_logged_step
             if c_step is not None:
@@ -7590,10 +7582,7 @@ def collect_agy_commands(
     for cand_sp in all_known_spans:
         if cand_sp[0] >= first_main_off:
             break
-        ct_sp = cand_sp[2].get("type")
-        if ct_sp == "USER_INPUT" or (
-            ct_sp == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(cand_sp[2])
-        ):
+        if cand_sp[2].get("type") == "USER_INPUT":
             prior_b_item = cand_sp
     if prior_b_item is not None:
         init_main_turn_fp = _agy_span_turn_fp(
@@ -7606,9 +7595,7 @@ def collect_agy_commands(
         m_scan_tfp = init_main_turn_fp
         for _ms, _me, m_pre in decoded_with_spans:
             mtp_p = m_pre.get("type")
-            if mtp_p == "USER_INPUT" or (
-                mtp_p == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(m_pre)
-            ):
+            if mtp_p == "USER_INPUT":
                 m_scan_tfp = _agy_span_turn_fp(m_pre, _ms, _step_int(m_pre))
             if established_cursor and _me <= prev_offset:
                 continue
@@ -7654,9 +7641,7 @@ def collect_agy_commands(
             break
         step_type = entry.get("type")
         curr_step = _step_int(entry)
-        if step_type == "USER_INPUT" or (
-            step_type == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(entry)
-        ):
+        if step_type == "USER_INPUT":
             main_turn_fp = _agy_span_turn_fp(entry, abs_start, curr_step)
         prev_main_logged = main_last_logged_step
         if curr_step is not None:
@@ -7741,9 +7726,6 @@ def collect_agy_commands(
                 elif isinstance(raw_calls, list) and len(raw_calls) == 1:
                     expect_stepless_batch = True
                 else:
-                    # Stepless multi-call batches cannot establish completeness
-                    # without `step_index` progression; fail closed (and taint
-                    # attribution if an identity operation was part of the batch).
                     if _has_binding_ob(pending_onboard_batch):
                         foreign_tainted = True
                         invocations.clear()
@@ -7822,7 +7804,9 @@ def collect_agy_commands(
                 continue
             onboard_resp_info: dict[str, Any] | None = None
             if onboard_meta is not None:
-                if entry.get("status") == "RUNNING":
+                if onboard_meta.get("readonly_lookup") == "1":
+                    pass
+                elif entry.get("status") == "RUNNING":
                     if onboard_meta.get("readonly_lookup") != "1":
                         foreign_tainted = True
                         target_bind_batch_id = 0
@@ -9225,8 +9209,6 @@ def run(
                     return "budget_exhausted"
                 return "withheld" if withheld > 0 else "skip_nothing_new"
 
-            # Cap BEFORE applying resolution-ledger transitions so cap-dropped
-            # failures never contaminate `resolved_after_s` on posted outcomes.
             dropped = 0
             if len(emittable) > MAX_POSTS_PER_STOP:
                 overflow = emittable[:-MAX_POSTS_PER_STOP]
@@ -9403,9 +9385,6 @@ def run(
                         if ck and ck in logged_failures:
                             logged_failures.remove(ck)
                     elif outcome_status == "uncertain_timeout":
-                        # Server has no idempotency key and may have committed the row:
-                        # advance cursor past `idx` (at-most-once) and hold `idx + 1..`,
-                        # without persisting unconfirmed `test_failed` into the ledger.
                         t_verdict = dict(verdict)
                         t_verdict["kind"] = "post_timeout_uncertain"
                         t_verdict["suppress_reason"] = "harness_outcome_timeout_not_retried"
@@ -9419,7 +9398,6 @@ def run(
                         failed_posts += len(to_post) - idx
                         break
                     elif outcome_status == "permanent_failure":
-                        # HTTP 4xx (except 408/429) / invalid credentials: do not retry.
                         p_verdict = dict(verdict)
                         p_verdict["kind"] = "post_rejected"
                         p_verdict["suppress_reason"] = "harness_outcome_permanent_rejection"
@@ -9432,8 +9410,6 @@ def run(
                         )
                         failed_posts += 1
                     else:
-                        # Provable pre-send connect failure or HTTP 429/503 overload:
-                        # roll back cursor to `idx` so the next Stop retries it.
                         rollback_from_idx = idx
                         if not ck or ck not in logged_failures:
                             if ck:
