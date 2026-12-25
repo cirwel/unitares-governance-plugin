@@ -102,6 +102,7 @@ from stop_hook_event import (  # noqa: E402
     _agy_extract_planner_gov_tool_suffix,
     _agy_governance_call_sent_csid,
     _agy_transcript_candidates,
+    _compute_agy_turn_fp_from_lines,
     _dir_is_safe_owned,
     _extract_agy_generic_dead_binding_objs,
     _extract_dead_binding_transport_objs,
@@ -686,9 +687,8 @@ def _extract_agy_step_start_and_end_ts(
     completed_ts = _parse_entry_timestamp(
         entry.get("completed_at") or entry.get("timestamp")
     ) or _extract_agy_header_pattern_timestamp(content, _AGY_COMPLETED_AT_RE)
-    start_ts = created_ts if created_ts is not None else completed_ts
     end_ts = completed_ts if completed_ts is not None else created_ts
-    return start_ts, end_ts
+    return created_ts, end_ts
 
 
 def _extract_agy_sysmsg_timestamp(content: str) -> float | None:
@@ -2965,6 +2965,36 @@ def _resolution_ledger_path(analysis_dir: Path, ledger_scope: str) -> Path:
     return analysis_dir / f"test-ledger-{_slot_hash(ledger_scope)}.json"
 
 
+def _prune_stale_resolution_ledgers(
+    analysis_dir: Path, *, now: float | None = None
+) -> None:
+    """Best-effort sweep of expired ``test-ledger-*.json`` files older than ``RESOLUTION_WINDOW_S``."""
+    cur_now = float(now) if now is not None else time.time()
+    uid = os.getuid()
+    scanned = 0
+    try:
+        with os.scandir(str(analysis_dir)) as it:
+            for dent in it:
+                scanned += 1
+                if scanned > 128:
+                    break
+                name = dent.name
+                if not (name.startswith("test-ledger-") and name.endswith(".json")):
+                    continue
+                try:
+                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
+                        continue
+                    st = dent.stat(follow_symlinks=False)
+                    if st.st_uid != uid:
+                        continue
+                    if (cur_now - float(st.st_mtime)) >= RESOLUTION_WINDOW_S:
+                        os.unlink(dent.path)
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
 def _load_resolution_ledger(
     path: Path, *, now: float | None = None
 ) -> dict[str, float]:
@@ -2982,14 +3012,23 @@ def _load_resolution_ledger(
         if now is not None and not (0.0 <= float(now) - fval < RESOLUTION_WINDOW_S):
             continue
         out[str(key)] = fval
+    if now is not None and data and not out:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return out
 
 
 def _save_resolution_ledger(path: Path, ledger: dict[str, float]) -> None:
     try:
-        _write_state(path, ledger)
+        if not ledger:
+            path.unlink(missing_ok=True)
+        else:
+            _write_state(path, ledger)
     except Exception:
         pass
+    _prune_stale_resolution_ledgers(path.parent)
 
 
 def _apply_ledger_transition(
@@ -5254,12 +5293,22 @@ def collect_codex_commands(
             tool_hint=tool_n,
         )
 
+    def _raw_ts_has_subsecond(raw_ts_val: Any) -> bool:
+        if isinstance(raw_ts_val, float):
+            return True
+        if isinstance(raw_ts_val, int) and not isinstance(raw_ts_val, bool):
+            return raw_ts_val >= 10**11
+        if isinstance(raw_ts_val, str):
+            return ("." in raw_ts_val) or ("," in raw_ts_val)
+        return False
+
     def _check_codex_dead_binding_output(
         raw_out_obj: Any,
         *,
         exp_csid: str,
         auto_match: bool,
         evt_ts: float | None = None,
+        evt_has_subsec: bool = False,
     ) -> None:
         nonlocal foreign_tainted, seen_bound_uuid
         if not target_client_session_id or (
@@ -5267,8 +5316,10 @@ def collect_codex_commands(
         ):
             return
         eff_cut = last_target_bind_ts if last_target_bind_ts is not None else refusal_cutoff_ts
-        if eff_cut is not None and evt_ts is not None and evt_ts < float(math.floor(eff_cut)):
-            return
+        if eff_cut is not None and evt_ts is not None:
+            cmp_cut = eff_cut if evt_has_subsec else float(math.floor(eff_cut))
+            if evt_ts < cmp_cut:
+                return
         if (
             last_target_bind_ts is None
             and is_auto_origin
@@ -5375,9 +5426,9 @@ def collect_codex_commands(
                 cmeta = pending_codex_id_calls.pop(cid, None) if cid else None
                 gmeta = pending_codex_gov_calls.pop(cid, None) if cid else None
                 raw_out = p_obj.get("output")
-                evt_ts = _parse_entry_timestamp(
-                    p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
-                )
+                raw_ts_ri = p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                evt_ts = _parse_entry_timestamp(raw_ts_ri)
+                evt_sub_ri = _raw_ts_has_subsecond(raw_ts_ri)
                 if cmeta is not None:
                     resp_text = _extract_codex_tool_response_text(raw_out)
                     parsed_resp = _parse_codex_bind_text(resp_text, cmeta)
@@ -5396,6 +5447,7 @@ def collect_codex_commands(
                             exp_csid=str(gmeta.get("exp_csid") or ""),
                             auto_match=bool(gmeta.get("auto_match")),
                             evt_ts=evt_ts,
+                            evt_has_subsec=evt_sub_ri,
                         )
                     return True, True
                 if gmeta is not None:
@@ -5404,6 +5456,7 @@ def collect_codex_commands(
                         exp_csid=str(gmeta.get("exp_csid") or ""),
                         auto_match=bool(gmeta.get("auto_match")),
                         evt_ts=evt_ts,
+                        evt_has_subsec=evt_sub_ri,
                     )
             return True, False
 
@@ -5431,9 +5484,9 @@ def collect_codex_commands(
                     server_hint=m_srv,
                 )
                 res_obj = p_obj.get("result")
-                evt_ts = _parse_entry_timestamp(
-                    p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
-                )
+                raw_ts_mce = p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                evt_ts = _parse_entry_timestamp(raw_ts_mce)
+                evt_sub_mce = _raw_ts_has_subsecond(raw_ts_mce)
                 if cmeta is not None:
                     if isinstance(res_obj, Mapping) and (
                         "Err" in res_obj
@@ -5462,6 +5515,7 @@ def collect_codex_commands(
                                 auto_c and _codex_target_active_for_auto_inject()
                             ),
                             evt_ts=evt_ts,
+                            evt_has_subsec=evt_sub_mce,
                         )
                     return True, True
                 if is_g:
@@ -5472,6 +5526,7 @@ def collect_codex_commands(
                             auto_c and _codex_target_active_for_auto_inject()
                         ),
                         evt_ts=evt_ts,
+                        evt_has_subsec=evt_sub_mce,
                     )
             return True, False
 
@@ -5491,12 +5546,14 @@ def collect_codex_commands(
                     i_args,
                     server_hint=i_srv,
                 )
-                evt_ts = _parse_entry_timestamp(
+                raw_ts_ic = (
                     p_obj.get("completed_at_ms")
                     or it_obj.get("completed_at_ms")
                     or it_obj.get("completed_at")
                     or entry_obj.get("timestamp")
                 )
+                evt_ts = _parse_entry_timestamp(raw_ts_ic)
+                evt_sub_ic = _raw_ts_has_subsecond(raw_ts_ic)
                 if cmeta is not None and it_obj.get("status") == "completed" and not it_obj.get("error"):
                     resp_text = _extract_codex_tool_response_text(it_obj.get("result"))
                     parsed_resp = _parse_codex_bind_text(resp_text, cmeta)
@@ -5517,6 +5574,7 @@ def collect_codex_commands(
                                 auto_c and _codex_target_active_for_auto_inject()
                             ),
                             evt_ts=evt_ts,
+                            evt_has_subsec=evt_sub_ic,
                         )
                     return True, True
                 if is_g:
@@ -5529,6 +5587,7 @@ def collect_codex_commands(
                             auto_c and _codex_target_active_for_auto_inject()
                         ),
                         evt_ts=evt_ts,
+                        evt_has_subsec=evt_sub_ic,
                     )
                 if cmeta is not None:
                     return True, False
@@ -6751,6 +6810,8 @@ def collect_agy_commands(
     def _agy_refusal_predates_target_bind(
         ent_obj: Mapping[str, Any], exp_csid_val: str
     ) -> bool:
+        raw_r_iso = _extract_agy_step_timestamp_iso(ent_obj)
+        r_has_subsec = ("." in raw_r_iso) or ("," in raw_r_iso)
         _r_st, r_end_ts = _extract_agy_step_start_and_end_ts(
             ent_obj, str(ent_obj.get("content") or "")
         )
@@ -6759,8 +6820,10 @@ def collect_agy_commands(
             if last_target_bind_ts is not None
             else (bind_ts if bind_ts is not None else refusal_cutoff_ts)
         )
-        if eff_cut is not None and r_end_ts is not None and r_end_ts < float(math.floor(eff_cut)):
-            return True
+        if eff_cut is not None and r_end_ts is not None:
+            cmp_cut = eff_cut if r_has_subsec else float(math.floor(eff_cut))
+            if r_end_ts < cmp_cut:
+                return True
         if (
             last_target_bind_ts is None
             and is_auto_origin
@@ -6790,6 +6853,27 @@ def collect_agy_commands(
             p_step = None
             exp_stepless = False
         p_gov: dict[str, tuple[str, bool, str, str]] = {}
+        sl_rem_idless: dict[str, int] = {}
+        if agy_pretool_records:
+            for _ss, _se, s_pre in slice_entries:
+                if established_cursor and _se <= prev_offset:
+                    continue
+                if s_pre.get("type") == "PLANNER_RESPONSE":
+                    rc_pre = s_pre.get("tool_calls")
+                    if isinstance(rc_pre, list):
+                        for gc_pre in rc_pre:
+                            if isinstance(gc_pre, Mapping):
+                                cid_p = str(
+                                    gc_pre.get("id") or gc_pre.get("toolUseId") or ""
+                                ).strip()
+                                if cid_p:
+                                    continue
+                                ig_p, sc_p, ac_p = _agy_governance_call_sent_csid(gc_pre)
+                                if ig_p and ac_p and not sc_p:
+                                    sf_p = _agy_extract_planner_gov_tool_suffix(
+                                        gc_pre
+                                    ).casefold()
+                                    sl_rem_idless[sf_p] = sl_rem_idless.get(sf_p, 0) + 1
         sl_consumed_pretool: set[int] = set()
         sl_last_logged_step: int | None = None
         sl_batch_prev_step: int | None = None
@@ -6880,6 +6964,8 @@ def collect_agy_commands(
                     and not gov_m[0]
                     and agy_pretool_records
                 ):
+                    sf_sl = gov_m[3].casefold()
+                    rk_sl = sl_rem_idless.get(sf_sl, 1) if not gov_m[2] else 1
                     obs_inj_sl = _match_agy_pretool_injected_csid(
                         agy_pretool_records,
                         call_id=gov_m[2],
@@ -6888,7 +6974,10 @@ def collect_agy_commands(
                         planner_step=sl_batch_planner_step,
                         generic_step=c_step,
                         consumed_indices=sl_consumed_pretool,
+                        remaining_idless_for_tool=rk_sl,
                     )
+                    if not gov_m[2] and sf_sl in sl_rem_idless:
+                        sl_rem_idless[sf_sl] = max(0, rk_sl - 1)
                 sl_resp_info: dict[str, Any] | None = None
                 if ob_m is not None:
                     if s_ent.get("status") == "RUNNING":
@@ -7406,6 +7495,33 @@ def collect_agy_commands(
     generic_idx = 0
     planner_batch_id = 0
     target_bind_batch_id = 0
+    batch_established_target_bind = False
+    batch_planner_created_ts: float | None = None
+    main_rem_idless: dict[str, int] = {}
+    if agy_pretool_records:
+        for _ms, _me, m_pre in decoded_with_spans:
+            if established_cursor and _me <= prev_offset:
+                continue
+            if m_pre.get("type") == "PLANNER_RESPONSE":
+                mrc_pre = m_pre.get("tool_calls")
+                if isinstance(mrc_pre, list):
+                    for mgc_pre in mrc_pre:
+                        if isinstance(mgc_pre, Mapping):
+                            mcid_p = str(
+                                mgc_pre.get("id") or mgc_pre.get("toolUseId") or ""
+                            ).strip()
+                            if mcid_p:
+                                continue
+                            mig_p, msc_p, mac_p = _agy_governance_call_sent_csid(
+                                mgc_pre
+                            )
+                            if mig_p and mac_p and not msc_p:
+                                msf_p = _agy_extract_planner_gov_tool_suffix(
+                                    mgc_pre
+                                ).casefold()
+                                main_rem_idless[msf_p] = (
+                                    main_rem_idless.get(msf_p, 0) + 1
+                                )
     main_consumed_pretool: set[int] = set()
     main_last_logged_step: int | None = None
     main_batch_prev_step: int | None = None
@@ -7445,6 +7561,10 @@ def collect_agy_commands(
             pending_batch = {}
             pending_onboard_batch = {}
             pending_gov_batch = {}
+            batch_established_target_bind = False
+            batch_planner_created_ts = _parse_entry_timestamp(
+                entry.get("created_at") or entry.get("timestamp")
+            )
             generic_idx = 0
             prev_batch_step = None
             expect_stepless_batch = False
@@ -7563,6 +7683,8 @@ def collect_agy_commands(
                 and not gov_meta[0]
                 and agy_pretool_records
             ):
+                sf_mn = gov_meta[3].casefold()
+                rk_mn = main_rem_idless.get(sf_mn, 1) if not gov_meta[2] else 1
                 obs_inj_main = _match_agy_pretool_injected_csid(
                     agy_pretool_records,
                     call_id=gov_meta[2],
@@ -7571,7 +7693,10 @@ def collect_agy_commands(
                     planner_step=main_batch_planner_step,
                     generic_step=curr_step,
                     consumed_indices=main_consumed_pretool,
+                    remaining_idless_for_tool=rk_mn,
                 )
+                if not gov_meta[2] and sf_mn in main_rem_idless:
+                    main_rem_idless[sf_mn] = max(0, rk_mn - 1)
             if abs_end <= effective_agy_floor:
                 continue
             onboard_resp_info: dict[str, Any] | None = None
@@ -7612,6 +7737,7 @@ def collect_agy_commands(
                             tool_hint=ob_tool,
                         )
                         was_agy_tainted = foreign_tainted
+                        was_agy_awaiting = awaiting_in_delta_bind
                         changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
                             onboard_resp_info,
                             tool=onboard_meta["tool"],
@@ -7639,6 +7765,8 @@ def collect_agy_commands(
                                     else max(last_target_bind_ts, ob_end_ts)
                                 )
                         if confirmed:
+                            if changed or was_agy_tainted or was_agy_awaiting:
+                                batch_established_target_bind = True
                             target_bind_batch_id = planner_batch_id
                             awaiting_in_delta_bind = False
                             if max_corrupt_offset is None or abs_start > max_corrupt_offset:
@@ -7698,7 +7826,7 @@ def collect_agy_commands(
                                     break
             if (
                 not cmd_meta
-                or entry.get("status") in {"RUNNING", "ERROR"}
+                or entry.get("status") == "ERROR"
                 or entry.get("error")
             ):
                 if (
@@ -7710,7 +7838,12 @@ def collect_agy_commands(
                     processed_end = abs_end
                 continue
             content = str(entry.get("content") or "")
-            step_start_ts, step_ts = _extract_agy_step_start_and_end_ts(entry, content)
+            raw_step_start_ts, step_ts = _extract_agy_step_start_and_end_ts(entry, content)
+            step_start_ts = (
+                raw_step_start_ts
+                if raw_step_start_ts is not None
+                else batch_planner_created_ts
+            )
             effective_cutoff = bind_ts
             if last_target_bind_ts is not None:
                 effective_cutoff = (
@@ -7718,15 +7851,32 @@ def collect_agy_commands(
                     if effective_cutoff is None
                     else max(effective_cutoff, last_target_bind_ts)
                 )
-            start_ts_ok = effective_cutoff is None or (
-                step_start_ts is not None and step_start_ts >= effective_cutoff
+            dispatched_after_in_tx_bind = bool(
+                target_bind_batch_id > 0
+                and planner_batch_id > target_bind_batch_id
+                and not batch_established_target_bind
+            )
+            start_ts_ok = (
+                not batch_established_target_bind
+                and (
+                    effective_cutoff is None
+                    or (step_start_ts is not None and step_start_ts >= effective_cutoff)
+                    or (
+                        dispatched_after_in_tx_bind
+                        and step_start_ts is None
+                        and (step_ts is None or step_ts >= effective_cutoff)
+                    )
+                )
             )
             post_bind_proven = (
-                not awaiting_in_delta_bind
-                or (
-                    bind_ts is not None
-                    and step_start_ts is not None
-                    and step_start_ts >= bind_ts
+                not batch_established_target_bind
+                and (
+                    not awaiting_in_delta_bind
+                    or (
+                        bind_ts is not None
+                        and step_start_ts is not None
+                        and step_start_ts >= bind_ts
+                    )
                 )
             )
             bg_match = _AGY_BG_TASK_RE.match(_strip_agy_step_timestamps(content))
@@ -7756,9 +7906,20 @@ def collect_agy_commands(
                     bg_meta = dict(cmd_meta)
                     if step_start_ts is not None:
                         bg_meta["launch_ts"] = step_start_ts
+                    elif dispatched_after_in_tx_bind and effective_cutoff is not None:
+                        bg_meta["launch_ts"] = effective_cutoff
                     pending_tasks[task_id] = bg_meta
                     while len(pending_tasks) > MAX_PENDING_TASKS:
                         pending_tasks.pop(next(iter(pending_tasks)))
+                if (
+                    not pending_batch
+                    and not pending_onboard_batch
+                    and not pending_gov_batch
+                    and abs_end > processed_end
+                ):
+                    processed_end = abs_end
+                continue
+            if entry.get("status") == "RUNNING":
                 if (
                     not pending_batch
                     and not pending_onboard_batch
@@ -7928,6 +8089,25 @@ def collect_agy_commands(
                 or not bg_launch_ok
             ):
                 continue
+            has_open_planner_batch = bool(
+                pending_batch or pending_onboard_batch or pending_gov_batch
+            )
+            bg_cursor_start = (
+                min(abs_start, batch_planner_start)
+                if has_open_planner_batch
+                else abs_start
+            )
+            bg_pre_state = (
+                dict(batch_pre_state)
+                if has_open_planner_batch
+                else {
+                    "awaiting_in_delta_bind": awaiting_in_delta_bind,
+                    "last_target_bind_ts": last_target_bind_ts,
+                    "seen_bound_uuid": seen_bound_uuid,
+                    "foreign_tainted": foreign_tainted,
+                    "scan_incomplete": scan_incomplete,
+                }
+            )
             invocations.append({
                 "command": cmd_meta,
                 "output": output,
@@ -7936,18 +8116,12 @@ def collect_agy_commands(
                 "cache_miss": cache_miss,
                 "ts": msg_ts,
                 "start_ts": bg_launch_ts,
-                "cursor_start": abs_start,
+                "cursor_start": bg_cursor_start,
                 "cursor_end": abs_end,
                 "call_key": key,
                 "bg_task_id": task_id,
                 "bg_cmd_meta": cmd_meta,
-                "pre_binding_state": {
-                    "awaiting_in_delta_bind": awaiting_in_delta_bind,
-                    "last_target_bind_ts": last_target_bind_ts,
-                    "seen_bound_uuid": seen_bound_uuid,
-                    "foreign_tainted": foreign_tainted,
-                    "scan_incomplete": scan_incomplete,
-                },
+                "pre_binding_state": bg_pre_state,
             })
             continue
 

@@ -1254,7 +1254,7 @@ def _agy_effective_binding_with_eviction(
     data: dict, raw: str, *, in_flight_tool_suffix: str = ""
 ) -> tuple[dict, str, dict | None]:
     """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
-    binding, state, evicted, _slot, _cid, _lstep = _agy_effective_binding_with_meta(
+    binding, state, evicted, _slot, _cid, _lstep, _tfp = _agy_effective_binding_with_meta(
         data, raw, in_flight_tool_suffix=in_flight_tool_suffix
     )
     return binding, state, evicted
@@ -1262,14 +1262,14 @@ def _agy_effective_binding_with_eviction(
 
 def _agy_effective_binding_with_meta(
     data: dict, raw: str, *, in_flight_tool_suffix: str = ""
-) -> tuple[dict, str, dict | None, str, str, int | None]:
-    """Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step)``."""
+) -> tuple[dict, str, dict | None, str, str, int | None, str]:
+    """Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``."""
     try:
         from stop_hook_event import _has_conflicting_agy_slot_ids
     except ModuleNotFoundError:
         from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
     if _has_conflicting_agy_slot_ids(data):
-        return {}, "conflicting_slot", None, "", "", None
+        return {}, "conflicting_slot", None, "", "", None, ""
 
     raw_tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
     raw_if_id = (
@@ -1281,6 +1281,7 @@ def _agy_effective_binding_with_meta(
     )
     in_flight_call_id = raw_if_id.strip() if isinstance(raw_if_id, str) else ""
     last_step: int | None = None
+    turn_fp = ""
 
     cached: dict = {}
     prior_cached: dict = {}
@@ -1346,6 +1347,7 @@ def _agy_effective_binding_with_meta(
                 in_flight_tool_suffix=in_flight_tool_suffix,
             )
             last_step = inspection.last_step
+            turn_fp = inspection.turn_fp
             prior_is_rejected = bool(
                 isinstance(prior_cached, dict)
                 and prior_cached.get("prior_process") is True
@@ -1354,9 +1356,9 @@ def _agy_effective_binding_with_meta(
             )
             if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
-                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step
+                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
+                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step, turn_fp
                 return (
                     {},
                     "truncated",
@@ -1364,6 +1366,7 @@ def _agy_effective_binding_with_meta(
                     slot_str,
                     in_flight_call_id,
                     last_step,
+                    turn_fp,
                 )
             candidates = inspection.candidates
             refusal_steps = inspection.refusal_steps
@@ -1381,15 +1384,15 @@ def _agy_effective_binding_with_meta(
                         refusal_steps=refusal_steps,
                     )
                     if chosen and chosen.get("prior_process") is True:
-                        return {}, "truncated", chosen, slot_str, in_flight_call_id, last_step
+                        return {}, "truncated", chosen, slot_str, in_flight_call_id, last_step, turn_fp
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()
                         and str(chosen.get("client_session_id") or "").strip()
                     ):
-                        return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                        return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                     if matched:
-                        return cached, "live", None, slot_str, in_flight_call_id, last_step
+                        return cached, "live", None, slot_str, in_flight_call_id, last_step, turn_fp
                 elif is_idle_cache and cached and (candidates or refusal_steps):
                     chosen_idle, matched_idle = resolve_agy_turn_candidates(
                         candidates,
@@ -1401,15 +1404,15 @@ def _agy_effective_binding_with_meta(
                         return_in_turn_eviction=True,
                     )
                     if chosen_idle and chosen_idle.get("prior_process") is True:
-                        return {}, "truncated", chosen_idle, slot_str, in_flight_call_id, last_step
+                        return {}, "truncated", chosen_idle, slot_str, in_flight_call_id, last_step, turn_fp
                     if (
                         chosen_idle
                         and str(chosen_idle.get("uuid") or "").strip()
                         and str(chosen_idle.get("client_session_id") or "").strip()
                     ):
-                        return chosen_idle, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                        return chosen_idle, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                     if matched_idle:
-                        return cached, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                        return cached, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                 elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
                     chosen_tr, _ = resolve_agy_turn_candidates(
                         candidates,
@@ -1421,11 +1424,11 @@ def _agy_effective_binding_with_meta(
                         return_in_turn_eviction=True,
                     )
                     if chosen_tr and chosen_tr.get("prior_process") is True:
-                        return {}, "truncated", chosen_tr, slot_str, in_flight_call_id, last_step
+                        return {}, "truncated", chosen_tr, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_live_cache and cached:
-                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step
+                    return cached, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
+                    return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step, turn_fp
                 return (
                     {},
                     "truncated",
@@ -1433,6 +1436,7 @@ def _agy_effective_binding_with_meta(
                     slot_str,
                     in_flight_call_id,
                     last_step,
+                    turn_fp,
                 )
             if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
                 chosen, matched = resolve_agy_turn_candidates(
@@ -1448,13 +1452,13 @@ def _agy_effective_binding_with_meta(
                     return_in_turn_eviction=True,
                 )
                 if chosen and chosen.get("prior_process") is True:
-                    return {}, "none", chosen, slot_str, in_flight_call_id, last_step
+                    return {}, "none", chosen, slot_str, in_flight_call_id, last_step, turn_fp
                 if (
                     chosen
                     and str(chosen.get("uuid") or "").strip()
                     and str(chosen.get("client_session_id") or "").strip()
                 ):
-                    return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step
+                    return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if matched and (is_live_cache or is_idle_cache) and cached:
                     return (
                         cached,
@@ -1463,19 +1467,20 @@ def _agy_effective_binding_with_meta(
                         slot_str,
                         in_flight_call_id,
                         last_step,
+                        turn_fp,
                     )
         except Exception:
             if is_live_cache and cached:
-                return cached, "truncated", None, slot_str, in_flight_call_id, last_step
+                return cached, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
             if is_idle_cache and cached:
-                return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step
-            return {}, "truncated", None, slot_str, in_flight_call_id, last_step
+                return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step, turn_fp
+            return {}, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
 
     if is_live_cache and cached:
-        return cached, "live", None, slot_str, in_flight_call_id, last_step
+        return cached, "live", None, slot_str, in_flight_call_id, last_step, turn_fp
     if is_idle_cache and cached:
-        return cached, "idle", None, slot_str, in_flight_call_id, last_step
-    return {}, "none", None, slot_str, in_flight_call_id, last_step
+        return cached, "idle", None, slot_str, in_flight_call_id, last_step, turn_fp
+    return {}, "none", None, slot_str, in_flight_call_id, last_step, turn_fp
 
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
@@ -1513,19 +1518,29 @@ def _decide_agy(data: dict, raw: str) -> dict:
         return allow
 
     eff_in_flight_suffix = suffix
+    gw_parsed_inner_args: dict | None = None
     if suffix in GATEWAY_SUFFIXES:
-        inner_for_suf, _, _ = _parse_agy_gateway_args(tool_input)
-        merged_for_suf = (
-            _merge_agy_gateway_inner_args(tool_input, inner_for_suf)
-            if isinstance(inner_for_suf, dict)
-            else tool_input
-        )
-        src_for_suf = merged_for_suf if isinstance(merged_for_suf, dict) else tool_input
-        gw_inner = str(
-            src_for_suf.get("tool_name") or src_for_suf.get("name") or ""
-        ).strip().casefold()
-        if gw_inner:
-            eff_in_flight_suffix = gw_inner
+        gw_parsed_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
+        raw_gw_name = tool_input.get("tool_name") or tool_input.get("name")
+        if not (isinstance(raw_gw_name, str) and raw_gw_name.strip()) and isinstance(
+            tool_input.get("kwargs"), (dict, str)
+        ):
+            kw_obj = tool_input.get("kwargs")
+            if isinstance(kw_obj, str):
+                try:
+                    kw_obj = json.loads(kw_obj)
+                except Exception:
+                    kw_obj = None
+            if isinstance(kw_obj, dict):
+                raw_gw_name = kw_obj.get("tool_name") or kw_obj.get("name")
+        if isinstance(raw_gw_name, str) and raw_gw_name.strip():
+            gw_raw_s = raw_gw_name.strip()
+            gw_suf = governance_tool_suffix(gw_raw_s)
+            gw_inner = (gw_suf if gw_suf else gw_raw_s).casefold()
+            if gw_inner.startswith("mcp_unitares_"):
+                gw_inner = gw_inner[len("mcp_unitares_") :]
+            if gw_inner and gw_inner != "use_tool":
+                eff_in_flight_suffix = gw_inner
 
     (
         binding,
@@ -1534,6 +1549,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         obs_slot,
         obs_call_id,
         obs_last_step,
+        obs_turn_fp,
     ) = _agy_effective_binding_with_meta(
         data, raw, in_flight_tool_suffix=eff_in_flight_suffix
     )
@@ -1564,9 +1580,13 @@ def _decide_agy(data: dict, raw: str) -> dict:
     proof_binding = binding
 
     if suffix in GATEWAY_SUFFIXES:
-        inner_tool = str(
-            tool_input.get("tool_name") or tool_input.get("name") or ""
-        ).strip().casefold()
+        inner_tool = (
+            eff_in_flight_suffix
+            if eff_in_flight_suffix != suffix
+            else str(tool_input.get("tool_name") or tool_input.get("name") or "")
+            .strip()
+            .casefold()
+        )
         inner_args, inner_was_str, inner_key = _parse_agy_gateway_args(tool_input)
         merged_inner = (
             _merge_agy_gateway_inner_args(tool_input, inner_args)
@@ -1766,7 +1786,11 @@ def _decide_agy(data: dict, raw: str) -> dict:
             updated = dict(tool_input)
 
     injected_sid = ""
-    has_caller_proof = _has_proof_field(tool_input)
+    has_caller_proof = _has_proof_field(tool_input) or (
+        suffix in GATEWAY_SUFFIXES
+        and isinstance(gw_parsed_inner_args, dict)
+        and _has_proof_field(gw_parsed_inner_args)
+    )
     if not has_caller_proof and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
@@ -1785,6 +1809,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 call_id=obs_call_id,
                 tool=eff_in_flight_suffix,
                 last_step=obs_last_step,
+                turn_fp=obs_turn_fp,
                 csid=injected_sid,
             )
         except Exception:

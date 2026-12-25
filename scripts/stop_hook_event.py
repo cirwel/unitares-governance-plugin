@@ -2725,8 +2725,9 @@ def _agy_turn_mint_marker_path(slot: str) -> Path:
     return Path.home() / ".unitares" / f".agy-turn-mint-{safe}.json"
 
 
-_AGY_PRETOOL_INJECT_TTL_S = 3600.0
-_AGY_PRETOOL_INJECT_MAX = 64
+_AGY_PRETOOL_INJECT_TTL_S = 7 * 86400.0
+_AGY_PRETOOL_INJECT_SWEEP_IDLE_S = 86400.0
+_AGY_PRETOOL_INJECT_MAX = 2048
 
 
 def _agy_pretool_inject_safe_slot(slot: str) -> str:
@@ -2738,13 +2739,77 @@ def _agy_pretool_inject_path(slot: str) -> Path:
     return Path.home() / ".unitares" / f".agy-pretool-inject-{safe}.json"
 
 
+def _sweep_stale_agy_pretool_inject_files(parent: Path, *, now: float) -> None:
+    """Best-effort age sweep of idle ``.agy-pretool-inject-*.json`` files."""
+    if not _dir_is_safe_owned(parent):
+        return
+    uid = os.getuid()
+    scanned = 0
+    try:
+        with os.scandir(str(parent)) as it:
+            for dent in it:
+                scanned += 1
+                if scanned > 128:
+                    break
+                name = dent.name
+                if not (
+                    name.startswith(".agy-pretool-inject-") and name.endswith(".json")
+                ):
+                    continue
+                try:
+                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
+                        continue
+                    st = dent.stat(follow_symlinks=False)
+                    if st.st_uid != uid:
+                        continue
+                    if (now - float(st.st_mtime)) > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+                        os.unlink(dent.path)
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
+def _compute_agy_turn_fp_from_lines(
+    lines: Sequence[bytes],
+    *,
+    truncated_at_start: bool,
+    turn_boundary_step: int | None,
+    found_turn_start: bool,
+) -> str:
+    """Compute a turn-scoped fingerprint that isolates stepless turns too."""
+    if truncated_at_start and not found_turn_start:
+        return ""
+    boundary_count = 0
+    last_boundary_text = ""
+    for raw in lines:
+        if not raw.strip():
+            continue
+        parsed = _decode_agy_transcript_line(raw)
+        if parsed is None:
+            continue
+        etype = parsed.get("type")
+        if etype == "USER_INPUT" or (
+            etype == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(parsed)
+        ):
+            boundary_count += 1
+            last_boundary_text = json.dumps(
+                parsed, sort_keys=True, separators=(",", ":")
+            )
+    prefix = "tail" if truncated_at_start else f"bof:{boundary_count}"
+    material = f"{prefix}:{turn_boundary_step}:{last_boundary_text}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
 def record_agy_pretool_injection(
     slot: str,
     *,
     call_id: str = "",
     tool: str = "",
     last_step: int | None = None,
+    turn_fp: str = "",
     csid: str = "",
+    pinned: bool = False,
 ) -> None:
     """Record whether Antigravity PreToolUse injected a cached CSID for a governance call."""
     slot_clean = (slot or "").strip()
@@ -2753,6 +2818,7 @@ def record_agy_pretool_injection(
         return
     path = _agy_pretool_inject_path(slot_clean)
     parent = path.parent
+    now = time.time()
     try:
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not _dir_is_safe_owned(parent):
@@ -2771,8 +2837,7 @@ def record_agy_pretool_injection(
             os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         os.lseek(fd, 0, os.SEEK_SET)
-        raw_existing = os.read(fd, 65536).decode("utf-8", errors="replace").strip()
-        now = time.time()
+        raw_existing = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
         records: list[dict[str, Any]] = []
         if raw_existing:
             try:
@@ -2789,35 +2854,86 @@ def record_agy_pretool_injection(
                     if not isinstance(item, dict):
                         continue
                     raw_ts = item.get("ts")
+                    is_pin = item.get("pinned") is True
                     if (
                         isinstance(raw_ts, (int, float))
                         and not isinstance(raw_ts, bool)
-                        and (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S
+                        and (
+                            is_pin
+                            or (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S
+                        )
                     ):
                         records.append(item)
         cid_clean = _strict_str_id(call_id)
         tool_clean = _strict_str_id(tool).casefold()
+        tfp_clean = _strict_str_id(turn_fp)
         csid_clean = _strict_str_id(csid)
+        pin_clean = bool(pinned)
         step_clean = (
             last_step
             if isinstance(last_step, int) and not isinstance(last_step, bool)
             else None
         )
         if cid_clean:
-            records = [
-                r for r in records if _strict_str_id(r.get("call_id")) != cid_clean
-            ]
-        records.append(
-            {
-                "call_id": cid_clean,
-                "tool": tool_clean,
-                "last_step": step_clean,
-                "csid": csid_clean,
-                "ts": now,
-            }
-        )
+            kept_cid: list[dict[str, Any]] = []
+            for r in records:
+                if _strict_str_id(r.get("call_id")) == cid_clean:
+                    if r.get("pinned") is True:
+                        pin_clean = True
+                else:
+                    kept_cid.append(r)
+            records = kept_cid
+        new_entry: dict[str, Any] = {
+            "call_id": cid_clean,
+            "tool": tool_clean,
+            "last_step": step_clean,
+            "turn_fp": tfp_clean,
+            "csid": csid_clean,
+            "ts": now,
+        }
+        if pin_clean:
+            new_entry["pinned"] = True
+        records.append(new_entry)
         if len(records) > _AGY_PRETOOL_INJECT_MAX:
-            records = records[-_AGY_PRETOOL_INJECT_MAX:]
+            pinned_recs = [r for r in records if r.get("pinned") is True][-256:]
+            unpinned = [r for r in records if r.get("pinned") is not True]
+            budget = max(1, _AGY_PRETOOL_INJECT_MAX - len(pinned_recs))
+            if len(unpinned) > budget and tfp_clean:
+                cur_turn = [
+                    r for r in unpinned if _strict_str_id(r.get("turn_fp")) == tfp_clean
+                ]
+                other_turn = [
+                    r for r in unpinned if _strict_str_id(r.get("turn_fp")) != tfp_clean
+                ]
+                if len(cur_turn) <= budget:
+                    keep_other = other_turn[-(budget - len(cur_turn)) :] if (budget - len(cur_turn)) > 0 else []
+                    unpinned = keep_other + cur_turn
+                else:
+                    pos_cur = [r for r in cur_turn if _strict_str_id(r.get("csid"))]
+                    neg_cur = [r for r in cur_turn if not _strict_str_id(r.get("csid"))]
+                    if len(pos_cur) <= budget:
+                        keep_neg = neg_cur[-(budget - len(pos_cur)) :] if (budget - len(pos_cur)) > 0 else []
+                        unpinned = sorted(
+                            keep_neg + pos_cur,
+                            key=lambda x: float(x.get("ts") or 0.0),
+                        )
+                    else:
+                        unpinned = pos_cur[-budget:]
+            elif len(unpinned) > budget:
+                pos_all = [r for r in unpinned if _strict_str_id(r.get("csid"))]
+                neg_all = [r for r in unpinned if not _strict_str_id(r.get("csid"))]
+                if len(pos_all) <= budget:
+                    keep_neg = neg_all[-(budget - len(pos_all)) :] if (budget - len(pos_all)) > 0 else []
+                    unpinned = sorted(
+                        keep_neg + pos_all,
+                        key=lambda x: float(x.get("ts") or 0.0),
+                    )
+                else:
+                    unpinned = pos_all[-budget:]
+            records = sorted(
+                pinned_recs + unpinned,
+                key=lambda x: float(x.get("ts") or 0.0),
+            )
         encoded = json.dumps(
             {"schema_version": 1, "slot": safe_slot, "records": records},
             separators=(",", ":"),
@@ -2826,6 +2942,84 @@ def record_agy_pretool_injection(
         os.write(fd, encoded)
         os.ftruncate(fd, len(encoded))
     except OSError:
+        return
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    _sweep_stale_agy_pretool_inject_files(parent, now=now)
+
+
+def pin_agy_pretool_injection(slot: str, rec: Mapping[str, Any]) -> None:
+    """Pin a receipt that matched an in-turn dead-binding refusal so ring caps never drop it."""
+    if rec.get("pinned") is True:
+        return
+    slot_clean = (slot or "").strip()
+    safe_slot = _agy_pretool_inject_safe_slot(slot_clean)
+    if not safe_slot:
+        return
+    path = _agy_pretool_inject_path(slot_clean)
+    if not _dir_is_safe_owned(path.parent):
+        return
+    try:
+        flags = os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(str(path), flags)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
+        if not raw:
+            return
+        parsed = json.loads(raw)
+        if (
+            not isinstance(parsed, dict)
+            or parsed.get("schema_version") != 1
+            or parsed.get("slot") != safe_slot
+            or not isinstance(parsed.get("records"), list)
+        ):
+            return
+        target_cid = _strict_str_id(rec.get("call_id"))
+        target_tool = _strict_str_id(rec.get("tool")).casefold()
+        target_csid = _strict_str_id(rec.get("csid"))
+        target_tfp = _strict_str_id(rec.get("turn_fp"))
+        target_ls = rec.get("last_step")
+        changed = False
+        for item in reversed(parsed["records"]):
+            if not isinstance(item, dict):
+                continue
+            if target_cid:
+                if _strict_str_id(item.get("call_id")) == target_cid:
+                    item["pinned"] = True
+                    changed = True
+                    break
+            elif (
+                _strict_str_id(item.get("call_id")) == ""
+                and _strict_str_id(item.get("tool")).casefold() == target_tool
+                and _strict_str_id(item.get("csid")) == target_csid
+                and _strict_str_id(item.get("turn_fp")) == target_tfp
+                and item.get("last_step") == target_ls
+            ):
+                item["pinned"] = True
+                changed = True
+                break
+        if changed:
+            encoded = json.dumps(parsed, separators=(",", ":")).encode("utf-8")
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, encoded)
+            os.ftruncate(fd, len(encoded))
+    except (OSError, ValueError):
         return
     finally:
         try:
@@ -2850,8 +3044,10 @@ def load_agy_pretool_injections(slot: str) -> list[dict[str, Any]]:
     fd = _open_regular_transcript_fd(str(path), check_write_bits=True)
     if fd is None:
         return []
+    st_mtime = 0.0
     try:
-        raw = os.read(fd, 65536).decode("utf-8", errors="replace").strip()
+        st_mtime = float(os.fstat(fd).st_mtime)
+        raw = os.read(fd, 524288).decode("utf-8", errors="replace").strip()
     except OSError:
         return []
     finally:
@@ -2878,12 +3074,18 @@ def load_agy_pretool_injections(slot: str) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         raw_ts = item.get("ts")
+        is_pin = item.get("pinned") is True
         if (
             isinstance(raw_ts, (int, float))
             and not isinstance(raw_ts, bool)
-            and (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S
+            and (is_pin or (now - float(raw_ts)) <= _AGY_PRETOOL_INJECT_TTL_S)
         ):
             out.append(item)
+    if not out and st_mtime > 0.0 and (now - st_mtime) > _AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return out
 
 
@@ -2896,24 +3098,34 @@ def _match_agy_pretool_injected_csid(
     planner_step: int | None,
     generic_step: int | None,
     consumed_indices: set[int],
+    turn_fp: str = "",
+    remaining_idless_for_tool: int = 1,
+    matched_out: list[dict[str, Any]] | None = None,
 ) -> str:
     """Return the verified PreToolUse-injected CSID for one governance call, else ``""``."""
     if not records:
         return ""
     cid_clean = _strict_str_id(call_id)
     tool_clean = _strict_str_id(tool).casefold()
+    tfp_clean = _strict_str_id(turn_fp)
     if cid_clean:
         for r_idx in range(len(records) - 1, -1, -1):
             rec = records[r_idx]
             if _strict_str_id(rec.get("call_id")) == cid_clean:
                 consumed_indices.add(r_idx)
+                if matched_out is not None:
+                    matched_out.append(dict(rec))
                 return _strict_str_id(rec.get("csid"))
+    eligible_idxs: list[int] = []
     for r_idx, rec in enumerate(records):
         if r_idx in consumed_indices:
             continue
         if _strict_str_id(rec.get("call_id")) != "":
             continue
         if tool_clean and _strict_str_id(rec.get("tool")).casefold() != tool_clean:
+            continue
+        rec_tfp = _strict_str_id(rec.get("turn_fp"))
+        if tfp_clean and rec_tfp and rec_tfp != tfp_clean:
             continue
         raw_ls = rec.get("last_step")
         rec_ls = (
@@ -2937,9 +3149,26 @@ def _match_agy_pretool_injected_csid(
         else:
             eligible = False
         if eligible:
-            consumed_indices.add(r_idx)
-            return _strict_str_id(rec.get("csid"))
-    return ""
+            eligible_idxs.append(r_idx)
+    if not eligible_idxs:
+        return ""
+    rem_need = max(1, int(remaining_idless_for_tool))
+    if (
+        planner_step is None
+        and generic_step is None
+        and len(eligible_idxs) > rem_need
+    ):
+        pick_pos = len(eligible_idxs) - rem_need
+        for skip_idx in eligible_idxs[: pick_pos + 1]:
+            consumed_indices.add(skip_idx)
+        chosen_r_idx = eligible_idxs[pick_pos]
+    else:
+        chosen_r_idx = eligible_idxs[0]
+        consumed_indices.add(chosen_r_idx)
+    chosen_rec = records[chosen_r_idx]
+    if matched_out is not None:
+        matched_out.append(dict(chosen_rec))
+    return _strict_str_id(chosen_rec.get("csid"))
 
 
 def clear_agy_turn_mint_marker(slot: str) -> None:
@@ -2967,6 +3196,7 @@ class _AgyTurnOnboardInspection(NamedTuple):
     truncated_without_start: bool
     last_step: int | None
     refusal_steps: tuple[dict[str, Any], ...] = ()
+    turn_fp: str = ""
 
 
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
@@ -3052,6 +3282,12 @@ def _inspect_current_turn_agy_onboards_internal(
         slice_corrupt_or_gapped,
     ) = _agy_current_turn_slice_detailed(lines, truncated_at_start=truncated_at_start)
     truncated_without_start = truncated_at_start and not found_turn_start
+    cur_turn_fp = _compute_agy_turn_fp_from_lines(
+        lines,
+        truncated_at_start=truncated_at_start,
+        turn_boundary_step=turn_boundary_step,
+        found_turn_start=found_turn_start,
+    )
     last_step: int | None = None
     for entry in reversed(turn_entries):
         cand_s = _int_step_or_none(entry)
@@ -3070,6 +3306,7 @@ def _inspect_current_turn_agy_onboards_internal(
             has_partial_eof_write=has_partial_eof_write,
             truncated_without_start=truncated_without_start,
             last_step=last_step,
+            turn_fp=cur_turn_fp,
         )
 
     is_slot_bound_tx = bool(session_id) and _is_trusted_slot_bound_transcript(
@@ -3097,6 +3334,29 @@ def _inspect_current_turn_agy_onboards_internal(
     pretool_records = (
         load_agy_pretool_injections(session_id) if is_slot_bound_tx else []
     )
+    rem_idless_by_tool: dict[str, int] = {}
+    if pretool_records:
+        for pre_ent in turn_entries:
+            if pre_ent.get("type") == "PLANNER_RESPONSE":
+                pre_rc = pre_ent.get("tool_calls")
+                if isinstance(pre_rc, list):
+                    for pre_c in pre_rc:
+                        if isinstance(pre_c, Mapping):
+                            p_cid = _strict_str_id(
+                                pre_c.get("id") or pre_c.get("toolUseId")
+                            )
+                            if p_cid:
+                                continue
+                            p_is_g, p_sent, p_auto = _agy_governance_call_sent_csid(
+                                pre_c
+                            )
+                            if p_is_g and p_auto and not p_sent:
+                                p_suf = _agy_extract_planner_gov_tool_suffix(
+                                    pre_c
+                                ).casefold()
+                                rem_idless_by_tool[p_suf] = (
+                                    rem_idless_by_tool.get(p_suf, 0) + 1
+                                )
     consumed_pretool_idxs: set[int] = set()
     last_logged_step: int | None = turn_boundary_step
     batch_prev_logged_step: int | None = turn_boundary_step
@@ -3201,12 +3461,15 @@ def _inspect_current_turn_agy_onboards_internal(
                 gov_call_info if gov_call_info is not None else ("", False, "", "")
             )
             observed_injected_csid = ""
+            matched_pretool_list: list[dict[str, Any]] = []
             if (
                 is_gov_call
                 and auto_injects_csid
                 and not explicit_sent_csid
                 and pretool_records
             ):
+                suf_key = gov_tool_suf.casefold()
+                rem_k = rem_idless_by_tool.get(suf_key, 1) if not gov_call_id else 1
                 observed_injected_csid = _match_agy_pretool_injected_csid(
                     pretool_records,
                     call_id=gov_call_id,
@@ -3215,7 +3478,12 @@ def _inspect_current_turn_agy_onboards_internal(
                     planner_step=batch_planner_step,
                     generic_step=entry_step_int,
                     consumed_indices=consumed_pretool_idxs,
+                    turn_fp=cur_turn_fp,
+                    remaining_idless_for_tool=rem_k,
+                    matched_out=matched_pretool_list,
                 )
+                if not gov_call_id and suf_key in rem_idless_by_tool:
+                    rem_idless_by_tool[suf_key] = max(0, rem_k - 1)
             call_meta = pending_meta.pop(generic_idx, None)
             dead_objs: list[dict[str, Any]] = []
             if (
@@ -3226,6 +3494,13 @@ def _inspect_current_turn_agy_onboards_internal(
                 dead_objs, _dead_spill_bad = _extract_agy_generic_dead_binding_objs(
                     entry, transcript_path_used
                 )
+            if (
+                dead_objs
+                and observed_injected_csid
+                and matched_pretool_list
+                and is_slot_bound_tx
+            ):
+                pin_agy_pretool_injection(session_id, matched_pretool_list[0])
             if (
                 dead_objs
                 and candidates
@@ -3398,6 +3673,7 @@ def _inspect_current_turn_agy_onboards_internal(
         truncated_without_start=truncated_without_start,
         last_step=last_step,
         refusal_steps=tuple(refusal_steps),
+        turn_fp=cur_turn_fp,
     )
 
 
