@@ -1415,6 +1415,9 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             tool_args.get("resume") is True
             or tool_args.get("continuity_token")
             or tool_args.get("client_session_id")
+            or tool_args.get("agent_uuid")
+            or tool_args.get("uuid")
+            or tool_args.get("name")
         ):
             continue
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
@@ -1445,6 +1448,10 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
         or canonical.get("refused") is True
         or resp.get("bound") is False
         or canonical.get("bound") is False
+        or resp.get("rebound") is False
+        or canonical.get("rebound") is False
+        or resp.get("success") is False
+        or canonical.get("success") is False
         or bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
         or resp.get("isError") is True
         or resp.get("is_error") is True
@@ -1488,11 +1495,22 @@ def _parse_onboard_json_lines(
             success = canonical.get("success", True)
         if success is not True:
             continue
+        bound_id = (
+            resp.get("bound_identity")
+            if isinstance(resp.get("bound_identity"), dict)
+            else (
+                canonical.get("bound_identity")
+                if isinstance(canonical.get("bound_identity"), dict)
+                else {}
+            )
+        )
         uuid_val = str(
             resp.get("agent_uuid")
             or resp.get("uuid")
             or canonical.get("agent_uuid")
             or canonical.get("uuid")
+            or bound_id.get("agent_uuid")
+            or bound_id.get("uuid")
             or ""
         ).strip()
         raw_csid = str(
@@ -1504,12 +1522,7 @@ def _parse_onboard_json_lines(
         if raw_csid:
             csid_val = raw_csid
         elif fallback_csid and (
-            resp.get("bound") is True
-            or canonical.get("bound") is True
-            or resp.get("rebound") is True
-            or canonical.get("rebound") is True
-            or resp.get("success") is True
-            or canonical.get("success") is True
+            resp.get("bound") is True or canonical.get("bound") is True
         ):
             csid_val = fallback_csid.strip()
             used_fallback_csid = True
@@ -1576,6 +1589,7 @@ def _parse_onboard_json_lines(
             "_is_new": is_new_val,
             "_lineage_state": lineage_state,
             "_lineage_rejected": lineage_rejected,
+            "_used_fallback_csid": used_fallback_csid,
         }
     return None
 
@@ -1819,7 +1833,7 @@ def _inspect_current_turn_agy_onboards_internal(
                 else:
                     fb_csid = (
                         str(call_meta.get("requested_csid") or "").strip()
-                        if call_meta.get("tool") in ("bind_session", "identity")
+                        if call_meta.get("tool") == "bind_session"
                         else ""
                     )
                     candidate = _extract_onboard_response_from_generic(
@@ -1916,6 +1930,7 @@ def resolve_agy_turn_candidates(
             continue
         is_new = candidate.get("_is_new")
         lineage_rejected = bool(candidate.get("_lineage_rejected"))
+        used_fallback_csid = bool(candidate.get("_used_fallback_csid"))
         step_bound_at = str(candidate.get("_step_bound_at") or "").strip()
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
@@ -1929,6 +1944,13 @@ def resolve_agy_turn_candidates(
             entry_cache["bound_at"] = step_bound_at
         if not state_uuid or not state_csid or state_inherited:
             if lineage_rejected:
+                continue
+            if used_fallback_csid and not (
+                bool(state_uuid)
+                and cand_uuid == state_uuid
+                and not state_inherited
+                and (bool(state.get("server_rejected")) or not state_csid)
+            ):
                 continue
             if truncated_without_start:
                 # First-mint-wins on an unbound/idle slot requires seeing
@@ -1947,6 +1969,8 @@ def resolve_agy_turn_candidates(
                 continue
             if cand_csid == state_csid:
                 matched_existing = True
+                continue
+            if used_fallback_csid and not bool(state.get("server_rejected")):
                 continue
             if meta.get("tool") in ("identity", "bind_session") or is_new is False:
                 if state.get("onboard_origin"):
