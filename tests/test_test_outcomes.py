@@ -637,3 +637,389 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
+    tmp_path: Path,
+):
+    # 1) Quoted `>` in `--ignore='>'` must NOT strip `--client-secret`, and
+    #    `--cov --client-secret` must NOT consume `--client-secret` as `--cov`'s value:
+    for cmd in (
+        "pytest --ignore='>' --client-secret secret_test.py tests/test_ok.py",
+        'pytest --ignore=">" --client-secret secret_test.py tests/test_ok.py',
+        "pytest --cov --client-secret secret_test.py tests/test_ok.py",
+        "pytest --maxfail --client-secret secret_test.py tests/test_ok.py",
+    ):
+        v = to.classify_test_command(
+            command=cmd,
+            output="1 passed in 0.05s\n",
+            exit_code="0",
+            slot="codex:r7:sec",
+            home=tmp_path,
+        )
+        assert v["targets"] == [], f"leaked targets for {cmd}: {v}"
+
+    # Standalone `--cov` followed by valid boolean flag `-q` still preserves targets:
+    v_cov_ok = to.classify_test_command(
+        command="pytest --cov -q tests/test_cov_ok.py",
+        output="2 passed in 0.05s\n",
+        exit_code="0",
+        slot="codex:r7:cov",
+        home=tmp_path,
+    )
+    assert v_cov_ok["emit"] == "test_passed"
+    assert v_cov_ok["targets"] == ["tests/test_cov_ok.py"]
+
+    # 2) Untrusted env overrides (`PATH=`, `PYTHONPATH=`, `LD_PRELOAD=`) and untrusted
+    #    runner paths (`/tmp/pytest`, `./pytest`, `./fake/test-cache.sh`) fail closed:
+    for untrusted_cmd in (
+        "PATH=/tmp:$PATH pytest tests/test_a.py",
+        "env PYTHONPATH=/tmp pytest tests/test_a.py",
+        "export DYLD_INSERT_LIBRARIES=/tmp/evil.dylib && pytest tests/test_a.py",
+        "/tmp/pytest tests/test_a.py",
+        "/tmp/bin/pytest tests/test_a.py",
+        "./pytest tests/test_a.py",
+        "./scratch/test-cache.sh --quick",
+        "bash /tmp/test-cache.sh --quick",
+    ):
+        vu = to.classify_test_command(
+            command=untrusted_cmd,
+            output="[test-cache] MISS\n3 passed in 0.05s\n",
+            exit_code="0",
+            slot="codex:r7:trust",
+            home=tmp_path,
+        )
+        assert vu["emit"] == "none", f"unexpected emit for {untrusted_cmd}: {vu}"
+        assert vu["kind"] == "ambiguous_compound"
+
+    # Trusted `.venv/bin/pytest` works cleanly:
+    vt = to.classify_test_command(
+        command="./.venv/bin/pytest tests/test_trusted.py -q",
+        output="3 passed in 0.05s\n",
+        exit_code="0",
+        slot="codex:r7:trust",
+        home=tmp_path,
+    )
+    assert vt["emit"] == "test_passed"
+    assert vt["targets"] == ["tests/test_trusted.py"]
+
+    # 3) Composite invocation scope: `pytest a.py b.py` failing is NOT resolved by
+    #    `pytest b.py` passing, nor by different `cwd`, `cd subpkg`, `--lf`, or `--deselect`:
+    vf = to.classify_test_command(
+        command="pytest tests/test_a.py tests/test_b.py -q",
+        output="1 failed, 1 passed in 0.10s\n",
+        exit_code="1",
+        slot="codex:r7:scope",
+        home=tmp_path,
+        cwd="/workspace/repo-a",
+        now=5000.0,
+    )
+    assert vf["emit"] == "test_failed"
+
+    for non_matching_cmd, non_matching_cwd in (
+        ("pytest tests/test_b.py -q", "/workspace/repo-a"),
+        ("pytest tests/test_a.py tests/test_b.py -q", "/workspace/repo-b"),
+        ("cd subpkg && pytest tests/test_a.py tests/test_b.py -q", "/workspace/repo-a"),
+        ("pytest --lf tests/test_a.py tests/test_b.py -q", "/workspace/repo-a"),
+        ("pytest --deselect tests/test_a.py::test_broken tests/test_a.py tests/test_b.py -q", "/workspace/repo-a"),
+        ("pytest -qx tests/test_a.py tests/test_b.py", "/workspace/repo-a"),
+    ):
+        vp = to.classify_test_command(
+            command=non_matching_cmd,
+            output="2 passed in 0.10s\n",
+            exit_code="0",
+            slot="codex:r7:scope",
+            home=tmp_path,
+            cwd=non_matching_cwd,
+            now=5015.0,
+        )
+        assert vp["emit"] == "test_passed"
+        assert vp["resolved_after_s"] is None, f"falsely resolved by {non_matching_cmd} @ {non_matching_cwd}"
+
+    # Exact composite scope in same cwd DOES resolve:
+    v_resolved = to.classify_test_command(
+        command="pytest tests/test_b.py tests/test_a.py -q",
+        output="2 passed in 0.10s\n",
+        exit_code="0",
+        slot="codex:r7:scope",
+        home=tmp_path,
+        cwd="/workspace/repo-a",
+        now=5030.0,
+    )
+    assert v_resolved["emit"] == "test_passed"
+    assert v_resolved["resolved_after_s"] == pytest.approx(30.0)
+
+
+def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    brain_slot, transcript = _trusted_agy_paths(tmp_path, monkeypatch)
+    steps_dir = brain_slot / ".system_generated" / "steps" / "12"
+    steps_dir.mkdir(parents=True, exist_ok=True)
+    spill_file = steps_dir / "output.txt"
+    # Real Antigravity spilled file includes header + summary, AND transcript preview ALSO repeats the tail summary!
+    spill_file.write_text(
+        "Command exited with code 0.\n\nCommand output:\n"
+        + ("test line\n" * 40)
+        + "===== 9 passed in 0.44s =====\n",
+        encoding="utf-8",
+    )
+    os.chmod(spill_file, 0o600)
+
+    # Turn 1 has a pre-bind failing pytest under Identity A, followed by an explicit
+    # `start_session` switch to Identity B, followed by B's spilled passing pytest:
+    _append(
+        transcript,
+        {"step_index": 8, "type": "USER_INPUT", "content": "switch identity and test"},
+        {
+            "step_index": 9,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_old_identity.py -q"}}],
+        },
+        {
+            "step_index": 10,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created At: 2026-12-25T10:00:00Z\nCompleted At: 2026-12-25T10:00:02Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n",
+        },
+        {
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "unitares-governance", "ToolName": "start_session"},
+                },
+                {"name": "run_command", "args": {"CommandLine": "pytest tests/test_spilled_dedup.py -q"}},
+            ],
+        },
+        {
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": '{"agent_uuid": "' + UUID + '"}',
+        },
+        {
+            "step_index": 13,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": (
+                "Created At: 2026-12-25T10:00:05Z\n"
+                "Completed At: 2026-12-25T10:00:09Z\n"
+                f"The tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}.\n\n"
+                "Here is a preview with the middle of the output truncated:\n"
+                "Command exited with code 0.\n\nCommand output:\n"
+                "preview head\n<truncated>\n===== 9 passed in 0.44s =====\n"
+            ),
+        },
+    )
+    payload_dict = {
+        "conversationId": SLOT,
+        "artifactDirectoryPath": str(brain_slot),
+        "workspacePaths": ["/workspace/proj"],
+    }
+    delivered: list[dict] = []
+    status = to.run(
+        json.dumps(payload_dict),
+        agent_uuid=UUID,
+        client_session_id=CSID,
+        slot=SLOT,
+        server_url="http://localhost:8767",
+        host="agy",
+        home=tmp_path,
+        sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+    )
+    assert status == "sent"
+    # Pre-bind `test_old_identity.py` was discarded at `start_session`, and spilled summary was NOT doubled!
+    assert len(delivered) == 1
+    assert delivered[0]["outcome_type"] == "test_passed"
+    assert delivered[0]["detail"]["passed"] == 9
+    assert delivered[0]["detail"]["targets"] == ["tests/test_spilled_dedup.py"]
+
+    # Pre-cursor PLANNER_RESPONSE guard: if cursor already sits past a PLANNER_RESPONSE
+    # (e.g. after a mid-batch rebind), an orphan post-cursor GENERIC never pairs with it:
+    _append(
+        transcript,
+        {
+            "step_index": 14,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_pre_rebind.py -q"}}],
+        },
+    )
+    # Rebind to UUID2 advances cursor past step 14:
+    uuid2 = "22222222-3333-4444-8555-666666666666"
+    csid2 = "agent-22222222-333"
+    assert (
+        to.run(
+            json.dumps(payload_dict),
+            agent_uuid=uuid2,
+            client_session_id=csid2,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+        )
+        == "skip_nothing_new"
+    )
+    # Now step 15 GENERIC arrives after cursor: must NOT pair with pre-rebind step 14!
+    _append(
+        transcript,
+        {
+            "step_index": 15,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n",
+        },
+    )
+    assert (
+        to.run(
+            json.dumps(payload_dict),
+            agent_uuid=uuid2,
+            client_session_id=csid2,
+            slot=SLOT,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert len(delivered) == 1
+
+
+def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-secret-token")
+    # Slot cache records explicit bind timestamp at 2026-12-25T10:05:00Z:
+    cache_file = tmp_path / ".unitares" / _slot_filename(SLOT)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(
+        json.dumps(
+            {
+                "uuid": UUID,
+                "client_session_id": CSID,
+                "slot": SLOT,
+                "onboard_origin": "agent",
+                "updated_at": "2026-12-25T10:05:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(cache_file, 0o600)
+
+    transcript = tmp_path / "codex-r7.jsonl"
+    row_stale_turn = _codex_cmd(
+        "old-turn-cmd",
+        "pytest tests/test_stale_turn.py -q",
+        code=1,
+        status="failed",
+        output="1 failed in 0.1s\n",
+        timestamp="2026-12-25T10:06:00Z",
+    )
+    row_stale_turn["payload"]["turn_id"] = "turn-0"
+
+    row_pre_bind = _codex_cmd(
+        "pre-bind-cmd",
+        "pytest tests/test_pre_bind.py -q",
+        code=1,
+        status="failed",
+        output="1 failed in 0.1s\n",
+        timestamp="2026-12-25T10:04:00Z",  # strictly before updated_at 10:05:00Z!
+    )
+    row_pre_bind["payload"]["turn_id"] = "turn-1"
+
+    row_fail = _codex_cmd(
+        "valid-fail-1",
+        "pytest tests/test_retry.py -q",
+        code=1,
+        status="failed",
+        output="1 failed in 0.1s\n",
+        timestamp="2026-12-25T10:06:10Z",
+    )
+    row_fail["payload"]["turn_id"] = "turn-1"
+
+    row_pass = _codex_cmd(
+        "valid-pass-2",
+        "pytest tests/test_retry.py -q",
+        code=0,
+        status="completed",
+        output="1 passed in 0.1s\n",
+        timestamp="2026-12-25T10:06:25Z",
+    )
+    row_pass["payload"]["turn_id"] = "turn-1"
+
+    _append(
+        transcript,
+        {"type": "session_meta", "payload": {"id": SLOT, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-0"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+        row_stale_turn,  # late completion from pre-cursor turn-0 -> rejected!
+        row_pre_bind,  # timestamp < bind_ts -> skipped!
+        row_fail,
+        row_pass,
+    )
+    payload = json.dumps({"session_id": SLOT, "transcript_path": str(transcript)})
+    delivered: list[dict] = []
+
+    # 1) First Stop: POST #1 (`valid-fail-1`) succeeds, POST #2 (`valid-pass-2`) FAILS!
+    calls = 0
+
+    def flaky_sender(_u, _t, body):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            delivered.append(body)
+            return True
+        return False
+
+    status1 = to.run(
+        payload,
+        agent_uuid=UUID,
+        client_session_id=CSID,
+        slot=SLOT,
+        server_url="http://localhost:8767",
+        host="codex",
+        home=tmp_path,
+        sender=flaky_sender,
+    )
+    assert status1 == "partial_failed"
+    assert len(delivered) == 1
+    assert delivered[0]["outcome_type"] == "test_failed"
+    assert delivered[0]["detail"]["targets"] == ["tests/test_retry.py"]
+
+    # Withheld ledger recorded `post_failed` for the failed POST:
+    withheld_path = tmp_path / ".unitares" / "analysis" / "outcome-tracker-withheld.jsonl"
+    withheld_rows = [json.loads(line) for line in withheld_path.read_text(encoding="utf-8").splitlines()]
+    assert any(
+        r["kind"] == "post_failed" and r["suppress_reason"] == "harness_outcome_post_failed"
+        for r in withheld_rows
+    )
+
+    # 2) Even after a NEW turn (`turn-2`) starts before the next Stop, continuous cursor
+    #    scan + rolled-back offset retries `valid-pass-2` WITHOUT double-posting `valid-fail-1`,
+    #    and preserves `resolved_after_s == 15.0`!
+    _append(
+        transcript,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-2"}},
+    )
+    status2 = to.run(
+        payload,
+        agent_uuid=UUID,
+        client_session_id=CSID,
+        slot=SLOT,
+        server_url="http://localhost:8767",
+        host="codex",
+        home=tmp_path,
+        sender=lambda _u, _t, b: (delivered.append(b), True)[1],
+    )
+    assert status2 == "sent"
+    assert len(delivered) == 2
+    assert delivered[1]["outcome_type"] == "test_passed"
+    assert delivered[1]["detail"]["targets"] == ["tests/test_retry.py"]
+    assert delivered[1]["detail"]["resolved_after_s"] == pytest.approx(15.0)
+

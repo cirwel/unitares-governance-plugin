@@ -51,8 +51,9 @@ HOST_MODEL_TYPE="codex"
 
 # Codex and agy Stop have a 30-second outer timeout. Keep primary network work
 # at or below 18 seconds (5s onboard + 13s check-in) so a pending continuity
-# answer (<=3s), tool-outcome counts (<=2s), and verified test outcomes (<=2s)
-# together stay within 25s (5s below the 30s manifest ceiling).
+# answer (<=3s), tool-outcome counts (<=2.5s: 0.5s lock + 2.0s HTTP), and
+# verified test outcomes (<=2.0s ITIMER_REAL) together stay within 25.5s
+# (4.5s below the 30s manifest ceiling).
 # Operator overrides may lower these caps, never raise them for Codex/agy.
 # Claude's asynchronous hook keeps the configured defaults.
 CODEX_ONBOARD_TIMEOUT_CAP="5"
@@ -499,7 +500,8 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
 # only, sent as identity-bound host evidence; nothing in it is scored and it
 # does not alter the check-in above. Disable with UNITARES_TOOL_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGIN_ROOT}/scripts/tool_outcomes.py" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
+  printf '%s' "${PAYLOAD}" | UNITARES_ACTIVITY_LOCK_TIMEOUT_S="${UNITARES_ACTIVITY_LOCK_TIMEOUT_S:-0.5}" \
+    python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
     --client-session-id "${CSID}" \
