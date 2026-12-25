@@ -342,13 +342,41 @@ def _state_has_valid_mac(state: dict[str, Any], token: str) -> bool:
     )
 
 
-def _expected_holder_uuid(host: str, session_id: str, tool_use_id: str) -> str:
-    return str(
-        uuid.uuid5(
-            uuid.NAMESPACE_URL,
-            f"unitares:file-lease:{host}:{session_id}:{tool_use_id}",
+_MAX_RETRY_ATTEMPTS = 256
+
+
+def _expected_holder_uuid(
+    host: str,
+    session_id: str,
+    tool_use_id: str,
+    *,
+    attempt: int = 0,
+    workspace: Path | None = None,
+) -> str:
+    if workspace is not None:
+        ws_str = str(workspace.resolve())
+        name = (
+            f"unitares:file-lease-ws:{attempt}:"
+            f"{len(ws_str)}:{ws_str}:"
+            f"{len(host)}:{host}:{len(session_id)}:{session_id}:"
+            f"{len(tool_use_id)}:{tool_use_id}"
         )
-    )
+    elif attempt > 0:
+        name = (
+            f"unitares:file-lease-retry:{attempt}:"
+            f"{len(host)}:{host}:{len(session_id)}:{session_id}:"
+            f"{len(tool_use_id)}:{tool_use_id}"
+        )
+    else:
+        name = f"unitares:file-lease:{host}:{session_id}:{tool_use_id}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def _state_attempt(state: dict[str, Any]) -> int:
+    raw = state.get("attempt", 0)
+    if type(raw) is int and 0 <= raw <= _MAX_RETRY_ATTEMPTS:
+        return raw
+    return 0
 
 
 def _state_is_bound(
@@ -366,6 +394,13 @@ def _state_is_bound(
         or state.get("workspace") != str(workspace.resolve())
     ):
         return False
+    raw_attempt = state.get("attempt", 0)
+    if (
+        type(raw_attempt) is not int
+        or raw_attempt < 0
+        or raw_attempt > _MAX_RETRY_ATTEMPTS
+    ):
+        return False
     state_tool_use_id = state.get("tool_use_id")
     if not isinstance(state_tool_use_id, str):
         return False
@@ -374,26 +409,75 @@ def _state_is_bound(
     holder_uuid = state.get("holder_uuid")
     if not isinstance(holder_uuid, str) or not holder_uuid.strip():
         return False
+    state_host_raw = state.get("host")
+    state_host = state_host_raw.strip() if isinstance(state_host_raw, str) else ""
     if host is not None:
-        state_host = state.get("host")
-        if isinstance(state_host, str) and state_host.strip() and state_host != host:
+        if state_host and state_host != host:
             return False
         if state_tool_use_id:
             for other_host in SUPPORTED_HOSTS:
-                if other_host != host and holder_uuid == _expected_holder_uuid(
-                    other_host, slot, state_tool_use_id
-                ):
-                    return False
+                if other_host == host:
+                    continue
+                for candidate_attempt in range(raw_attempt + 1):
+                    if holder_uuid in {
+                        _expected_holder_uuid(
+                            other_host,
+                            slot,
+                            state_tool_use_id,
+                            attempt=candidate_attempt,
+                            workspace=workspace,
+                        ),
+                        _expected_holder_uuid(
+                            other_host,
+                            slot,
+                            state_tool_use_id,
+                            attempt=candidate_attempt,
+                        ),
+                    }:
+                        return False
+    effective_host = host or state_host
+    allowed_holders = {holder_uuid}
+    if raw_attempt > 0:
+        if not state_tool_use_id or effective_host not in SUPPORTED_HOSTS:
+            return False
+        if holder_uuid != _expected_holder_uuid(
+            effective_host,
+            slot,
+            state_tool_use_id,
+            attempt=raw_attempt,
+            workspace=workspace,
+        ):
+            return False
+        allowed_holders = {
+            _expected_holder_uuid(
+                effective_host,
+                slot,
+                state_tool_use_id,
+                attempt=candidate_attempt,
+                workspace=workspace,
+            )
+            for candidate_attempt in range(raw_attempt + 1)
+        }
+        allowed_holders.add(
+            _expected_holder_uuid(
+                effective_host,
+                slot,
+                state_tool_use_id,
+                attempt=0,
+            )
+        )
     leases = state.get("leases")
     if not isinstance(leases, dict):
         return False
     for surface, row in leases.items():
+        row_holder = row.get("holder_uuid") if isinstance(row, dict) else None
         if (
             not isinstance(surface, str)
             or not surface.startswith("file://")
             or not isinstance(row, dict)
             or row.get("surface_id") != surface
-            or row.get("holder_uuid") != holder_uuid
+            or not isinstance(row_holder, str)
+            or row_holder not in allowed_holders
             or row.get("tool_use_id") != state_tool_use_id
             or (
                 host is not None
@@ -407,18 +491,20 @@ def _state_is_bound(
             or not row.get("lease_id")
         ):
             return False
-    pending = state.get("pending_acquires", {})
-    if not isinstance(pending, dict):
+    uncertain = state.get("uncertain_releases", {})
+    if not isinstance(uncertain, dict):
         return False
-    for surface, row in pending.items():
-        # A pending acquire has no lease_id by definition; everything else must
-        # bind it to this exact holder and edit event, like a held lease.
+    for lease_key, row in uncertain.items():
+        row_holder = row.get("holder_uuid") if isinstance(row, dict) else None
         if (
-            not isinstance(surface, str)
-            or not surface.startswith("file://")
+            not isinstance(lease_key, str)
+            or not lease_key
             or not isinstance(row, dict)
-            or row.get("surface_id") != surface
-            or row.get("holder_uuid") != holder_uuid
+            or row.get("lease_id") != lease_key
+            or not isinstance(row.get("surface_id"), str)
+            or not row["surface_id"].startswith("file://")
+            or not isinstance(row_holder, str)
+            or row_holder not in allowed_holders
             or row.get("tool_use_id") != state_tool_use_id
             or (
                 host is not None
@@ -430,15 +516,52 @@ def _state_is_bound(
             or not row.get("path")
         ):
             return False
+    pending = state.get("pending_acquires", {})
+    if not isinstance(pending, dict):
+        return False
+    for surface, row in pending.items():
+        # A pending acquire has no lease_id by definition; everything else must
+        # bind it to this exact holder and edit event, like a held lease.
+        row_holder = row.get("holder_uuid") if isinstance(row, dict) else None
+        if (
+            not isinstance(surface, str)
+            or not surface.startswith("file://")
+            or not isinstance(row, dict)
+            or row.get("surface_id") != surface
+            or not isinstance(row_holder, str)
+            or row_holder not in allowed_holders
+            or row.get("tool_use_id") != state_tool_use_id
+            or (
+                host is not None
+                and isinstance(row.get("host"), str)
+                and bool(row["host"].strip())
+                and row["host"] != host
+            )
+            or not isinstance(row.get("path"), str)
+            or not row.get("path")
+        ):
+            return False
+        prior_holders = row.get("prior_holder_uuids")
+        if prior_holders is not None and (
+            not isinstance(prior_holders, list)
+            or any(
+                not isinstance(item, str) or item not in allowed_holders
+                for item in prior_holders
+            )
+        ):
+            return False
     return True
 
 
 def _has_tracked_rows(state: dict[str, Any]) -> bool:
-    """Whether the state still owns a held lease or an unresolved acquire."""
+    """Whether the state still owns a held lease, uncertain release, or pending acquire."""
     leases = state.get("leases")
+    uncertain = state.get("uncertain_releases")
     pending = state.get("pending_acquires")
-    return bool(isinstance(leases, dict) and leases) or bool(
-        isinstance(pending, dict) and pending
+    return (
+        bool(isinstance(leases, dict) and leases)
+        or bool(isinstance(uncertain, dict) and uncertain)
+        or bool(isinstance(pending, dict) and pending)
     )
 
 
@@ -453,7 +576,9 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     try:
         try:
             os.write(fd, data)
-            os.fchmod(fd, 0o600)
+            fchmod = getattr(os, "fchmod", None)
+            if callable(fchmod):
+                fchmod(fd, 0o600)
         finally:
             os.close(fd)
         os.replace(tmp, path)
@@ -973,10 +1098,18 @@ def _http_json(
             "delivery_uncertain": not _failed_before_send(exc),
         }
 
-    # A reply that cannot be decoded (for example one cut off mid-body) still
-    # means the plane had the request, so what it asked for may have happened.
+    # A reply that cannot be decoded (for example an empty body or one cut off
+    # mid-body) still means the plane had the request, so what it asked for may
+    # have happened.
+    if not raw:
+        return {
+            "ok": False,
+            "error": "schema_invalid",
+            "detail": "empty response",
+            "delivery_uncertain": True,
+        }
     try:
-        payload = json.loads(raw.decode("utf-8")) if raw else {}
+        payload = json.loads(raw.decode("utf-8"))
     except Exception:
         return {
             "ok": False,
@@ -984,8 +1117,20 @@ def _http_json(
             "detail": "response was not JSON",
             "delivery_uncertain": True,
         }
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get("ok"), bool):
         return {"ok": False, "error": "schema_invalid", "delivery_uncertain": True}
+    if payload.get("ok") is False and "error" in payload and not isinstance(
+        payload.get("error"), str
+    ):
+        return {
+            "ok": False,
+            "error": "schema_invalid",
+            "detail": "error field was not a string",
+            "delivery_uncertain": True,
+        }
+    # Wire replies reached the server or proxy; never trust a remote body to
+    # claim local pre-send failure.
+    payload.pop("delivery_uncertain", None)
     return payload
 
 
@@ -1263,6 +1408,23 @@ def _surface_id(
     return f"file://{p}"
 
 
+_MAX_TOMBSTONE_AGE_S = 3600.0
+
+
+def _is_expired_tombstone(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size != 0:
+        return False
+    if os.name != "nt":
+        getuid = getattr(os, "getuid", None)
+        if info.st_mode & 0o077 or (callable(getuid) and info.st_uid != getuid()):
+            return False
+    return (time.time() - info.st_mtime) > _MAX_TOMBSTONE_AGE_S
+
+
 def _load_state(
     workspace: Path,
     slot: str,
@@ -1273,18 +1435,21 @@ def _load_state(
 ) -> dict[str, Any]:
     path = _state_path(workspace, slot, tool_use_id, host=host or "")
     if path.is_file():
-        data = _read_protected_state(path)
-        if not _state_has_valid_mac(data, token) or not _state_is_bound(
-            data,
-            workspace=workspace,
-            slot=slot,
-            tool_use_id=tool_use_id,
-            host=host,
-        ):
-            raise UnsupportedLeaseStateError(
-                f"untrusted or ownership-mismatched lease state at {path}"
-            )
-        return data
+        if _is_expired_tombstone(path):
+            path.unlink(missing_ok=True)
+        else:
+            data = _read_protected_state(path)
+            if not _state_has_valid_mac(data, token) or not _state_is_bound(
+                data,
+                workspace=workspace,
+                slot=slot,
+                tool_use_id=tool_use_id,
+                host=host,
+            ):
+                raise UnsupportedLeaseStateError(
+                    f"untrusted or ownership-mismatched lease state at {path}"
+                )
+            return data
     new_state: dict[str, Any] = {
         "version": STATE_VERSION,
         "slot": slot,
@@ -1300,7 +1465,22 @@ def _load_state(
 
 def _holder_uuid(workspace: Path, event: EditHookEvent, state: dict[str, Any]) -> str:
     if event.tool_use_id:
-        return _expected_holder_uuid(event.host, event.session_id, event.tool_use_id)
+        attempt = _state_attempt(state)
+        existing = str(state.get("holder_uuid") or "").strip()
+        if attempt == 0 and existing == _expected_holder_uuid(
+            event.host,
+            event.session_id,
+            event.tool_use_id,
+            attempt=0,
+        ):
+            return existing
+        return _expected_holder_uuid(
+            event.host,
+            event.session_id,
+            event.tool_use_id,
+            attempt=attempt,
+            workspace=workspace,
+        )
     existing = str(state.get("holder_uuid") or "").strip()
     if existing:
         return existing
@@ -1383,13 +1563,430 @@ def _release(
 # request and creates the lease, but the hook fails open without knowing it holds
 # one, and the orphan blocks this session's next edit of the same file until the
 # TTL reaps it (governance-plugin#500). Such acquires are recorded as pending and
-# resolved only once the tool call is over (post-edit, batch release, session
-# end). Pre-edit never resolves them: a release it sent could time out, commit
-# later, and take the lease from a retry of the same call that had reacquired it.
+# resolved once the tool call is over (post-edit, batch release, session end), or
+# on retry only for retired attempt holders after an uncertain release rotated the
+# edit's holder (#502). Pre-edit never resolves pending acquires for the current
+# attempt holder: a release it sent could time out, commit later, and take the
+# lease from a retry of the same call that had reacquired it.
 #
 # A lookup that finds nothing may have run before a late grant committed, so the
 # row is kept for this long after the request, except on the session's final pass.
 _PENDING_LATE_GRANT_GRACE_S = 10.0
+
+
+def _pending_row_holders(row: dict[str, Any]) -> set[str]:
+    holders: set[str] = set()
+    primary = row.get("holder_uuid")
+    if isinstance(primary, str) and primary:
+        holders.add(primary)
+    prior = row.get("prior_holder_uuids")
+    if isinstance(prior, list):
+        for item in prior:
+            if isinstance(item, str) and item:
+                holders.add(item)
+    return holders
+
+
+def _is_not_found_or_expired(result: dict[str, Any]) -> bool:
+    err = result.get("error")
+    return isinstance(err, str) and err in ("not_found", "expired")
+
+
+def _retire_uncertain_lease_row(
+    state: dict[str, Any],
+    row: dict[str, Any],
+    *,
+    host: str = "",
+) -> None:
+    """Move a lease whose release outcome is uncertain out of active ``leases``.
+
+    When the retired lease belongs to the state's current attempt holder, the
+    attempt counter and ``holder_uuid`` advance so a retry of the same edit
+    call acquires fresh leases under a distinct holder instead of heartbeating
+    or idempotently re-attaching to the retiring lease (#502).
+    """
+    lease_id = str(row.get("lease_id") or "")
+    if not lease_id:
+        return
+    uncertain = state.setdefault("uncertain_releases", {})
+    if not isinstance(uncertain, dict):
+        uncertain = {}
+        state["uncertain_releases"] = uncertain
+    uncertain[lease_id] = dict(row)
+
+    tool_use_id = str(state.get("tool_use_id") or row.get("tool_use_id") or "")
+    slot = str(state.get("slot") or "")
+    resolved_host = str(host or state.get("host") or row.get("host") or "").strip()
+    raw_ws = state.get("workspace")
+    ws_path = Path(raw_ws).resolve() if isinstance(raw_ws, str) and raw_ws else None
+    attempt = _state_attempt(state)
+    current_holder = str(state.get("holder_uuid") or "")
+    expected_current_holders = {
+        _expected_holder_uuid(
+            resolved_host,
+            slot,
+            tool_use_id,
+            attempt=attempt,
+            workspace=ws_path,
+        ),
+        _expected_holder_uuid(resolved_host, slot, tool_use_id, attempt=attempt),
+    }
+    if (
+        tool_use_id
+        and slot
+        and ws_path is not None
+        and resolved_host in SUPPORTED_HOSTS
+        and attempt < _MAX_RETRY_ATTEMPTS
+        and row.get("holder_uuid") == current_holder
+        and current_holder in expected_current_holders
+    ):
+        next_attempt = attempt + 1
+        state["attempt"] = next_attempt
+        state["host"] = resolved_host
+        state["holder_uuid"] = _expected_holder_uuid(
+            resolved_host,
+            slot,
+            tool_use_id,
+            attempt=next_attempt,
+            workspace=ws_path,
+        )
+
+
+def _invalidate_stale_state_file(state_path: Path) -> bool:
+    """Create or truncate a 0-byte tombstone state file without allocating data blocks.
+
+    Returns True only when ``state_path`` exists on disk as a private 0-byte
+    invalid record that ``_load_state`` will refuse. Never unlinks ``state_path``:
+    a missing file would let a retry start fresh at attempt 0 and re-derive the
+    retired holder (#502).
+    """
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            state_path.parent.chmod(0o700)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(str(state_path), flags, 0o600)
+    except OSError:
+        return False
+    try:
+        fchmod = getattr(os, "fchmod", None)
+        if callable(fchmod):
+            try:
+                fchmod(fd, 0o600)
+            except OSError:
+                pass
+        info = os.fstat(fd)
+        return stat.S_ISREG(info.st_mode) and info.st_size == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _write_retired_state(
+    *,
+    workspace: Path,
+    slot: str,
+    state: dict[str, Any],
+    tool_use_id: str,
+    token: str,
+    host: str,
+    state_path_override: Path | None = None,
+) -> None:
+    if state_path_override is not None:
+        if not _state_is_bound(
+            state,
+            workspace=workspace,
+            slot=slot,
+            tool_use_id=tool_use_id or None,
+            host=host or None,
+        ):
+            raise UnsupportedLeaseStateError(
+                "refusing to persist lease state without exact holder/event/surface binding"
+            )
+        state["integrity"] = _state_mac(state, token)
+        _write_json(state_path_override, state)
+        return
+    _save_state(
+        workspace,
+        slot,
+        state,
+        tool_use_id,
+        token=token,
+        host=host,
+    )
+
+
+def _release_with_durable_retirement(
+    *,
+    token: str,
+    workspace: Path,
+    slot: str,
+    state: dict[str, Any],
+    tool_use_id: str,
+    host: str,
+    row: dict[str, Any],
+    timeout_s: float,
+    active_surface_key: str | None = None,
+    state_path_override: Path | None = None,
+) -> str:
+    """Persist retirement intent on disk before sending ``/v1/lease/release``.
+
+    Returns ``"released"``, ``"uncertain"``, or ``"not_sent"``. If neither the
+    retired state nor an invalidated tombstone can be recorded on disk, the
+    release request is skipped (leaving cleanup to the short lease TTL) so an
+    unrecorded in-flight release cannot race a same-ID retry (#502).
+    """
+    lease_id = str(row.get("lease_id") or "")
+    if not lease_id:
+        return "released"
+    resolved_host = str(host or state.get("host") or row.get("host") or "").strip()
+    state_path = state_path_override or _state_path(
+        workspace, slot, tool_use_id, host=resolved_host
+    )
+    leases = state.get("leases")
+    had_attempt = "attempt" in state
+    pre_attempt = state.get("attempt")
+    pre_holder = state.get("holder_uuid")
+    existing_uncertain = state.get("uncertain_releases")
+    was_already_uncertain = (
+        isinstance(existing_uncertain, dict) and lease_id in existing_uncertain
+    )
+
+    if active_surface_key is not None and isinstance(leases, dict):
+        leases.pop(active_surface_key, None)
+    _retire_uncertain_lease_row(state, row, host=resolved_host)
+
+    def _restore_pre_stage(*, restore_active_row: bool) -> None:
+        uncertain_map = state.get("uncertain_releases")
+        if not was_already_uncertain and isinstance(uncertain_map, dict):
+            uncertain_map.pop(lease_id, None)
+            if not uncertain_map:
+                state.pop("uncertain_releases", None)
+        if (
+            restore_active_row
+            and active_surface_key is not None
+            and isinstance(leases, dict)
+        ):
+            leases[active_surface_key] = row
+        remaining_uncertain = state.get("uncertain_releases")
+        has_pre_holder_uncertain = isinstance(remaining_uncertain, dict) and any(
+            isinstance(entry, dict) and entry.get("holder_uuid") == pre_holder
+            for entry in remaining_uncertain.values()
+        )
+        if not was_already_uncertain and not has_pre_holder_uncertain:
+            state["holder_uuid"] = pre_holder
+            if had_attempt:
+                state["attempt"] = pre_attempt
+            else:
+                state.pop("attempt", None)
+
+    pre_saved = False
+    invalidated = False
+    try:
+        _write_retired_state(
+            workspace=workspace,
+            slot=slot,
+            state=state,
+            tool_use_id=tool_use_id,
+            token=token,
+            host=resolved_host,
+            state_path_override=state_path_override,
+        )
+        pre_saved = True
+    except Exception as exc:
+        _debug(f"pre-release state persistence failed for {lease_id}: {exc}")
+        invalidated = _invalidate_stale_state_file(state_path)
+
+    if not pre_saved and not invalidated:
+        _restore_pre_stage(restore_active_row=True)
+        _debug(
+            f"skipping release of {lease_id}: retirement could not be recorded "
+            "durably; TTL cleanup remains"
+        )
+        return "not_sent"
+
+    result = _release(token, lease_id, timeout_s=timeout_s)
+    if result.get("ok") is True or _is_not_found_or_expired(result):
+        uncertain_map = state.get("uncertain_releases")
+        if isinstance(uncertain_map, dict):
+            uncertain_map.pop(lease_id, None)
+            if not uncertain_map:
+                state.pop("uncertain_releases", None)
+        _restore_pre_stage(restore_active_row=False)
+        return "released"
+
+    # Once _release() has been invoked, never restore the pre-release attempt
+    # holder on failure (even on URLError, which can follow a same-origin
+    # redirect after the POST reached the server).
+    if (
+        active_surface_key is not None
+        and isinstance(leases, dict)
+        and state.get("holder_uuid") != row.get("holder_uuid")
+        and result.get("delivery_uncertain") is not True
+    ):
+        # Keep the row in leases while keeping attempt rotated so a retry
+        # treats it as a prior-attempt lease and never heartbeats it (#502).
+        uncertain_map = state.get("uncertain_releases")
+        if not was_already_uncertain and isinstance(uncertain_map, dict):
+            uncertain_map.pop(lease_id, None)
+            if not uncertain_map:
+                state.pop("uncertain_releases", None)
+        leases[active_surface_key] = row
+        if pre_saved and not invalidated:
+            try:
+                _write_retired_state(
+                    workspace=workspace,
+                    slot=slot,
+                    state=state,
+                    tool_use_id=tool_use_id,
+                    token=token,
+                    host=resolved_host,
+                    state_path_override=state_path_override,
+                )
+            except Exception as exc:
+                _debug(f"updating retired active lease state failed for {lease_id}: {exc}")
+    _debug(
+        f"release uncertain for {lease_id} ({result.get('error')}); "
+        "retired attempt holder"
+    )
+    return "uncertain"
+
+
+def _release_uncertain_rows(
+    token: str,
+    state: dict[str, Any],
+    *,
+    deadline: float,
+    lease_ids: list[str] | None = None,
+) -> tuple[bool, bool]:
+    """Retry releasing ``uncertain_releases`` rows. Returns ``(mutated, deadline_reached)``."""
+    uncertain = state.get("uncertain_releases")
+    if not isinstance(uncertain, dict) or not uncertain:
+        return False, False
+    mutated = False
+    deadline_reached = False
+    targets = list(uncertain) if lease_ids is None else lease_ids
+    for lease_id in targets:
+        row = uncertain.get(lease_id)
+        if not isinstance(row, dict):
+            continue
+        timeout_s = _remaining_timeout(deadline)
+        if timeout_s is None:
+            _debug("uncertain release cleanup deadline reached; TTL cleanup remains")
+            deadline_reached = True
+            break
+        result = _release(token, lease_id, timeout_s=timeout_s)
+        if result.get("ok") is True or _is_not_found_or_expired(result):
+            uncertain.pop(lease_id, None)
+            mutated = True
+        else:
+            _debug(f"uncertain release retry failed for {lease_id}: {result.get('error')}")
+    if not uncertain:
+        state.pop("uncertain_releases", None)
+        mutated = True
+    return mutated, deadline_reached
+
+
+def _resolve_retired_pending_acquires(
+    token: str,
+    state: dict[str, Any],
+    *,
+    workspace: Path,
+    slot: str,
+    tool_use_id: str,
+    host: str,
+    current_holder: str,
+    deadline: float,
+) -> bool:
+    """Release any lease granted to a retired attempt holder before retrying.
+
+    Active same-holder pending rows are never touched in pre-edit because a
+    retry under that same holder adopts them idempotently (#501). Once an
+    uncertain release has rotated the edit to a new attempt holder, an earlier
+    attempt's pending grant can never be adopted and would only block the retry.
+    Returns whether ``state`` was mutated.
+    """
+    pending = state.get("pending_acquires")
+    if not isinstance(pending, dict) or not pending:
+        return False
+    mutated = False
+    for surface_id, row in list(pending.items()):
+        if not isinstance(row, dict):
+            continue
+        holders = _pending_row_holders(row)
+        retired_holders = holders - {current_holder}
+        if not retired_holders:
+            continue
+        timeout_s = _remaining_timeout(deadline)
+        if timeout_s is None:
+            break
+        status = _http_json(
+            "GET",
+            "/v1/lease/status?surface_id=" + urllib.parse.quote(surface_id, safe=""),
+            token=token,
+            timeout_s=timeout_s,
+        )
+        if status.get("ok") is not True:
+            continue
+        requested_at = row.get("requested_at")
+        settled = not isinstance(requested_at, (int, float)) or (
+            time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
+        )
+        lease = status.get("lease")
+        lease_holder = lease.get("holder_agent_uuid") if isinstance(lease, dict) else None
+        if isinstance(lease, dict) and isinstance(lease_holder, str):
+            if lease_holder in retired_holders:
+                lease_id = str(lease.get("lease_id") or "")
+                timeout_s = _remaining_timeout(deadline)
+                if not lease_id or timeout_s is None:
+                    continue
+                outcome = _release_with_durable_retirement(
+                    token=token,
+                    workspace=workspace,
+                    slot=slot,
+                    state=state,
+                    tool_use_id=tool_use_id,
+                    host=host,
+                    row={
+                        "lease_id": lease_id,
+                        "surface_id": surface_id,
+                        "path": str(row.get("path") or surface_id),
+                        "holder_uuid": lease_holder,
+                        "tool_use_id": str(
+                            row.get("tool_use_id") or state.get("tool_use_id") or ""
+                        ),
+                        "host": str(host or row.get("host") or state.get("host") or ""),
+                    },
+                    timeout_s=timeout_s,
+                )
+                if outcome != "released":
+                    if outcome == "uncertain":
+                        mutated = True
+                    continue
+        elif lease is not None:
+            continue
+        if settled and current_holder not in holders:
+            pending.pop(surface_id, None)
+            mutated = True
+    if not pending:
+        state.pop("pending_acquires", None)
+        mutated = True
+    return mutated
 
 
 def _resolve_pending_acquire(
@@ -1399,13 +1996,20 @@ def _resolve_pending_acquire(
     *,
     deadline: float,
     final: bool,
+    state: dict[str, Any] | None = None,
+    workspace: Path | None = None,
+    slot: str = "",
+    tool_use_id: str = "",
+    host: str = "",
+    state_path_override: Path | None = None,
 ) -> bool:
     """Release the lease a timed-out acquire may hold. True when resolved.
 
     Looks up the surface's current lease and releases it only when its holder is
-    this edit's own per-call holder uuid, so a lease held by any other edit or
-    agent is never touched. A lookup or release that cannot complete leaves the
-    row for a later release path; the TTL stays the final backstop.
+    this edit's own per-call holder uuid (including any retired attempt holder
+    of the same edit), so a lease held by any other edit or agent is never
+    touched. A lookup or release that cannot complete leaves the row for a later
+    release path; the TTL stays the final backstop.
     """
     timeout_s = _remaining_timeout(deadline)
     if timeout_s is None:
@@ -1428,15 +2032,48 @@ def _resolve_pending_acquire(
         or time.time() - requested_at > _PENDING_LATE_GRANT_GRACE_S
     )
     lease = status.get("lease")
-    holder = row.get("holder_uuid")
-    if not isinstance(lease, dict) or not holder or lease.get("holder_agent_uuid") != holder:
+    holders = _pending_row_holders(row)
+    if lease is None:
+        return settled  # nothing is held now
+    if not isinstance(lease, dict):
+        return False
+    lease_holder = lease.get("holder_agent_uuid")
+    if not isinstance(lease_holder, str):
+        return False
+    if not holders or lease_holder not in holders:
         return settled  # nothing of ours is held now
     lease_id = str(lease.get("lease_id") or "")
     timeout_s = _remaining_timeout(deadline)
     if not lease_id or timeout_s is None:
         return False
+    if isinstance(state, dict) and workspace is not None and slot:
+        resolved_tool_id = tool_use_id or str(
+            row.get("tool_use_id") or state.get("tool_use_id") or ""
+        )
+        outcome = _release_with_durable_retirement(
+            token=token,
+            workspace=workspace,
+            slot=slot,
+            state=state,
+            tool_use_id=resolved_tool_id,
+            host=host,
+            row={
+                "lease_id": lease_id,
+                "surface_id": surface_id,
+                "path": str(row.get("path") or surface_id),
+                "holder_uuid": lease_holder,
+                "tool_use_id": resolved_tool_id,
+                "host": str(host or row.get("host") or state.get("host") or ""),
+            },
+            timeout_s=timeout_s,
+            state_path_override=state_path_override,
+        )
+        if outcome == "released":
+            _debug(f"released orphaned lease {lease_id} from a timed-out acquire")
+            return settled
+        return False
     result = _release(token, lease_id, timeout_s=timeout_s)
-    if result.get("ok") is True or result.get("error") in {"not_found", "expired"}:
+    if result.get("ok") is True or _is_not_found_or_expired(result):
         _debug(f"released orphaned lease {lease_id} from a timed-out acquire")
         return settled
     _debug(f"pending acquire release failed for {surface_id}: {result.get('error')}")
@@ -1449,6 +2086,11 @@ def _resolve_pending_acquires(
     *,
     deadline: float,
     final: bool = False,
+    workspace: Path | None = None,
+    slot: str = "",
+    tool_use_id: str = "",
+    host: str = "",
+    state_path_override: Path | None = None,
 ) -> bool:
     """Resolve every pending acquire in ``state``. True if the deadline ran out."""
     pending = state.get("pending_acquires")
@@ -1459,7 +2101,17 @@ def _resolve_pending_acquires(
             _debug("pending acquire deadline reached; TTL cleanup remains")
             return True
         if isinstance(row, dict) and _resolve_pending_acquire(
-            token, surface_id, row, deadline=deadline, final=final
+            token,
+            surface_id,
+            row,
+            deadline=deadline,
+            final=final,
+            state=state,
+            workspace=workspace,
+            slot=slot,
+            tool_use_id=tool_use_id,
+            host=host or str(state.get("host") or ""),
+            state_path_override=state_path_override,
         ):
             pending.pop(surface_id, None)
     if not pending:
@@ -1562,11 +2214,13 @@ def _rollback_batch_leases(
     deadline: float,
     tool_use_id: str = "",
     keep_lock_sidecar: bool = False,
+    host: str = "",
 ) -> None:
     """Release every target lease owned by a batch that will not run."""
     leases = state.get("leases")
     if not isinstance(leases, dict):
         return
+    resolved_host = str(host or state.get("host") or "")
     for key in reversed(rollback_keys):
         row = leases.get(key)
         if not isinstance(row, dict) or not row.get("lease_id"):
@@ -1575,11 +2229,17 @@ def _rollback_batch_leases(
         if timeout_s is None:
             _debug(f"rollback deadline reached for {key}; TTL/session cleanup remains")
             break
-        result = _release(token, str(row["lease_id"]), timeout_s=timeout_s)
-        if result.get("ok") is True or result.get("error") in {"not_found", "expired"}:
-            leases.pop(key, None)
-        else:
-            _debug(f"rollback release failed for {key}: {result.get('error')}")
+        _release_with_durable_retirement(
+            token=token,
+            workspace=workspace,
+            slot=slot,
+            state=state,
+            tool_use_id=tool_use_id,
+            host=resolved_host,
+            row=row,
+            timeout_s=timeout_s,
+            active_surface_key=key,
+        )
     # Pending acquires are kept for the post-call release paths; see
     # _PENDING_LATE_GRANT_GRACE_S for why rollback never resolves them.
     _persist_or_remove_state(
@@ -1666,17 +2326,36 @@ def _find_own_session_blocking_lease(
                         "holder_uuid": entry_holder,
                         "host": str(entry.get("host") or data.get("host") or ""),
                     }
+        uncertain = data.get("uncertain_releases")
+        if isinstance(uncertain, dict):
+            for entry in uncertain.values():
+                if not isinstance(entry, dict):
+                    continue
+                entry_lease_id = str(entry.get("lease_id") or "")
+                entry_holder = str(entry.get("holder_uuid") or data.get("holder_uuid") or "")
+                if (blocking_lease_id and entry_lease_id == blocking_lease_id) or (
+                    held_by_uuid and entry_holder == held_by_uuid
+                ):
+                    return {
+                        "tool_use_id": prior_tool_use_id or str(entry.get("tool_use_id") or ""),
+                        "lease_id": entry_lease_id,
+                        "holder_uuid": entry_holder,
+                        "host": str(entry.get("host") or data.get("host") or ""),
+                    }
         pending = data.get("pending_acquires")
         if isinstance(pending, dict):
             for entry in pending.values():
                 if not isinstance(entry, dict):
                     continue
-                entry_holder = str(entry.get("holder_uuid") or data.get("holder_uuid") or "")
-                if held_by_uuid and entry_holder == held_by_uuid:
+                holders = _pending_row_holders(entry)
+                fallback_holder = str(data.get("holder_uuid") or "")
+                if fallback_holder:
+                    holders.add(fallback_holder)
+                if held_by_uuid and held_by_uuid in holders:
                     return {
                         "tool_use_id": prior_tool_use_id or str(entry.get("tool_use_id") or ""),
                         "lease_id": blocking_lease_id,
-                        "holder_uuid": entry_holder,
+                        "holder_uuid": held_by_uuid,
                         "host": str(entry.get("host") or data.get("host") or ""),
                     }
     return None
@@ -1735,18 +2414,14 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     rollback_reserve = min(0.75, batch_budget / 3.0)
     operation_deadline = deadline - rollback_reserve
     # The state is bound to this event, so every lease it holds belongs to this
-    # edit. If the edit is blocked, all of them go, whatever path spelling an
-    # earlier attempt used and however early this attempt stops.
+    # edit. If the edit is blocked, all of them go, whatever path spelling or
+    # attempt holder an earlier attempt used and however early this attempt stops.
     rollback_keys: list[str] = [
         key
         for key, row in leases.items()
         if isinstance(row, dict)
         and row.get("lease_id")
-        and _lease_owned_by_event(
-            row,
-            holder_uuid=holder_uuid,
-            tool_use_id=payload.tool_use_id,
-        )
+        and (not payload.tool_use_id or row.get("tool_use_id") == payload.tool_use_id)
     ]
 
     def rollback(*, final: bool = True) -> None:
@@ -1760,11 +2435,12 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                 deadline=deadline,
                 tool_use_id=payload.tool_use_id,
                 keep_lock_sidecar=not final,
+                host=payload.host,
             )
         except Exception as exc:
             # A local persistence failure must not replace the original lease
-            # decision. Remote releases were attempted first; TTL remains the
-            # final backstop for any row that could not be recorded locally.
+            # decision. Remote releases were attempted where retirement could be
+            # recorded; TTL remains the final backstop.
             _debug(f"batch rollback persistence failed: {exc}")
 
     roots_timeout = _deadline_timeout(operation_deadline, 0.75)
@@ -1812,32 +2488,149 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
         return _fail_open_or_block("batch lease deadline reached during path setup")
     targets = sorted(targets_by_surface.items())
 
-    # Retry rule: leases this event already holds are reused only when each
+    # Before reusing or acquiring under the current attempt holder, retire any
+    # active leases left over from an earlier attempt holder and try to finish
+    # releasing any uncertain releases or retired-holder pending grants (#502).
+    prior_attempt_keys = [
+        key
+        for key in rollback_keys
+        if isinstance(leases.get(key), dict)
+        and leases[key].get("holder_uuid") != holder_uuid
+    ]
+    pre_cleanup_mutated = False
+    now_mono = time.monotonic()
+    cleanup_deadline = now_mono + max(0.0, (operation_deadline - now_mono) * 0.5)
+    for key in reversed(prior_attempt_keys):
+        row = leases.get(key)
+        if not isinstance(row, dict) or not row.get("lease_id"):
+            continue
+        timeout_s = _remaining_timeout(cleanup_deadline)
+        if timeout_s is None:
+            break
+        outcome = _release_with_durable_retirement(
+            token=token,
+            workspace=workspace,
+            slot=payload.session_id,
+            state=state,
+            tool_use_id=payload.tool_use_id,
+            host=payload.host,
+            row=row,
+            timeout_s=timeout_s,
+            active_surface_key=key,
+        )
+        if outcome in {"released", "uncertain"}:
+            rollback_keys.remove(key)
+            pre_cleanup_mutated = True
+    uncertain_mutated, _ = _release_uncertain_rows(
+        token,
+        state,
+        deadline=cleanup_deadline,
+    )
+    pending_mutated = _resolve_retired_pending_acquires(
+        token,
+        state,
+        workspace=workspace,
+        slot=payload.session_id,
+        tool_use_id=payload.tool_use_id,
+        host=payload.host,
+        current_holder=holder_uuid,
+        deadline=cleanup_deadline,
+    )
+    if pre_cleanup_mutated or uncertain_mutated or pending_mutated:
+        try:
+            _persist_or_remove_state(
+                workspace,
+                payload.session_id,
+                state,
+                payload.tool_use_id,
+                token=token,
+                keep_lock_sidecar=True,
+            )
+        except Exception as exc:
+            rollback()
+            return _fail_open_or_block(
+                f"lease state persistence failed during retry cleanup: {exc}"
+            )
+    unreleased_prior_keys = [key for key in prior_attempt_keys if key in leases]
+    if unreleased_prior_keys and _required():
+        rollback()
+        return _fail_open_or_block(
+            "an earlier attempt of this edit holds leases that could not be released"
+        )
+    uncertain_remaining = state.get("uncertain_releases")
+    if isinstance(uncertain_remaining, dict) and any(
+        isinstance(entry, dict) and entry.get("holder_uuid") == holder_uuid
+        for entry in uncertain_remaining.values()
+    ):
+        rollback()
+        return _fail_open_or_block(
+            "an earlier attempt of this edit has an unresolved lease release"
+        )
+
+    # Retry rule: leases this attempt already holds are reused only when each
     # sits on exactly one surface computed now and no two share a surface.
     # Otherwise an earlier attempt resolved its targets differently, so all of
     # the event's leases are released and the current set is acquired fresh;
     # if that release does not complete, the edit fails closed (or open in
     # default mode). Rows are matched by surface only, never by path spelling.
+    current_attempt_keys = [
+        key for key in rollback_keys if key not in unreleased_prior_keys
+    ]
     existing_by_surface: dict[str, str] = {}
-    for key in rollback_keys:
+    for key in current_attempt_keys:
         row = leases.get(key)
         matches = [
             surface
             for surface in targets_by_surface
-            if isinstance(row, dict) and _lease_row_surface_matches(key, row, surface)
+            if isinstance(row, dict)
+            and _lease_owned_by_event(
+                row,
+                holder_uuid=holder_uuid,
+                tool_use_id=payload.tool_use_id,
+            )
+            and _lease_row_surface_matches(key, row, surface)
         ]
         if len(matches) != 1 or matches[0] in existing_by_surface:
             existing_by_surface = {}
+            uncertain_before = set(state.get("uncertain_releases") or ())
             rollback(final=False)  # acquisition continues under this lock
-            if any(held in leases for held in rollback_keys):
+            uncertain_after = set(state.get("uncertain_releases") or ())
+            if any(held in leases for held in rollback_keys) or (
+                uncertain_after - uncertain_before
+            ):
                 return _fail_open_or_block(
                     "an earlier attempt of this edit holds leases on other surfaces "
                     "that could not be released"
                 )
+            holder_uuid = _holder_uuid(workspace, payload, state)
+            rollback_keys.clear()
+            unreleased_prior_keys.clear()
             break
         existing_by_surface[matches[0]] = key
 
-    for surface_id, file_path in targets:
+    ordered_targets = [
+        item
+        for item in targets
+        if not (
+            unreleased_prior_keys
+            and any(
+                isinstance(leases.get(k), dict)
+                and _lease_row_surface_matches(k, leases[k], item[0])
+                for k in unreleased_prior_keys
+            )
+        )
+    ] + [
+        item
+        for item in targets
+        if unreleased_prior_keys
+        and any(
+            isinstance(leases.get(k), dict)
+            and _lease_row_surface_matches(k, leases[k], item[0])
+            for k in unreleased_prior_keys
+        )
+    ]
+
+    for surface_id, file_path in ordered_targets:
         timeout_s = _remaining_timeout(operation_deadline)
         if timeout_s is None:
             rollback()
@@ -1863,7 +2656,7 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                         f"lease state persistence failed after heartbeat: {exc}"
                     )
                 continue
-            if heartbeat.get("error") not in {"not_found", "expired"}:
+            if not _is_not_found_or_expired(heartbeat):
                 rollback()
                 return _fail_open_or_block(
                     f"heartbeat failed for {surface_id}: {heartbeat.get('error')}"
@@ -1941,7 +2734,21 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
             state["holder_uuid"] = holder_uuid
             state["host"] = payload.host
             pending = state.setdefault("pending_acquires", {})
-            pending[surface_id] = {
+            prior_pending = pending.get(surface_id)
+            prior_holders: list[str] = []
+            if isinstance(prior_pending, dict):
+                for candidate in (
+                    *(prior_pending.get("prior_holder_uuids") or ()),
+                    prior_pending.get("holder_uuid"),
+                ):
+                    if (
+                        isinstance(candidate, str)
+                        and candidate
+                        and candidate != holder_uuid
+                        and candidate not in prior_holders
+                    ):
+                        prior_holders.append(candidate)
+            pending_row: dict[str, Any] = {
                 "surface_id": surface_id,
                 "path": file_path,
                 "holder_uuid": holder_uuid,
@@ -1949,12 +2756,54 @@ def _cmd_pre_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
                 "host": payload.host,
                 "requested_at": time.time(),
             }
+            if prior_holders:
+                pending_row["prior_holder_uuids"] = prior_holders
+            pending[surface_id] = pending_row
         rollback()
         if result.get("error") == "held_by_other":
             expires_at = result.get("expires_at", "?")
             blocking_lease_id = str(result.get("blocking_lease_id") or "")
             held_by_uuid = str(result.get("held_by_uuid") or "")
             eta = _self_heal_eta(expires_at)
+            own_uncertain = state.get("uncertain_releases")
+            own_pending = state.get("pending_acquires")
+            hit_own_uncertain = isinstance(own_uncertain, dict) and any(
+                isinstance(entry, dict)
+                and (
+                    (blocking_lease_id and entry.get("lease_id") == blocking_lease_id)
+                    or (held_by_uuid and entry.get("holder_uuid") == held_by_uuid)
+                )
+                for entry in own_uncertain.values()
+            )
+            hit_own_pending = (
+                bool(held_by_uuid)
+                and isinstance(own_pending, dict)
+                and any(
+                    isinstance(entry, dict)
+                    and held_by_uuid in (_pending_row_holders(entry) - {holder_uuid})
+                    for entry in own_pending.values()
+                )
+            )
+            hit_own_prior_lease = any(
+                isinstance(entry, dict)
+                and entry.get("holder_uuid") != holder_uuid
+                and (
+                    (blocking_lease_id and entry.get("lease_id") == blocking_lease_id)
+                    or (held_by_uuid and entry.get("holder_uuid") == held_by_uuid)
+                )
+                for entry in leases.values()
+            )
+            if hit_own_uncertain or hit_own_pending or hit_own_prior_lease:
+                return _block(
+                    "BLOCKED: file lease held by an earlier attempt of this edit whose release has not yet completed\n"
+                    f"  Path: {file_path}\n"
+                    f"  Surface: {result.get('surface_id') or surface_id}\n"
+                    f"  Blocking lease: {blocking_lease_id or '?'} (tool_use_id={payload.tool_use_id})\n"
+                    f"  Expires: {expires_at}{eta}\n"
+                    "An earlier attempt of this same edit timed out while releasing or acquiring its lease, "
+                    "and the lease plane has not cleared that row yet.\n"
+                    "Best action: wait briefly for the delayed release or short TTL above to clear, then retry."
+                )
             diag_deadline = min(deadline, time.monotonic() + 0.25)
             try:
                 own_prior = _find_own_session_blocking_lease(
@@ -2075,6 +2924,9 @@ def _release_state_file(
                 _debug(f"release preserved untrusted or mismatched state: {state_path}")
                 return False
             leases = state.get("leases")
+            existing_uncertain_ids = list(state.get("uncertain_releases") or ())
+            resolved_host = expected_host or str(state.get("host") or "")
+            state_tool_use_id = str(state.get("tool_use_id") or "")
             deadline_reached = False
             if isinstance(leases, dict):
                 for surface, row in list(leases.items()):
@@ -2085,23 +2937,45 @@ def _release_state_file(
                         _debug("release deadline reached; TTL cleanup remains")
                         deadline_reached = True
                         break
-                    result = _release(token, str(row["lease_id"]), timeout_s=timeout_s)
-                    if result.get("ok") is True or result.get("error") in {
-                        "not_found",
-                        "expired",
-                    }:
-                        leases.pop(surface, None)
-                    else:
-                        _debug(f"release failed for {surface}: {result.get('error')}")
+                    _release_with_durable_retirement(
+                        token=token,
+                        workspace=workspace,
+                        slot=slot,
+                        state=state,
+                        tool_use_id=state_tool_use_id,
+                        host=resolved_host,
+                        row=row,
+                        timeout_s=timeout_s,
+                        active_surface_key=surface,
+                        state_path_override=state_path,
+                    )
+            if existing_uncertain_ids and not deadline_reached:
+                _, deadline_reached = _release_uncertain_rows(
+                    token,
+                    state,
+                    deadline=deadline,
+                    lease_ids=existing_uncertain_ids,
+                )
             if resolve_pending and not deadline_reached:
                 deadline_reached = _resolve_pending_acquires(
-                    token, state, deadline=deadline, final=final
+                    token,
+                    state,
+                    deadline=deadline,
+                    final=final,
+                    workspace=workspace,
+                    slot=slot,
+                    tool_use_id=state_tool_use_id,
+                    host=resolved_host,
+                    state_path_override=state_path,
                 )
             if _has_tracked_rows(state):
                 # Re-sign the state: it changed, and an unsigned rewrite would
                 # read as untrusted to the next release and be left to the TTL.
                 state["integrity"] = _state_mac(state, token)
-                _write_json(state_path, state)
+                try:
+                    _write_json(state_path, state)
+                except Exception as exc:
+                    _debug(f"release state rewrite failed ({state_path}): {exc}")
             else:
                 state_path.unlink(missing_ok=True)
                 _remove_edit_lock_sidecar(state_path)
@@ -2205,6 +3079,7 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
     # The state is bound to this one edit event, and the edit has completed,
     # so every lease it holds is released, whatever path spelling or surface
     # each row was recorded under. No path matching and no git probe.
+    existing_uncertain_ids = list(state.get("uncertain_releases") or ())
     keys = [
         key for key, row in leases.items() if isinstance(row, dict) and row.get("lease_id")
     ]
@@ -2213,20 +3088,46 @@ def _cmd_release_edit_locked(args: argparse.Namespace, stdin_text: str) -> int:
         if timeout_s is None:
             _debug("release-edit batch deadline reached; session/TTL cleanup remains")
             break
-        result = _release(token, str(leases[key]["lease_id"]), timeout_s=timeout_s)
-        if result.get("ok") is not True and result.get("error") not in {"not_found", "expired"}:
-            # Keep failures in state so session-end can retry; TTL is the final backstop.
-            _debug(f"release-edit failed for {key}: {result.get('error')}")
+        row = leases.get(key)
+        if not isinstance(row, dict):
             continue
-        leases.pop(key, None)
-    _resolve_pending_acquires(token, state, deadline=deadline)
-    _persist_or_remove_state(
-        workspace,
-        payload.session_id,
+        _release_with_durable_retirement(
+            token=token,
+            workspace=workspace,
+            slot=payload.session_id,
+            state=state,
+            tool_use_id=state_tool_use_id,
+            host=payload.host,
+            row=row,
+            timeout_s=timeout_s,
+            active_surface_key=key,
+        )
+    if existing_uncertain_ids:
+        _release_uncertain_rows(
+            token,
+            state,
+            deadline=deadline,
+            lease_ids=existing_uncertain_ids,
+        )
+    _resolve_pending_acquires(
+        token,
         state,
-        state_tool_use_id,
-        token=token,
+        deadline=deadline,
+        workspace=workspace,
+        slot=payload.session_id,
+        tool_use_id=state_tool_use_id,
+        host=payload.host,
     )
+    try:
+        _persist_or_remove_state(
+            workspace,
+            payload.session_id,
+            state,
+            state_tool_use_id,
+            token=token,
+        )
+    except Exception as exc:
+        _debug(f"release-edit final persistence failed: {exc}")
     return 0
 
 
