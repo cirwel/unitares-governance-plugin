@@ -1488,6 +1488,7 @@ def _evicted_candidate_csids_from_generic(
     explicit_sent_csid: str,
     active_csid: str,
     auto_injects_csid: bool = False,
+    current_batch_id: int = 0,
 ) -> set[str]:
     """Identify prior candidates permanently evicted by a server stale-binding refusal."""
     objs = _extract_json_dict_lines(entry.get("content"))
@@ -1512,8 +1513,15 @@ def _evicted_candidate_csids_from_generic(
             if explicit_sent_csid:
                 input_matches = explicit_sent_csid == cand_csid
             else:
+                same_batch = bool(
+                    current_batch_id > 0
+                    and prev_cand.get("_batch_id") == current_batch_id
+                )
                 input_matches = bool(
-                    auto_injects_csid and active_csid and cand_csid == active_csid
+                    auto_injects_csid
+                    and not same_batch
+                    and active_csid
+                    and cand_csid == active_csid
                 )
             if (
                 classify_dead_binding_response(
@@ -1814,6 +1822,7 @@ def _parse_onboard_json_lines(
     allow_bound_identity: bool = False,
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard/identity JSON object from lines of text."""
+    decoded_objs: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for line in reversed(text.splitlines()):
         stripped = line.strip()
         if not stripped.startswith("{") or not stripped.endswith("}"):
@@ -1828,7 +1837,10 @@ def _parse_onboard_json_lines(
         if not isinstance(canonical, dict):
             canonical = {}
         if _onboard_json_is_refused(resp, canonical):
-            continue
+            return None
+        decoded_objs.append((resp, canonical))
+
+    for resp, canonical in decoded_objs:
         success = resp.get("success")
         if success is None:
             success = canonical.get("success", True)
@@ -2267,6 +2279,7 @@ def _inspect_current_turn_agy_onboards_internal(
     allow_stepless_single = False
     generic_idx = 0
     turn_seq = 0
+    planner_batch_id = 0
     batch_discontinuity = False
 
     def _has_binding_pending(pm: Mapping[int, Mapping[str, str]]) -> bool:
@@ -2275,6 +2288,7 @@ def _inspect_current_turn_agy_onboards_internal(
     for entry in turn_entries:
         step_type = entry.get("type")
         if step_type == "PLANNER_RESPONSE":
+            planner_batch_id += 1
             if _has_binding_pending(pending_meta):
                 batch_discontinuity = True
             pending_meta = _agy_driver_onboard_call_meta(entry)
@@ -2361,6 +2375,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     explicit_sent_csid=explicit_sent_csid,
                     active_csid=active_csid,
                     auto_injects_csid=auto_injects_csid,
+                    current_batch_id=planner_batch_id,
                 )
                 if evicted_csids:
                     for prev_cand, _prev_meta in candidates:
@@ -2377,6 +2392,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     refusal_steps.append(
                         {
                             "turn_seq": turn_seq,
+                            "batch_id": planner_batch_id,
                             "objs": json_objs,
                             "explicit_sent_csid": explicit_sent_csid,
                             "auto_injects_csid": auto_injects_csid,
@@ -2411,6 +2427,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate["_trusted_transcript"] = is_trusted_tx
                         candidate["_slot_bound_transcript"] = is_slot_bound_tx
                         candidate["_turn_seq"] = turn_seq
+                        candidate["_batch_id"] = planner_batch_id
                         candidate["_turn_refusal_steps"] = refusal_steps
                         candidates.append((candidate, call_meta))
                     elif call_meta.get("readonly_lookup") != "1":
@@ -2510,6 +2527,7 @@ def resolve_agy_turn_candidates(
                 break
 
     initial_state_seq = 0
+    initial_state_batch_id = 0
     if initial_was_live:
         for init_cand, init_meta in candidates:
             if (
@@ -2540,11 +2558,19 @@ def resolve_agy_turn_candidates(
             ):
                 raw_iseq = init_cand.get("_turn_seq")
                 if isinstance(raw_iseq, int) and not isinstance(raw_iseq, bool):
-                    initial_state_seq = max(initial_state_seq, raw_iseq)
+                    if raw_iseq >= initial_state_seq:
+                        initial_state_seq = raw_iseq
+                        raw_ib = init_cand.get("_batch_id")
+                        initial_state_batch_id = (
+                            raw_ib
+                            if isinstance(raw_ib, int) and not isinstance(raw_ib, bool)
+                            else 0
+                        )
 
     mutated = False
     matched_existing = False
     in_turn_evicted_seq = 0
+    state_batch_id = initial_state_batch_id
     cached_host_anchor: str | None = None
 
     def _current_host_anchor() -> str:
@@ -2591,7 +2617,7 @@ def resolve_agy_turn_candidates(
     ref_idx = 0
 
     def _advance_refusals_until(cutoff_seq: int | None) -> None:
-        nonlocal ref_idx, state, state_inherited, in_turn_evicted_seq, matched_existing, mutated
+        nonlocal ref_idx, state, state_inherited, in_turn_evicted_seq, state_batch_id, matched_existing, mutated
         if not sorted_refusals:
             return
         try:
@@ -2623,7 +2649,7 @@ def resolve_agy_turn_candidates(
             if not mutated:
                 if initial_state_seq > 0 and rseq <= initial_state_seq:
                     continue
-                if initial_state_seq == 0 and initial_bound_ts is not None and exp_sent != state_csid:
+                if initial_state_seq == 0 and initial_bound_ts is not None:
                     ref_iso = _strict_str_id(ref_step.get("step_at"))
                     ref_ts = _parse_iso_timestamp_s(ref_iso)
                     eff_bound_ts = (
@@ -2636,7 +2662,14 @@ def resolve_agy_turn_candidates(
             if exp_sent:
                 input_matches = exp_sent == state_csid
             else:
-                input_matches = bool(ref_step.get("auto_injects_csid"))
+                raw_rb = ref_step.get("batch_id")
+                ref_batch = (
+                    raw_rb
+                    if isinstance(raw_rb, int) and not isinstance(raw_rb, bool)
+                    else 0
+                )
+                same_batch = bool(state_batch_id > 0 and ref_batch == state_batch_id)
+                input_matches = bool(ref_step.get("auto_injects_csid") and not same_batch)
             objs = ref_step.get("objs")
             if not isinstance(objs, list):
                 continue
@@ -2675,6 +2708,7 @@ def resolve_agy_turn_candidates(
                     }
                     state_inherited = True
                     in_turn_evicted_seq = max(rseq, 1)
+                    state_batch_id = 0
                     matched_existing = False
                     mutated = True
                     break
@@ -2688,6 +2722,12 @@ def resolve_agy_turn_candidates(
             raw_cseq
             if isinstance(raw_cseq, int) and not isinstance(raw_cseq, bool)
             else None
+        )
+        raw_cbatch = candidate.get("_batch_id")
+        cand_batch_int = (
+            raw_cbatch
+            if isinstance(raw_cbatch, int) and not isinstance(raw_cbatch, bool)
+            else 0
         )
         if cand_seq_int is not None:
             _advance_refusals_until(cand_seq_int)
@@ -2839,6 +2879,7 @@ def resolve_agy_turn_candidates(
             state_csid = cand_csid
             state_inherited = False
             in_turn_evicted_seq = 0
+            state_batch_id = cand_batch_int
             mutated = True
             continue
         if has_server_rejected_reason:
@@ -2940,6 +2981,7 @@ def resolve_agy_turn_candidates(
             state_csid = cand_csid
             state_inherited = False
             in_turn_evicted_seq = 0
+            state_batch_id = cand_batch_int
             mutated = True
             continue
         if not state_uuid or not state_csid or state_inherited:
@@ -2968,6 +3010,7 @@ def resolve_agy_turn_candidates(
             state_uuid = cand_uuid
             state_csid = cand_csid
             state_inherited = False
+            state_batch_id = cand_batch_int
             mutated = True
             continue
         if cand_uuid == state_uuid:
@@ -3003,6 +3046,7 @@ def resolve_agy_turn_candidates(
             if not step_bound_at:
                 state.pop("bound_at", None)
             state_csid = cand_csid
+            state_batch_id = cand_batch_int
             mutated = True
             continue
         # Protect a live, non-idle slot binding against silent overwrites by
@@ -3025,6 +3069,7 @@ def resolve_agy_turn_candidates(
             state_uuid = cand_uuid
             state_csid = cand_csid
             in_turn_evicted_seq = 0
+            state_batch_id = cand_batch_int
             mutated = True
     _advance_refusals_until(None)
     if mutated and state.get("prior_process") is True:

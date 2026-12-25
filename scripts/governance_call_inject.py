@@ -877,9 +877,76 @@ def _agy_duplicate_mint_reason(
             "the hook inject it on governance calls). Only pass "
             'spawn_reason="subagent" when spawning a separate subagent.'
         )
-    if has_parent and has_deliberate_reason:
-        return ""
     if not is_force_new and (has_session_proof or is_anchor_resume):
+        return ""
+    if not binding:
+        try:
+            from _session_lookup import load_authoritative_session_for_hook
+
+            auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+        except Exception:
+            auth_rec = {}
+        rej_uuid = str(auth_rec.get("uuid") or "").strip()
+        rej_csid = str(auth_rec.get("client_session_id") or "").strip()
+        if (
+            auth_rec.get("prior_process") is True
+            and str(auth_rec.get("prior_process_reason") or "").strip()
+            == "server_rejected"
+            and rej_uuid
+            and rej_csid
+        ):
+            if has_parent and parent != rej_uuid:
+                return (
+                    f"Slot binding {rej_uuid} is marked server_rejected, so "
+                    f"parent_agent_id={parent} does not match the evicted slot "
+                    f'owner. Pass parent_agent_id="{rej_uuid}" with '
+                    'spawn_reason="explicit", or pass spawn_reason="subagent" '
+                    "only when spawning a separate subagent."
+                )
+            if not has_parent and reason not in (
+                "subagent",
+                "dispatch",
+                "dialectic_reviewer",
+            ):
+                try:
+                    try:
+                        from stale_binding import (
+                            current_host_process_anchor as _rej_anchor_fn,
+                        )
+                    except ModuleNotFoundError:
+                        from scripts.stale_binding import (
+                            current_host_process_anchor as _rej_anchor_fn,
+                        )
+                    cur_host_anchor = _rej_anchor_fn()
+                except Exception:
+                    cur_host_anchor = ""
+                slot_matches_live_rejection = (
+                    str(auth_rec.get("rejected_binding") or "").strip()
+                    == f"{rej_uuid}:{rej_csid}"
+                    and bool(cur_host_anchor)
+                    and str(auth_rec.get("rejected_host_proc") or "").strip()
+                    == cur_host_anchor
+                )
+                if not slot_matches_live_rejection:
+                    return (
+                        f"Slot binding {rej_uuid} was marked server_rejected "
+                        "under a prior or unverified host process, so an "
+                        "unparented mint would not be cached for this "
+                        "Antigravity slot. Pass explicit lineage with "
+                        f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+                        'spawn_reason="explicit").'
+                    )
+                if reason not in ("", "new_session"):
+                    return (
+                        f"Unparented recovery on server_rejected slot {rej_uuid} "
+                        f'does not accept spawn_reason="{reason}" without '
+                        "parent_agent_id (Stop recovery would refuse to cache "
+                        'it). Omit spawn_reason (or pass spawn_reason="new_session"), '
+                        "or declare lineage with "
+                        f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+                        'spawn_reason="explicit").'
+                    )
+    if has_parent and has_deliberate_reason:
         return ""
     return _agy_claim_turn_mint_guard(data, raw, kind=kind)
 

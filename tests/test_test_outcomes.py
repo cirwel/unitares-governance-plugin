@@ -8581,3 +8581,378 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     assert res_leg_mint is not None
     assert res_leg_mint["uuid"] == uuid_b
     assert res_leg_mint["prior_process"] is False
+
+
+def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_cold_span_disabled_sidecar_and_deadline_rotation_old_explicit_refusal_multiline_refusal_partial_eof_and_var_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    from contextlib import contextmanager
+    import governance_call_inject as gci  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "12121212-1111-4222-8333-121212121212"
+
+    # 1) Claude P2 #1: Evicted `server_rejected` Antigravity slot with mismatched or empty
+    #    `rejected_host_proc` (or invalid `spawn_reason` / mismatched `parent_agent_id`)
+    #    denies unparented `start_session` in PreToolUse with explicit lineage guidance,
+    #    while `parent_agent_id=UUID, spawn_reason="explicit"` is allowed!
+    for bad_host_proc in ("pid:999999:restarted", ""):
+        rj_slot = f"{SLOT}-r29-rej-{'empty' if not bad_host_proc else 'mismatch'}"
+        _seed_home_slot_cache(
+            tmp_path,
+            rj_slot,
+            uuid=UUID,
+            csid=CSID,
+            extra={
+                "prior_process": True,
+                "prior_process_reason": "server_rejected",
+                "rejected_binding": f"{UUID}:{CSID}",
+                "rejected_host_proc": bad_host_proc,
+            },
+        )
+        rj_brain, _ = _trusted_agy_paths(tmp_path, monkeypatch, rj_slot)
+        unparented_call = {
+            "conversationId": rj_slot,
+            "artifactDirectoryPath": str(rj_brain),
+            "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
+        }
+        den_unp = gci._decide_agy(unparented_call, json.dumps(unparented_call))
+        assert den_unp["decision"] == "deny"
+        assert f'parent_agent_id="{UUID}"' in den_unp["reason"]
+        wrong_parent_call = {
+            "conversationId": rj_slot,
+            "artifactDirectoryPath": str(rj_brain),
+            "toolCall": {
+                "name": "mcp_unitares-governance_start_session",
+                "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"},
+            },
+        }
+        assert gci._decide_agy(wrong_parent_call, json.dumps(wrong_parent_call))["decision"] == "deny"
+        ok_lineage_call = {
+            "conversationId": rj_slot,
+            "artifactDirectoryPath": str(rj_brain),
+            "toolCall": {
+                "name": "mcp_unitares-governance_start_session",
+                "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+            },
+        }
+        assert gci._decide_agy(ok_lineage_call, json.dumps(ok_lineage_call)) == {"decision": "allow"}
+
+    # 2) Claude P2 #2: Same-batch `[start_session(parent_agent_id=A, spawn_reason="explicit"), sync_state()]`
+    #    where `sync_state()` gets an un-echoed refusal meant for old A MUST NOT evict B minted in that batch!
+    bt_slot = f"{SLOT}-r29-same-batch"
+    _seed_home_slot_cache(tmp_path, bt_slot, uuid=UUID, csid=CSID)
+    bt_brain, bt_tr = _trusted_agy_paths(tmp_path, monkeypatch, bt_slot)
+    _append(
+        bt_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "parallel switch + sync"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "b-sw",
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                },
+                {"id": "b-sy", "name": "mcp_unitares-governance_sync_state", "args": {}},
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-batch-b", "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    bt_base = {"conversationId": bt_slot, "artifactDirectoryPath": str(bt_brain)}
+    bt_bind, bt_state = gci._agy_effective_binding(bt_base, json.dumps(bt_base))
+    assert bt_state == "turn_transcript" and bt_bind["uuid"] == uuid_b and bt_bind["client_session_id"] == "agent-batch-b"
+
+    # 3) Codex P1 #1: Interrupted Antigravity cold scan with a >1 MiB `PLANNER_RESPONSE` containing
+    #    a foreign `start_session` followed by `pytest` preserves `foreign_tainted=True`!
+    ov_slot = f"{SLOT}-r29-agy-ov1m"
+    _seed_home_slot_cache(tmp_path, ov_slot, uuid=UUID, csid=CSID)
+    ov_brain, ov_tr = _trusted_agy_paths(tmp_path, monkeypatch, ov_slot)
+    _append(
+        ov_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "go"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "response": "r" * (1024 * 1024 + 32),
+            "tool_calls": [{"id": "ov-ss", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-ov-b", "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ov-cmd", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ov_after_b.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {"step_index": 6, "type": "PLANNER_RESPONSE", "response": "z" * 4096},
+    )
+    ov_payload = {"conversationId": ov_slot, "artifactDirectoryPath": str(ov_brain), "workspacePaths": ["/workspace"]}
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 1024 * 1024 + 2048)
+    invs_ov1, ov_st1 = to.collect_agy_commands(
+        ov_payload, {}, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048
+    )
+    assert invs_ov1 == []
+    assert ov_st1["foreign_tainted"] is True
+    monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
+    invs_ov2, ov_st2 = to.collect_agy_commands(
+        ov_payload, ov_st1, slot=ov_slot, target_agent_uuid=UUID, target_client_session_id=CSID, read_bound=2048
+    )
+    assert invs_ov2 == []
+    assert ov_st2["foreign_tainted"] is True
+
+    # 4) Codex P1 #2 + Codex P1 #3 + Claude P3 #3:
+    #    - Disabled scan exhausting deadline (`deadline=0.0`) followed by inode rotation still suppresses disabled tests!
+    #    - Disabled scan hitting `_state_lock` `TimeoutError` persists `<cursor>.disabled` sidecar and suppresses on re-enable!
+    dl_rot_slot = f"{SLOT}-r29-dl-rot"
+    _seed_home_slot_cache(tmp_path, dl_rot_slot, uuid=UUID, csid=CSID)
+    dl_tr1 = _codex_rollout_path(tmp_path, "rollout-r29-dl-ino1.jsonl")
+    dl_tr2 = _codex_rollout_path(tmp_path, "rollout-r29-dl-ino2.jsonl")
+    dl_dis_cmd = _codex_cmd("dl-rot-c1", "pytest tests/test_dl_rot_off.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dl_rot_slot, timestamp=t1_iso)
+    dl_dis_cmd["payload"]["turn_id"] = "t-dl-rot"
+    dl_rows = [
+        {"type": "session_meta", "payload": {"id": dl_rot_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dl-rot"}},
+        dl_dis_cmd,
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "pad" * 1024}},
+    ]
+    _append(dl_tr1, *dl_rows)
+    _append(dl_tr2, *dl_rows)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert (
+        to.run(
+            json.dumps({"session_id": dl_rot_slot, "transcript_path": str(dl_tr1)}),
+            slot=dl_rot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            deadline=0.0,
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    dl_rot_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": dl_rot_slot, "transcript_path": str(dl_tr2)}),
+            slot=dl_rot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            read_bound_override=512 if hasattr(to.run, "__wrapped__") else None,
+            sender=lambda **kw: dl_rot_posts.append(kw) or (200, {"recorded": True}),
+        )
+        if False
+        else to.run(
+            json.dumps({"session_id": dl_rot_slot, "transcript_path": str(dl_tr2)}),
+            slot=dl_rot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: dl_rot_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_nothing_new"
+    )
+    assert dl_rot_posts == []
+
+    # Simulate `_state_lock` raising `TimeoutError` during a disabled Stop on an existing cursor:
+    lk_slot = f"{SLOT}-r29-lock-timeout"
+    _seed_home_slot_cache(tmp_path, lk_slot, uuid=UUID, csid=CSID)
+    lk_tr = _codex_rollout_path(tmp_path, "rollout-r29-lk.jsonl")
+    _append(
+        lk_tr,
+        {"type": "session_meta", "payload": {"id": lk_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-lk-0"}},
+    )
+    lk_payload = json.dumps({"session_id": lk_slot, "transcript_path": str(lk_tr)})
+    assert (
+        to.run(
+            lk_payload,
+            slot=lk_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_nothing_new"
+    )
+    lk_dis_cmd = _codex_cmd("lk-dis-1", "pytest tests/test_during_lock_contention.py -q", code=0, output="1 passed in 0.1s\n", thread_id=lk_slot, timestamp=t2_iso)
+    lk_dis_cmd["payload"]["turn_id"] = "t-lk-0"
+    _append(lk_tr, lk_dis_cmd)
+    real_state_lock = to._state_lock
+
+    @contextmanager
+    def _failing_lock(*_a, **_kw):
+        raise TimeoutError("simulated cursor lock contention")
+        yield
+
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _failing_lock)
+    assert (
+        to.run(
+            lk_payload,
+            slot=lk_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    assert to._disabled_marker_path(to.cursor_path(tmp_path, lk_slot, "codex")).is_file()
+    monkeypatch.setattr(to, "_state_lock", real_state_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    lk_posts: list[dict] = []
+    assert (
+        to.run(
+            lk_payload,
+            slot=lk_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: lk_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_nothing_new"
+    )
+    assert lk_posts == []
+
+    # 5) Codex P1 #4: An old explicit-CSID refusal (`step_at < bound_at`) MUST NOT evict a newer binding!
+    old_exp_ref = [
+        {
+            "turn_seq": 1,
+            "batch_id": 1,
+            "objs": [
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ],
+            "explicit_sent_csid": CSID,
+            "auto_injects_csid": True,
+            "step_at": t1_iso,
+        }
+    ]
+    res_old_exp, _ = she.resolve_agy_turn_candidates(
+        [],
+        current={"uuid": UUID, "client_session_id": CSID, "bound_at": t3_iso, "prior_process": False, "schema_version": 2, "slot": SLOT},
+        inherited=False,
+        slot=SLOT,
+        refusal_steps=old_exp_ref,
+    )
+    assert res_old_exp is None
+
+    # 6) Codex P1 #5: Multiline responses containing both a valid binding JSON object and a refused JSON object
+    #    (in either line order) fail closed (`None`) in BOTH `stop_hook_event` and `test_outcomes`:
+    succ_line = json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID})
+    ref_line = json.dumps({"success": False, "bound": False, "rebind_refused": True, "agent_uuid": UUID})
+    for combo in (f"{succ_line}\n{ref_line}", f"{ref_line}\n{succ_line}"):
+        assert she._parse_onboard_json_lines(combo) is None
+        assert to._parse_valid_binding_json_lines(combo, allow_empty_csid=True, tool_hint="bind_session") is None
+
+    # 7) Codex P2 #6: Oversized partial unterminated JSONL record at EOF in Codex holds `offset` without
+    #    setting `scan_incomplete=True`, then collects subsequent tests once the record completes!
+    pe_slot = f"{SLOT}-r29-partial-eof"
+    pe_tr = _codex_rollout_path(tmp_path, "rollout-r29-peof.jsonl")
+    _append(
+        pe_tr,
+        {"type": "session_meta", "payload": {"id": pe_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-pe-1"}},
+    )
+    pe_line_start = pe_tr.stat().st_size
+    partial_prefix = '{"type":"event_msg","payload":{"type":"agent_message","text":"' + ("x" * (8 * 1024 * 1024 + 512))
+    with pe_tr.open("ab") as fh:
+        fh.write(partial_prefix.encode("utf-8"))
+    inv_pe1, st_pe1 = to.collect_codex_commands(
+        str(pe_tr),
+        {},
+        slot=pe_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=4096,
+    )
+    assert inv_pe1 == []
+    assert st_pe1["scan_incomplete"] is False
+    assert st_pe1["offset"] == pe_line_start
+    # Finish writing the oversized JSONL record + `\n` + a valid pytest completion:
+    with pe_tr.open("ab") as fh:
+        fh.write(b'"}}\n')
+    pe_cmd = _codex_cmd("pe-c1", "pytest tests/test_after_oversized_eof.py -q", code=0, output="1 passed in 0.1s\n", thread_id=pe_slot, timestamp=t3_iso)
+    pe_cmd["payload"]["turn_id"] = "t-pe-1"
+    _append(pe_tr, pe_cmd)
+    inv_pe2, st_pe2 = to.collect_codex_commands(
+        str(pe_tr),
+        st_pe1,
+        slot=pe_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=4096,
+    )
+    assert st_pe2["scan_incomplete"] is False
+    assert [x["command"]["targets"] for x in inv_pe2] == [["tests/test_after_oversized_eof.py"]]
+
+    # 8) Codex P2 #7: Variable-expanded top-level pytest flag/positional args (`flag=--collect-only; pytest "$flag" ...`)
+    #    fail closed (`emit == "none"`):
+    for var_flag_cmd in (
+        'flag=--collect-only; pytest "$flag" tests/test_a.py',
+        "pytest $EXTRA_FLAGS tests/test_a.py",
+        'pytest --junitxml="$OUT" tests/test_a.py',
+    ):
+        v_vf = to.classify_test_command(
+            command=var_flag_cmd,
+            output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n",
+            exit_code="2",
+            slot="codex:r29:varflag",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_vf["emit"] == "none", f"falsely emitted {var_flag_cmd}: {v_vf}"

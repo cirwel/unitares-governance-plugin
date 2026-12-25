@@ -1344,6 +1344,14 @@ def _parse_runner_args_detailed(
             if flag_name in _NON_EXECUTING_PYTEST_FLAGS:
                 has_non_exec = True
             if has_eq:
+                if "$" in flag_name or (
+                    "$" in eq_val
+                    and (
+                        flag_name in _PYTEST_OUTPUT_PATH_FLAGS
+                        or flag_name in {"-p", "--import-mode", "-o", "--override-ini"}
+                    )
+                ):
+                    has_unknown_flag = True
                 if flag_name in _PYTEST_OUTPUT_PATH_FLAGS:
                     dest = _extract_pytest_output_dest(flag_name, eq_val)
                     if dest:
@@ -1355,6 +1363,10 @@ def _parse_runner_args_detailed(
                     has_unknown_flag = True
                 elif flag_name not in _KNOWN_VALUE_PYTEST_FLAGS:
                     has_unknown_flag = True
+                idx += 1
+                continue
+            if "$" in tok:
+                has_unknown_flag = True
                 idx += 1
                 continue
             if tok in _NON_EXECUTING_PYTEST_FLAGS:
@@ -1389,6 +1401,11 @@ def _parse_runner_args_detailed(
             if tok in _KNOWN_VALUE_PYTEST_FLAGS:
                 if idx + 1 < n and not args[idx + 1].startswith("-"):
                     val = args[idx + 1]
+                    if "$" in val and (
+                        tok in _PYTEST_OUTPUT_PATH_FLAGS
+                        or tok in {"-p", "--import-mode", "-o", "--override-ini"}
+                    ):
+                        has_unknown_flag = True
                     if tok in _PYTEST_OUTPUT_PATH_FLAGS:
                         dest = _extract_pytest_output_dest(tok, val)
                         if dest:
@@ -1402,6 +1419,11 @@ def _parse_runner_args_detailed(
                     has_unknown_flag = True
                 idx += 1
                 continue
+            has_unknown_flag = True
+            idx += 1
+            continue
+
+        if "$" in tok:
             has_unknown_flag = True
             idx += 1
             continue
@@ -3230,6 +3252,7 @@ def _parse_valid_binding_json_lines(
 ) -> dict[str, Any] | None:
     if not text:
         return None
+    decoded_lines: list[tuple[str, dict[str, Any]]] = []
     for line in reversed(text.splitlines()):
         stripped = line.strip()
         if not stripped.startswith("{") or not stripped.endswith("}"):
@@ -3242,6 +3265,9 @@ def _parse_valid_binding_json_lines(
             continue
         if _binding_json_is_refused(raw_obj):
             return None
+        decoded_lines.append((stripped, raw_obj))
+
+    for stripped, raw_obj in decoded_lines:
         parsed = _parse_onboard_json_lines(
             stripped,
             fallback_csid=fallback_csid,
@@ -3792,7 +3818,7 @@ def _scan_codex_gap_candidate_rows(
     rem = b""
     rem_overflow = False
     rem_head = b""
-    rem_has_marker = False
+    rem_has_bind_marker = False
     max_single_line_buf = 8 * 1024 * 1024
     while cur < scan_limit or (scanned_end == gap_start and cur < gap_end):
         if deadline is not None:
@@ -3809,27 +3835,23 @@ def _scan_codex_gap_candidate_rows(
         if rem_overflow:
             nl_pos = chunk.find(b"\n")
             window_check = rem[-64:] + (chunk[:nl_pos] if nl_pos >= 0 else chunk)
-            if not rem_has_marker and (
-                any(m in window_check for m in _CODEX_BIND_GAP_MARKERS)
-                or (
-                    b"CommandExecution" in window_check
-                    and any(tm in window_check for tm in _CODEX_TEST_GAP_MARKERS)
-                )
+            if not rem_has_bind_marker and any(
+                m in window_check for m in _CODEX_BIND_GAP_MARKERS
             ):
-                rem_has_marker = True
+                rem_has_bind_marker = True
             if nl_pos < 0:
                 rem = window_check[-64:]
                 if cur == gap_end:
-                    saw_corrupt = True
-                    rows.append((scanned_end, gap_end, {"__corrupt_jsonl__": True}))
-                    scanned_end = gap_end
+                    # Unterminated oversized record still being written at EOF:
+                    # hold `scanned_end` at the line start without marking corrupt.
+                    break
                 continue
             ov_end = (cur - len(chunk)) + nl_pos + 1
             tail_s = window_check.rstrip()
             if (
                 not rem_head.lstrip().startswith(b"{")
                 or not tail_s.endswith(b"}")
-                or rem_has_marker
+                or rem_has_bind_marker
             ):
                 saw_corrupt = True
                 rows.append((scanned_end, ov_end, {"__corrupt_jsonl__": True}))
@@ -3837,7 +3859,7 @@ def _scan_codex_gap_candidate_rows(
             rem = b""
             rem_overflow = False
             rem_head = b""
-            rem_has_marker = False
+            rem_has_bind_marker = False
             after_nl = chunk[nl_pos + 1 :]
             if not after_nl or scanned_end > gap_start and cur >= scan_limit:
                 break
@@ -3845,15 +3867,12 @@ def _scan_codex_gap_candidate_rows(
         else:
             buf = rem + chunk
         parts = buf.split(b"\n")
-        has_partial = cur < gap_end and not buf.endswith(b"\n")
+        has_partial = not buf.endswith(b"\n")
         rem = parts.pop() if has_partial else b""
         if len(rem) > max_single_line_buf:
             rem_overflow = True
             rem_head = rem[:64]
-            rem_has_marker = any(m in rem for m in _CODEX_BIND_GAP_MARKERS) or (
-                b"CommandExecution" in rem
-                and any(tm in rem for tm in _CODEX_TEST_GAP_MARKERS)
-            )
+            rem_has_bind_marker = any(m in rem for m in _CODEX_BIND_GAP_MARKERS)
             rem = rem[-64:]
         if not has_partial and parts and parts[-1] == b"":
             parts.pop()
@@ -3885,7 +3904,7 @@ def _scan_codex_gap_candidate_rows(
             else:
                 saw_corrupt = True
                 rows.append((l_start, l_end, {"__corrupt_jsonl__": True}))
-    if cur == gap_end and not rem:
+    if cur == gap_end and not rem and not rem_overflow:
         scanned_end = gap_end
     return rows, min(scanned_end, gap_end), saw_corrupt
 
@@ -4083,17 +4102,53 @@ def collect_codex_commands(
         offset = previous.get("offset", 0) if same else 0
         if not isinstance(offset, int) or offset < 0 or offset > info.st_size:
             offset, same = 0, False
+        prev_dis_incomplete = bool(previous.get("disabled_scan_incomplete") is True)
+        raw_prev_dis_fsize = previous.get("disabled_file_size", 0)
+        prev_dis_fsize = (
+            raw_prev_dis_fsize
+            if isinstance(raw_prev_dis_fsize, int)
+            and not isinstance(raw_prev_dis_fsize, bool)
+            and raw_prev_dis_fsize > 0
+            else 0
+        )
+        prev_dis_tail_sha = (
+            str(previous.get("disabled_tail_sha256") or "")
+            if isinstance(previous.get("disabled_tail_sha256"), str)
+            else ""
+        )
         raw_prev_dis = previous.get("disabled_skip_until_offset", 0) if same else 0
         prev_disabled_skip = (
             raw_prev_dis
             if isinstance(raw_prev_dis, int) and not isinstance(raw_prev_dis, bool) and 0 <= raw_prev_dis <= info.st_size
             else 0
         )
+        if (
+            not same
+            and prev_dis_incomplete
+            and prev_dis_fsize > 0
+            and prev_dis_tail_sha
+            and info.st_size >= prev_dis_fsize
+        ):
+            rot_tail = _read_range(fd, max(0, prev_dis_fsize - 4096), prev_dis_fsize)
+            if hashlib.sha256(rot_tail).hexdigest()[:32] == prev_dis_tail_sha:
+                prev_disabled_skip = max(prev_disabled_skip, prev_dis_fsize)
         disabled_skip_until = (
             max(prev_disabled_skip, info.st_size)
             if skip_watermark_only
             else prev_disabled_skip
         )
+        if skip_watermark_only:
+            disabled_file_size = info.st_size
+            disabled_tail_sha256 = (
+                hashlib.sha256(
+                    _read_range(fd, max(0, info.st_size - 4096), info.st_size)
+                ).hexdigest()[:32]
+                if info.st_size > 0
+                else ""
+            )
+        else:
+            disabled_file_size = prev_dis_fsize if prev_dis_incomplete else 0
+            disabled_tail_sha256 = prev_dis_tail_sha if prev_dis_incomplete else ""
         raw_cl_start = (
             previous.get("cold_last_turn_start", 0)
             if (same and previous.get("cold_gap_scan") is True)
@@ -4252,6 +4307,27 @@ def collect_codex_commands(
         awaiting_post_rebind_turn = True
         awaiting_in_delta_bind = True
 
+    def _with_codex_disabled_meta(st_dict: dict[str, Any]) -> dict[str, Any]:
+        cur_off = st_dict.get("offset", 0)
+        is_cgs = bool(st_dict.get("cold_gap_scan") is True)
+        if skip_watermark_only:
+            dis_inc = bool(is_cgs or not isinstance(cur_off, int) or cur_off < info.st_size)
+        else:
+            dis_inc = bool(
+                prev_dis_incomplete
+                and (
+                    is_cgs
+                    or (
+                        disabled_skip_until > 0
+                        and (not isinstance(cur_off, int) or cur_off < disabled_skip_until)
+                    )
+                )
+            )
+        st_dict["disabled_scan_incomplete"] = dis_inc
+        st_dict["disabled_file_size"] = disabled_file_size if dis_inc else 0
+        st_dict["disabled_tail_sha256"] = disabled_tail_sha256 if dis_inc else ""
+        return st_dict
+
     if (
         last_nl < 0
         and not gap_rows
@@ -4260,7 +4336,7 @@ def collect_codex_commands(
         and not gap_corrupt
         and gap_scanned_end >= start
     ):
-        return [], {
+        return [], _with_codex_disabled_meta({
             "schema_version": SCHEMA_VERSION,
             "inode": info.st_ino,
             "device": info.st_dev,
@@ -4280,7 +4356,7 @@ def collect_codex_commands(
             "seen_bound_uuid": seen_bound_uuid,
             "foreign_tainted": foreign_tainted,
             "scan_incomplete": scan_incomplete,
-        }
+        })
 
     excluded_set = set(excluded_turn_ids)
     disabled_turn_set = set(disabled_turn_ids)
@@ -4633,7 +4709,7 @@ def collect_codex_commands(
                 for inflight_cid in active_in_flight_ids:
                     _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
                 active_in_flight_ids.clear()
-            return [], {
+            return [], _with_codex_disabled_meta({
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
                 "device": info.st_dev,
@@ -4658,11 +4734,11 @@ def collect_codex_commands(
                 "seen_bound_uuid": seen_bound_uuid,
                 "foreign_tainted": foreign_tainted,
                 "scan_incomplete": scan_incomplete,
-            }
+            })
 
         combined_cold = gap_rows + win_entries
         if last_nl < 0 and not combined_cold and not cold_last_turn_id:
-            return [], {
+            return [], _with_codex_disabled_meta({
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
                 "device": info.st_dev,
@@ -4683,7 +4759,7 @@ def collect_codex_commands(
                 "seen_bound_uuid": seen_bound_uuid,
                 "foreign_tainted": foreign_tainted,
                 "scan_incomplete": scan_incomplete,
-            }
+            })
 
         last_turn_idx: int | None = None
         for index in range(len(combined_cold) - 1, -1, -1):
@@ -4837,7 +4913,7 @@ def collect_codex_commands(
                         cid_pre = it_pre.get("id")
                         if isinstance(cid_pre, str) and cid_pre:
                             _append_bounded_unique(tainted_call_ids, cid_pre, 128)
-            return [], {
+            return [], _with_codex_disabled_meta({
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
                 "device": info.st_dev,
@@ -4858,7 +4934,7 @@ def collect_codex_commands(
                 "seen_bound_uuid": seen_bound_uuid,
                 "foreign_tainted": foreign_tainted,
                 "scan_incomplete": scan_incomplete,
-            }
+            })
     else:
         initial_processed_end = offset
         if partial_gap:
@@ -4866,7 +4942,7 @@ def collect_codex_commands(
         else:
             active_entries = gap_rows + win_entries
             if last_nl < 0 and not active_entries:
-                return [], {
+                return [], _with_codex_disabled_meta({
                     "schema_version": SCHEMA_VERSION,
                     "inode": info.st_ino,
                     "device": info.st_dev,
@@ -4887,7 +4963,7 @@ def collect_codex_commands(
                     "seen_bound_uuid": seen_bound_uuid,
                     "foreign_tainted": foreign_tainted,
                     "scan_incomplete": scan_incomplete,
-                }
+                })
 
     seen = set(completed)
     processed_end = initial_processed_end
@@ -5195,7 +5271,7 @@ def collect_codex_commands(
         ret_codex_state["cold_last_turn_start"] = cold_last_turn_start
         ret_codex_state["cold_last_turn_ts"] = cold_last_turn_ts
         ret_codex_state["cold_test_spans"] = rem_cold_spans[-32:]
-    return invocations, ret_codex_state
+    return invocations, _with_codex_disabled_meta(ret_codex_state)
 
 
 def _read_agy_spilled_head_and_tail(
@@ -5372,6 +5448,20 @@ def collect_agy_commands(
         prev_offset = previous.get("offset", 0) if same else 0
         if not isinstance(prev_offset, int) or prev_offset < 0 or prev_offset > info.st_size:
             prev_offset, same = 0, False
+        prev_agy_dis_inc = bool(previous.get("disabled_scan_incomplete") is True)
+        raw_prev_agy_fsize = previous.get("disabled_file_size", 0)
+        prev_agy_dis_fsize = (
+            raw_prev_agy_fsize
+            if isinstance(raw_prev_agy_fsize, int)
+            and not isinstance(raw_prev_agy_fsize, bool)
+            and raw_prev_agy_fsize > 0
+            else 0
+        )
+        prev_agy_dis_sha = (
+            str(previous.get("disabled_tail_sha256") or "")
+            if isinstance(previous.get("disabled_tail_sha256"), str)
+            else ""
+        )
         raw_prev_agy_dis = previous.get("disabled_skip_until_offset", 0) if same else 0
         prev_agy_disabled_skip = (
             raw_prev_agy_dis
@@ -5380,11 +5470,35 @@ def collect_agy_commands(
             and 0 <= raw_prev_agy_dis <= info.st_size
             else 0
         )
+        if (
+            not same
+            and prev_agy_dis_inc
+            and prev_agy_dis_fsize > 0
+            and prev_agy_dis_sha
+            and info.st_size >= prev_agy_dis_fsize
+        ):
+            rot_agy_tail = _read_range(
+                fd, max(0, prev_agy_dis_fsize - 4096), prev_agy_dis_fsize
+            )
+            if hashlib.sha256(rot_agy_tail).hexdigest()[:32] == prev_agy_dis_sha:
+                prev_agy_disabled_skip = max(prev_agy_disabled_skip, prev_agy_dis_fsize)
         disabled_skip_until = (
             max(prev_agy_disabled_skip, info.st_size)
             if skip_watermark_only
             else prev_agy_disabled_skip
         )
+        if skip_watermark_only:
+            agy_dis_fsize = info.st_size
+            agy_dis_sha = (
+                hashlib.sha256(
+                    _read_range(fd, max(0, info.st_size - 4096), info.st_size)
+                ).hexdigest()[:32]
+                if info.st_size > 0
+                else ""
+            )
+        else:
+            agy_dis_fsize = prev_agy_dis_fsize if prev_agy_dis_inc else 0
+            agy_dis_sha = prev_agy_dis_sha if prev_agy_dis_inc else ""
         if (
             same
             and previous.get("agy_cold_gap_scan") is True
@@ -5629,8 +5743,29 @@ def collect_agy_commands(
                 exp_stepless = False
         return (p_ob if _has_binding_ob(p_ob) else {}), g_idx, p_step, exp_stepless
 
+    def _with_agy_disabled_meta(st_dict: dict[str, Any]) -> dict[str, Any]:
+        cur_off = st_dict.get("offset", 0)
+        is_acgs = bool(st_dict.get("agy_cold_gap_scan") is True)
+        if skip_watermark_only:
+            dis_inc = bool(is_acgs or not isinstance(cur_off, int) or cur_off < info.st_size)
+        else:
+            dis_inc = bool(
+                prev_agy_dis_inc
+                and (
+                    is_acgs
+                    or (
+                        disabled_skip_until > 0
+                        and (not isinstance(cur_off, int) or cur_off < disabled_skip_until)
+                    )
+                )
+            )
+        st_dict["disabled_scan_incomplete"] = dis_inc
+        st_dict["disabled_file_size"] = agy_dis_fsize if dis_inc else 0
+        st_dict["disabled_tail_sha256"] = agy_dis_sha if dis_inc else ""
+        return st_dict
+
     if tail_has_unterminated_only:
-        return [], {
+        return [], _with_agy_disabled_meta({
             "schema_version": SCHEMA_VERSION,
             "inode": info.st_ino,
             "device": info.st_dev,
@@ -5646,7 +5781,7 @@ def collect_agy_commands(
             "seen_bound_uuid": seen_bound_uuid,
             "foreign_tainted": foreign_tainted,
             "scan_incomplete": scan_incomplete,
-        }
+        })
 
     if prior_agy_cold_entries:
         gap_agy_entries = prior_agy_cold_entries + gap_agy_entries
@@ -5698,6 +5833,27 @@ def collect_agy_commands(
             kept_post_b = cold_entries[part_b_idx + 1 :]
         else:
             kept_post_b = cold_entries
+        last_oversized_idx: int | None = None
+        for ov_i, ov_item in enumerate(kept_post_b):
+            if not (
+                0 <= ov_item[0] < ov_item[1] <= cold_next_offset
+                and (ov_item[1] - ov_item[0]) <= 1024 * 1024
+            ):
+                last_oversized_idx = ov_i
+        if last_oversized_idx is not None:
+            cut_ov = last_oversized_idx + 1
+            while cut_ov < len(kept_post_b) and kept_post_b[cut_ov][2].get(
+                "type"
+            ) in ("GENERIC", "SYSTEM_MESSAGE"):
+                cut_ov += 1
+            if not ignore_pre_turn_binds:
+                ov_ob, _ov1, _ov2, _ov3 = _scan_agy_binding_slice(
+                    kept_post_b[:cut_ov]
+                )
+                if ov_ob:
+                    foreign_tainted = True
+                    pending_tasks.clear()
+            kept_post_b = kept_post_b[cut_ov:]
         valid_post_b = [
             item
             for item in kept_post_b
@@ -5719,7 +5875,7 @@ def collect_agy_commands(
                     foreign_tainted = True
                     pending_tasks.clear()
         next_cold_spans = [[s_k, e_k] for s_k, e_k, _ in valid_post_b]
-        return [], {
+        return [], _with_agy_disabled_meta({
             "schema_version": SCHEMA_VERSION,
             "inode": info.st_ino,
             "device": info.st_dev,
@@ -5735,7 +5891,7 @@ def collect_agy_commands(
             "seen_bound_uuid": seen_bound_uuid,
             "foreign_tainted": foreign_tainted,
             "scan_incomplete": scan_incomplete,
-        }
+        })
 
     if partial_agy_gap and established_cursor:
         end = gap_agy_scanned_end
@@ -5752,7 +5908,7 @@ def collect_agy_commands(
         if data:
             last_nl = data.rfind(b"\n")
             if last_nl < 0 and not gap_agy_entries and not is_agy_cold:
-                return [], {
+                return [], _with_agy_disabled_meta({
                     "schema_version": SCHEMA_VERSION,
                     "inode": info.st_ino,
                     "device": info.st_dev,
@@ -5766,7 +5922,7 @@ def collect_agy_commands(
                     "seen_bound_uuid": seen_bound_uuid,
                     "foreign_tainted": foreign_tainted,
                     "scan_incomplete": scan_incomplete,
-                }
+                })
             if last_nl < 0:
                 end = win_start
                 complete_bytes = b""
@@ -5778,7 +5934,7 @@ def collect_agy_commands(
             complete_bytes = b""
 
         if established_cursor and prev_offset >= end:
-            return [], {
+            return [], _with_agy_disabled_meta({
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
                 "device": info.st_dev,
@@ -5792,7 +5948,7 @@ def collect_agy_commands(
                 "seen_bound_uuid": seen_bound_uuid,
                 "foreign_tainted": foreign_tainted,
                 "scan_incomplete": scan_incomplete,
-            }
+            })
 
         raw_lines = complete_bytes.split(b"\n")[:-1] if complete_bytes else []
         pos_cursor = win_start
@@ -5918,7 +6074,7 @@ def collect_agy_commands(
                     scan_incomplete = True
                     pending_tasks.clear()
                 if established_cursor:
-                    return [], {
+                    return [], _with_agy_disabled_meta({
                         "schema_version": SCHEMA_VERSION,
                         "inode": info.st_ino,
                         "device": info.st_dev,
@@ -5932,7 +6088,7 @@ def collect_agy_commands(
                         "seen_bound_uuid": seen_bound_uuid,
                         "foreign_tainted": foreign_tainted,
                         "scan_incomplete": scan_incomplete,
-                    }
+                    })
                 return None
         elif last_block_pos is not None:
             decoded_with_spans = decoded_with_spans[last_block_pos + 1 :]
@@ -6459,7 +6615,7 @@ def collect_agy_commands(
     if rem_agy_cold_spans:
         ret_agy_state["agy_cold_saw_boundary"] = agy_cold_saw_boundary
         ret_agy_state["agy_cold_spans"] = rem_agy_cold_spans[-256:]
-    return invocations, ret_agy_state
+    return invocations, _with_agy_disabled_meta(ret_agy_state)
 
 
 def _collect_and_classify_unlocked(
@@ -6875,6 +7031,169 @@ def _sender_accepts_timeout(fn: Callable[..., Any]) -> bool:
     )
 
 
+def _disabled_marker_path(c_path: Path) -> Path:
+    return c_path.parent / f"{c_path.name}.disabled"
+
+
+def _probe_disabled_transcript_fingerprint(
+    payload: Mapping[str, Any],
+    *,
+    slot: str,
+    host: str,
+    home: Path,
+) -> tuple[int, int, int, str] | None:
+    """Stat and hash the last <=4 KiB of the trusted transcript without cursor lock."""
+    fd: int | None = None
+    try:
+        if host == "codex":
+            if payload.get("session_id") != slot:
+                return None
+            t_path = payload.get("transcript_path")
+            if not isinstance(t_path, str) or not t_path:
+                return None
+            fd = _open_trusted_codex_jsonl_fd(t_path, home=home)
+        elif host == "agy":
+            if _has_conflicting_agy_slot_ids(payload):
+                return None
+            sess_id = str(
+                payload.get("conversationId") or payload.get("session_id") or ""
+            ).strip()
+            if not sess_id or sess_id != slot:
+                return None
+            for cand in _agy_transcript_candidates(payload, slot, require_slot_bound=True):
+                opened = _open_regular_transcript_fd(cand, check_write_bits=True)
+                if opened is not None:
+                    fd = opened
+                    break
+        if fd is None:
+            return None
+        st = os.fstat(fd)
+        tail_sha = (
+            hashlib.sha256(
+                _read_range(fd, max(0, st.st_size - 4096), st.st_size)
+            ).hexdigest()[:32]
+            if st.st_size > 0
+            else ""
+        )
+        return (st.st_ino, st.st_dev, st.st_size, tail_sha)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _write_disabled_sidecar(
+    c_path: Path, fp: tuple[int, int, int, str] | None
+) -> None:
+    """Atomically persist a lock-free disabled opt-out marker before `_state_lock`."""
+    m_path = _disabled_marker_path(c_path)
+    record: dict[str, Any] = {"active": True}
+    if fp is not None:
+        record.update(
+            {
+                "inode": fp[0],
+                "device": fp[1],
+                "size": fp[2],
+                "tail_sha256": fp[3],
+            }
+        )
+    else:
+        try:
+            if m_path.is_file():
+                prev_m = json.loads(m_path.read_text(encoding="utf-8"))
+                if isinstance(prev_m, dict):
+                    record.update(prev_m)
+                    record["active"] = True
+        except (OSError, ValueError):
+            pass
+    try:
+        m_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_name = f".{m_path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+        tmp_path = m_path.parent / tmp_name
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_path), flags, 0o600)
+        try:
+            os.write(fd, json.dumps(record, separators=(",", ":")).encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(str(tmp_path), str(m_path))
+    except OSError:
+        pass
+
+
+def _unlink_disabled_sidecar_if_complete(
+    c_path: Path, next_state: Mapping[str, Any]
+) -> None:
+    if next_state.get("disabled_scan_incomplete") is True:
+        return
+    try:
+        _disabled_marker_path(c_path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _fold_disabled_sidecar_into_state(
+    c_path: Path, state: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Fold any uncommitted lock-free `<cursor>.disabled` marker into `state`."""
+    merged = dict(state or {})
+    m_path = _disabled_marker_path(c_path)
+    try:
+        if not m_path.is_file():
+            return merged
+        raw_m = json.loads(m_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return merged
+    if not isinstance(raw_m, dict):
+        return merged
+    m_ino = raw_m.get("inode")
+    m_dev = raw_m.get("device")
+    m_size = raw_m.get("size")
+    m_sha = str(raw_m.get("tail_sha256") or "")
+    has_fp = (
+        isinstance(m_ino, int)
+        and not isinstance(m_ino, bool)
+        and isinstance(m_dev, int)
+        and not isinstance(m_dev, bool)
+        and isinstance(m_size, int)
+        and not isinstance(m_size, bool)
+        and m_size >= 0
+    )
+    if has_fp:
+        cur_ino = merged.get("inode")
+        cur_dev = merged.get("device")
+        if not merged or (cur_ino == m_ino and cur_dev == m_dev):
+            merged["inode"] = m_ino
+            merged["device"] = m_dev
+            prev_skip = merged.get("disabled_skip_until_offset", 0)
+            prev_skip_int = (
+                prev_skip
+                if isinstance(prev_skip, int) and not isinstance(prev_skip, bool)
+                else 0
+            )
+            merged["disabled_skip_until_offset"] = max(prev_skip_int, m_size)
+        merged["disabled_scan_incomplete"] = True
+        merged["disabled_file_size"] = m_size
+        merged["disabled_tail_sha256"] = m_sha
+    prev_inflight = merged.get("active_in_flight_ids")
+    if isinstance(prev_inflight, list) and prev_inflight:
+        tainted_list = (
+            [str(x) for x in merged.get("tainted_call_ids", []) if isinstance(x, str) and x]
+            if isinstance(merged.get("tainted_call_ids"), list)
+            else []
+        )
+        for cid in prev_inflight:
+            if isinstance(cid, str) and cid:
+                _append_bounded_unique(tainted_list, cid, 128)
+        merged["tainted_call_ids"] = tainted_list
+        merged["active_in_flight_ids"] = []
+    return merged
+
+
 def run(
     payload_text: str,
     *,
@@ -6908,12 +7227,16 @@ def run(
             return
         if host == "codex" and w_payload.get("session_id") != slot:
             return
+        fp = _probe_disabled_transcript_fingerprint(
+            w_payload, slot=slot, host=host, home=resolved_home
+        )
+        _write_disabled_sidecar(w_path, fp)
         w_wait = max(
             0.05, min(_lock_timeout_s(), MAX_LOCK_WAIT_S, deadline - time.monotonic())
         )
         try:
             with _state_lock(w_path, timeout_s=w_wait):
-                w_state = _read_state(w_path)
+                w_state = _fold_disabled_sidecar_into_state(w_path, _read_state(w_path))
                 w_plan = _collect_and_classify_unlocked(
                     w_payload,
                     slot,
@@ -6928,6 +7251,7 @@ def run(
                 if w_plan is not None and "next_state" in w_plan:
                     _disarm_itimer()
                     _write_state(w_path, w_plan["next_state"])
+                    _unlink_disabled_sidecar_if_complete(w_path, w_plan["next_state"])
         except (TimeoutError, OSError):
             pass
 
@@ -6959,7 +7283,7 @@ def run(
 
     try:
         with _state_lock(path, timeout_s=lock_wait):
-            state = _read_state(path)
+            state = _fold_disabled_sidecar_into_state(path, _read_state(path))
             plan = _collect_and_classify_unlocked(
                 payload,
                 slot,
@@ -6986,10 +7310,12 @@ def run(
             if not emittable and not withheld and not budget_hit:
                 _disarm_itimer()
                 _write_state(path, base_next_state)
+                _unlink_disabled_sidecar_if_complete(path, base_next_state)
                 return "skip_nothing_new"
             if not emittable:
                 _disarm_itimer()
                 _write_state(path, base_next_state)
+                _unlink_disabled_sidecar_if_complete(path, base_next_state)
                 if budget_hit:
                     return "budget_exhausted"
                 return "withheld" if withheld > 0 else "skip_nothing_new"
@@ -7228,6 +7554,8 @@ def run(
                         rem_v.pop("_scope_keys", None)
                 next_state = _build_cursor_state(rollback_from_idx, logged_failures)
                 _write_state(path, next_state)
+                if rollback_from_idx is None:
+                    _unlink_disabled_sidecar_if_complete(path, next_state)
                 if ledger_dirty and committed_ledger != plan["initial_ledger"]:
                     _save_resolution_ledger(plan["ledger_path"], committed_ledger)
     except _HelperBudgetTimeout:
