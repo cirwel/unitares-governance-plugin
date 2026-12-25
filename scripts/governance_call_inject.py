@@ -586,14 +586,35 @@ def _agy_claim_turn_mint_guard(
             )
 
         prior_for_guard: dict | None = None
+        prior_inherited = True
         try:
-            from _session_lookup import load_authoritative_session_for_hook
+            from _session_lookup import (
+                _extract_slot as _g_slot_fn,
+                load_authoritative_session_for_hook,
+                resolve_proof_session_file as _g_proof_fn,
+            )
 
             auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+            g_uuid = str(auth_rec.get("uuid") or "").strip()
+            g_csid = str(auth_rec.get("client_session_id") or "").strip()
             if auth_rec.get("prior_process") is True:
+                prior_for_guard = auth_rec if (g_uuid and g_csid) else None
+                prior_inherited = True
+            elif g_uuid and g_csid:
                 prior_for_guard = auth_rec
+                prior_inherited = False
+                try:
+                    from binding_activity import is_idle as _g_idle_fn
+
+                    g_slot = _g_slot_fn(raw)
+                    g_pp = _g_proof_fn(g_slot) if g_slot else None
+                    if g_pp is not None and _g_idle_fn(g_pp, g_slot, g_uuid, g_csid):
+                        prior_inherited = True
+                except Exception:
+                    pass
         except Exception:
             prior_for_guard = None
+            prior_inherited = True
 
         inspection = _inspect_current_turn_agy_onboards_internal(
             data, workspace=Path.cwd()
@@ -606,7 +627,7 @@ def _agy_claim_turn_mint_guard(
             chosen, _ = resolve_agy_turn_candidates(
                 candidates,
                 current=prior_for_guard,
-                inherited=True,
+                inherited=prior_inherited,
                 refusal_steps=inspection.refusal_steps,
             )
             active_cand = (
@@ -827,6 +848,7 @@ def _agy_duplicate_mint_reason(
     anchor: str,
     binding: dict | None = None,
     binding_idle: bool = False,
+    evicted_binding: dict | None = None,
 ) -> str:
     """Why a start_session/onboard mint would split an agy slot."""
     reason = str(tool_input.get("spawn_reason") or "").strip().lower()
@@ -880,12 +902,16 @@ def _agy_duplicate_mint_reason(
     if not is_force_new and (has_session_proof or is_anchor_resume):
         return ""
     if not binding:
-        try:
-            from _session_lookup import load_authoritative_session_for_hook
+        in_turn_evicted = evicted_binding is not None
+        if in_turn_evicted:
+            auth_rec = dict(evicted_binding or {})
+        else:
+            try:
+                from _session_lookup import load_authoritative_session_for_hook
 
-            auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
-        except Exception:
-            auth_rec = {}
+                auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+            except Exception:
+                auth_rec = {}
         rej_uuid = str(auth_rec.get("uuid") or "").strip()
         rej_csid = str(auth_rec.get("client_session_id") or "").strip()
         if (
@@ -908,34 +934,35 @@ def _agy_duplicate_mint_reason(
                 "dispatch",
                 "dialectic_reviewer",
             ):
-                try:
+                if not in_turn_evicted:
                     try:
-                        from stale_binding import (
-                            current_host_process_anchor as _rej_anchor_fn,
-                        )
-                    except ModuleNotFoundError:
-                        from scripts.stale_binding import (
-                            current_host_process_anchor as _rej_anchor_fn,
-                        )
-                    cur_host_anchor = _rej_anchor_fn()
-                except Exception:
-                    cur_host_anchor = ""
-                slot_matches_live_rejection = (
-                    str(auth_rec.get("rejected_binding") or "").strip()
-                    == f"{rej_uuid}:{rej_csid}"
-                    and bool(cur_host_anchor)
-                    and str(auth_rec.get("rejected_host_proc") or "").strip()
-                    == cur_host_anchor
-                )
-                if not slot_matches_live_rejection:
-                    return (
-                        f"Slot binding {rej_uuid} was marked server_rejected "
-                        "under a prior or unverified host process, so an "
-                        "unparented mint would not be cached for this "
-                        "Antigravity slot. Pass explicit lineage with "
-                        f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
-                        'spawn_reason="explicit").'
+                        try:
+                            from stale_binding import (
+                                current_host_process_anchor as _rej_anchor_fn,
+                            )
+                        except ModuleNotFoundError:
+                            from scripts.stale_binding import (
+                                current_host_process_anchor as _rej_anchor_fn,
+                            )
+                        cur_host_anchor = _rej_anchor_fn()
+                    except Exception:
+                        cur_host_anchor = ""
+                    slot_matches_live_rejection = (
+                        str(auth_rec.get("rejected_binding") or "").strip()
+                        == f"{rej_uuid}:{rej_csid}"
+                        and bool(cur_host_anchor)
+                        and str(auth_rec.get("rejected_host_proc") or "").strip()
+                        == cur_host_anchor
                     )
+                    if not slot_matches_live_rejection:
+                        return (
+                            f"Slot binding {rej_uuid} was marked server_rejected "
+                            "under a prior or unverified host process, so an "
+                            "unparented mint would not be cached for this "
+                            "Antigravity slot. Pass explicit lineage with "
+                            f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+                            'spawn_reason="explicit").'
+                        )
                 if reason not in ("", "new_session"):
                     return (
                         f"Unparented recovery on server_rejected slot {rej_uuid} "
@@ -959,6 +986,7 @@ def _handle_agy_mint_call(
     binding: dict | None = None,
     binding_idle: bool = False,
     proof_binding: dict | None = None,
+    evicted_binding: dict | None = None,
 ) -> tuple[dict | None, dict | None]:
     """Evaluate a direct or use_tool-wrapped start_session/onboard call for agy.
 
@@ -980,6 +1008,7 @@ def _handle_agy_mint_call(
         anchor=anchor,
         binding=binding,
         binding_idle=binding_idle,
+        evicted_binding=evicted_binding,
     )
     if duplicate:
         return _deny_output(duplicate, host="agy"), None
@@ -1100,43 +1129,20 @@ def _agy_unreadable_identity_reason(data: dict) -> str | None:
 
 
 def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
-    """Resolve the effective binding for this Antigravity slot once.
+    binding, state, _evicted = _agy_effective_binding_with_eviction(data, raw)
+    return binding, state
 
-    Evaluates the slot cache together with any verified slot-bound current-turn
-    transcript using Stop's chronological selection rules so PreToolUse and
-    Stop agree on Turn-1 mints, idle-slot replacements, same-turn declared
-    handoffs, and same-UUID resumes.
 
-    Returns ``(binding, state)`` where ``state`` is:
-    - ``"live"``: live (non-idle, non-prior_process) slot cache binding with no
-      in-turn replacement; used for validation, guards, and auto-injection.
-    - ``"turn_transcript"``: binding established or advanced in the current
-      turn (Turn 1 before Stop persists the slot file, resumed turn after an
-      idle/prior_process cache, or same-turn declared handoff / UUID resume);
-      used for validation, guards, and auto-injection.
-    - ``"idle"``: slot cache exists and is not marked ``prior_process``, but is
-      idle past the session TTL with no current-turn replacement; still guards
-      against foreign proof and bare identity(), but is NOT auto-injected.
-    - ``"truncated"``: the current turn exceeded the 2 MiB transcript scan
-      window without reaching its boundary (and without a visible live-slot
-      match or lineage switch) or hit a corrupt/gapped transcript; withholds
-      auto-injection, refuses explicit slot-bound proofs while ownership is
-      unresolved, and retains any live cached binding for bare-identity and
-      duplicate-mint guards.
-    - ``"truncated_idle"``: same incomplete-turn safeguard over an idle cache;
-      withholds auto-injection, refuses explicit slot-bound proofs while
-      ownership is unresolved, and retains bare-identity protection.
-    - ``"conflicting_slot"``: payload carries disagreeing ``conversationId`` and
-      ``session_id`` values; withholds auto-injection and refuses identity
-      mints, assertions, or explicit slot-bound proofs.
-    - ``"none"``: no usable or idle binding found.
-    """
+def _agy_effective_binding_with_eviction(
+    data: dict, raw: str
+) -> tuple[dict, str, dict | None]:
+    """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
     try:
         from stop_hook_event import _has_conflicting_agy_slot_ids
     except ModuleNotFoundError:
         from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
     if _has_conflicting_agy_slot_ids(data):
-        return {}, "conflicting_slot"
+        return {}, "conflicting_slot", None
 
     cached: dict = {}
     prior_cached: dict = {}
@@ -1199,10 +1205,10 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             )
             if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
-                    return cached, "truncated"
+                    return cached, "truncated", None
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle"
-                return {}, "truncated"
+                    return cached, "truncated_idle", None
+                return {}, "truncated", None
             candidates = inspection.candidates
             refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
@@ -1219,20 +1225,22 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                         refusal_steps=refusal_steps,
                     )
                     if chosen and chosen.get("prior_process") is True:
-                        return {}, ("truncated" if candidates else "none")
+                        if candidates:
+                            return {}, "truncated", chosen
+                        return {}, "none", chosen
                     if (
                         chosen
                         and str(chosen.get("uuid") or "").strip()
                         and str(chosen.get("client_session_id") or "").strip()
                     ):
-                        return chosen, "turn_transcript"
+                        return chosen, "turn_transcript", None
                     if matched:
-                        return cached, "live"
+                        return cached, "live", None
                 if is_live_cache and cached:
-                    return cached, "truncated"
+                    return cached, "truncated", None
                 if is_idle_cache and cached:
-                    return cached, "truncated_idle"
-                return {}, "truncated"
+                    return cached, "truncated_idle", None
+                return {}, "truncated", None
             if candidates or (is_live_cache and refusal_steps):
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
@@ -1246,25 +1254,25 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
                     refusal_steps=refusal_steps,
                 )
                 if chosen and chosen.get("prior_process") is True:
-                    return {}, "none"
+                    return {}, "none", chosen
                 if (
                     chosen
                     and str(chosen.get("uuid") or "").strip()
                     and str(chosen.get("client_session_id") or "").strip()
                 ):
-                    return chosen, "turn_transcript"
+                    return chosen, "turn_transcript", None
         except Exception:
             if is_live_cache and cached:
-                return cached, "truncated"
+                return cached, "truncated", None
             if is_idle_cache and cached:
-                return cached, "truncated_idle"
-            return {}, "truncated"
+                return cached, "truncated_idle", None
+            return {}, "truncated", None
 
     if is_live_cache and cached:
-        return cached, "live"
+        return cached, "live", None
     if is_idle_cache and cached:
-        return cached, "idle"
-    return {}, "none"
+        return cached, "idle", None
+    return {}, "none", None
 
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
@@ -1301,7 +1309,9 @@ def _decide_agy(data: dict, raw: str) -> dict:
     ):
         return allow
 
-    binding, binding_state = _agy_effective_binding(data, raw)
+    binding, binding_state, evicted_binding = _agy_effective_binding_with_eviction(
+        data, raw
+    )
     if binding_state == "conflicting_slot":
         ambiguous_msg = (
             "Refusing governance identity or proof call because hook payload "
@@ -1355,6 +1365,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 binding=binding,
                 binding_idle=binding_idle,
                 proof_binding=proof_binding,
+                evicted_binding=evicted_binding,
             )
             if deny_resp is not None:
                 return deny_resp
@@ -1434,6 +1445,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             binding=binding,
             binding_idle=binding_idle,
             proof_binding=proof_binding,
+            evicted_binding=evicted_binding,
         )
         if deny_resp is not None:
             return deny_resp

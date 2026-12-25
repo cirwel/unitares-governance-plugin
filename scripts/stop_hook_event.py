@@ -1463,22 +1463,82 @@ def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, 
     return True, outer_csid, auto_injects
 
 
-def _extract_json_dict_lines(content: Any) -> list[dict[str, Any]]:
-    """Extract top-level JSON object lines from a GENERIC step's content."""
-    if not isinstance(content, str) or not content.strip():
+def _extract_top_level_json_dicts(content: Any) -> list[dict[str, Any]]:
+    """Extract top-level JSON object dicts (compact or multiline) in reverse order."""
+    if not isinstance(content, str) or "{" not in content:
         return []
+    text = content if len(content) <= 524288 else content[-524288:]
+    decoder = json.JSONDecoder()
     objs: list[dict[str, Any]] = []
-    for line in reversed(content.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{") or not stripped.endswith("}"):
-            continue
+    pos = 0
+    n = len(text)
+    decode_failures = 0
+    while pos < n:
+        brace = text.find("{", pos)
+        if brace < 0:
+            break
         try:
-            obj = json.loads(stripped)
+            parsed, end_pos = decoder.raw_decode(text, brace)
         except (ValueError, RecursionError):
+            decode_failures += 1
+            if decode_failures > 64:
+                for line in text[brace:].splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("{") and stripped.endswith("}"):
+                        try:
+                            l_obj = json.loads(stripped)
+                        except (ValueError, RecursionError):
+                            continue
+                        if isinstance(l_obj, dict):
+                            objs.append(l_obj)
+                break
+            pos = brace + 1
             continue
-        if isinstance(obj, dict):
-            objs.append(obj)
+        if isinstance(parsed, dict):
+            objs.append(parsed)
+            pos = max(end_pos, brace + 1)
+        else:
+            pos = brace + 1
+    objs.reverse()
     return objs
+
+
+def _extract_json_dict_lines(content: Any) -> list[dict[str, Any]]:
+    """Extract top-level JSON object dicts from a GENERIC step's content."""
+    return _extract_top_level_json_dicts(content)
+
+
+def _filter_dead_binding_candidate_objs(
+    objs: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep only failure/unbound JSON envelopes capable of evicting a session binding."""
+    if not objs:
+        return []
+    try:
+        try:
+            from stale_binding import (
+                _has_transient_or_outage_signal,
+                _is_failure_or_unbound_envelope,
+                _unwrap_mcp_envelope,
+            )
+        except ModuleNotFoundError:
+            from scripts.stale_binding import (
+                _has_transient_or_outage_signal,
+                _is_failure_or_unbound_envelope,
+                _unwrap_mcp_envelope,
+            )
+    except Exception:
+        return list(objs)
+    kept: list[dict[str, Any]] = []
+    for obj in objs:
+        unwrapped = _unwrap_mcp_envelope(obj)
+        if (
+            isinstance(unwrapped, dict)
+            and _is_failure_or_unbound_envelope(unwrapped)
+            and not _has_transient_or_outage_signal(unwrapped)
+        ):
+            kept.append(obj)
+    return kept
 
 
 def _evicted_candidate_csids_from_generic(
@@ -1489,9 +1549,16 @@ def _evicted_candidate_csids_from_generic(
     active_csid: str,
     auto_injects_csid: bool = False,
     current_batch_id: int = 0,
+    preparsed_objs: Sequence[dict[str, Any]] | None = None,
 ) -> set[str]:
     """Identify prior candidates permanently evicted by a server stale-binding refusal."""
-    objs = _extract_json_dict_lines(entry.get("content"))
+    objs = (
+        list(preparsed_objs)
+        if preparsed_objs is not None
+        else _filter_dead_binding_candidate_objs(
+            _extract_json_dict_lines(entry.get("content"))
+        )
+    )
     if not objs:
         return set()
     try:
@@ -1821,18 +1888,9 @@ def _parse_onboard_json_lines(
     fallback_csid: str = "",
     allow_bound_identity: bool = False,
 ) -> dict[str, Any] | None:
-    """Parse a successful start_session/onboard/identity JSON object from lines of text."""
+    """Parse a successful start_session/onboard/identity JSON object from text."""
     decoded_objs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for line in reversed(text.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{") or not stripped.endswith("}"):
-            continue
-        try:
-            resp = json.loads(stripped)
-        except (ValueError, RecursionError):
-            continue
-        if not isinstance(resp, dict):
-            continue
+    for resp in _extract_top_level_json_dicts(text):
         canonical = resp.get("raw_governance")
         if not isinstance(canonical, dict):
             canonical = {}
@@ -2281,6 +2339,8 @@ def _inspect_current_turn_agy_onboards_internal(
     turn_seq = 0
     planner_batch_id = 0
     batch_discontinuity = False
+    active_csid_cache = ""
+    active_csid_dirty = False
 
     def _has_binding_pending(pm: Mapping[int, Mapping[str, str]]) -> bool:
         return any(m.get("readonly_lookup") != "1" for m in pm.values())
@@ -2342,63 +2402,79 @@ def _inspect_current_turn_agy_onboards_internal(
                 gov_call_info if gov_call_info is not None else ("", False)
             )
             call_meta = pending_meta.pop(generic_idx, None)
-            if is_gov_call and candidates:
-                cur_resolved, _ = resolve_agy_turn_candidates(
-                    candidates,
-                    current={},
-                    slot=session_id,
-                    refusal_steps=refusal_steps,
+            dead_objs: list[dict[str, Any]] = []
+            if (
+                is_gov_call
+                and entry.get("status") not in ("RUNNING", "ERROR")
+                and not entry.get("error")
+            ):
+                dead_objs = _filter_dead_binding_candidate_objs(
+                    _extract_json_dict_lines(entry.get("content"))
                 )
-                active_csid = (
-                    ""
-                    if (
-                        cur_resolved is None
-                        or cur_resolved.get("prior_process") is True
+            if (
+                dead_objs
+                and candidates
+                and any(
+                    not p_c.get("_superseded_by_in_turn_eviction")
+                    for p_c, _ in candidates
+                )
+            ):
+                if active_csid_dirty:
+                    cur_resolved, _ = resolve_agy_turn_candidates(
+                        candidates,
+                        current={},
+                        slot=session_id,
+                        refusal_steps=refusal_steps,
                     )
-                    else _strict_str_id(cur_resolved.get("client_session_id"))
-                )
-                if not active_csid and (
-                    cur_resolved is None
-                    or cur_resolved.get("prior_process") is not True
-                ):
-                    for p_c, p_m in reversed(candidates):
+                    active_csid_cache = (
+                        ""
                         if (
-                            not p_c.get("_superseded_by_in_turn_eviction")
-                            and p_m.get("readonly_lookup") != "1"
-                        ):
-                            active_csid = _strict_str_id(p_c.get("client_session_id"))
-                            if active_csid:
-                                break
+                            cur_resolved is None
+                            or cur_resolved.get("prior_process") is True
+                        )
+                        else _strict_str_id(cur_resolved.get("client_session_id"))
+                    )
+                    if not active_csid_cache and (
+                        cur_resolved is None
+                        or cur_resolved.get("prior_process") is not True
+                    ):
+                        for p_c, p_m in reversed(candidates):
+                            if (
+                                not p_c.get("_superseded_by_in_turn_eviction")
+                                and p_m.get("readonly_lookup") != "1"
+                            ):
+                                active_csid_cache = _strict_str_id(
+                                    p_c.get("client_session_id")
+                                )
+                                if active_csid_cache:
+                                    break
+                    active_csid_dirty = False
                 evicted_csids = _evicted_candidate_csids_from_generic(
                     entry,
                     candidates,
                     explicit_sent_csid=explicit_sent_csid,
-                    active_csid=active_csid,
+                    active_csid=active_csid_cache,
                     auto_injects_csid=auto_injects_csid,
                     current_batch_id=planner_batch_id,
+                    preparsed_objs=dead_objs,
                 )
                 if evicted_csids:
                     for prev_cand, _prev_meta in candidates:
                         if _strict_str_id(prev_cand.get("client_session_id")) in evicted_csids:
                             prev_cand["_superseded_by_in_turn_eviction"] = True
-            if (
-                is_gov_call
-                and is_slot_bound_tx
-                and entry.get("status") not in ("RUNNING", "ERROR")
-                and not entry.get("error")
-            ):
-                json_objs = _extract_json_dict_lines(entry.get("content"))
-                if json_objs:
-                    refusal_steps.append(
-                        {
-                            "turn_seq": turn_seq,
-                            "batch_id": planner_batch_id,
-                            "objs": json_objs,
-                            "explicit_sent_csid": explicit_sent_csid,
-                            "auto_injects_csid": auto_injects_csid,
-                            "step_at": _extract_agy_step_timestamp_iso(entry),
-                        }
-                    )
+                    active_csid_dirty = True
+            if dead_objs and is_slot_bound_tx:
+                refusal_steps.append(
+                    {
+                        "turn_seq": turn_seq,
+                        "batch_id": planner_batch_id,
+                        "objs": dead_objs,
+                        "explicit_sent_csid": explicit_sent_csid,
+                        "auto_injects_csid": auto_injects_csid,
+                        "step_at": _extract_agy_step_timestamp_iso(entry),
+                    }
+                )
+                active_csid_dirty = True
             if call_meta is not None:
                 tool_kind = call_meta.get("tool")
                 needs_slot_bound = tool_kind == "bind_session" or (
@@ -2430,6 +2506,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate["_batch_id"] = planner_batch_id
                         candidate["_turn_refusal_steps"] = refusal_steps
                         candidates.append((candidate, call_meta))
+                        active_csid_dirty = True
                     elif call_meta.get("readonly_lookup") != "1":
                         failed_attempts.append(
                             {
@@ -2540,18 +2617,28 @@ def resolve_agy_turn_candidates(
             init_tool = _strict_str_id(init_meta.get("tool"))
             if init_tool == "bind_session" and init_cand.get("_slot_bound_transcript", True) is not True:
                 continue
-            if init_tool == "identity":
-                if (
-                    init_meta.get("legacy_identity_resume") != "1"
-                    and init_cand.get("_slot_bound_transcript", True) is not True
-                ):
-                    continue
-                if not (
-                    init_cand.get("_positive_mint") is True
-                    or init_cand.get("_server_proven_identity") is True
-                    or init_meta.get("legacy_identity_resume") == "1"
-                ):
-                    continue
+            if (
+                init_tool == "identity"
+                and init_meta.get("legacy_identity_resume") != "1"
+                and init_cand.get("_slot_bound_transcript", True) is not True
+            ):
+                continue
+            init_parent = _strict_str_id(init_meta.get("parent_agent_id"))
+            is_proven_establishment = bool(
+                init_cand.get("_positive_mint") is True
+                or init_cand.get("_identity_status") == "created"
+                or init_cand.get("_server_proven_identity") is True
+                or (init_tool == "bind_session" and init_cand.get("_bound_ok") is True)
+                or (
+                    init_tool in ("onboard", "start_session")
+                    and init_cand.get("_is_new") is not False
+                    and bool(init_parent)
+                    and init_parent != state_uuid
+                    and init_meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+                )
+            )
+            if not is_proven_establishment:
+                continue
             if (
                 _strict_str_id(init_cand.get("uuid")) == state_uuid
                 and _strict_str_id(init_cand.get("client_session_id")) == state_csid

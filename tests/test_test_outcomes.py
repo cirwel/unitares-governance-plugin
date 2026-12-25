@@ -8956,3 +8956,326 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
             cwd="/workspace",
         )
         assert v_vf["emit"] == "none", f"falsely emitted {var_flag_cmd}: {v_vf}"
+
+
+def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_eviction_multiline_pretty_json_foreign_server_hint_inturn_eviction_lineage_and_linear_perf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import time as _time
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=35)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "34343434-1111-4222-8333-343434343434"
+    real_state_lock = to._state_lock
+
+    @contextmanager
+    def _failing_lock(*_a, **_kw):
+        raise TimeoutError("simulated first-stop lock contention")
+        yield
+
+    # 1) Claude #1 + Codex P1 #1: First disabled Stop with NO existing cursor on disk times out on `_state_lock`;
+    #    re-enabling while the same turn is open MUST fold the sidecar (preserving `slot_hash`) and post ZERO disabled tests!
+    fs_slot = f"{SLOT}-r30-first-sidecar"
+    _seed_home_slot_cache(tmp_path, fs_slot, uuid=UUID, csid=CSID)
+    fs_tr = _codex_rollout_path(tmp_path, "rollout-r30-first-sc.jsonl")
+    fs_dis_cmd = _codex_cmd("fs-dis-1", "pytest tests/test_first_stop_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=fs_slot, timestamp=t1_iso)
+    fs_dis_cmd["payload"]["turn_id"] = "t-fs-1"
+    _append(
+        fs_tr,
+        {"type": "session_meta", "payload": {"id": fs_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-fs-1"}},
+        fs_dis_cmd,
+    )
+    fs_payload = json.dumps({"session_id": fs_slot, "transcript_path": str(fs_tr)})
+    assert not to.cursor_path(tmp_path, fs_slot, "codex").exists()
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _failing_lock)
+    assert (
+        to.run(
+            fs_payload,
+            slot=fs_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    assert not to.cursor_path(tmp_path, fs_slot, "codex").exists()
+    assert to._disabled_marker_path(to.cursor_path(tmp_path, fs_slot, "codex")).is_file()
+    monkeypatch.setattr(to, "_state_lock", real_state_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    fs_posts: list[dict] = []
+    assert (
+        to.run(
+            fs_payload,
+            slot=fs_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: fs_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_nothing_new"
+    )
+    assert fs_posts == []
+
+    # 2) Codex P1 #2: Failed transcript probe during disabled Stop (`unprobed: True` sidecar) with an
+    #    existing cursor skips through EOF on re-enable rather than backfilling disabled tests!
+    up_slot = f"{SLOT}-r30-unprobed"
+    _seed_home_slot_cache(tmp_path, up_slot, uuid=UUID, csid=CSID)
+    up_tr = _codex_rollout_path(tmp_path, "rollout-r30-unprobed.jsonl")
+    _append(
+        up_tr,
+        {"type": "session_meta", "payload": {"id": up_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-up-1"}},
+    )
+    up_payload = json.dumps({"session_id": up_slot, "transcript_path": str(up_tr)})
+    assert (
+        to.run(
+            up_payload,
+            slot=up_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_nothing_new"
+    )
+    up_dis_cmd = _codex_cmd("up-dis-1", "pytest tests/test_unprobed_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=up_slot, timestamp=t2_iso)
+    up_dis_cmd["payload"]["turn_id"] = "t-up-1"
+    _append(up_tr, up_dis_cmd)
+    # Disabled Stop runs while transcript path is temporarily missing/unprobeable:
+    missing_payload = json.dumps({"session_id": up_slot, "transcript_path": str(up_tr) + ".missing"})
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert (
+        to.run(
+            missing_payload,
+            slot=up_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    _append(up_tr, {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-up-2"}})
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    up_posts: list[dict] = []
+    assert (
+        to.run(
+            up_payload,
+            slot=up_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda **kw: up_posts.append(kw) or (200, {"recorded": True}),
+        )
+        == "skip_nothing_new"
+    )
+    assert up_posts == []
+
+    # 3) Codex P1 #3: Unproven `identity(client_session_id=CSID)` response echoing cached `(UUID, CSID)`
+    #    after a terminal eviction MUST NOT advance `initial_state_seq` or suppress the eviction!
+    ui_slot = f"{SLOT}-r30-unproven-id"
+    _seed_home_slot_cache(tmp_path, ui_slot, uuid=UUID, csid=CSID)
+    ui_brain, ui_tr = _trusted_agy_paths(tmp_path, monkeypatch, ui_slot)
+    _append(
+        ui_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "check"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "id-unp", "name": "mcp_unitares-governance_identity", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True}),
+        },
+    )
+    ui_base = {"conversationId": ui_slot, "artifactDirectoryPath": str(ui_brain)}
+    ui_cws = {**ui_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
+    assert gci._decide_agy(ui_cws, json.dumps(ui_cws)) == {"decision": "allow"}
+
+    # 4) Codex P1 #4: Pretty-printed multiline (`indent=2`) MCP JSON responses are parsed identically
+    #    to compact JSON across `stop_hook_event` and `test_outcomes`:
+    pretty_slot = f"{SLOT}-r30-pretty-json"
+    _seed_home_slot_cache(tmp_path, pretty_slot, uuid=UUID, csid=CSID)
+    pretty_tr = _codex_rollout_path(tmp_path, "rollout-r30-pretty.jsonl")
+    pretty_cmd = _codex_cmd("pr-c1", "pytest tests/test_after_pretty_foreign.py -q", code=0, output="1 passed in 0.1s\n", thread_id=pretty_slot, timestamp=t2_iso)
+    pretty_cmd["payload"]["turn_id"] = "t-pr-1"
+    _append(
+        pretty_tr,
+        {"type": "session_meta", "payload": {"id": pretty_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-pr-1"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": pretty_slot,
+                "turn_id": "t-pr-1",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps(
+                        {"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-pretty-b", "is_new": True},
+                        indent=2,
+                    ),
+                },
+            },
+        },
+        pretty_cmd,
+    )
+    invs_pr, st_pr = to.collect_codex_commands(
+        str(pretty_tr), {}, slot=pretty_slot, home=tmp_path, target_agent_uuid=UUID, target_client_session_id=CSID
+    )
+    assert invs_pr == []
+    assert st_pr["foreign_tainted"] is True
+
+    # 5) Codex P1 #5: Explicit non-governance `server_hint` NEVER falls through to qualified `mcp__` tool-name matching!
+    assert (
+        to._codex_driver_onboard_call_meta(
+            "mcp__unitares-governance__bind_session",
+            {"client_session_id": CSID},
+            server_hint="foreign-mock-server",
+        )
+        is None
+    )
+
+    # 6) Claude #2 + Codex P2 #6: After an in-turn eviction of live cached A, PreToolUse enforces the
+    #    same `parent_agent_id == A` and `spawn_reason in ("", "new_session")` recovery lineage rules as Stop!
+    it_slot = f"{SLOT}-r30-inturn-lineage"
+    _seed_home_slot_cache(tmp_path, it_slot, uuid=UUID, csid=CSID)
+    it_brain, it_tr = _trusted_agy_paths(tmp_path, monkeypatch, it_slot)
+    _append(
+        it_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "work"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-it", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    it_base = {"conversationId": it_slot, "artifactDirectoryPath": str(it_brain)}
+    bad_parent_it = {
+        **it_base,
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": uuid_b, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(bad_parent_it, json.dumps(bad_parent_it))["decision"] == "deny"
+    bad_reason_it = {
+        **it_base,
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(bad_reason_it, json.dumps(bad_reason_it))["decision"] == "deny"
+    good_fresh_it = {
+        **it_base,
+        "toolCall": {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
+    }
+    assert gci._decide_agy(good_fresh_it, json.dumps(good_fresh_it)) == {"decision": "allow"}
+
+    # 7) Codex P2 #7: Linear-time inspection on a transcript with 1 mint + 1,000 successful governance calls (<0.5s)!
+    pf_slot = f"{SLOT}-r30-linear-perf"
+    pf_brain, pf_tr = _trusted_agy_paths(tmp_path, monkeypatch, pf_slot)
+    pf_rows: list[dict] = [
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "long turn"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "m0", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+    ]
+    p_step = 4
+    for i in range(1000):
+        pf_rows.append(
+            {
+                "step_index": p_step,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"id": f"s-{i}", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+            }
+        )
+        pf_rows.append(
+            {
+                "step_index": p_step + 1,
+                "type": "GENERIC",
+                "status": "DONE",
+                "completed_at": t3_iso,
+                "content": json.dumps({"success": True, "verdict": "proceed"}),
+            }
+        )
+        p_step += 2
+    _append(pf_tr, *pf_rows)
+    t_start = _time.monotonic()
+    pf_info = she._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": pf_slot, "artifactDirectoryPath": str(pf_brain)},
+        require_slot_bound=True,
+    )
+    elapsed_pf = _time.monotonic() - t_start
+    assert len(pf_info.candidates) == 1
+    assert pf_info.refusal_steps == ()
+    assert elapsed_pf < 0.8

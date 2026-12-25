@@ -92,6 +92,7 @@ from stop_hook_event import (  # noqa: E402
     _agy_transcript_candidates,
     _dir_is_safe_owned,
     _extract_onboard_response_from_generic,
+    _extract_top_level_json_dicts,
     _has_conflicting_agy_slot_ids,
     _is_agy_stop_hook_block,
     _open_regular_transcript_fd,
@@ -3118,16 +3119,33 @@ def _codex_driver_onboard_call_meta(
         return None
     args_obj = flat_top
 
+    if server_hint is not None and not isinstance(server_hint, str):
+        return None
     if isinstance(server_hint, str) and server_hint.strip():
         srv = server_hint.strip().casefold()
-        if srv in _CODEX_GOVERNANCE_SERVERS:
-            if clean in _AGY_ONBOARD_TOOLS:
-                matched_tool = clean
-            elif clean == "use_tool":
-                unwrapped = _unwrap_codex_use_tool(args_obj)
-                if unwrapped is None:
-                    return None
-                matched_tool, args_obj = unwrapped
+        if srv not in _CODEX_GOVERNANCE_SERVERS:
+            return None
+        if clean in _AGY_ONBOARD_TOOLS:
+            matched_tool = clean
+        elif clean == "use_tool":
+            unwrapped = _unwrap_codex_use_tool(args_obj)
+            if unwrapped is None:
+                return None
+            matched_tool, args_obj = unwrapped
+        elif clean.startswith("mcp__"):
+            tag = f"{srv}__"
+            rest = clean[len("mcp__") :]
+            if rest.startswith(tag):
+                suffix = rest[len(tag) :]
+                if suffix in _AGY_ONBOARD_TOOLS:
+                    matched_tool = suffix
+                elif suffix == "use_tool":
+                    unwrapped = _unwrap_codex_use_tool(args_obj)
+                    if unwrapped is None:
+                        return None
+                    matched_tool, args_obj = unwrapped
+        if not matched_tool:
+            return None
 
     if not matched_tool and clean.startswith("mcp__"):
         rest = clean[len("mcp__") :]
@@ -3252,24 +3270,16 @@ def _parse_valid_binding_json_lines(
 ) -> dict[str, Any] | None:
     if not text:
         return None
-    decoded_lines: list[tuple[str, dict[str, Any]]] = []
-    for line in reversed(text.splitlines()):
-        stripped = line.strip()
-        if not stripped.startswith("{") or not stripped.endswith("}"):
-            continue
-        try:
-            raw_obj = json.loads(stripped)
-        except (ValueError, RecursionError):
-            continue
-        if not isinstance(raw_obj, dict):
-            continue
+    decoded_objs = _extract_top_level_json_dicts(text)
+    if not decoded_objs:
+        return None
+    for raw_obj in decoded_objs:
         if _binding_json_is_refused(raw_obj):
             return None
-        decoded_lines.append((stripped, raw_obj))
 
-    for stripped, raw_obj in decoded_lines:
+    for raw_obj in decoded_objs:
         parsed = _parse_onboard_json_lines(
-            stripped,
+            json.dumps(raw_obj),
             fallback_csid=fallback_csid,
             allow_bound_identity=(tool_hint == "bind_session"),
         )
@@ -3500,15 +3510,9 @@ def _extract_valid_agy_binding_response(
         return None
     content = str(entry.get("content") or "")
     if content:
-        for line in reversed(content.splitlines()):
-            stripped = line.strip()
-            if stripped.startswith("{") and stripped.endswith("}"):
-                try:
-                    raw_obj = json.loads(stripped)
-                except (ValueError, RecursionError):
-                    raw_obj = None
-                if isinstance(raw_obj, dict) and _binding_json_is_refused(raw_obj):
-                    return None
+        for raw_obj in _extract_top_level_json_dicts(content):
+            if _binding_json_is_refused(raw_obj):
+                return None
     resp = _extract_onboard_response_from_generic(
         entry,
         transcript_path,
@@ -4103,6 +4107,7 @@ def collect_codex_commands(
         if not isinstance(offset, int) or offset < 0 or offset > info.st_size:
             offset, same = 0, False
         prev_dis_incomplete = bool(previous.get("disabled_scan_incomplete") is True)
+        prev_dis_pending_eof = bool(previous.get("disabled_pending_eof") is True)
         raw_prev_dis_fsize = previous.get("disabled_file_size", 0)
         prev_dis_fsize = (
             raw_prev_dis_fsize
@@ -4122,6 +4127,8 @@ def collect_codex_commands(
             if isinstance(raw_prev_dis, int) and not isinstance(raw_prev_dis, bool) and 0 <= raw_prev_dis <= info.st_size
             else 0
         )
+        if prev_dis_pending_eof:
+            prev_disabled_skip = max(prev_disabled_skip, info.st_size)
         if (
             not same
             and prev_dis_incomplete
@@ -4137,7 +4144,7 @@ def collect_codex_commands(
             if skip_watermark_only
             else prev_disabled_skip
         )
-        if skip_watermark_only:
+        if skip_watermark_only or prev_dis_pending_eof:
             disabled_file_size = info.st_size
             disabled_tail_sha256 = (
                 hashlib.sha256(
@@ -4310,7 +4317,7 @@ def collect_codex_commands(
     def _with_codex_disabled_meta(st_dict: dict[str, Any]) -> dict[str, Any]:
         cur_off = st_dict.get("offset", 0)
         is_cgs = bool(st_dict.get("cold_gap_scan") is True)
-        if skip_watermark_only:
+        if skip_watermark_only or prev_dis_pending_eof:
             dis_inc = bool(is_cgs or not isinstance(cur_off, int) or cur_off < info.st_size)
         else:
             dis_inc = bool(
@@ -4324,6 +4331,7 @@ def collect_codex_commands(
                 )
             )
         st_dict["disabled_scan_incomplete"] = dis_inc
+        st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = disabled_file_size if dis_inc else 0
         st_dict["disabled_tail_sha256"] = disabled_tail_sha256 if dis_inc else ""
         return st_dict
@@ -5449,6 +5457,7 @@ def collect_agy_commands(
         if not isinstance(prev_offset, int) or prev_offset < 0 or prev_offset > info.st_size:
             prev_offset, same = 0, False
         prev_agy_dis_inc = bool(previous.get("disabled_scan_incomplete") is True)
+        prev_agy_dis_pending_eof = bool(previous.get("disabled_pending_eof") is True)
         raw_prev_agy_fsize = previous.get("disabled_file_size", 0)
         prev_agy_dis_fsize = (
             raw_prev_agy_fsize
@@ -5470,6 +5479,8 @@ def collect_agy_commands(
             and 0 <= raw_prev_agy_dis <= info.st_size
             else 0
         )
+        if prev_agy_dis_pending_eof:
+            prev_agy_disabled_skip = max(prev_agy_disabled_skip, info.st_size)
         if (
             not same
             and prev_agy_dis_inc
@@ -5487,7 +5498,7 @@ def collect_agy_commands(
             if skip_watermark_only
             else prev_agy_disabled_skip
         )
-        if skip_watermark_only:
+        if skip_watermark_only or prev_agy_dis_pending_eof:
             agy_dis_fsize = info.st_size
             agy_dis_sha = (
                 hashlib.sha256(
@@ -5746,7 +5757,7 @@ def collect_agy_commands(
     def _with_agy_disabled_meta(st_dict: dict[str, Any]) -> dict[str, Any]:
         cur_off = st_dict.get("offset", 0)
         is_acgs = bool(st_dict.get("agy_cold_gap_scan") is True)
-        if skip_watermark_only:
+        if skip_watermark_only or prev_agy_dis_pending_eof:
             dis_inc = bool(is_acgs or not isinstance(cur_off, int) or cur_off < info.st_size)
         else:
             dis_inc = bool(
@@ -5760,6 +5771,7 @@ def collect_agy_commands(
                 )
             )
         st_dict["disabled_scan_incomplete"] = dis_inc
+        st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = agy_dis_fsize if dis_inc else 0
         st_dict["disabled_tail_sha256"] = agy_dis_sha if dis_inc else ""
         return st_dict
@@ -6652,6 +6664,25 @@ def _collect_and_classify_unlocked(
     )
     if not had_prior_cursor:
         clean_state: dict[str, Any] = {}
+        if (
+            state.get("disabled_scan_incomplete") is True
+            or state.get("disabled_pending_eof") is True
+        ):
+            for dis_k in (
+                "inode",
+                "device",
+                "disabled_skip_until_offset",
+                "disabled_skip_until_ts",
+                "disabled_scan_incomplete",
+                "disabled_pending_eof",
+                "disabled_file_size",
+                "disabled_tail_sha256",
+                "disabled_turn_ids",
+                "excluded_turn_ids",
+                "tainted_call_ids",
+            ):
+                if dis_k in state:
+                    clean_state[dis_k] = state[dis_k]
     elif state.get("identity_hash") != identity_digest:
         identity_changed = True
         logged_post_failures = []
@@ -6697,6 +6728,10 @@ def _collect_and_classify_unlocked(
             ),
             "disabled_skip_until_offset": state.get("disabled_skip_until_offset", 0),
             "disabled_skip_until_ts": state.get("disabled_skip_until_ts"),
+            "disabled_scan_incomplete": bool(state.get("disabled_scan_incomplete") is True),
+            "disabled_pending_eof": bool(state.get("disabled_pending_eof") is True),
+            "disabled_file_size": state.get("disabled_file_size", 0),
+            "disabled_tail_sha256": state.get("disabled_tail_sha256", ""),
             "cold_gap_scan": bool(state.get("cold_gap_scan") is True),
             "cold_last_turn_id": state.get("cold_last_turn_id", ""),
             "cold_last_turn_start": state.get("cold_last_turn_start", 0),
@@ -7099,17 +7134,11 @@ def _write_disabled_sidecar(
                 "device": fp[1],
                 "size": fp[2],
                 "tail_sha256": fp[3],
+                "unprobed": False,
             }
         )
     else:
-        try:
-            if m_path.is_file():
-                prev_m = json.loads(m_path.read_text(encoding="utf-8"))
-                if isinstance(prev_m, dict):
-                    record.update(prev_m)
-                    record["active"] = True
-        except (OSError, ValueError):
-            pass
+        record["unprobed"] = True
     try:
         m_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_name = f".{m_path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
@@ -7128,7 +7157,10 @@ def _write_disabled_sidecar(
 def _unlink_disabled_sidecar_if_complete(
     c_path: Path, next_state: Mapping[str, Any]
 ) -> None:
-    if next_state.get("disabled_scan_incomplete") is True:
+    if (
+        next_state.get("disabled_scan_incomplete") is True
+        or next_state.get("disabled_pending_eof") is True
+    ):
         return
     try:
         _disabled_marker_path(c_path).unlink(missing_ok=True)
@@ -7137,7 +7169,10 @@ def _unlink_disabled_sidecar_if_complete(
 
 
 def _fold_disabled_sidecar_into_state(
-    c_path: Path, state: Mapping[str, Any] | None
+    c_path: Path,
+    state: Mapping[str, Any] | None,
+    *,
+    slot_hash: str = "",
 ) -> dict[str, Any]:
     """Fold any uncommitted lock-free `<cursor>.disabled` marker into `state`."""
     merged = dict(state or {})
@@ -7150,12 +7185,16 @@ def _fold_disabled_sidecar_into_state(
         return merged
     if not isinstance(raw_m, dict):
         return merged
+    if slot_hash and "slot_hash" not in merged:
+        merged["slot_hash"] = slot_hash
+        merged.setdefault("schema_version", SCHEMA_VERSION)
     m_ino = raw_m.get("inode")
     m_dev = raw_m.get("device")
     m_size = raw_m.get("size")
     m_sha = str(raw_m.get("tail_sha256") or "")
     has_fp = (
-        isinstance(m_ino, int)
+        not bool(raw_m.get("unprobed") is True)
+        and isinstance(m_ino, int)
         and not isinstance(m_ino, bool)
         and isinstance(m_dev, int)
         and not isinstance(m_dev, bool)
@@ -7166,7 +7205,7 @@ def _fold_disabled_sidecar_into_state(
     if has_fp:
         cur_ino = merged.get("inode")
         cur_dev = merged.get("device")
-        if not merged or (cur_ino == m_ino and cur_dev == m_dev):
+        if cur_ino is None or (cur_ino == m_ino and cur_dev == m_dev):
             merged["inode"] = m_ino
             merged["device"] = m_dev
             prev_skip = merged.get("disabled_skip_until_offset", 0)
@@ -7179,6 +7218,28 @@ def _fold_disabled_sidecar_into_state(
         merged["disabled_scan_incomplete"] = True
         merged["disabled_file_size"] = m_size
         merged["disabled_tail_sha256"] = m_sha
+    else:
+        merged["disabled_pending_eof"] = True
+        merged["disabled_scan_incomplete"] = True
+        prev_known = merged.get("known_turn_ids")
+        if isinstance(prev_known, list) and prev_known:
+            dis_tids = (
+                [str(x) for x in merged.get("disabled_turn_ids", []) if isinstance(x, str) and x]
+                if isinstance(merged.get("disabled_turn_ids"), list)
+                else []
+            )
+            exc_tids = (
+                [str(x) for x in merged.get("excluded_turn_ids", []) if isinstance(x, str) and x]
+                if isinstance(merged.get("excluded_turn_ids"), list)
+                else []
+            )
+            for ktid in prev_known:
+                if isinstance(ktid, str) and ktid:
+                    _append_bounded_unique(dis_tids, ktid, MAX_EXCLUDED_TURNS)
+                    _append_bounded_unique(exc_tids, ktid, MAX_EXCLUDED_TURNS)
+            merged["disabled_turn_ids"] = dis_tids
+            merged["excluded_turn_ids"] = exc_tids
+            merged["known_turn_ids"] = []
     prev_inflight = merged.get("active_in_flight_ids")
     if isinstance(prev_inflight, list) and prev_inflight:
         tainted_list = (
@@ -7234,9 +7295,14 @@ def run(
         w_wait = max(
             0.05, min(_lock_timeout_s(), MAX_LOCK_WAIT_S, deadline - time.monotonic())
         )
+        slot_digest_for_sidecar = _slot_hash(f"{host}:{slot}")
         try:
             with _state_lock(w_path, timeout_s=w_wait):
-                w_state = _fold_disabled_sidecar_into_state(w_path, _read_state(w_path))
+                w_state = _fold_disabled_sidecar_into_state(
+                    w_path,
+                    _read_state(w_path),
+                    slot_hash=slot_digest_for_sidecar,
+                )
                 w_plan = _collect_and_classify_unlocked(
                     w_payload,
                     slot,
@@ -7281,9 +7347,14 @@ def run(
     path = cursor_path(resolved_home, slot, host)
     lock_wait = max(0.05, min(_lock_timeout_s(), MAX_LOCK_WAIT_S, deadline - time.monotonic()))
 
+    slot_digest_main = _slot_hash(f"{host}:{slot}")
     try:
         with _state_lock(path, timeout_s=lock_wait):
-            state = _fold_disabled_sidecar_into_state(path, _read_state(path))
+            state = _fold_disabled_sidecar_into_state(
+                path,
+                _read_state(path),
+                slot_hash=slot_digest_main,
+            )
             plan = _collect_and_classify_unlocked(
                 payload,
                 slot,
