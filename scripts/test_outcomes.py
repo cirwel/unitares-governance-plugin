@@ -99,16 +99,16 @@ from stop_hook_event import (  # noqa: E402
     _unwrap_agy_system_message_strict,
 )
 from tool_outcomes import (  # noqa: E402
-    MAX_COMPLETED_IDS,
     READ_BOUND_BYTES,
     _read_range,
     _slot_hash,
 )
 
-SCHEMA_VERSION = 15
-CLASSIFIER_VERSION = "v17-2026-12-25"
+SCHEMA_VERSION = 16
+CLASSIFIER_VERSION = "v18-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
+MAX_COMPLETED_TEST_IDS = 1024
 MAX_PENDING_TASKS = 16
 MAX_POSTS_PER_STOP = 8
 MAX_TRACKED_TURNS = 32
@@ -138,7 +138,11 @@ _UNTRUSTED_ENV_KEYS = frozenset({
     "PYTHONHOME",
     "PYTHONSTARTUP",
     "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
     "PYTEST_PLUGINS",
+    "UV_PYTHON",
+    "UV_PROJECT_ENVIRONMENT",
+    "ZDOTDIR",
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
     "DYLD_INSERT_LIBRARIES",
@@ -219,7 +223,7 @@ _AGY_AUTH_TASK_DONE_RE = re.compile(
     r"^\[Message\](?:\s+timestamp=\S+)?\s+sender=(\S+)(?:\s+priority=\S+)?"
     r'\s+content=Task id "([^"]+)" finished with result:(?:\r?\n|$)'
 )
-_ENV_ASSIGN_TOKEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+_ENV_ASSIGN_TOKEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$", re.DOTALL)
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _PY_TOKEN_SPLIT_RE = re.compile(r"[\s'\"`()\[\]{},;:=<>|&]+")
 _SHORT_BOOL_CLUSTER_RE = re.compile(r"^-[qvsxl]+$")
@@ -1549,9 +1553,18 @@ def _inspect_clause(
         env_match = _ENV_ASSIGN_TOKEN_RE.match(tokens[pos])
         if not env_match:
             break
-        k_name, k_val = env_match.group(1), env_match.group(2)
+        k_name, k_plus, k_val = (
+            env_match.group(1),
+            env_match.group(2),
+            env_match.group(3),
+        )
         if k_name in _UNTRUSTED_ENV_KEYS:
             untrusted_env = True
+        elif k_plus == "+":
+            if k_name in clause_env:
+                clause_env[k_name] = clause_env[k_name] + k_val
+            else:
+                clause_env_ambig = True
         else:
             clause_env[k_name] = k_val
         pos += 1
@@ -1614,9 +1627,18 @@ def _inspect_clause(
                 else:
                     env_match = _ENV_ASSIGN_TOKEN_RE.match(tok)
                     if env_match:
-                        k_name, k_val = env_match.group(1), env_match.group(2)
+                        k_name, k_plus, k_val = (
+                            env_match.group(1),
+                            env_match.group(2),
+                            env_match.group(3),
+                        )
                         if k_name in _UNTRUSTED_ENV_KEYS:
                             untrusted_env = True
+                        elif k_plus == "+":
+                            if k_name in clause_env:
+                                clause_env[k_name] = clause_env[k_name] + k_val
+                            else:
+                                clause_env_ambig = True
                         else:
                             clause_env[k_name] = k_val
                         pos += 1
@@ -1779,18 +1801,45 @@ def _inspect_clause(
         )
 
     if base in {"export", "unset"}:
+        if not is_shell_builtin:
+            return (
+                {"other"},
+                None,
+                0,
+                [],
+                [],
+                False,
+                untrusted_env,
+                set(),
+                working_cwd,
+                cwd_unknown,
+                base_env,
+                env_ambiguous,
+            )
         next_env = dict(base_env)
         next_env_ambig = env_ambiguous
         for arg in rest:
             if arg.startswith("-"):
                 continue
-            var_name, has_eq, var_val = arg.partition("=")
+            var_raw, has_eq, var_val = arg.partition("=")
+            is_append = has_eq and var_raw.endswith("+")
+            var_name = var_raw[:-1] if is_append else var_raw
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var_name):
+                untrusted_env = True
+                next_env_ambig = True
+                continue
             if var_name in _UNTRUSTED_ENV_KEYS:
                 untrusted_env = True
             elif base == "unset":
                 next_env.pop(var_name, None)
             elif has_eq:
-                next_env[var_name] = var_val
+                if is_append:
+                    if var_name in next_env:
+                        next_env[var_name] = next_env[var_name] + var_val
+                    else:
+                        next_env_ambig = True
+                else:
+                    next_env[var_name] = var_val
             else:
                 next_env_ambig = True
         return (
@@ -1809,6 +1858,21 @@ def _inspect_clause(
         )
 
     if base in {"set", "source", ".", "ulimit", "umask"}:
+        if not is_shell_builtin:
+            return (
+                {"other"},
+                None,
+                0,
+                [],
+                [],
+                False,
+                untrusted_env,
+                set(),
+                working_cwd,
+                cwd_unknown,
+                base_env,
+                env_ambiguous,
+            )
         if base in {"source", "."}:
             untrusted_env = True
         return (
@@ -3070,6 +3134,33 @@ def _parse_valid_binding_json_lines(
                 or ""
             ).strip()
             if _UUID_RE.fullmatch(u_val):
+                summary_d = (
+                    raw_obj.get("state_summary")
+                    if isinstance(raw_obj.get("state_summary"), dict)
+                    else {}
+                )
+                canon_summary_d = (
+                    canon.get("state_summary")
+                    if isinstance(canon.get("state_summary"), dict)
+                    else {}
+                )
+                lineage_st = str(
+                    raw_obj.get("lineage_state")
+                    or canon.get("lineage_state")
+                    or summary_d.get("lineage_state")
+                    or canon_summary_d.get("lineage_state")
+                    or raw_obj.get("lineage_disposition")
+                    or canon.get("lineage_disposition")
+                    or ""
+                ).strip().lower()
+                lineage_rej = (
+                    lineage_st.startswith("rejected")
+                    or lineage_st in {"denied", "invalid", "failed", "error"}
+                    or bool(
+                        raw_obj.get("lineage_rejected")
+                        or canon.get("lineage_rejected")
+                    )
+                )
                 is_new_v = (
                     raw_obj.get("is_new")
                     if "is_new" in raw_obj
@@ -3081,7 +3172,7 @@ def _parse_valid_binding_json_lines(
                     "uuid": u_val,
                     "client_session_id": fallback_csid.strip(),
                     "_is_new": is_new_v,
-                    "_lineage_rejected": False,
+                    "_lineage_rejected": lineage_rej,
                 }
     return None
 
@@ -3181,11 +3272,15 @@ def _apply_slot_binding_event(
             return False, True, cand_pair, False
         return False, prior_tainted, prior_seen_uuid, False
     is_new = resp_info.get("_is_new")
+    is_fresh_mint = (
+        (tool in {"onboard", "start_session"} and is_new is not False)
+        or (tool == "identity" and is_new is True)
+    )
     if target_agent_uuid:
         if not matches_target:
             return False, True, cand_pair, False
         if (
-            (tool in {"onboard", "start_session"} and is_new is not False)
+            is_fresh_mint
             or (
                 tool == "bind_session"
                 and prior_seen_uuid != target_pair
@@ -3199,7 +3294,7 @@ def _apply_slot_binding_event(
         ):
             return True, False, cand_pair, True
         return False, False, cand_pair, True
-    if tool in {"onboard", "start_session"} and is_new is not False:
+    if is_fresh_mint:
         return True, False, cand_pair, True
     if prior_seen_uuid and cand_pair != prior_seen_uuid:
         return True, False, cand_pair, True
@@ -3443,7 +3538,7 @@ def collect_codex_commands(
         os.close(fd)
 
     completed = (
-        [str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_IDS:]
+        [str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:]
         if isinstance(previous.get("completed"), list)
         else []
     )
@@ -4133,8 +4228,6 @@ def collect_codex_commands(
             continue
         raw_cmd = _codex_raw_command_passes_prefilter(item.get("command"))
         if raw_cmd is None:
-            seen.add(key)
-            completed.append(key)
             processed_end = entry_end
             continue
         chosen_raw_cwd: Any = None
@@ -4179,7 +4272,7 @@ def collect_codex_commands(
         "inode": info.st_ino,
         "device": info.st_dev,
         "offset": processed_end if broke_on_deadline else end,
-        "completed": completed[-MAX_COMPLETED_IDS:],
+        "completed": completed[-MAX_COMPLETED_TEST_IDS:],
         "known_turn_ids": known_turn_ids[-MAX_TRACKED_TURNS:],
         "excluded_turn_ids": excluded_turn_ids[-MAX_EXCLUDED_TURNS:],
         "awaiting_post_rebind_turn": awaiting_post_rebind_turn,
@@ -4386,7 +4479,7 @@ def collect_agy_commands(
             pass
 
     completed = (
-        [str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_IDS:]
+        [str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:]
         if isinstance(previous.get("completed"), list)
         else []
     )
@@ -4605,6 +4698,7 @@ def collect_agy_commands(
     raw_lines = complete_bytes.split(b"\n")[:-1]
     pos_cursor = win_start
     all_decoded_with_spans: list[tuple[int, int, dict[str, Any]]] = []
+    has_unread_corrupt_line = False
     for rline in raw_lines:
         line_start = pos_cursor
         pos_cursor += len(rline) + 1
@@ -4613,16 +4707,28 @@ def collect_agy_commands(
         try:
             ent = json.loads(rline)
         except (ValueError, RecursionError):
+            if pos_cursor > prev_offset:
+                has_unread_corrupt_line = True
             continue
         if isinstance(ent, dict):
             all_decoded_with_spans.append((line_start, pos_cursor, ent))
+        elif pos_cursor > prev_offset:
+            has_unread_corrupt_line = True
 
-    if carry_gap_onboard and all_decoded_with_spans:
-        first_ent = all_decoded_with_spans[0][2]
-        if first_ent.get("type") == "GENERIC":
-            ob_m0 = carry_gap_onboard.pop("0", None)
-            if ob_m0 is not None and first_ent.get("status") != "RUNNING":
-                _apply_agy_onboard_entry(first_ent, ob_m0)
+    if has_unread_corrupt_line:
+        scan_incomplete = True
+        pending_tasks.clear()
+
+    if carry_gap_onboard:
+        if all_decoded_with_spans:
+            first_ent = all_decoded_with_spans[0][2]
+            if (
+                first_ent.get("type") == "GENERIC"
+                and first_ent.get("status") != "RUNNING"
+            ):
+                ob_m0 = carry_gap_onboard.pop("0", None)
+                if ob_m0 is not None:
+                    _apply_agy_onboard_entry(first_ent, ob_m0)
         if carry_gap_onboard:
             foreign_tainted = True
             pending_tasks.clear()
@@ -5094,7 +5200,7 @@ def collect_agy_commands(
         "inode": info.st_ino,
         "device": info.st_dev,
         "offset": final_offset,
-        "completed": completed[-MAX_COMPLETED_IDS:],
+        "completed": completed[-MAX_COMPLETED_TEST_IDS:],
         "pending_tasks": pending_tasks,
         "awaiting_in_delta_bind": awaiting_in_delta_bind if broke_on_deadline else False,
         "last_target_bind_ts": last_target_bind_ts,
@@ -5146,7 +5252,7 @@ def _collect_and_classify_unlocked(
             "device": state.get("device"),
             "offset": state.get("offset", 0),
             "completed": (
-                [str(x) for x in state.get("completed", [])][-MAX_COMPLETED_IDS:]
+                [str(x) for x in state.get("completed", [])][-MAX_COMPLETED_TEST_IDS:]
                 if isinstance(state.get("completed"), list)
                 else []
             ),

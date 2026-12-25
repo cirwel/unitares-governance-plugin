@@ -591,9 +591,23 @@ def _agy_claim_turn_mint_guard(
         last_transcript_step = inspection.last_step
         if candidates:
             chosen, _ = resolve_agy_turn_candidates(candidates, inherited=True)
-            active_cand = chosen if chosen is not None else candidates[0][0]
-            first_uuid = str(active_cand.get("uuid") or "").strip()
-            first_csid = str(active_cand.get("client_session_id") or "").strip()
+            active_cand = chosen
+            if active_cand is None and (
+                inspection.corrupt_or_gapped
+                or inspection.has_partial_eof_write
+                or inspection.truncated_without_start
+            ):
+                active_cand = next(
+                    (
+                        cand
+                        for cand, _meta in candidates
+                        if not cand.get("_used_fallback_csid")
+                        and not cand.get("_lineage_rejected")
+                    ),
+                    None,
+                )
+            first_uuid = str((active_cand or {}).get("uuid") or "").strip()
+            first_csid = str((active_cand or {}).get("client_session_id") or "").strip()
             if first_uuid and first_csid:
                 if (
                     inspection.corrupt_or_gapped

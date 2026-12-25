@@ -1546,7 +1546,76 @@ def _parse_onboard_json_lines(
             if isinstance(canonical.get("state_summary"), dict)
             else {}
         )
+        identity_status = str(
+            resp.get("identity_status") or canonical.get("identity_status") or ""
+        ).strip().lower()
         is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
+        if is_new_val is None and identity_status == "created":
+            is_new_val = True
+        positive_mint = bool(
+            resp.get("is_new") is True
+            or canonical.get("is_new") is True
+            or identity_status == "created"
+        )
+        id_ctx = (
+            resp.get("identity_context")
+            if isinstance(resp.get("identity_context"), dict)
+            else {}
+        )
+        canon_id_ctx = (
+            canonical.get("identity_context")
+            if isinstance(canonical.get("identity_context"), dict)
+            else {}
+        )
+        assurance_dicts = [
+            d
+            for d in (
+                resp.get("identity_assurance"),
+                canonical.get("identity_assurance"),
+                id_ctx.get("identity_assurance"),
+                canon_id_ctx.get("identity_assurance"),
+            )
+            if isinstance(d, dict)
+        ]
+        primary_assurance = assurance_dicts[0] if assurance_dicts else {}
+        assurance_explicitly_weak = any(
+            d.get("caller_proven") is False
+            or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
+            or str(d.get("tier") or "").strip().lower() == "weak"
+            for d in assurance_dicts
+        )
+        res_source = str(
+            resp.get("session_resolution_source")
+            or canonical.get("session_resolution_source")
+            or primary_assurance.get("session_source")
+            or ""
+        ).strip().lower()
+        server_proven_identity = bool(
+            not assurance_explicitly_weak
+            and not bool(resp.get("archived") or canonical.get("archived"))
+            and identity_status != "archived"
+            and resp.get("resumed") is not False
+            and canonical.get("resumed") is not False
+            and (
+                any(
+                    d.get("caller_proven") is True
+                    or str(d.get("tier") or "").strip().lower() == "strong"
+                    for d in assurance_dicts
+                )
+                or resp.get("rebound") is True
+                or canonical.get("rebound") is True
+                or res_source
+                in {
+                    "continuity_token",
+                    "explicit_client_session_id",
+                    "explicit_client_session_id_scoped",
+                }
+            )
+        )
+        bound_ok = bool(
+            (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
         lineage_state = str(
             resp.get("lineage_state")
             or canonical.get("lineage_state")
@@ -1588,6 +1657,10 @@ def _parse_onboard_json_lines(
                 or ""
             ).strip(),
             "_is_new": is_new_val,
+            "_identity_status": identity_status,
+            "_positive_mint": positive_mint,
+            "_server_proven_identity": server_proven_identity,
+            "_bound_ok": bound_ok,
             "_lineage_state": lineage_state,
             "_lineage_rejected": lineage_rejected,
             "_used_fallback_csid": used_fallback_csid,
@@ -1632,29 +1705,37 @@ def _extract_onboard_response_from_generic(
         match = _SPILLED_FILE_RE.search(content)
         if match:
             spilled_path = match.group(1).rstrip(".,;:)")
-            try:
-                steps_root = Path(os.path.realpath(transcript_path)).parent.parent / "steps"
-                spilled_real = Path(os.path.realpath(spilled_path))
-                if steps_root in spilled_real.parents and ".." not in Path(spilled_path).parts:
-                    fd = _open_regular_transcript_fd(str(spilled_real))
-                    if fd is not None:
-                        try:
-                            spilled_text = os.read(fd, _TRANSCRIPT_TAIL_BYTES).decode(
-                                "utf-8", errors="replace"
-                            )
-                        finally:
-                            try:
-                                os.close(fd)
-                            except OSError:
-                                pass
-                        parsed_spill = _parse_onboard_json_lines(
-                            spilled_text, fallback_csid=fallback_csid
+            spilled_cand = Path(spilled_path)
+            if (
+                spilled_path
+                and ".." not in spilled_cand.parts
+                and not spilled_cand.is_symlink()
+            ):
+                try:
+                    steps_root = Path(os.path.realpath(transcript_path)).parent.parent / "steps"
+                    spilled_real = Path(os.path.realpath(spilled_path))
+                    if steps_root in spilled_real.parents:
+                        fd = _open_regular_transcript_fd(
+                            spilled_path, check_write_bits=True
                         )
-                        if parsed_spill is not None and step_ts:
-                            parsed_spill["_step_bound_at"] = step_ts
-                        return parsed_spill
-            except OSError:
-                return None
+                        if fd is not None:
+                            try:
+                                spilled_text = os.read(fd, _TRANSCRIPT_TAIL_BYTES).decode(
+                                    "utf-8", errors="replace"
+                                )
+                            finally:
+                                try:
+                                    os.close(fd)
+                                except OSError:
+                                    pass
+                            parsed_spill = _parse_onboard_json_lines(
+                                spilled_text, fallback_csid=fallback_csid
+                            )
+                            if parsed_spill is not None and step_ts:
+                                parsed_spill["_step_bound_at"] = step_ts
+                            return parsed_spill
+                except OSError:
+                    return None
     return None
 
 
@@ -1958,26 +2039,40 @@ def resolve_agy_turn_candidates(
                 host_anchor = _agy_host_anchor()
             except Exception:
                 host_anchor = ""
-        slot_is_server_rejected = (
+        has_server_rejected_reason = (
             state.get("prior_process") is True
             and prior_reason == "server_rejected"
+        )
+        slot_is_server_rejected = (
+            has_server_rejected_reason
             and bool(state_uuid)
             and bool(state_csid)
             and str(state.get("rejected_binding") or "") == f"{state_uuid}:{state_csid}"
             and bool(host_anchor)
             and str(state.get("rejected_host_proc") or "") == host_anchor
         )
+        tool_name = str(meta.get("tool") or "").strip()
         if used_fallback_csid:
             if not (
-                bool(state_uuid)
+                tool_name == "bind_session"
+                and candidate.get("_bound_ok") is True
+                and bool(state_uuid)
                 and cand_uuid == state_uuid
                 and not lineage_rejected
                 and (
                     slot_is_server_rejected
-                    or (not state_inherited and not state_csid)
+                    or (
+                        not has_server_rejected_reason
+                        and not state_inherited
+                        and not state_csid
+                    )
                 )
             ):
                 continue
+            if state.get("onboard_origin"):
+                entry_cache["onboard_origin"] = state["onboard_origin"]
+            if state.get("onboard_origin_basis"):
+                entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
             state = {**state, **entry_cache}
             for stale_key in (
                 "prior_process_reason",
@@ -1987,6 +2082,85 @@ def resolve_agy_turn_candidates(
                 state.pop(stale_key, None)
             if not step_bound_at:
                 state.pop("bound_at", None)
+            state_csid = cand_csid
+            state_inherited = False
+            mutated = True
+            continue
+        if has_server_rejected_reason:
+            if cand_uuid == state_uuid:
+                creates_new_identity = (
+                    (
+                        tool_name in ("onboard", "start_session")
+                        and candidate.get("_positive_mint") is True
+                    )
+                    or (
+                        tool_name == "identity"
+                        and candidate.get("_identity_status") == "created"
+                    )
+                )
+                proven_rebind = (
+                    slot_is_server_rejected
+                    and not lineage_rejected
+                    and (
+                        (
+                            tool_name == "bind_session"
+                            and candidate.get("_bound_ok") is True
+                        )
+                        or (
+                            tool_name in ("identity", "onboard", "start_session")
+                            and candidate.get("_server_proven_identity") is True
+                        )
+                    )
+                )
+                if not (creates_new_identity or proven_rebind):
+                    continue
+                if truncated_without_start:
+                    return None, False
+                if not creates_new_identity:
+                    if state.get("onboard_origin"):
+                        entry_cache["onboard_origin"] = state["onboard_origin"]
+                    if state.get("onboard_origin_basis"):
+                        entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
+            else:
+                inherited_id_created = (
+                    tool_name == "identity"
+                    and candidate.get("_identity_status") == "created"
+                    and not lineage_rejected
+                )
+                declared_successor = (
+                    bool(state_uuid)
+                    and tool_name in ("onboard", "start_session")
+                    and is_new is not False
+                    and not lineage_rejected
+                    and meta.get("parent_agent_id") == state_uuid
+                    and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
+                )
+                evicted_owner_fresh_mint = (
+                    slot_is_server_rejected
+                    and tool_name in ("onboard", "start_session")
+                    and candidate.get("_positive_mint") is True
+                    and not lineage_rejected
+                    and not meta.get("parent_agent_id")
+                    and meta.get("spawn_reason", "") in ("", "new_session")
+                )
+                if not (
+                    inherited_id_created
+                    or declared_successor
+                    or evicted_owner_fresh_mint
+                ):
+                    continue
+                if truncated_without_start:
+                    return None, False
+            state = {**state, **entry_cache}
+            for stale_key in (
+                "prior_process_reason",
+                "rejected_binding",
+                "rejected_host_proc",
+            ):
+                state.pop(stale_key, None)
+            if not step_bound_at:
+                state.pop("bound_at", None)
+            state_uuid = cand_uuid
             state_csid = cand_csid
             state_inherited = False
             mutated = True
