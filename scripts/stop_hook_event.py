@@ -1411,16 +1411,6 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                             break
         if not matched_tool or tool_args is None:
             continue
-        if matched_tool == "identity" and not (
-            tool_args.get("resume") is True
-            or bool(tool_args.get("force_new"))
-            or tool_args.get("continuity_token")
-            or tool_args.get("client_session_id")
-            or tool_args.get("agent_uuid")
-            or tool_args.get("uuid")
-            or tool_args.get("name")
-        ):
-            continue
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
         if spawn_reason == "subagent":
             continue
@@ -1590,12 +1580,26 @@ def _parse_onboard_json_lines(
             or primary_assurance.get("session_source")
             or ""
         ).strip().lower()
+        credentials_withheld = bool(
+            resp.get("credentials_withheld")
+            or canonical.get("credentials_withheld")
+        )
+        archived_resp = bool(
+            resp.get("archived")
+            or canonical.get("archived")
+            or identity_status == "archived"
+        )
+        resumed_false = bool(
+            resp.get("resumed") is False or canonical.get("resumed") is False
+        )
+        explicitly_unproven = bool(
+            credentials_withheld
+            or assurance_explicitly_weak
+            or archived_resp
+            or resumed_false
+        )
         server_proven_identity = bool(
-            not assurance_explicitly_weak
-            and not bool(resp.get("archived") or canonical.get("archived"))
-            and identity_status != "archived"
-            and resp.get("resumed") is not False
-            and canonical.get("resumed") is not False
+            not explicitly_unproven
             and (
                 any(
                     d.get("caller_proven") is True
@@ -1613,7 +1617,8 @@ def _parse_onboard_json_lines(
             )
         )
         bound_ok = bool(
-            (resp.get("bound") is True or canonical.get("bound") is True)
+            not explicitly_unproven
+            and (resp.get("bound") is True or canonical.get("bound") is True)
             and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
         )
         lineage_state = str(
@@ -1660,6 +1665,7 @@ def _parse_onboard_json_lines(
             "_identity_status": identity_status,
             "_positive_mint": positive_mint,
             "_server_proven_identity": server_proven_identity,
+            "_explicitly_unproven": explicitly_unproven,
             "_bound_ok": bound_ok,
             "_lineage_state": lineage_state,
             "_lineage_rejected": lineage_rejected,
@@ -2166,6 +2172,13 @@ def resolve_agy_turn_candidates(
             mutated = True
             continue
         if not state_uuid or not state_csid or state_inherited:
+            if candidate.get("_explicitly_unproven"):
+                continue
+            if tool_name == "identity" and not (
+                candidate.get("_positive_mint") is True
+                or candidate.get("_server_proven_identity") is True
+            ):
+                continue
             if truncated_without_start:
                 # First-mint-wins on an unbound/idle slot requires seeing
                 # from the turn start; stay inconclusive on >2 MB tails.
@@ -2185,10 +2198,26 @@ def resolve_agy_turn_candidates(
             mutated = True
             continue
         if cand_uuid == state_uuid:
-            if lineage_rejected:
+            if lineage_rejected or candidate.get("_explicitly_unproven"):
                 continue
             if cand_csid == state_csid:
+                if tool_name == "identity" and not (
+                    candidate.get("_positive_mint") is True
+                    or candidate.get("_server_proven_identity") is True
+                ):
+                    continue
                 matched_existing = True
+                continue
+            if tool_name == "identity" and not (
+                candidate.get("_positive_mint") is True
+                or candidate.get("_server_proven_identity") is True
+            ):
+                continue
+            if (
+                tool_name in ("onboard", "start_session")
+                and is_new is False
+                and candidate.get("_server_proven_identity") is not True
+            ):
                 continue
             if meta.get("tool") in ("identity", "bind_session") or is_new is False:
                 if state.get("onboard_origin"):

@@ -584,13 +584,27 @@ def _agy_claim_turn_mint_guard(
                 resolve_agy_turn_candidates,
             )
 
+        prior_for_guard: dict | None = None
+        try:
+            from _session_lookup import load_authoritative_session_for_hook
+
+            auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+            if auth_rec.get("prior_process") is True:
+                prior_for_guard = auth_rec
+        except Exception:
+            prior_for_guard = None
+
         inspection = _inspect_current_turn_agy_onboards_internal(data)
         candidates = inspection.candidates
         failed_attempts = inspection.failed_attempts
         turn_boundary_step = inspection.turn_boundary_step
         last_transcript_step = inspection.last_step
         if candidates:
-            chosen, _ = resolve_agy_turn_candidates(candidates, inherited=True)
+            chosen, _ = resolve_agy_turn_candidates(
+                candidates,
+                current=prior_for_guard,
+                inherited=True,
+            )
             active_cand = chosen
             if active_cand is None and (
                 inspection.corrupt_or_gapped
@@ -1021,21 +1035,26 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
         return {}, "conflicting_slot"
 
     cached: dict = {}
+    prior_cached: dict = {}
     is_live_cache = False
     is_idle_cache = False
     slot: str | None = None
     try:
         from _session_lookup import (
             _extract_slot,
-            load_usable_session_for_hook,
+            load_authoritative_session_for_hook,
             resolve_proof_session_file,
         )
 
         slot = _extract_slot(raw)
-        cached = load_usable_session_for_hook(Path.cwd(), raw) or {}
-        uuid = str(cached.get("uuid") or "").strip()
-        csid = str(cached.get("client_session_id") or "").strip()
-        if uuid and csid and cached.get("prior_process") is not True:
+        auth_cached = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+        uuid = str(auth_cached.get("uuid") or "").strip()
+        csid = str(auth_cached.get("client_session_id") or "").strip()
+        if auth_cached.get("prior_process") is True:
+            prior_cached = auth_cached
+            cached = {}
+        elif uuid and csid:
+            cached = auth_cached
             try:
                 from binding_activity import is_idle
 
@@ -1050,6 +1069,7 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             cached = {}
     except Exception:
         cached = {}
+        prior_cached = {}
         is_live_cache = False
         is_idle_cache = False
         slot = None
@@ -1106,7 +1126,11 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
             if candidates:
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
-                    current=cached if (is_live_cache or is_idle_cache) else None,
+                    current=(
+                        cached
+                        if (is_live_cache or is_idle_cache)
+                        else (prior_cached or None)
+                    ),
                     inherited=not is_live_cache,
                     slot=slot,
                 )

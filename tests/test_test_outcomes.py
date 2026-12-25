@@ -5593,3 +5593,364 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         guard_payload, json.dumps(guard_payload), kind="force_new"
     )
     assert denial == ""
+
+
+def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt_order_gap_step_codex_large_turn_and_redirects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stale_binding as sb  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t1_iso = (now_dt - timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    foreign_uuid = "66666666-1111-4222-8333-666666666666"
+
+    # 1) Claude #2: `UNITARES_SECRETS_ENV` honored without fallback (e.g. `/dev/null` -> ""),
+    #    plus `~/.config/cirwel/secrets.env` fallback when `~/.config/unitares/secrets.env` is absent:
+    monkeypatch.delenv("UNITARES_OPERATOR_TOKEN", raising=False)
+    monkeypatch.delenv("UNITARES_OPERATOR_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("UNITARES_SECRETS_FILE", raising=False)
+    monkeypatch.delenv("UNITARES_SECRETS_ENV", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    cirwel_sec = tmp_path / ".config" / "cirwel" / "secrets.env"
+    cirwel_sec.parent.mkdir(parents=True, exist_ok=True)
+    cirwel_sec.write_text("export UNITARES_OPERATOR_TOKEN=cirwel-legacy-tok\n", encoding="utf-8")
+    cirwel_sec.chmod(0o600)
+    assert to.resolve_operator_token(home=tmp_path) == "cirwel-legacy-tok"
+    monkeypatch.setenv("UNITARES_SECRETS_ENV", "/dev/null")
+    assert to.resolve_operator_token(home=tmp_path) == ""
+    custom_sec = tmp_path / "custom-secrets.env"
+    custom_sec.write_text("UNITARES_OPERATOR_TOKEN=custom-env-tok\n", encoding="utf-8")
+    custom_sec.chmod(0o600)
+    monkeypatch.setenv("UNITARES_SECRETS_ENV", str(custom_sec))
+    assert to.resolve_operator_token(home=tmp_path) == "custom-env-tok"
+    monkeypatch.delenv("UNITARES_SECRETS_ENV", raising=False)
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+
+    # 2) Claude #3 + Codex #7: `uv run --with`, `uv run --with-requirements`, `UV_PROJECT=...`,
+    #    `>& tests/test_out.py`, and `pytest --junitxml=tests/test_deleted.py` / `--log-file=...`:
+    for bad_uv_cmd in (
+        "uv run --with /tmp/fakepytest pytest tests/test_a.py -q",
+        "uv run --with-requirements /tmp/reqs.txt pytest tests/test_a.py -q",
+        "UV_PROJECT=/tmp/x uv run pytest tests/test_a.py -q",
+        "UV_WORKING_DIR=/tmp/x uv run pytest tests/test_a.py -q",
+        "UV_ENV_FILE=/tmp/x.env uv run pytest tests/test_a.py -q",
+    ):
+        v_uv = to.classify_test_command(
+            command=bad_uv_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r20:uv",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_uv["emit"] == "none", f"falsely emitted {bad_uv_cmd}: {v_uv}"
+
+    for write_test_cmd in (
+        ["pytest", "-q", "--junitxml=tests/test_deleted.py"],
+        ["pytest", "-q", "--log-file", "tests/test_log.py"],
+        "pytest >& tests/test_out.py",
+        "bash -c '>& tests/test_out.py; pytest -q'",
+    ):
+        meta_wt = to.extract_command_metadata(write_test_cmd, cwd="/workspace")
+        assert meta_wt["wrote_test"] is True and meta_wt["tree_modified"] is True, (write_test_cmd, meta_wt)
+        v_wt = to.classify_test_command(
+            command=write_test_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r20:wt",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_wt["emit"] == "none" and v_wt["kind"] == "red_step"
+
+    # 3) Claude #1 + Codex #1 + Codex #2 + Codex #3:
+    #    - Inferred `identity(name="x")` with `credentials_withheld=True` (no CSID) neither untaints
+    #      a tainted slot nor taints a healthy slot
+    #    - Explicit-CSID unproven/archived/`resumed=False` `identity()` cannot untaint or rotate live CSID
+    #      or inject via PreToolUse `governance_call_inject._agy_slot_binding_with_state` on `server_rejected` slot
+    #    - Bare `identity()` (`arguments={}`) minting `identity_status="created"` IS detected as foreign mint!
+    withheld_resp = json.dumps(
+        {
+            "success": True,
+            "identity_status": "resumed",
+            "agent_uuid": UUID,
+            "credentials_withheld": True,
+        }
+    )
+    assert to._parse_valid_binding_json_lines(withheld_resp, allow_empty_csid=True, tool_hint="identity") is None
+
+    unproven_explicit_resp = json.dumps(
+        {
+            "success": True,
+            "agent_uuid": UUID,
+            "client_session_id": CSID,
+            "archived": True,
+            "resumed": False,
+            "identity_assurance": {"caller_proven": False, "tier": "weak"},
+        }
+    )
+    parsed_unp = to._parse_valid_binding_json_lines(unproven_explicit_resp, allow_empty_csid=True, tool_hint="identity")
+    assert parsed_unp is not None
+    _c_u, taint_u, _s_u, conf_u = to._apply_slot_binding_event(
+        parsed_unp,
+        tool="identity",
+        prior_seen_uuid=f"{foreign_uuid}:agent-b",
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=True,
+    )
+    assert taint_u is True and conf_u is False
+
+    # Live-slot CSID rotation with unproven `identity()` is refused:
+    unp_rot_cand = she._parse_onboard_json_lines(
+        json.dumps(
+            {
+                "success": True,
+                "agent_uuid": UUID,
+                "client_session_id": "agent-rotated-weak",
+                "resumed": False,
+                "identity_assurance": {"caller_proven": False, "tier": "weak"},
+            }
+        )
+    )
+    assert unp_rot_cand is not None
+    res_rot_weak, _ = she.resolve_agy_turn_candidates(
+        [(unp_rot_cand, {"tool": "identity"})],
+        current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT},
+        inherited=False,
+        slot=SLOT,
+    )
+    assert res_rot_weak is None
+
+    # PreToolUse `_agy_slot_binding_with_state` preserves `prior_process_reason="server_rejected"`
+    # and refuses weak/archived `identity()` recovery:
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    host_anchor = sb.current_host_process_anchor()
+    pre_rej_slot = f"{SLOT}-r20-pre-rej"
+    _seed_home_slot_cache(
+        tmp_path,
+        pre_rej_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": host_anchor,
+        },
+    )
+    pre_rej_brain, pre_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, pre_rej_slot)
+    _append(
+        pre_rej_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "try weak identity"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "id-w", "name": "mcp_unitares-governance_identity", "args": {"agent_uuid": UUID}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": unproven_explicit_resp,
+        },
+    )
+    pre_payload = {"conversationId": pre_rej_slot, "artifactDirectoryPath": str(pre_rej_brain)}
+    resolved_pre_bind, resolved_pre_state = gci._agy_effective_binding(
+        pre_payload, json.dumps(pre_payload)
+    )
+    assert resolved_pre_bind == {}
+    assert resolved_pre_state == "none"
+
+    # Bare `identity()` (`arguments={}`) minting foreign `identity_status="created"` taints slot:
+    assert to._codex_driver_onboard_call_meta("identity", {}, server_hint="unitares-governance") == {
+        "tool": "identity",
+        "requested_csid": "",
+    }
+    bare_slot = f"{SLOT}-r20-bare-id"
+    bare_tr = _codex_rollout_path(tmp_path, "rollout-r20-bare-id.jsonl")
+    post_bare_cmd = _codex_cmd("post-bare", "pytest tests/test_after_bare_id.py -q", code=0, output="1 passed in 0.1s\n", thread_id=bare_slot, timestamp=t3_iso)
+    post_bare_cmd["payload"]["turn_id"] = "t-bare"
+    _append(
+        bare_tr,
+        {"type": "session_meta", "payload": {"id": bare_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-bare"}},
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": bare_slot,
+                "turn_id": "t-bare",
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "identity",
+                    "arguments": {},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-bare-b", "identity_status": "created"}),
+                },
+            },
+        },
+        post_bare_cmd,
+    )
+    inv_bare, st_bare = to.collect_codex_commands(
+        str(bare_tr),
+        {},
+        slot=bare_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_bare == []
+    assert st_bare["foreign_tainted"] is True
+
+    # 4) Codex #4: Antigravity earlier valid target mint followed by a LATER corrupt record
+    #    and a new user turn MUST keep `scan_incomplete=True` (earlier bind cannot clear later corruption):
+    ag_ord_slot = f"{SLOT}-r20-corrupt-order"
+    _seed_home_slot_cache(tmp_path, ag_ord_slot, uuid=UUID, csid=CSID)
+    ag_ord_brain, ag_ord_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ord_slot)
+    _append(
+        ag_ord_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ss-ok", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+    )
+    with ag_ord_tr.open("a", encoding="utf-8") as fh:
+        fh.write("{corrupt record AFTER valid target mint\n")
+    _append(
+        ag_ord_tr,
+        {"step_index": 4, "type": "USER_INPUT", "user_input": "turn 2"},
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-ord", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ord.py -q"}}],
+        },
+        {
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    inv_ord, st_ord = to.collect_agy_commands(
+        {"conversationId": ag_ord_slot, "artifactDirectoryPath": str(ag_ord_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ag_ord_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_ord == []
+    assert st_ord["scan_incomplete"] is True
+
+    # 5) Codex #5: Antigravity gap onboarding planner at step 2 paired with GENERIC at step 5
+    #    across `win_start` detects the step discontinuity (`5 != 3`) and sets `foreign_tainted=True`:
+    ag_gap_slot = f"{SLOT}-r20-gap-step"
+    _seed_home_slot_cache(tmp_path, ag_gap_slot, uuid=UUID, csid=CSID)
+    ag_gap_brain, ag_gap_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_gap_slot)
+    _append(
+        ag_gap_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ss-g", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}}],
+        },
+    )
+    step5_start = ag_gap_tr.stat().st_size
+    _append(
+        ag_gap_tr,
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+        },
+        {"step_index": 6, "type": "USER_INPUT", "user_input": "turn 2"},
+        {
+            "step_index": 7,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-gs", "name": "run_command", "args": {"CommandLine": "pytest tests/test_gap_step.py -q"}}],
+        },
+        {
+            "step_index": 8,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    orig_rb = to.READ_BOUND_BYTES
+    monkeypatch.setattr(to, "READ_BOUND_BYTES", ag_gap_tr.stat().st_size - step5_start)
+    try:
+        inv_gs, st_gs = to.collect_agy_commands(
+            {"conversationId": ag_gap_slot, "artifactDirectoryPath": str(ag_gap_brain), "workspacePaths": ["/workspace"]},
+            {"schema_version": to.SCHEMA_VERSION, "inode": ag_gap_tr.stat().st_ino, "device": ag_gap_tr.stat().st_dev, "offset": 0},
+            slot=ag_gap_slot,
+            target_agent_uuid=UUID,
+            target_client_session_id=CSID,
+        )
+        assert inv_gs == []
+        assert st_gs["foreign_tainted"] is True
+    finally:
+        monkeypatch.setattr(to, "READ_BOUND_BYTES", orig_rb)
+
+    # 6) Codex #6: Large Codex turn (`> read_bound`) where pytest completes BEFORE big unrelated output
+    #    STILL collects the completed pytest on both cold start and continuous cursor:
+    big_slot = f"{SLOT}-r20-big-turn"
+    big_tr = _codex_rollout_path(tmp_path, "rollout-r20-big-turn.jsonl")
+    _append(
+        big_tr,
+        {"type": "session_meta", "payload": {"id": big_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-big-1"}},
+    )
+    inv_b0, st_b0 = to.collect_codex_commands(
+        str(big_tr),
+        {},
+        slot=big_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_b0 == []
+    early_pytest = _codex_cmd("big-pt-1", "pytest tests/test_early_in_big_turn.py -q", code=0, output="3 passed in 0.2s\n", thread_id=big_slot, timestamp=t2_iso)
+    early_pytest["payload"]["turn_id"] = "t-big-1"
+    _append(
+        big_tr,
+        early_pytest,
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "m" * 4096}},
+    )
+    inv_b1, _st_b1 = to.collect_codex_commands(
+        str(big_tr),
+        st_b0,
+        slot=big_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert [x["command"]["targets"] for x in inv_b1] == [["tests/test_early_in_big_turn.py"]]
+    inv_cold_big, _ = to.collect_codex_commands(
+        str(big_tr),
+        {},
+        slot=big_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert [x["command"]["targets"] for x in inv_cold_big] == [["tests/test_early_in_big_turn.py"]]
