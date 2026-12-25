@@ -1181,7 +1181,7 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
 
 
 def _agy_effective_binding_with_eviction(
-    data: dict, raw: str
+    data: dict, raw: str, *, in_flight_tool_suffix: str = ""
 ) -> tuple[dict, str, dict | None]:
     """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
     try:
@@ -1246,10 +1246,22 @@ def _agy_effective_binding_with_eviction(
                     resolve_agy_turn_candidates,
                 )
 
+            raw_tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
+            raw_if_id = (
+                raw_tc.get("id")
+                or raw_tc.get("toolUseId")
+                or data.get("tool_use_id")
+                or data.get("toolUseId")
+                or ""
+            )
+            in_flight_call_id = raw_if_id.strip() if isinstance(raw_if_id, str) else ""
+
             inspection = _inspect_current_turn_agy_onboards_internal(
                 data,
                 require_slot_bound=True,
                 slot_already_live=is_live_cache,
+                in_flight_call_id=in_flight_call_id,
+                in_flight_tool_suffix=in_flight_tool_suffix,
             )
             prior_is_rejected = bool(
                 isinstance(prior_cached, dict)
@@ -1288,6 +1300,18 @@ def _agy_effective_binding_with_eviction(
                         return chosen, "turn_transcript", None
                     if matched:
                         return cached, "live", None
+                elif is_idle_cache and cached and (candidates or refusal_steps):
+                    chosen_idle, _ = resolve_agy_turn_candidates(
+                        candidates,
+                        current=cached,
+                        inherited=True,
+                        slot=slot,
+                        truncated_without_start=True,
+                        refusal_steps=refusal_steps,
+                        return_in_turn_eviction=True,
+                    )
+                    if chosen_idle and chosen_idle.get("prior_process") is True:
+                        return {}, "truncated", chosen_idle
                 elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
                     chosen_tr, _ = resolve_agy_turn_candidates(
                         candidates,
@@ -1305,7 +1329,7 @@ def _agy_effective_binding_with_eviction(
                 if is_idle_cache and cached:
                     return cached, "truncated_idle", None
                 return {}, "truncated", (prior_cached if prior_is_rejected else None)
-            if candidates or (is_live_cache and refusal_steps):
+            if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,
                     current=(
@@ -1374,8 +1398,16 @@ def _decide_agy(data: dict, raw: str) -> dict:
     ):
         return allow
 
+    eff_in_flight_suffix = suffix
+    if suffix in GATEWAY_SUFFIXES:
+        gw_inner = str(
+            tool_input.get("tool_name") or tool_input.get("name") or ""
+        ).strip().casefold()
+        if gw_inner:
+            eff_in_flight_suffix = gw_inner
+
     binding, binding_state, evicted_binding = _agy_effective_binding_with_eviction(
-        data, raw
+        data, raw, in_flight_tool_suffix=eff_in_flight_suffix
     )
     if binding_state == "conflicting_slot":
         ambiguous_msg = (

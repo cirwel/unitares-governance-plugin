@@ -11295,13 +11295,14 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert ie_res is not None
     assert ie_res["prior_process"] is True
     assert ie_res["prior_process_reason"] == "server_rejected"
-    # Direct refusal on idle-yet-live disk cache without an intervening resume also commits eviction:
+    # Direct explicit-CSID refusal on idle-yet-live disk cache without an intervening resume also commits eviction:
+    explicit_idle_refs = [{**r, "explicit_sent_csid": CSID} for r in ie_info.refusal_steps]
     ie_direct, _ = she.resolve_agy_turn_candidates(
         [],
         current={**idle_live_disk, "slot": idle_evict_slot},
         inherited=True,
         slot=idle_evict_slot,
-        refusal_steps=ie_info.refusal_steps,
+        refusal_steps=explicit_idle_refs,
     )
     assert ie_direct is not None
     assert ie_direct["prior_process"] is True
@@ -11546,3 +11547,419 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     sym_fd = to._open_trusted_codex_jsonl_fd(str(sym_tx), home=sym_home)
     assert sym_fd is not None
     os.close(sym_fd)
+
+
+def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_spill_precedence_disabled_renumber_and_stepless_shift_pending_recovery_mint_idle_eviction_guard_unscoped_idle_refusal_and_wrapped_argv_var_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 37: Conflicting CSID fallback block, truncated failure envelopes + spill precedence,
+    disabled Antigravity renumber/stepless-shift protection, pending PreToolUse recovery mint on
+    server_rejected slot, idle-slot explicit-CSID eviction lineage guard, idle-slot unscoped refusal
+    preservation, and wrapped argv variable-expanded redirect suppression."""
+    import os
+    import governance_call_inject as gci  # type: ignore
+    import stale_binding as sb  # type: ignore
+    import stop_hook_event as she  # type: ignore
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+
+    uuid_b = "22222222-2222-4222-8222-222222222222"
+    uuid_c = "33333333-3333-4333-8333-333333333333"
+    t0_iso = "2026-12-25T11:59:00+00:00"
+    t1_iso = "2026-12-25T12:00:00+00:00"
+    t2_iso = "2026-12-25T12:00:01+00:00"
+    host_anchor = sb.current_host_process_anchor()
+
+    # 1) Codex P1 #1: Conflicting top-level `client_session_id` ("a") and `bound_identity.client_session_id` ("b")
+    #    on `bind_session` MUST NOT fall through `allow_empty_csid` to clear sibling taint!
+    c1_slot = "codex-r37-csid-conflict"
+    c1_home = tmp_path / "r37_c1_home"
+    c1_sess = c1_home / ".codex" / "sessions"
+    c1_sess.mkdir(parents=True)
+    c1_tx = c1_sess / "c1.jsonl"
+    _append(
+        c1_tx,
+        {"type": "session_meta", "payload": {"id": c1_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__unitares-governance__identity",
+                "arguments": json.dumps({"resume": True}),
+                "call_id": "2",
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "2",
+                "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "b", "resumed": True}),
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__unitares-governance__bind_session",
+                "arguments": json.dumps({"client_session_id": "a"}),
+                "call_id": "4",
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "4",
+                "output": json.dumps(
+                    {
+                        "bound": True,
+                        "success": True,
+                        "agent_uuid": UUID,
+                        "client_session_id": "a",
+                        "bound_identity": {"agent_uuid": UUID, "client_session_id": "b"},
+                    }
+                ),
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": c1_slot,
+                "turn_id": "t1",
+                "item": {
+                    "type": "CommandExecution",
+                    "id": "test-c1",
+                    "status": "completed",
+                    "command": "pytest tests/test_api.py",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+    )
+    os.chmod(c1_tx, 0o600)
+    c1_res = to.collect_codex_commands(
+        str(c1_tx), {}, slot=c1_slot, home=c1_home, target_agent_uuid=UUID, target_client_session_id="a"
+    )
+    assert c1_res is not None
+    c1_invs, c1_st = c1_res
+    assert c1_invs == []
+    assert c1_st["foreign_tainted"] is True
+
+    # 2) Codex P1 #2: Truncated outer failure JSON object with complete inner `structuredContent`
+    #    MUST NOT establish an identity; and spilled responses take authoritative precedence over inline previews!
+    truncated_err_json = (
+        '{"isError": true, "structuredContent": '
+        + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
+        + ', "content": [{"type": "text", "text": "truncated mid-string...'
+    )
+    assert she._parse_onboard_json_lines(truncated_err_json) is None
+    assert to._parse_valid_binding_json_lines(truncated_err_json) is None
+
+    sp_slot = f"{SLOT}-r37-spill-auth"
+    sp_brain, sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, sp_slot)
+    sp_dir = sp_brain / ".system_generated" / "steps" / "3"
+    sp_dir.mkdir(parents=True)
+    sp_file = sp_dir / "output.txt"
+    sp_file.write_text(
+        json.dumps(
+            {
+                "isError": True,
+                "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(sp_file, 0o600)
+    sp_entry = {
+        "step_index": 3,
+        "type": "GENERIC",
+        "status": "DONE",
+        "content": (
+            f"The tool's output was truncated. You can find the full output in a file at file://{sp_file}.\n\n"
+            + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
+        ),
+    }
+    assert she._extract_onboard_response_from_generic(sp_entry, str(sp_tr)) is None
+    assert to._extract_valid_agy_binding_response(sp_entry, str(sp_tr)) is None
+
+    # 3) Codex P1 #3: Completed disabled Antigravity scan followed by transcript rewriting
+    #    (both step renumbering AND stepless byte-offset shifting) MUST NOT backfill disabled tests!
+    for mode in ("renumbered", "stepless_shifted"):
+        d3_slot = f"{SLOT}-r37-dis-{mode}"
+        _seed_home_slot_cache(tmp_path, d3_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+        d3_brain, d3_tr = _trusted_agy_paths(tmp_path, monkeypatch, d3_slot)
+        if mode == "renumbered":
+            _append(
+                d3_tr,
+                {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled"},
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
+                },
+                {
+                    "step_index": 3,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+                },
+            )
+        else:
+            _append(
+                d3_tr,
+                {"type": "USER_INPUT", "user_input": "short"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
+                },
+                {
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+                },
+            )
+        d3_payload = json.dumps({"conversationId": d3_slot, "artifactDirectoryPath": str(d3_brain), "workspacePaths": ["/workspace"]})
+        monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+        assert to.run(d3_payload, slot=d3_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_disabled"
+        d3_new = d3_tr.parent / "transcript.jsonl.rewritten"
+        if mode == "renumbered":
+            _append(
+                d3_new,
+                {"step_index": 10, "type": "USER_INPUT", "user_input": "disabled"},
+                {
+                    "step_index": 11,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
+                },
+                {
+                    "step_index": 12,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+                },
+            )
+        else:
+            _append(
+                d3_new,
+                {"type": "USER_INPUT", "user_input": "much longer shifted prefix padding"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3.py -q"}}],
+                },
+                {
+                    "step_index": None,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+                },
+            )
+        os.replace(d3_new, d3_tr)
+        monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+        d3_posts: list[dict] = []
+        assert (
+            to.run(
+                d3_payload,
+                slot=d3_slot,
+                agent_uuid=UUID,
+                client_session_id=CSID,
+                server_url="http://127.0.0.1:8767",
+                host="agy",
+                home=tmp_path,
+                sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1],
+            )
+            == "skip_nothing_new"
+        )
+        assert d3_posts == []
+        # And a genuinely new post-rewrite test appended on the next turn IS collected normally:
+        if mode == "renumbered":
+            _append(
+                d3_tr,
+                {"step_index": 13, "type": "USER_INPUT", "user_input": "enabled turn"},
+                {
+                    "step_index": 14,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_d3_after.py -q"}}],
+                },
+                {
+                    "step_index": 15,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+                },
+            )
+            assert (
+                to.run(
+                    d3_payload,
+                    slot=d3_slot,
+                    agent_uuid=UUID,
+                    client_session_id=CSID,
+                    server_url="http://127.0.0.1:8767",
+                    host="agy",
+                    home=tmp_path,
+                    sender=lambda _u, _t, b: (d3_posts.append(b), "ok")[1],
+                )
+                == "sent"
+            )
+            assert len(d3_posts) == 1 and d3_posts[0]["detail"]["targets"] == ["tests/test_d3_after.py"]
+
+    # 4) Codex P1 #4: On a `server_rejected` slot, a 2-entry transcript already containing the current
+    #    `start_session` `PLANNER_RESPONSE` without its `GENERIC` result yet MUST allow parented recovery in PreToolUse!
+    p4_slot = f"{SLOT}-r37-pending-rec"
+    _seed_home_slot_cache(
+        tmp_path,
+        p4_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": host_anchor,
+            "rejected_at": t0_iso,
+        },
+    )
+    p4_brain, p4_tr = _trusted_agy_paths(tmp_path, monkeypatch, p4_slot)
+    p4_args = {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"}
+    _append(
+        p4_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "recover now"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args}],
+        },
+    )
+    p4_call = {
+        "conversationId": p4_slot,
+        "artifactDirectoryPath": str(p4_brain),
+        "toolCall": {"id": "rec-1", "name": "mcp_unitares-governance_start_session", "args": p4_args},
+    }
+    assert gci._decide_agy(p4_call, json.dumps(p4_call))["decision"] == "allow"
+    p4_wrong_parent = {
+        "conversationId": p4_slot,
+        "artifactDirectoryPath": str(p4_brain),
+        "toolCall": {
+            "id": "rec-1",
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"},
+        },
+    }
+    p4_wrong_out = gci._decide_agy(p4_wrong_parent, json.dumps(p4_wrong_parent))
+    assert p4_wrong_out["decision"] == "deny"
+    assert "does not match the evicted slot owner" in p4_wrong_out["reason"]
+    # Stop (without `in_flight_call_id`) still treats an unfinished trailing onboard batch as inconclusive:
+    assert she._recover_agy_identity_with_status(
+        {"conversationId": p4_slot, "artifactDirectoryPath": str(p4_brain)}, workspace=tmp_path, slot=p4_slot
+    ) == she._RECOVER_INCONCLUSIVE
+
+    # 5) Codex P1 #5 & P2 #6: Idle slot (`is_idle == True`, `prior_process: False` on disk):
+    #    - Unscoped refusal from `sync_state()` (whose proof was NEVER auto-injected because the slot is idle!)
+    #      does NOT evict the idle binding in either PreToolUse or Stop!
+    #    - Explicit matching-CSID refusal (`sync_state(client_session_id=CSID)`) DOES evict the idle binding in
+    #      BOTH PreToolUse and Stop, blocking an unrelated-parent recovery mint in PreToolUse!
+    monkeypatch.setattr("binding_activity.is_idle", lambda *_a, **_kw: True)
+    idle6_slot = f"{SLOT}-r37-idle-unscoped"
+    _seed_home_slot_cache(tmp_path, idle6_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    idle6_brain, idle6_tr = _trusted_agy_paths(tmp_path, monkeypatch, idle6_slot)
+    _append(
+        idle6_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "unscoped sync on idle"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-unscoped", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"refused": True, "error_code": "IDENTITY_REQUIRED"}),
+        },
+    )
+    idle6_ws = tmp_path / "idle6_ws"
+    idle6_ws.mkdir()
+    assert (
+        she._recover_agy_identity_with_status(
+            {"conversationId": idle6_slot, "artifactDirectoryPath": str(idle6_brain)},
+            workspace=idle6_ws,
+            slot=idle6_slot,
+        )
+        == she._RECOVER_NONE
+    )
+    idle6_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(idle6_slot)).read_text(encoding="utf-8"))
+    assert idle6_disk.get("prior_process") is not True
+
+    idle5_slot = f"{SLOT}-r37-idle-explicit-evict"
+    _seed_home_slot_cache(tmp_path, idle5_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    idle5_brain, idle5_tr = _trusted_agy_paths(tmp_path, monkeypatch, idle5_slot)
+    _append(
+        idle5_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "explicit csid on idle"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "sy-exp", "name": "mcp_unitares-governance_sync_state", "args": {"client_session_id": CSID}}
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    bad_parent_call = {
+        "conversationId": idle5_slot,
+        "artifactDirectoryPath": str(idle5_brain),
+        "toolCall": {
+            "id": "m-bad-p",
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": uuid_c, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(bad_parent_call, json.dumps(bad_parent_call))["decision"] == "deny"
+    good_parent_call = {
+        "conversationId": idle5_slot,
+        "artifactDirectoryPath": str(idle5_brain),
+        "toolCall": {
+            "id": "m-good-p",
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(good_parent_call, json.dumps(good_parent_call))["decision"] == "allow"
+    assert uuid_b != uuid_c
+
+    # 7) Codex P2 #7: Wrapped shell argv (`["env", "bash", "-c", ...]`) with variable-expanded redirect
+    #    destination is withheld as `ambiguous_shell=True`, matching shell-string classification!
+    for argv_redir_cmd in (
+        ["env", "bash", "-c", "OUT=tests/test_x.py; pytest tests/test_a.py 2>$OUT"],
+        ["env", "OUT=tests/test_x.py", "bash", "-c", "pytest tests/test_a.py 2>$OUT"],
+    ):
+        v_ar = to.classify_test_command(
+            command=argv_redir_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r37:argv-redir",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_ar["emit"] == "none", f"falsely emitted {argv_redir_cmd}: {v_ar}"

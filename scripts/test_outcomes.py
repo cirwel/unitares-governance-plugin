@@ -109,6 +109,8 @@ from stop_hook_event import (  # noqa: E402
     _is_agy_stop_hook_block,
     _open_regular_transcript_fd,
     _parse_onboard_json_lines,
+    _read_agy_full_spilled_text,
+    _extract_agy_step_timestamp_iso,
     _unwrap_agy_arg_string,
     _unwrap_agy_system_message_strict,
     _unwrap_json_text_blocks,
@@ -2192,13 +2194,14 @@ def _inspect_clause(
                     base_env,
                     env_ambiguous,
                 )
+            sub_stripped, sub_heredocs, sub_oversized = _strip_heredocs(rest[1])
             (
                 sub_clauses,
                 sub_ops,
                 sub_redirs,
                 sub_cmd_subst,
                 sub_var_exp,
-            ) = _split_shell_clauses_with_redirects(rest[1])
+            ) = _split_shell_clauses_with_redirects(sub_stripped)
             kinds: set[str] = set()
             runner: str | None = None
             t_count = 0
@@ -2206,11 +2209,17 @@ def _inspect_clause(
             scopes: list[str] = []
             non_exec = False
             inner_ambig = (
-                untrusted_env
+                sub_oversized
+                or untrusted_env
                 or sub_cmd_subst
                 or bool(sub_ops & {"|", "||", "&", "("})
             )
             written: set[str] = set(sub_redirs)
+            for sub_p, sub_b in sub_heredocs:
+                _, _, sub_pref_redirs, _spcs, _spve = _split_shell_clauses_with_redirects(sub_p)
+                written.update(sub_pref_redirs)
+                if _WRITE_CALL.search(sub_b):
+                    written.update(_extract_py_paths_linear(sub_b))
             sub_cwd = working_cwd
             sub_unknown = cwd_unknown
             sub_env = dict(clause_env)
@@ -2255,7 +2264,16 @@ def _inspect_clause(
                 non_exec = non_exec or sne
                 inner_ambig = inner_ambig or sia
                 written.update(sw)
-            inner_ambig = bool(inner_ambig or t_count > 1 or sub_clause_after_test)
+            has_unexpanded_sub_redir = any(
+                any(ch in p for ch in ("$", "`", "*", "?", "["))
+                for p in written
+            )
+            inner_ambig = bool(
+                inner_ambig
+                or has_unexpanded_sub_redir
+                or t_count > 1
+                or sub_clause_after_test
+            )
             return (
                 (kinds or {"setup"}),
                 runner,
@@ -2648,8 +2666,18 @@ def extract_command_metadata(
             cwd_unknown=init_cwd_unknown,
             require_cwd_for_scope=require_cwd_for_scope,
         )
+        has_unexpanded_argv_redir = any(
+            any(ch in p for ch in ("$", "`", "*", "?", "["))
+            for p in cw
+        )
         written = {p for p in cw if _is_real_tree_write_target(p)}
-        is_ambig = bool(("other" in ck) or cia or ctc > 1 or argv_oversized)
+        is_ambig = bool(
+            ("other" in ck)
+            or cia
+            or has_unexpanded_argv_redir
+            or ctc > 1
+            or argv_oversized
+        )
         return {
             "has_test_cmd": "test" in ck,
             "test_clause_count": ctc,
@@ -3584,6 +3612,49 @@ def _parse_valid_binding_json_lines(
     for raw_obj in decoded_objs:
         if _binding_json_is_refused(raw_obj):
             return None
+        chk_canon = (
+            raw_obj.get("raw_governance")
+            if isinstance(raw_obj.get("raw_governance"), dict)
+            else {}
+        )
+        chk_bound_id = (
+            raw_obj.get("bound_identity")
+            if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict))
+            else {}
+        )
+        chk_canon_bound_id = (
+            chk_canon.get("bound_identity")
+            if (tool_hint == "bind_session" and isinstance(chk_canon.get("bound_identity"), dict))
+            else {}
+        )
+        chk_uuids = [
+            v.strip()
+            for v in (
+                raw_obj.get("agent_uuid"),
+                raw_obj.get("uuid"),
+                chk_canon.get("agent_uuid"),
+                chk_canon.get("uuid"),
+                chk_bound_id.get("agent_uuid"),
+                chk_bound_id.get("uuid"),
+                chk_canon_bound_id.get("agent_uuid"),
+                chk_canon_bound_id.get("uuid"),
+            )
+            if isinstance(v, str) and v.strip()
+        ]
+        if len(set(chk_uuids)) > 1:
+            return None
+        chk_csids = [
+            v.strip()
+            for v in (
+                raw_obj.get("client_session_id"),
+                chk_canon.get("client_session_id"),
+                chk_bound_id.get("client_session_id"),
+                chk_canon_bound_id.get("client_session_id"),
+            )
+            if isinstance(v, str) and v.strip()
+        ]
+        if len(set(chk_csids)) > 1:
+            return None
 
     parsed_results: list[dict[str, Any]] = []
     for raw_obj in decoded_objs:
@@ -3630,6 +3701,18 @@ def _parse_valid_binding_json_lines(
                     bad_id_field = True
                     break
             if bad_id_field:
+                continue
+            exp_c_vals = [
+                v.strip()
+                for v in (
+                    raw_obj.get("client_session_id"),
+                    canon.get("client_session_id"),
+                    bound_id.get("client_session_id"),
+                    canon_bound_id.get("client_session_id"),
+                )
+                if isinstance(v, str) and v.strip()
+            ]
+            if exp_c_vals:
                 continue
             has_err = bool(
                 str(
@@ -3853,37 +3936,38 @@ def _extract_valid_agy_binding_response(
     if entry.get("status") in {"RUNNING", "ERROR"} or entry.get("error"):
         return None
     content = str(entry.get("content") or "")
-    if content:
-        for raw_obj in _extract_top_level_json_dicts(content):
-            if _binding_json_is_refused(raw_obj):
-                return None
-    resp = _extract_onboard_response_from_generic(
-        entry,
-        transcript_path,
+    if not content.strip():
+        return None
+    is_spilled, spilled_text = _read_agy_full_spilled_text(content, transcript_path)
+    if is_spilled:
+        if spilled_text is None:
+            return None
+        effective_content = spilled_text
+    else:
+        effective_content = content
+    for raw_obj in _extract_top_level_json_dicts(effective_content):
+        if _binding_json_is_refused(raw_obj):
+            return None
+    step_ts = _extract_agy_step_timestamp_iso(entry)
+    resp = _parse_onboard_json_lines(
+        effective_content,
         fallback_csid=fallback_csid,
         allow_bound_identity=(tool_hint == "bind_session"),
     )
     if resp is not None:
+        if step_ts:
+            resp["_step_bound_at"] = step_ts
         return resp
-    if allow_empty_csid and content:
-        inline_empty = _parse_valid_binding_json_lines(
-            content,
+    if allow_empty_csid:
+        empty_resp = _parse_valid_binding_json_lines(
+            effective_content,
             fallback_csid=fallback_csid,
             allow_empty_csid=True,
             tool_hint=tool_hint,
         )
-        if inline_empty is not None:
-            return inline_empty
-        if transcript_path and "file://" in content:
-            head_sp, tail_sp = _read_agy_spilled_head_and_tail(content, transcript_path)
-            spilled_comb = f"{head_sp}\n{tail_sp}" if (head_sp or tail_sp) else ""
-            if spilled_comb:
-                return _parse_valid_binding_json_lines(
-                    spilled_comb,
-                    fallback_csid=fallback_csid,
-                    allow_empty_csid=True,
-                    tool_hint=tool_hint,
-                )
+        if empty_resp is not None and step_ts:
+            empty_resp["_step_bound_at"] = step_ts
+        return empty_resp
     return None
 
 
@@ -4497,7 +4581,18 @@ def collect_codex_commands(
             if isinstance(previous.get("disabled_tail_sha256"), str)
             else ""
         )
-        raw_prev_dis = previous.get("disabled_skip_until_offset", 0) if same else 0
+        raw_any_prev_dis = previous.get("disabled_skip_until_offset", 0)
+        had_prior_dis = bool(
+            prev_dis_fsize > 0
+            or prev_dis_incomplete
+            or prev_dis_pending_eof
+            or (
+                isinstance(raw_any_prev_dis, int)
+                and not isinstance(raw_any_prev_dis, bool)
+                and raw_any_prev_dis > 0
+            )
+        )
+        raw_prev_dis = raw_any_prev_dis if same else 0
         prev_disabled_skip = (
             raw_prev_dis
             if isinstance(raw_prev_dis, int) and not isinstance(raw_prev_dis, bool) and 0 <= raw_prev_dis <= info.st_size
@@ -4516,7 +4611,7 @@ def collect_codex_commands(
                 if hashlib.sha256(rot_tail).hexdigest()[:32] == prev_dis_tail_sha:
                     prev_disabled_skip = max(prev_disabled_skip, prev_dis_fsize)
                     rot_prefix_matched = True
-            if not rot_prefix_matched and prev_dis_incomplete:
+            if not rot_prefix_matched and had_prior_dis:
                 prev_disabled_skip = max(prev_disabled_skip, info.st_size)
         disabled_skip_until = (
             max(prev_disabled_skip, info.st_size)
@@ -4610,6 +4705,12 @@ def collect_codex_commands(
         if isinstance(previous.get("completed"), list)
         else []
     )
+    disabled_agy_sigs = (
+        [str(x) for x in previous.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
+        if isinstance(previous.get("disabled_agy_sigs"), list)
+        else []
+    )
+    disabled_agy_sig_set = set(disabled_agy_sigs)
     known_turn_ids = (
         [str(x) for x in previous.get("known_turn_ids", []) if isinstance(x, str) and x][
             -MAX_TRACKED_TURNS:
@@ -6056,7 +6157,18 @@ def collect_agy_commands(
             if isinstance(previous.get("disabled_tail_sha256"), str)
             else ""
         )
-        raw_prev_agy_dis = previous.get("disabled_skip_until_offset", 0) if same else 0
+        raw_any_prev_agy_dis = previous.get("disabled_skip_until_offset", 0)
+        had_prior_agy_dis = bool(
+            prev_agy_dis_fsize > 0
+            or prev_agy_dis_inc
+            or prev_agy_dis_pending_eof
+            or (
+                isinstance(raw_any_prev_agy_dis, int)
+                and not isinstance(raw_any_prev_agy_dis, bool)
+                and raw_any_prev_agy_dis > 0
+            )
+        )
+        raw_prev_agy_dis = raw_any_prev_agy_dis if same else 0
         prev_agy_disabled_skip = (
             raw_prev_agy_dis
             if isinstance(raw_prev_agy_dis, int)
@@ -6079,7 +6191,7 @@ def collect_agy_commands(
                 if hashlib.sha256(rot_agy_tail).hexdigest()[:32] == prev_agy_dis_sha:
                     prev_agy_disabled_skip = max(prev_agy_disabled_skip, prev_agy_dis_fsize)
                     rot_agy_prefix_matched = True
-            if not rot_agy_prefix_matched and prev_agy_dis_inc:
+            if not rot_agy_prefix_matched and had_prior_agy_dis:
                 prev_agy_disabled_skip = max(prev_agy_disabled_skip, info.st_size)
         disabled_skip_until = (
             max(prev_agy_disabled_skip, info.st_size)
@@ -6162,6 +6274,12 @@ def collect_agy_commands(
         if isinstance(previous.get("completed"), list)
         else []
     )
+    disabled_agy_sigs = (
+        [str(x) for x in previous.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
+        if isinstance(previous.get("disabled_agy_sigs"), list)
+        else []
+    )
+    disabled_agy_sig_set = set(disabled_agy_sigs)
     pending_tasks = (
         {
             str(k): _coerce_command_metadata(v)
@@ -6483,6 +6601,8 @@ def collect_agy_commands(
         st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = agy_dis_fsize if keep_agy_dis_fp else 0
         st_dict["disabled_tail_sha256"] = agy_dis_sha if keep_agy_dis_fp else ""
+        if disabled_agy_sigs:
+            st_dict["disabled_agy_sigs"] = disabled_agy_sigs[-MAX_COMPLETED_TEST_IDS:]
         if "last_folded_disabled_marker_id" in previous:
             st_dict["last_folded_disabled_marker_id"] = previous[
                 "last_folded_disabled_marker_id"
@@ -7214,6 +7334,17 @@ def collect_agy_commands(
                 meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
                 meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+            dis_cmd_sig = hashlib.sha256(
+                f"dis:{generic_idx}:{meta_hash}:{content_hash}".encode("utf-8")
+            ).hexdigest()[:24]
+            is_in_disabled_span = bool(
+                skip_watermark_only
+                or batch_planner_start < disabled_skip_until
+                or abs_start < disabled_skip_until
+            )
+            if is_in_disabled_span and dis_cmd_sig not in disabled_agy_sig_set:
+                disabled_agy_sig_set.add(dis_cmd_sig)
+                disabled_agy_sigs.append(dis_cmd_sig)
             if curr_step is not None:
                 call_sig = f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
             else:
@@ -7221,7 +7352,7 @@ def collect_agy_commands(
                     f"g:span:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}"
                 )
             key = hashlib.sha256(call_sig.encode("utf-8")).hexdigest()
-            if key in seen:
+            if key in seen or dis_cmd_sig in disabled_agy_sig_set:
                 if (
                     not pending_batch
                     and not pending_onboard_batch
@@ -7493,6 +7624,7 @@ def _collect_and_classify_unlocked(
                 "disabled_pending_eof",
                 "disabled_file_size",
                 "disabled_tail_sha256",
+                "disabled_agy_sigs",
                 "last_folded_disabled_marker_id",
                 "disabled_turn_ids",
                 "excluded_turn_ids",
@@ -7554,6 +7686,11 @@ def _collect_and_classify_unlocked(
             "disabled_pending_eof": bool(state.get("disabled_pending_eof") is True),
             "disabled_file_size": state.get("disabled_file_size", 0),
             "disabled_tail_sha256": state.get("disabled_tail_sha256", ""),
+            "disabled_agy_sigs": (
+                [str(x) for x in state.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
+                if isinstance(state.get("disabled_agy_sigs"), list)
+                else []
+            ),
             "cold_gap_scan": bool(state.get("cold_gap_scan") is True),
             "cold_last_turn_id": state.get("cold_last_turn_id", ""),
             "cold_last_turn_start": state.get("cold_last_turn_start", 0),

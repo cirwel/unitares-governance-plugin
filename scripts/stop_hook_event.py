@@ -1577,6 +1577,8 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
 
 
 _MAX_JSON_EXTRACT_CHARS = 8 * 1024 * 1024
+_JSON_OBJ_START_RE = re.compile(r'^\{\s*(?:"|\})')
+_JSON_ARR_START_RE = re.compile(r'^\[\s*(?:[\{"\[]|$)')
 
 
 def _extract_top_level_json_dicts(
@@ -1588,19 +1590,25 @@ def _extract_top_level_json_dicts(
     if not isinstance(content, str) or ("{" not in content and "[" not in content):
         return []
     front_truncated = len(content) > _MAX_JSON_EXTRACT_CHARS
+    saw_truncated_json = front_truncated
     text = content[-_MAX_JSON_EXTRACT_CHARS:] if front_truncated else content
     stripped_all = text.strip()
-    if stripped_all.startswith("[") and stripped_all.endswith("]"):
-        try:
-            arr = json.loads(stripped_all)
-        except (ValueError, RecursionError):
-            arr = None
-        if isinstance(arr, list):
-            unwrapped_arr = _unwrap_json_text_blocks(arr, _depth + 1)
-            if unwrapped_arr:
-                if front_truncated:
-                    return [{**d, "_outer_envelope_failed": True} for d in unwrapped_arr]
-                return unwrapped_arr
+    if stripped_all.startswith("["):
+        if stripped_all.endswith("]"):
+            try:
+                arr = json.loads(stripped_all)
+            except (ValueError, RecursionError):
+                arr = None
+            if isinstance(arr, list):
+                unwrapped_arr = _unwrap_json_text_blocks(arr, _depth + 1)
+                if unwrapped_arr:
+                    if saw_truncated_json:
+                        return [{**d, "_outer_envelope_failed": True} for d in unwrapped_arr]
+                    return unwrapped_arr
+            elif _JSON_ARR_START_RE.match(stripped_all):
+                saw_truncated_json = True
+        elif _JSON_ARR_START_RE.match(stripped_all):
+            saw_truncated_json = True
     if "{" not in text:
         return []
     decoder = json.JSONDecoder()
@@ -1615,6 +1623,8 @@ def _extract_top_level_json_dicts(
         try:
             parsed, end_pos = decoder.raw_decode(text, brace)
         except (ValueError, RecursionError):
+            if _JSON_OBJ_START_RE.match(text[brace:]):
+                saw_truncated_json = True
             decode_failures += 1
             if decode_failures > 64:
                 for line in text[brace:].splitlines():
@@ -1637,7 +1647,7 @@ def _extract_top_level_json_dicts(
         else:
             pos = brace + 1
     objs.reverse()
-    if front_truncated:
+    if saw_truncated_json:
         return [{**d, "_outer_envelope_failed": True} for d in objs]
     return objs
 
@@ -2337,6 +2347,59 @@ def _extract_agy_step_timestamp_iso(entry: Mapping[str, Any]) -> str:
     return ""
 
 
+def _read_agy_full_spilled_text(
+    content: str, transcript_path: str
+) -> tuple[bool, str | None]:
+    """Return ``(is_spilled, full_spilled_text_or_None)`` for an Antigravity step."""
+    if "file://" not in content:
+        return False, None
+    match = _SPILLED_FILE_RE.search(content)
+    if not match:
+        return False, None
+    if not transcript_path:
+        return True, None
+    spilled_path = match.group(1).rstrip(".,;:)")
+    spilled_cand = Path(spilled_path)
+    if (
+        not spilled_path
+        or ".." in spilled_cand.parts
+        or spilled_cand.is_symlink()
+    ):
+        return True, None
+    try:
+        steps_root = Path(os.path.realpath(transcript_path)).parent.parent / "steps"
+        spilled_real = Path(os.path.realpath(spilled_path))
+        if steps_root not in spilled_real.parents:
+            return True, None
+        if not _dir_is_safe_owned(steps_root) or not _dir_is_safe_owned(spilled_real.parent):
+            return True, None
+        fd = _open_regular_transcript_fd(spilled_path, check_write_bits=True)
+        if fd is None:
+            return True, None
+        try:
+            st_sp = os.fstat(fd)
+            if st_sp.st_size > _MAX_JSON_EXTRACT_CHARS:
+                return True, None
+            chunks: list[bytes] = []
+            total = 0
+            while total <= _MAX_JSON_EXTRACT_CHARS:
+                chunk = os.read(fd, min(65536, _MAX_JSON_EXTRACT_CHARS + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            if total > _MAX_JSON_EXTRACT_CHARS:
+                return True, None
+            return True, b"".join(chunks).decode("utf-8", errors="replace")
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    except OSError:
+        return True, None
+
+
 def _extract_onboard_response_from_generic(
     entry: Mapping[str, Any],
     transcript_path: str = "",
@@ -2351,53 +2414,26 @@ def _extract_onboard_response_from_generic(
     if not isinstance(content, str) or not content.strip():
         return None
     step_ts = _extract_agy_step_timestamp_iso(entry)
+    is_spilled, spilled_text = _read_agy_full_spilled_text(content, transcript_path)
+    if is_spilled:
+        if spilled_text is None:
+            return None
+        parsed_spill = _parse_onboard_json_lines(
+            spilled_text,
+            fallback_csid=fallback_csid,
+            allow_bound_identity=allow_bound_identity,
+        )
+        if parsed_spill is not None and step_ts:
+            parsed_spill["_step_bound_at"] = step_ts
+        return parsed_spill
     inline = _parse_onboard_json_lines(
         content,
         fallback_csid=fallback_csid,
         allow_bound_identity=allow_bound_identity,
     )
-    if inline is not None:
-        if step_ts:
-            inline["_step_bound_at"] = step_ts
-        return inline
-    if transcript_path and "file://" in content:
-        match = _SPILLED_FILE_RE.search(content)
-        if match:
-            spilled_path = match.group(1).rstrip(".,;:)")
-            spilled_cand = Path(spilled_path)
-            if (
-                spilled_path
-                and ".." not in spilled_cand.parts
-                and not spilled_cand.is_symlink()
-            ):
-                try:
-                    steps_root = Path(os.path.realpath(transcript_path)).parent.parent / "steps"
-                    spilled_real = Path(os.path.realpath(spilled_path))
-                    if steps_root in spilled_real.parents:
-                        fd = _open_regular_transcript_fd(
-                            spilled_path, check_write_bits=True
-                        )
-                        if fd is not None:
-                            try:
-                                spilled_text = os.read(fd, _TRANSCRIPT_TAIL_BYTES).decode(
-                                    "utf-8", errors="replace"
-                                )
-                            finally:
-                                try:
-                                    os.close(fd)
-                                except OSError:
-                                    pass
-                            parsed_spill = _parse_onboard_json_lines(
-                                spilled_text,
-                                fallback_csid=fallback_csid,
-                                allow_bound_identity=allow_bound_identity,
-                            )
-                            if parsed_spill is not None and step_ts:
-                                parsed_spill["_step_bound_at"] = step_ts
-                            return parsed_spill
-                except OSError:
-                    return None
-    return None
+    if inline is not None and step_ts:
+        inline["_step_bound_at"] = step_ts
+    return inline
 
 
 def _agy_turn_mint_marker_path(slot: str) -> Path:
@@ -2452,6 +2488,8 @@ def _inspect_current_turn_agy_onboards_internal(
     require_slot_bound: bool = False,
     workspace: str | Path | None = None,
     slot_already_live: bool = False,
+    in_flight_call_id: str = "",
+    in_flight_tool_suffix: str = "",
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     if _has_conflicting_agy_slot_ids(payload):
@@ -2549,6 +2587,7 @@ def _inspect_current_turn_agy_onboards_internal(
     refusal_steps: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
     pending_gov_calls: dict[int, tuple[str, bool]] = {}
+    last_batch_call_ids: dict[int, str] = {}
     prev_batch_step: int | None = None
     allow_stepless_single = False
     generic_idx = 0
@@ -2577,9 +2616,13 @@ def _inspect_current_turn_agy_onboards_internal(
             pending_meta = _agy_driver_onboard_call_meta(entry)
             raw_calls = entry.get("tool_calls")
             pending_gov_calls = {}
+            last_batch_call_ids = {}
             if isinstance(raw_calls, list):
                 for c_i, c_obj in enumerate(raw_calls):
                     if isinstance(c_obj, Mapping):
+                        cid_v = _strict_str_id(c_obj.get("id") or c_obj.get("toolUseId"))
+                        if cid_v:
+                            last_batch_call_ids[c_i] = cid_v
                         is_gov, sent_csid, auto_inj = _agy_governance_call_sent_csid(c_obj)
                         if is_gov:
                             pending_gov_calls[c_i] = (sent_csid, auto_inj)
@@ -2595,6 +2638,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         batch_discontinuity = True
                     pending_meta.clear()
                     pending_gov_calls.clear()
+                    last_batch_call_ids.clear()
             continue
 
         if pending_meta or pending_gov_calls:
@@ -2606,6 +2650,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         batch_discontinuity = True
                     pending_meta.clear()
                     pending_gov_calls.clear()
+                    last_batch_call_ids.clear()
             elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
@@ -2617,6 +2662,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     batch_discontinuity = True
                 pending_meta.clear()
                 pending_gov_calls.clear()
+                last_batch_call_ids.clear()
                 prev_batch_step = None
             else:
                 prev_batch_step = curr_step
@@ -2756,7 +2802,31 @@ def _inspect_current_turn_agy_onboards_internal(
             generic_idx += 1
 
     if _has_binding_pending(pending_meta):
-        batch_discontinuity = True
+        trailing_self_idx: int | None = None
+        clean_if_id = _strict_str_id(in_flight_call_id)
+        clean_if_suf = _strict_str_id(in_flight_tool_suffix).casefold()
+        if not has_partial_eof_write and (clean_if_id or clean_if_suf):
+            if clean_if_id:
+                for c_idx, cid_val in last_batch_call_ids.items():
+                    if c_idx >= generic_idx and cid_val == clean_if_id:
+                        trailing_self_idx = c_idx
+                        break
+            if trailing_self_idx is None and clean_if_suf and (
+                not clean_if_id or not last_batch_call_ids
+            ):
+                m_cur = pending_meta.get(generic_idx)
+                if m_cur is not None and m_cur.get("tool") == clean_if_suf:
+                    trailing_self_idx = generic_idx
+                elif clean_if_suf not in _AGY_ONBOARD_TOOLS:
+                    trailing_self_idx = generic_idx
+        if trailing_self_idx is not None:
+            prior_pending = {
+                k: v for k, v in pending_meta.items() if k < trailing_self_idx
+            }
+            if _has_binding_pending(prior_pending):
+                batch_discontinuity = True
+        else:
+            batch_discontinuity = True
 
     return _AgyTurnOnboardInspection(
         candidates=candidates,
@@ -3028,6 +3098,7 @@ def resolve_agy_turn_candidates(
                 )
                 input_matches = bool(
                     ref_step.get("auto_injects_csid")
+                    and not state_inherited
                     and not same_batch
                     and not unverifiable_auto_origin
                 )
