@@ -651,17 +651,22 @@ def _read_agy_transcript_tail(
         if check_subagent and start == 0:
             first_line = lines[0] if lines else b""
         has_partial_eof_write = False
+        partial_eof_bytes = b""
         if data and not data.endswith(b"\n") and lines:
             if start > 0 and len(lines) == 1:
                 has_partial_eof_write = True
+                partial_eof_bytes = lines[-1]
             elif _decode_agy_transcript_line(lines[-1]) is None:
                 # Strip an in-progress unterminated write at EOF (e.g. during PreToolUse);
                 # newline-terminated corrupt lines remain in ``lines`` and fail closed.
                 has_partial_eof_write = True
+                partial_eof_bytes = lines[-1]
                 lines = lines[:-1]
         if start > 0:
             lines = lines[1:]
         is_subagent = _is_subagent_first_line(first_line) if check_subagent else False
+        if has_partial_eof_write and b'"GENERIC"' in partial_eof_bytes:
+            has_partial_eof_write = "generic"  # type: ignore[assignment]
         return lines, start > 0, is_subagent, path, has_partial_eof_write
     return None
 
@@ -2548,7 +2553,6 @@ def _parse_onboard_json_lines(
             elif not first["_positive_mint"] and first.get("_identity_status") == "created":
                 first["_identity_status"] = str(other.get("_identity_status") or "")
     return first
-    return None
 
 
 def _extract_agy_step_timestamp_iso(entry: Mapping[str, Any]) -> str:
@@ -2758,7 +2762,11 @@ def _inspect_current_turn_agy_onboards_internal(
             truncated_without_start=False,
             last_step=None,
         )
-    lines, truncated_at_start, _is_subagent, transcript_path_used, has_partial_eof_write = tail
+    lines, truncated_at_start, _is_subagent, transcript_path_used, raw_partial_eof = tail
+    has_partial_eof_write = bool(raw_partial_eof)
+    partial_eof_is_generic = raw_partial_eof == "generic" or (
+        has_partial_eof_write and truncated_at_start and not lines
+    )
     (
         turn_entries,
         found_turn_start,
@@ -2781,7 +2789,7 @@ def _inspect_current_turn_agy_onboards_internal(
             candidates=[],
             failed_attempts=[],
             turn_boundary_step=turn_boundary_step,
-            corrupt_or_gapped=slice_corrupt_or_gapped,
+            corrupt_or_gapped=slice_corrupt_or_gapped or partial_eof_is_generic,
             has_partial_eof_write=has_partial_eof_write,
             truncated_without_start=truncated_without_start,
             last_step=last_step,
@@ -3040,6 +3048,9 @@ def _inspect_current_turn_agy_onboards_internal(
                 if not pending_meta and not pending_gov_calls:
                     prev_batch_step = None
             generic_idx += 1
+
+    if has_partial_eof_write and (partial_eof_is_generic or bool(pending_gov_calls)):
+        batch_discontinuity = True
 
     if _has_binding_pending(pending_meta):
         trailing_self_idx: int | None = None

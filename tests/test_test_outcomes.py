@@ -116,7 +116,6 @@ def _seed_home_slot_cache(
 def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(
     tmp_path: Path,
 ):
-    # 1. Heredoc-only mention of pytest is not a test run; quoted bit-shifts do not swallow lines.
     v_heredoc = to.classify_test_command(
         command="cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF",
         output="",
@@ -129,7 +128,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_heredoc["kind"] == "not_a_test_run"
     assert v_heredoc["suppress_reason"] == "pytest_only_inside_heredoc"
 
-    # 2. Combined short flags (-xvs, -rA, -n4) preserve targets!
     v_short = to.classify_test_command(
         command="pytest -xvs -rA -n4 tests/test_bits.py",
         output="3 passed in 0.10s\n",
@@ -140,7 +138,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_short["emit"] == "test_passed"
     assert v_short["targets"] == ["tests/test_bits.py"]
 
-    # 3. >16 KB `[test-cache] HIT` replay with trailing `140 passed` summary is STILL withheld!
     long_cache_replay = (
         "[test-cache] HIT — full (cached 3m ago)\n"
         + ("warning line\n" * 2000)
@@ -157,7 +154,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_long_hit["emit"] == "none"
     assert v_long_hit["suppress_reason"] == "test_cache_hit"
 
-    # `[test-cache] MISS` followed by passing pytest DOES emit test_passed!
     v_miss = to.classify_test_command(
         command="./scripts/dev/test-cache.sh --quick -- -m smoke",
         output="[test-cache] MISS — running pytest\n===== 140 passed in 9.80s =====\n",
@@ -168,7 +164,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_miss["emit"] == "test_passed"
     assert v_miss["passed"] == 140
 
-    # 4. Passing `pytest -s` printing nested `FAILED ...` or nested summary line is withheld as ambiguous_output (never false test_failed!).
     v_nested = to.classify_test_command(
         command="pytest -s tests/test_meta.py",
         output="FAILED tests/test_inner.py::test_x\n1 failed in 0.02s\n5 passed in 0.40s\n",
@@ -179,7 +174,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_nested["emit"] == "none"
     assert v_nested["kind"] == "ambiguous_output"
 
-    # 5. `-k login` failure is NOT resolved by `-k logout` pass on the same file!
     v_k_fail = to.classify_test_command(
         command="pytest tests/test_user.py -k login -q",
         output="1 failed in 0.20s\n",
@@ -211,10 +205,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
     assert v_k_same["emit"] == "test_passed"
     assert v_k_same["resolved_after_s"] == pytest.approx(25.0)
 
-    # 6. Parameterized node IDs (`test_login[first]` vs `test_login[second]`) keep
-    # sanitized `targets` without parameter literals while maintaining distinct
-    # resolution `scope_keys`, and compound multi-pytest chains (`pytest A && pytest B`)
-    # are withheld as ambiguous_compound rather than blaming B for A's failure!
     v_param_fail = to.classify_test_command(
         command="pytest tests/test_user.py::test_login[first] -q",
         output="1 failed in 0.10s\n",
@@ -260,8 +250,6 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
 def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # 1. Base64-padded bare token (`dGVzdA==`) in UNITARES_OPERATOR_TOKEN_FILE is honored,
-    # and an unreadable/empty explicit token file does NOT fall back to default secrets.env!
     monkeypatch.delenv("UNITARES_OPERATOR_TOKEN", raising=False)
     xdg = tmp_path / "xdg"
     fallback_file = xdg / "unitares" / "secrets.env"
@@ -279,8 +267,6 @@ def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN_FILE", str(tmp_path / "missing.tok"))
     assert to.resolve_operator_token(tmp_path) == ""
 
-    # 2. Both spaced (`--client-secret 2>/dev/null`) and attached (`--client-secret</dev/null`)
-    # unknown flags fail closed to targets=[]!
     for cmd in (
         "pytest --client-secret 2>/dev/null secret_test.py tests/test_auth.py",
         "pytest --client-secret</dev/null secret_test.py tests/test_auth.py",
@@ -324,8 +310,6 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
     )
     assert len(delivered) == 1
 
-    # Mid-turn rebind EVEN AFTER a new `task_started` (identity A started a new turn,
-    # ran `c_mid`, and then the slot rebound to B before Stop): B must NOT receive A's `c_mid`!
     _append(
         codex_transcript,
         {"type": "event_msg", "payload": {"type": "task_started"}},
@@ -349,7 +333,6 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
     )
     assert len(delivered) == 1
 
-    # Next turn under B (`task_started` strictly after watermark) emits B's `c_b` cleanly!
     _append(
         codex_transcript,
         {"type": "event_msg", "payload": {"type": "task_started"}},
@@ -393,7 +376,6 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
             "exit_code": 1,
             "content": "Command exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n",
         },
-        # Stop-hook block inside the turn, followed by a rebind before final Stop:
         {
             "step_index": 4,
             "type": "SYSTEM_MESSAGE",
@@ -415,7 +397,6 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
     )
     payload_dict = {"conversationId": SLOT, "artifactDirectoryPath": str(brain_slot)}
 
-    # Deadline expiry mid-scan on agy leaves cursor before PLANNER_RESPONSE so nothing is lost:
     inv_exp, st_exp = to.collect_agy_commands(
         payload_dict, {}, slot=SLOT, deadline=time.monotonic() - 1.0
     )
@@ -423,7 +404,6 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
     inv_ok, _ = to.collect_agy_commands(
         payload_dict, st_exp, slot=SLOT, deadline=time.monotonic() + 5.0
     )
-    # Only post-block `tests/test_post_block.py` is collected (pre-block run is excluded)!
     assert len(inv_ok) == 1
     assert inv_ok[0]["command"]["targets"] == ["tests/test_post_block.py"]
 
@@ -449,8 +429,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     )
     os.chmod(spill_file, 0o600)
 
-    # 1) High step_index (500+) inside a small tail window, real `Created At:`/`Completed At:`
-    #    spilled output header, plus a background task launch at step 504:
     _append(
         transcript,
         {"step_index": 500, "type": "USER_INPUT", "content": "run tests"},
@@ -490,7 +468,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     )
     payload_dict = {"conversationId": SLOT, "artifactDirectoryPath": str(brain_slot)}
 
-    # Small read_bound forces win_start > 0 while step_index is 500+:
     inv1, st1 = to.collect_agy_commands(payload_dict, {}, slot=SLOT, read_bound=4096)
     assert len(inv1) == 1
     assert inv1[0]["command"]["targets"] == ["tests/test_spilled.py"]
@@ -498,7 +475,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert "9 passed in 0.44s" in inv1[0]["output"]
     assert f"{SLOT}/task-504" in st1["pending_tasks"]
 
-    # Commit Turn 1 via advance_and_classify:
     _seed_home_slot_cache(tmp_path, SLOT)
     emitted1, _, _ = to.advance_and_classify(
         payload_dict, SLOT, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID
@@ -506,7 +482,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert len(emitted1) == 1
     assert emitted1[0][1]["emit"] == "test_passed"
 
-    # 2) Background task completion wakes the agent as the boundary SYSTEM_MESSAGE of Turn 2:
     _append(
         transcript,
         {
@@ -523,7 +498,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
         {"step_index": 507, "type": "PLANNER_RESPONSE", "content": "Background tests passed."},
     )
 
-    # Simulate budget exhaustion right before classification (collection runs, classification rolls back):
     real_collect = to.collect_agy_commands
 
     def collect_then_expire(*args, **kwargs):
@@ -544,7 +518,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert emitted_expired == []
     monkeypatch.setattr(to, "collect_agy_commands", real_collect)
 
-    # Replay with normal budget: rolled-back pending_tasks still has task-504 and emits cleanly!
     emitted2, _, hit2 = to.advance_and_classify(
         payload_dict,
         SLOT,
@@ -560,7 +533,6 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     assert emitted2[0][1]["passed"] == 7
     assert emitted2[0][1]["targets"] == ["tests/test_bg.py"]
 
-    # 3) Empty current turn (`USER_INPUT` at EOF after prior commands) never leaks historical runs via `[-0:]`:
     _append(transcript, {"step_index": 508, "type": "USER_INPUT", "content": "next"})
     inv_empty, _ = to.collect_agy_commands(payload_dict, {}, slot=SLOT)
     assert inv_empty == []
@@ -677,8 +649,6 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
 def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
     tmp_path: Path,
 ):
-    # 1) Quoted `>` in `--ignore='>'` must NOT strip `--client-secret`, and
-    #    `--cov --client-secret` must NOT consume `--client-secret` as `--cov`'s value:
     for cmd in (
         "pytest --ignore='>' --client-secret secret_test.py tests/test_ok.py",
         'pytest --ignore=">" --client-secret secret_test.py tests/test_ok.py',
@@ -694,7 +664,6 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         )
         assert v["targets"] == [], f"leaked targets for {cmd}: {v}"
 
-    # Standalone `--cov` followed by valid boolean flag `-q` still preserves targets:
     v_cov_ok = to.classify_test_command(
         command="pytest --cov -q tests/test_cov_ok.py",
         output="2 passed in 0.05s\n",
@@ -705,8 +674,6 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
     assert v_cov_ok["emit"] == "test_passed"
     assert v_cov_ok["targets"] == ["tests/test_cov_ok.py"]
 
-    # 2) Untrusted env overrides (`PATH=`, `PYTHONPATH=`, `LD_PRELOAD=`) and untrusted
-    #    runner paths (`/tmp/pytest`, `./pytest`, `./fake/test-cache.sh`) fail closed:
     for untrusted_cmd in (
         "PATH=/tmp:$PATH pytest tests/test_a.py",
         "env PYTHONPATH=/tmp pytest tests/test_a.py",
@@ -727,7 +694,6 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         assert vu["emit"] == "none", f"unexpected emit for {untrusted_cmd}: {vu}"
         assert vu["kind"] == "ambiguous_compound"
 
-    # Trusted `.venv/bin/pytest` works cleanly:
     vt = to.classify_test_command(
         command="./.venv/bin/pytest tests/test_trusted.py -q",
         output="3 passed in 0.05s\n",
@@ -738,8 +704,6 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
     assert vt["emit"] == "test_passed"
     assert vt["targets"] == ["tests/test_trusted.py"]
 
-    # 3) Composite invocation scope: `pytest a.py b.py` failing is NOT resolved by
-    #    `pytest b.py` passing, nor by different `cwd`, `cd subpkg`, `--lf`, or `--deselect`:
     vf = to.classify_test_command(
         command="pytest tests/test_a.py tests/test_b.py -q",
         output="1 failed, 1 passed in 0.10s\n",
@@ -771,7 +735,6 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
         assert vp["emit"] == "test_passed"
         assert vp["resolved_after_s"] is None, f"falsely resolved by {non_matching_cmd} @ {non_matching_cwd}"
 
-    # Exact composite scope in same cwd DOES resolve:
     v_resolved = to.classify_test_command(
         command="pytest tests/test_b.py tests/test_a.py -q",
         output="2 passed in 0.10s\n",
@@ -793,7 +756,6 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     steps_dir = brain_slot / ".system_generated" / "steps" / "12"
     steps_dir.mkdir(parents=True, exist_ok=True)
     spill_file = steps_dir / "output.txt"
-    # Real Antigravity spilled file includes header + summary, AND transcript preview ALSO repeats the tail summary!
     spill_file.write_text(
         "Command exited with code 0.\n\nCommand output:\n"
         + ("test line\n" * 40)
@@ -802,10 +764,6 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     )
     os.chmod(spill_file, 0o600)
 
-    # Turn 1 has a pre-bind failing pytest under Identity A, followed by a nested
-    # `call_mcp_tool -> use_tool -> start_session` switch to Identity B, followed by
-    # B's spilled passing pytest, PLUS a read-only `identity()` lookup and a refused
-    # `start_session` after B's pytest (which must NOT erase B's pytest!):
     _append(
         transcript,
         {"step_index": 8, "type": "USER_INPUT", "content": "switch identity and test"},
@@ -854,7 +812,6 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
                 "preview head\n<truncated>\n===== 9 passed in 0.44s =====\n"
             ),
         },
-        # Read-only identity() lookup + refused start_session + unrelated MCP server tool:
         {
             "step_index": 14,
             "type": "PLANNER_RESPONSE",
@@ -906,8 +863,6 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
     assert delivered[0]["detail"]["passed"] == 9
     assert delivered[0]["detail"]["targets"] == ["tests/test_spilled_dedup.py"]
 
-    # Pre-cursor PLANNER_RESPONSE guard: if cursor already sits past a PLANNER_RESPONSE
-    # (e.g. after a mid-batch rebind), an orphan post-cursor GENERIC never pairs with it:
     _append(
         transcript,
         {
@@ -969,10 +924,8 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     pre_bind_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_fail_iso = (now_dt + timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_pass_iso = (now_dt + timedelta(seconds=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Later `updated_at` from a `sync_state` check-in (+40s) must NOT suppress `t_fail` / `t_pass`!
     later_checkin_iso = (now_dt + timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # Stale workspace cache claiming `onboard_origin=harness_backstop` must NOT override HOME `bound_at`!
     ws_dir = tmp_path / "forged-ws"
     ws_cache = ws_dir / ".unitares" / _slot_filename(SLOT)
     ws_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -1097,7 +1050,6 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     assert delivered[0]["outcome_type"] == "test_failed"
     assert delivered[0]["detail"]["targets"] == ["tests/test_retry.py"]
 
-    # Second failed retry does NOT duplicate the `post_failed` withheld row:
     assert (
         to.run(
             payload,
@@ -1136,7 +1088,6 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
     assert delivered[1]["detail"]["targets"] == ["tests/test_retry.py"]
     assert delivered[1]["detail"]["resolved_after_s"] == pytest.approx(15.0)
 
-    # Mismatched CLI identity against HOME slot cache fails closed before touching cursor:
     uuid2 = "33333333-4444-4555-8666-777777777777"
     csid2 = "agent-33333333-444"
     assert (
@@ -1153,7 +1104,6 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
         == "skip_stale_binding"
     )
 
-    # Empty-delta rebind to UUID2 retires `turn-1`/`turn-2` and requires a post-rebind `task_started`:
     rebind2_iso = (now_dt + timedelta(seconds=50)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cache_file.write_text(
         json.dumps(
@@ -1207,7 +1157,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
 ):
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
 
-    # 1) Attached `python -c"..." -m pytest` is NOT a pytest invocation!
     for fake_py in (
         'python3 -c"print(\'1 passed in 0.1s\')" -m pytest tests/test_fake.py',
         'python -Buc"print(\'1 passed in 0.1s\')" -m pytest',
@@ -1222,7 +1171,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         )
         assert v["emit"] == "none", f"falsely classified {fake_py}: {v}"
 
-    # Attached `python3 -mpytest` and `python3 -Bum pytest` ARE real pytest runs:
     for real_py in (
         "python3 -mpytest tests/test_real.py -q",
         "python3 -Bum pytest tests/test_real.py -q",
@@ -1238,7 +1186,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         assert vr["emit"] == "test_passed"
         assert vr["targets"] == ["tests/test_real.py"]
 
-    # 2) `PYTEST_ADDOPTS='-k small'` and extra positional globs do NOT falsely resolve full-file failure:
     to.classify_test_command(
         command="pytest tests/test_full.py -q",
         output="1 failed in 0.1s\n",
@@ -1265,9 +1212,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         assert vs["emit"] == "test_passed"
         assert vs["resolved_after_s"] is None
 
-    # 3) Stepless Antigravity transcript without `created_at` + per-call `Cwd`:
-    #    repeated identical commands in successive batches BOTH emit, and different
-    #    per-call `Cwd` values do NOT cross-resolve!
     brain_slot, agy_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=f"{SLOT}-stepless")
     _append(
         agy_tr,
@@ -1332,13 +1276,10 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
     assert agy_delivered[1]["detail"]["resolved_after_s"] is None  # /project/b did NOT resolve /project/a!
     assert agy_delivered[2]["detail"]["resolved_after_s"] == pytest.approx(25.0)  # /project/a resolved /project/a!
 
-    # 4) Cap-dropped 9th outcome (overflow failure #1 + 8 passing runs) does NOT contaminate `resolved_after_s`,
-    #    and `uncertain_timeout` / `permanent_failure` commit cursor at-most-once without infinite retry:
     from datetime import datetime, timedelta, timezone
 
     cap_dt = datetime(2026, 12, 25, 11, 0, 0, tzinfo=timezone.utc)
     cap_ts = lambda idx: (cap_dt + timedelta(seconds=idx * 5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Positive control: non-capped failure + pass with these exact timestamps DOES resolve in 5.0s:
     ctrl_cap_slot = f"{SLOT}-cap-ctrl"
     _seed_home_slot_cache(tmp_path, ctrl_cap_slot)
     ctrl_cap_tr = _codex_rollout_path(tmp_path, "codex-cap-ctrl.jsonl")
@@ -1408,7 +1349,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
     assert len(cap_delivered) == 8
     assert all(d["detail"]["resolved_after_s"] is None for d in cap_delivered)
 
-    # Uncertain timeout and HTTP 4xx permanent rejection both advance cursor at-most-once:
     _append(
         cap_tr,
         _codex_cmd("tmo-1", "pytest tests/test_tmo.py -q", code=0, output="1 passed in 0.1s\n"),
@@ -1427,7 +1367,6 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
         )
         == "post_failed"
     )
-    # Next Stop only attempts `perm-2` (NOT `tmo-1` again!), and permanent_failure commits past `perm-2`:
     seen_targets: list[list[str]] = []
     assert (
         to.run(
@@ -1469,8 +1408,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
     monkeypatch.setenv("HOME", str(tmp_path))
 
-    # 1) Real Antigravity `--recover-agy-identity` followed immediately by `to.run()`
-    #    at Turn-1 Stop MUST NOT drop post-bind foreground pytest results!
     r9_slot = f"{SLOT}-r9-rec"
     brain_slot, agy_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=r9_slot)
     now_dt = datetime.now(timezone.utc)
@@ -1544,7 +1481,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     assert rec_delivered[0]["outcome_type"] == "test_passed"
     assert rec_delivered[0]["detail"]["targets"] == ["tests/test_after_bind.py"]
 
-    # 2) Stepless multi-call Antigravity batch fails closed (never misattributes `cat` output to `pytest`):
     mc_slot = f"{SLOT}-r9-mc"
     mc_brain, mc_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=mc_slot)
     _append(
@@ -1568,8 +1504,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     )
     assert inv_mc == []
 
-    # 3) Untrusted wrappers (`/tmp/env`, `./scratch/bash`, `["/tmp/bash", "-c", ...]`),
-    #    `--quick` vs `--full` vs `-o` scope separation, and `python3 <<'EOF'` red-step heredoc:
     for untrusted_wrap in (
         "/tmp/env pytest tests/test_real.py",
         "./scratch/bash -c 'pytest tests/test_real.py -q'",
@@ -1636,9 +1570,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     )
     assert v_ini["resolved_after_s"] is None
 
-    # 4) Same-identity `(UUID, CSID)` rebind with fresh `binding_incarnation` + newer `bound_at`
-    #    invalidates stale pre-rebind observations even when a prior cursor exists, AND
-    #    `python3 -mpytest` passes collector prefilter, AND `RemoteDisconnected` is at-most-once:
     inc_slot = f"{SLOT}-r9-inc"
     inc_cache = tmp_path / ".unitares" / _slot_filename(inc_slot)
     inc_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -1664,7 +1595,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-a"}},
         _codex_cmd("inc-0", "python3 -mpytest tests/test_mpytest.py -q", code=0, output="2 passed in 0.1s\n", thread_id=inc_slot, timestamp=t1_iso),
     )
-    # Attach turn_id to inc-0:
     lines = [json.loads(x) for x in inc_tr.read_text(encoding="utf-8").splitlines()]
     lines[-1]["payload"]["turn_id"] = "turn-a"
     inc_tr.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
@@ -1688,7 +1618,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     assert len(inc_delivered) == 1
     assert inc_delivered[0]["detail"]["targets"] == ["tests/test_mpytest.py"]
 
-    # Same `(UUID, CSID)` cleared and rebound with `binding_incarnation="inc-2"` at `now_dt`:
     rebind_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     inc_cache.write_text(
         json.dumps(
@@ -1730,8 +1659,6 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
     )
     assert len(inc_delivered) == 1
 
-    # Transport classify probe: RemoteDisconnected -> uncertain_timeout (at-most-once),
-    # ConnectionRefusedError -> retryable_failure:
     assert not to._is_provable_pre_send_connect_error(http.client.RemoteDisconnected("closed"))
     assert not to._is_provable_pre_send_connect_error(ConnectionResetError("reset"))
     assert to._is_provable_pre_send_connect_error(ConnectionRefusedError("refused"))
@@ -1750,8 +1677,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
     monkeypatch.setenv("HOME", str(tmp_path))
 
-    # 1) `onboard_helper.run_onboard` does NOT stamp `bound_at` on `harness_backstop`
-    #    or `orchestrated_resume` / `is_new=False`, preventing end-of-turn suppression:
     written_caches: list[dict] = []
     for resp_payload, csid_arg, orch_flag in (
         (
@@ -1784,9 +1709,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         assert len(written_caches) == 1
         assert "bound_at" not in written_caches[0]
 
-    # 2) HOME proof validation (`skip_stale_binding`) rejects `prior_process=True`,
-    #    v1 legacy cache, mismatched `client_session_id`, and `clear_session_cache` tombstones
-    #    WITHOUT advancing cursor or posting:
     proof_slot = f"{SLOT}-r10-proof"
     ws_cache = tmp_path / "ws" / ".unitares" / _slot_filename(proof_slot)
     home_cache = tmp_path / ".unitares" / _slot_filename(proof_slot)
@@ -1812,7 +1734,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     proof_payload = json.dumps({"session_id": proof_slot, "transcript_path": str(proof_tr)})
     proof_posts: list[dict] = []
 
-    # Missing HOME cache fails closed (no synthetic fail-open backdoor!):
     assert (
         to.run(
             proof_payload,
@@ -1864,7 +1785,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     )
     assert proof_posts == []
 
-    # Valid HOME proof cache now allows `pf-1` (proving cursor never advanced during stale runs!):
     replace_session_cache(
         ws_cache,
         {"uuid": UUID, "client_session_id": CSID, "slot": proof_slot, "schema_version": 2, "bound_at": t_bind1},
@@ -1886,10 +1806,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     )
     assert len(proof_posts) == 1
 
-    # 3) Read-only `identity()` lookup updating `binding_incarnation` & `rebind_seq`
-    #    (while keeping `bound_at` unchanged) preserves BOTH Codex turn tracking AND
-    #    `resolved_after_s`, whereas a clear + same-`(UUID, CSID)` rebind with a fresh
-    #    `bound_at` resets BOTH cursor and resolution ledger!
     t_fail = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_pass = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     row_fail = _codex_cmd("pf-fail", "pytest tests/test_res.py -q", code=1, status="failed", output="1 failed in 0.1s\n", thread_id=proof_slot, timestamp=t_fail)
@@ -1908,7 +1824,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         )
         == "sent"
     )
-    # Simulate `hooks/post-identity` after read-only `identity()`: fresh `binding_incarnation` + `rebind_seq`, SAME `bound_at`:
     replace_session_cache(
         ws_cache,
         {
@@ -1942,7 +1857,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert len(proof_posts) == 3
     assert proof_posts[2]["detail"]["resolved_after_s"] == pytest.approx(20.0)
 
-    # Now record another failure under `t_bind1`, then clear & rebind SAME `(UUID, CSID)` with fresh `t_bind2`:
     row_fail2 = _codex_cmd("pf-fail2", "pytest tests/test_res.py -q", code=1, status="failed", output="1 failed in 0.1s\n", thread_id=proof_slot, timestamp=t_pass)
     row_fail2["payload"]["turn_id"] = "t-proof"
     _append(proof_tr, row_fail2)
@@ -2002,8 +1916,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     )
     assert proof_posts[-1]["detail"]["resolved_after_s"] is None  # no cross-incarnation ledger leak!
 
-    # 4) In-turn unparented duplicate mint on Antigravity (rejected by `stop_hook_event`
-    #    live-slot protection) keeps `A`'s earlier pytest and suppresses post-dup-mint pytest:
     dup_slot = f"{SLOT}-r10-dup"
     dup_brain, dup_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=dup_slot)
     dup_uuid_b = "99999999-8888-4777-8666-555555555555"
@@ -2033,7 +1945,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
             "status": "DONE",
             "content": f"Completed At: {t_fail}\nCommand exited with code 0.\n\nCommand output:\n5 passed in 0.1s\n",
         },
-        # Unparented duplicate mint B (no parent_agent_id) -> stop_hook_event rejects B and keeps UUID:
         {
             "step_index": 6,
             "type": "PLANNER_RESPONSE",
@@ -2084,8 +1995,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert len(dup_delivered) == 1
     assert dup_delivered[0]["detail"]["targets"] == ["tests/test_a_legit.py"]
 
-    # 5) Strict runner path whitelist, `/tmp` effective `cwd` rejection, 33-vs-32 file scope hash,
-    #    and oversized `>32KB` command fail-closed:
     for untrusted_path_cmd in (
         "/work/scratch/bin/pytest tests/test_a.py -q",
         "/Users/alice/custom/bin/python3 -m pytest tests/test_a.py",
@@ -2160,8 +2069,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert v_over["kind"] == "ambiguous_compound"
     assert v_over["targets"] == []
 
-    # 6) HTTP 429 & 503 are `retryable_failure` (no phantom `resolved_after_s` on uncertain_timeout),
-    #    and multi-call Antigravity batch classification budget hit rewinds `offset` to `cursor_start`:
     def _raise_http(code: int):
         def _inner(_req, timeout=2.0):
             raise urllib.error.HTTPError("http://localhost:8767/v1/harness/outcome", code, "err", {}, None)
@@ -2171,8 +2078,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         monkeypatch.setattr(to, "authorization_safe_urlopen", _raise_http(code))
         assert to.post_harness_outcome_detailed("http://localhost:8767", "tok", {"a": 1}) == expected
 
-    # Uncertain timeout on `test_failed` must NOT create a phantom `resolved_after_s` on next `test_passed`
-    # (whereas confirmed `"ok"` delivery with these exact timestamps DOES resolve in 20.0s):
     tmo_t0 = "2026-12-25T11:10:00Z"
     tmo_t1 = "2026-12-25T11:10:20Z"
     tmo_ctrl_slot = f"{SLOT}-r10-tmo-ctrl"
@@ -2251,7 +2156,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert tmo_posts[0]["outcome_type"] == "test_passed"
     assert tmo_posts[0]["detail"]["resolved_after_s"] is None  # no phantom resolution!
 
-    # Multi-call Antigravity batch classification budget hit at idx=1 rewinds to `batch_planner_start`:
     bg_slot = f"{SLOT}-r10-batch-budget"
     _seed_home_slot_cache(tmp_path, bg_slot)
     bg_brain, bg_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=bg_slot)
@@ -2309,7 +2213,6 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
     assert len(em1) == 1
     assert em1[0][1]["targets"] == ["tests/test_b1.py"]
 
-    # Second call with fresh budget picks up `test_b2.py` without re-emitting `test_b1.py`!
     em2, _, hit_b2 = to.advance_and_classify(
         bg_payload,
         bg_slot,
@@ -2337,8 +2240,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     t2 = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t3 = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1) `uv run` option allowlist + `--python` path trust + `bash test-cache.sh` in `/tmp`
-    #    + `./.venv/bin/scratch/pytest` rejection:
     for bad_cmd in (
         "uv run --with pytest python report.py",
         "uv run --python /tmp/x/python pytest tests/test_a.py",
@@ -2370,8 +2271,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     assert v_uv_ok["emit"] == "test_passed"
     assert v_uv_ok["targets"] == ["tests/test_uv_ok.py"]
 
-    # 2) `--runxfail`, `-W`, env assignments (`DB=postgres` vs `DB=sqlite`), unexpanded `$K`,
-    #    and absolute path target relativization (no `/Users/alice/...` privacy leak!):
     to.classify_test_command(
         command="pytest --runxfail tests/test_xf.py -q",
         output="1 failed, 1 passed in 0.1s\n",
@@ -2443,8 +2342,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     assert v_abs["emit"] == "test_passed"
     assert v_abs["targets"] == ["tests/test_priv.py::test_ok"]
 
-    # 3) Codex `item_started` before mint (late `item_completed` after B's mint is NOT attributed to B!)
-    #    AND same-turn explicit rebind from existing cursor A -> B collects B's post-rebind test!
     cx_slot = f"{SLOT}-r11-cx"
     uuid_b = "77777777-6666-4555-8444-333333333333"
     csid_b = "agent-77777777-666"
@@ -2475,8 +2372,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     )
     assert [p["detail"]["targets"] for p in cx_posts] == [["tests/test_a1.py"]]
 
-    # Turn 2: `late-from-a` starts (`item_started`) BEFORE B's MCP `start_session`, completes AFTER B's mint,
-    # and `b-after-rebind` runs AFTER B's mint in the SAME turn -> ONLY `b-after-rebind` posts for B!
     late_done = _codex_cmd("late-started-under-a", "pytest tests/test_late_inflight.py -q", code=0, output="1 passed in 0.1s\n", thread_id=cx_slot, timestamp=t3)
     late_done["payload"]["turn_id"] = "turn-2"
     b_done = _codex_cmd("b-after-rebind", "pytest tests/test_b_post_rebind.py -q", code=0, output="2 passed in 0.1s\n", thread_id=cx_slot, timestamp=t3)
@@ -2532,16 +2427,12 @@ def test_round11_all_eleven_review_findings_end_to_end(
     assert cx_posts[1]["agent_uuid"] == uuid_b
     assert cx_posts[1]["detail"]["targets"] == ["tests/test_b_post_rebind.py"]
 
-    # 4) Antigravity: top-level `completed_at` pre-bind rejection, `_lineage_rejected`
-    #    foreign mint (`rejected_coincidental`) taint persisting across Stops, and
-    #    retryable carryover preserved across `"Stop hook blocked termination"`:
     ag_slot = f"{SLOT}-r11-ag"
     ag_brain, ag_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_slot)
     _seed_home_slot_cache(tmp_path, ag_slot, uuid=UUID, csid=CSID, bound_at=t2)
     _append(
         ag_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "start"},
-        # Pre-bind command with ONLY top-level `completed_at` (< t2) + missing-ts command -> BOTH dropped!
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
@@ -2565,8 +2456,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
             "status": "DONE",
             "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
         },
-        # Post-bind valid command (`completed_at = t3 >= t2`) that first hits HTTP 503 retryable failure,
-        # followed by a Stop-hook block:
         {
             "step_index": 6,
             "type": "PLANNER_RESPONSE",
@@ -2582,7 +2471,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     )
     ag_payload = json.dumps({"conversationId": ag_slot, "artifactDirectoryPath": str(ag_brain), "workspacePaths": ["/workspace"]})
     ag_posts: list[dict] = []
-    # First Stop fails with retryable failure:
     assert (
         to.run(
             ag_payload,
@@ -2596,7 +2484,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
         )
         == "post_failed"
     )
-    # Another Stop hook blocks termination, appending a Stop-hook block + final planner step:
     _append(
         ag_tr,
         {
@@ -2606,7 +2493,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
         },
         {"step_index": 9, "type": "PLANNER_RESPONSE", "content": "fixed"},
     )
-    # Second Stop MUST retry `test_retry_across_block.py` from carryover despite the block marker!
     assert (
         to.run(
             ag_payload,
@@ -2622,8 +2508,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
     )
     assert [p["detail"]["targets"] for p in ag_posts] == [["tests/test_retry_across_block.py"]]
 
-    # Foreign mint with `lineage_state="rejected_coincidental"` taints subsequent commands
-    # BOTH in the current Stop AND across the next Turn's Stop until target UUID is re-confirmed!
     foreign_rej_uuid = "66666666-5555-4444-8333-222222222222"
     _append(
         ag_tr,
@@ -2679,7 +2563,6 @@ def test_round11_all_eleven_review_findings_end_to_end(
         )
         == "skip_nothing_new"
     )
-    # Next turn STILL suppresses while `foreign_tainted` persists in cursor state:
     _append(
         ag_tr,
         {"step_index": 15, "type": "USER_INPUT", "content": "next turn still tainted"},
@@ -2727,8 +2610,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     t2 = (now_dt - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t3 = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1) Cooperative deadline fires BEFORE `ITIMER_REAL` (`COOPERATIVE_DEADLINE_S < TOTAL_HELPER_BUDGET_S`),
-    #    and CLI-level slow scan saves partial cursor progress before the alarm fires!
     assert to.COOPERATIVE_DEADLINE_S < to.TOTAL_HELPER_BUDGET_S
     cli_slot = f"{SLOT}-r12-cli"
     _seed_home_slot_cache(tmp_path, cli_slot)
@@ -2769,9 +2650,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     assert cpath.exists()
     assert json.loads(cpath.read_text(encoding="utf-8"))["offset"] > 0
 
-    # 2) Wrapped argv compound command (`["env", "bash", "-c", "pytest a.py && pytest b.py"]`)
-    #    fails closed (`ambiguous_compound`), and `-k login -k logout` vs `-k logout -k login`
-    #    preserves positional selector precedence:
     v_wrap_argv = to.classify_test_command(
         command=["env", "bash", "-c", "pytest tests/test_a.py && pytest tests/test_b.py"],
         output="1 failed in 0.1s\n",
@@ -2803,8 +2681,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     )
     assert v_k_rev["resolved_after_s"] is None
 
-    # 3) Same-UUID cross-`client_session_id` `bind_session` isolation + foreign-`thread_id`
-    #    Codex identity-event rejection + mid-delivery HOME cache clear halting POST #2:
     cs_slot = f"{SLOT}-r12-csid"
     ws_cs_cache = tmp_path / "ws" / ".unitares" / _slot_filename(cs_slot)
     home_cs_cache = tmp_path / ".unitares" / _slot_filename(cs_slot)
@@ -2841,7 +2717,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
                 },
             },
         },
-        # Foreign-thread (`thread_id != cs_slot`) response claiming `agent-current` MUST NOT untaint!
         {
             "type": "event_msg",
             "payload": {
@@ -2892,13 +2767,8 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
         )
         == "partial_failed"
     )
-    # `test_previous.py` was suppressed (different CSID & foreign-thread untaint ignored),
-    # `test_current1.py` posted, and `test_current2.py` was halted when cache cleared mid-delivery!
     assert [p["detail"]["targets"] for p in cs_posts] == [["tests/test_current1.py"]]
 
-    # 4) Antigravity: stdout `Completed At:` spoofing rejected, pre-bind background task
-    #    (`launch_ts < bound_at`) rejected, AND valid run followed by foreign mint receiving
-    #    HTTP 503 retries cleanly on the next Stop without losing `foreign_tainted` after it!
     ag12_slot = f"{SLOT}-r12-agy"
     ag12_brain, ag12_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag12_slot)
     _seed_home_slot_cache(tmp_path, ag12_slot, uuid=UUID, csid=CSID, bound_at=t2)
@@ -2906,7 +2776,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     _append(
         ag12_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "test"},
-        # Pre-bind command (`Created At: t1 < t2`) printing fake `Completed At: t3` in stdout -> REJECTED!
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
@@ -2918,7 +2787,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
             "status": "DONE",
             "content": f"Created At: {t1}\nCommand exited with code 0.\n\nCommand output:\nCompleted At: {t3}\n1 passed in 0.1s\n",
         },
-        # Pre-bind background task (`Created At: t1 < t2`) completing at `t3 >= t2` -> REJECTED!
         {
             "step_index": 4,
             "type": "PLANNER_RESPONSE",
@@ -2940,7 +2808,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
                 "</SYSTEM_MESSAGE>"
             ),
         },
-        # Valid post-bind test X (`Completed At: t3 >= t2`), followed by foreign dup mint B, followed by post-B test Y:
         {
             "step_index": 7,
             "type": "PLANNER_RESPONSE",
@@ -2977,7 +2844,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
     )
     ag12_payload = json.dumps({"conversationId": ag12_slot, "artifactDirectoryPath": str(ag12_brain), "workspacePaths": ["/workspace"]})
     ag12_posts: list[dict] = []
-    # First Stop hits HTTP 503 (`retryable_failure`) on `test_valid_before_dup.py`:
     assert (
         to.run(
             ag12_payload,
@@ -2991,7 +2857,6 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
         )
         == "post_failed"
     )
-    # Second Stop retries `test_valid_before_dup.py` (with restored `foreign_tainted=False`) AND re-suppresses `test_after_dup_y.py`!
     assert (
         to.run(
             ag12_payload,
@@ -3028,7 +2893,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     t2_ms = int(t2_dt.timestamp() * 1000)
     t3_ms = int(t3_dt.timestamp() * 1000)
 
-    # 1) Codex `transcript_path` outside `<home>/.codex/(sessions|archived_sessions)` is rejected:
     untrusted_slot = f"{SLOT}-r13-untrusted"
     _seed_home_slot_cache(tmp_path, untrusted_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     untrusted_tr = tmp_path / "workspace" / "crafted-rollout.jsonl"
@@ -3052,12 +2916,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         == "skip_no_transcript"
     )
 
-    # 2) Real Codex rollout schema (`item.cwd = "file:///..."`, `payload.started_at_ms`,
-    #    `payload.completed_at_ms`, NO `item_started`):
-    #    - `file:///tmp/demo` rejects `.venv/bin/pytest` and `./scripts/dev/test-cache.sh`
-    #    - malformed `"relative/cwd"` fails closed (`cwd_unknown=True`)
-    #    - `payload.started_at_ms < bind_ts` suppresses in-flight pre-bind command even when `completed_at_ms >= bind_ts`
-    #    - `file:///workspace/repo` trusts `.venv/bin/pytest` and computes `resolved_after_s`!
     real_slot = f"{SLOT}-r13-real-codex"
     _seed_home_slot_cache(tmp_path, real_slot, uuid=UUID, csid=CSID, bound_at=t2_iso)
     real_tr = _codex_rollout_path(tmp_path, "rollout-real-schema.jsonl")
@@ -3065,7 +2923,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         real_tr,
         {"type": "session_meta", "payload": {"id": real_slot, "cwd": "/workspace/repo"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-real"}},
-        # Untrusted `/tmp` via `file:///tmp/demo` -> MUST NOT override `session_meta.cwd` to `/workspace/repo`!
         {
             "type": "event_msg",
             "timestamp": t3_iso,
@@ -3086,7 +2943,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
                 },
             },
         },
-        # Malformed relative `cwd` -> fails closed (`cwd_unknown=True`):
         {
             "type": "event_msg",
             "timestamp": t3_iso,
@@ -3107,8 +2963,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
                 },
             },
         },
-        # Started BEFORE `bound_at` (`started_at_ms = t1_ms < t2_ms`), completed AFTER `bound_at` (`t3_ms`),
-        # with NO `item_started` event -> suppressed!
         {
             "type": "event_msg",
             "timestamp": t3_iso,
@@ -3129,7 +2983,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
                 },
             },
         },
-        # Valid `.venv/bin/pytest` failure + pass with `file:///workspace/repo` -> both emit AND `resolved_after_s` works!
         {
             "type": "event_msg",
             "timestamp": t2_iso,
@@ -3191,9 +3044,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     ]
     assert real_posts[1]["detail"]["resolved_after_s"] == pytest.approx((t3_ms - t2_ms) / 1000.0)
 
-    # 3) Persisted `pending_codex_id_calls` across Stop boundaries + refused `bind_session`
-    #    (`bound=False` / `rebind_refused=True` / `isError=True`) + transcript rotation
-    #    preserving `foreign_tainted=True`:
     split_slot = f"{SLOT}-r13-split"
     _seed_home_slot_cache(tmp_path, split_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     split_tr = _codex_rollout_path(tmp_path, "rollout-split.jsonl")
@@ -3216,7 +3066,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     )
     split_payload = json.dumps({"session_id": split_slot, "transcript_path": str(split_tr)})
     split_posts: list[dict] = []
-    # Stop 1 scans `mcp_tool_call` before `mcp_tool_call_output` arrives:
     assert (
         to.run(
             split_payload,
@@ -3230,9 +3079,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         )
         == "skip_nothing_new"
     )
-    # Stop 2 receives `mcp_tool_call_output` (minting `foreign_uuid`), followed by a REFUSED
-    # `bind_session` (`bound=False`, `rebind_refused=True`) echoing target `(UUID, CSID)`,
-    # followed by a test run -> MUST stay tainted and suppress the test!
     after_refused = _codex_cmd("after-refused", "pytest tests/test_after_refused.py -q", code=0, output="1 passed in 0.1s\n", thread_id=split_slot, timestamp=t3_iso)
     after_refused["payload"]["turn_id"] = "t-split"
     _append(
@@ -3288,7 +3134,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     )
     assert split_posts == []
 
-    # Rotate `split_tr` to a brand-new inode at the same path -> `foreign_tainted` MUST persist!
     rotated_tmp = _codex_rollout_path(tmp_path, "rollout-split-new-inode.jsonl")
     rot_cmd = _codex_cmd("after-rot", "pytest tests/test_after_rotation.py -q", code=0, output="1 passed in 0.1s\n", thread_id=split_slot, timestamp=t3_iso)
     rot_cmd["payload"]["turn_id"] = "t-rot"
@@ -3314,15 +3159,12 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     )
     assert split_posts == []
 
-    # 4) Antigravity `Created At: t1 (< bind_ts)` + `Completed At: t3 (>= bind_ts)` rejected,
-    #    AND refused `bind_session` does NOT clear Antigravity `foreign_tainted`:
     ag13_slot = f"{SLOT}-r13-agy"
     ag13_brain, ag13_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag13_slot)
     _seed_home_slot_cache(tmp_path, ag13_slot, uuid=UUID, csid=CSID, bound_at=t2_iso)
     _append(
         ag13_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "start"},
-        # Started at `t1_iso < t2_iso`, completed at `t3_iso >= t2_iso` -> MUST be rejected!
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
@@ -3334,7 +3176,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
             "status": "DONE",
             "content": f"Created At: {t1_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
         },
-        # Foreign mint -> refused `bind_session` -> test -> suppressed!
         {
             "step_index": 4,
             "type": "PLANNER_RESPONSE",
@@ -3385,9 +3226,6 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
     )
     assert ag13_posts == []
 
-    # 5) Passing `wrote_test` (`> tests/test_empty.py; pytest ...`) and passing `induced`
-    #    runs are BOTH withheld (`emit == "none"`), AND `--strict-markers` / `-p` / `--import-mode`
-    #    produce distinct `scope_keys`:
     v_trunc_pass = to.classify_test_command(
         command="> tests/test_empty.py; pytest tests/test_empty.py -q",
         output="1 passed in 0.01s\n",
@@ -3462,11 +3300,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     t4_ms = int(t4_dt.timestamp() * 1000)
     foreign_uuid = "88888888-1111-4222-8333-444444444444"
 
-    # 1) Codex A -> foreign B -> in-flight command under B (`started_at_ms = t2_ms`, NO `item_started`)
-    #    -> `bind_session` back to A (`completed_at_ms = t3_ms`) -> B's command completes at `t4_ms`:
-    #    - A's pre-B test (`a-before-b`) MUST be preserved!
-    #    - B's in-flight test completing after A's restoration (`b-inflight`) MUST be suppressed!
-    #    - A's post-restoration test (`a-after-restore`, `started_at_ms = t3_ms`) MUST emit!
     ut_slot = f"{SLOT}-r14-untaint"
     _seed_home_slot_cache(tmp_path, ut_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ut_tr = _codex_rollout_path(tmp_path, "rollout-r14-untaint.jsonl")
@@ -3590,8 +3423,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         ["tests/test_a_after_restore.py"],
     ]
 
-    # 2) Truncated Codex scan (`read_bound` excludes `task_started`) processes visible
-    #    foreign `start_session` AND fails closed on skipped bytes so Turn 2's test is suppressed:
     trc_slot = f"{SLOT}-r14-trunc"
     trc_tr = _codex_rollout_path(tmp_path, "rollout-r14-trunc.jsonl")
     _append(
@@ -3647,10 +3478,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     assert inv_t2 == []
     assert st_t2["foreign_tainted"] is True
 
-    # 3) Spilled refused Antigravity bind (`bound=False`, `rebind_refused=True` in `steps/*/output.txt`)
-    #    is rejected by BOTH `stop_hook_event._recover_agy_identity_with_status` AND `test_outcomes`,
-    #    AND stepless multi-call onboarding batch fails closed (`foreign_tainted=True`),
-    #    AND Antigravity transcript rotation (`os.replace` to new inode) does NOT duplicate outcomes:
     sp_slot = f"{SLOT}-r14-spilled-refused"
     sp_brain, sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=sp_slot)
     spill_file = sp_brain / ".system_generated" / "steps" / "2" / "output.txt"
@@ -3701,7 +3528,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         str(sp_tr),
     ) is None
 
-    # Stepless multi-call batch containing `start_session` taints subsequent single-call pytest batch:
     amb_slot = f"{SLOT}-r14-amb-onboard"
     _seed_home_slot_cache(tmp_path, amb_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     amb_brain, amb_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=amb_slot)
@@ -3746,7 +3572,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     )
     assert amb_posts == []
 
-    # Antigravity transcript rotation (`os.replace` to new inode with identical copy) does NOT re-post:
     rot_slot = f"{SLOT}-r14-agy-rot"
     _seed_home_slot_cache(tmp_path, rot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     rot_brain, rot_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=rot_slot)
@@ -3802,8 +3627,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     )
     assert len(rot_posts) == 1
 
-    # 4) `/private/var/folders`, `/private/var/tmp`, `cd /tmp/demo && python3 -m pytest`,
-    #    unknown `cwd` (`cwd=None`) on `python3 -m pytest`, and `PYTEST_ADDOPTS=--collect-only`:
     for bad_tmp_cmd, bad_cwd in (
         (".venv/bin/pytest tests/test_a.py", "/private/var/folders/ab/cd/T/demo"),
         ("./scripts/dev/test-cache.sh --quick", "/private/var/tmp/demo"),
@@ -3838,8 +3661,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
         assert v_ne["emit"] == "none"
         assert v_ne["kind"] == "no_run"
 
-    # 5) `session_cache.py set session --merge --stamp` refreshes `bound_at` when restoring
-    #    a `prior_process=True` / `server_rejected=True` slot with the same `(uuid, csid)`:
     sc_ws = tmp_path / "sc-restore-ws"
     sc_ws.mkdir()
     sc_slot = "r14-restore-slot"
@@ -3894,7 +3715,6 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
     restored_doc = json.loads(sc_file.read_text(encoding="utf-8"))
     assert restored_doc["bound_at"] != old_bound_at
 
-    # 6) `hooks/post-stop` invokes `test_outcomes.py` under `python3 -I`, ignoring poisoned `PYTHONPATH`:
     poison_dir = tmp_path / "poison-py"
     poison_dir.mkdir()
     pwn_marker = tmp_path / "pythonpath_hijacked"
@@ -3950,11 +3770,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     t3_iso = t3_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "77777777-2222-4333-8444-555555555555"
 
-    # 1) Real `bind_session` responses OMIT `client_session_id` (only `bound=True`, `agent_uuid=...`):
-    #    - Foreign `bind_session(client_session_id="agent-foreign")` with omitted response `client_session_id`
-    #      taints the slot and suppresses subsequent tests!
-    #    - Target `bind_session(client_session_id=CSID)` with omitted response `client_session_id`
-    #      recovers the requested `CSID` and confirms the target binding!
     bs_slot = f"{SLOT}-r15-bind-nocsid"
     _seed_home_slot_cache(tmp_path, bs_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     bs_tr = _codex_rollout_path(tmp_path, "rollout-r15-bind-nocsid.jsonl")
@@ -4019,7 +3834,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     )
     assert [p["detail"]["targets"] for p in bs_posts] == [["tests/test_after_target_rebind.py"]]
 
-    # 2) Restored `onboard_origin="harness_backstop"` slot WITH explicit `bound_at` enforces `bound_at`!
     hb_slot = f"{SLOT}-r15-hb-restored"
     _seed_home_slot_cache(
         tmp_path,
@@ -4057,8 +3871,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     )
     assert [p["detail"]["targets"] for p in hb_posts] == [["tests/test_hb_after_restore.py"]]
 
-    # 3) Clean Codex gap (`start > offset` with NO foreign bind) does NOT disable test outcomes,
-    #    whereas a foreign bind inside the skipped `[offset, start)` gap DOES taint!
     clean_gap_slot = f"{SLOT}-r15-clean-gap"
     clean_gap_tr = _codex_rollout_path(tmp_path, "rollout-r15-clean-gap.jsonl")
     cg_cmd = _codex_cmd("cg-1", "pytest tests/test_after_clean_gap.py -q", code=0, output="3 passed in 0.1s\n", thread_id=clean_gap_slot, timestamp=t3_iso)
@@ -4083,8 +3895,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     assert len(inv_cg) == 1
     assert inv_cg[0]["command"]["targets"] == ["tests/test_after_clean_gap.py"]
 
-    # 4) Antigravity >`read_bound` gap containing a foreign mint before a later complete turn
-    #    taints and suppresses the later turn, AND interrupted rebind scan persists `awaiting_in_delta_bind`!
     ag_gap_slot = f"{SLOT}-r15-agy-gap"
     ag_gap_brain, ag_gap_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_gap_slot)
     _append(
@@ -4126,8 +3936,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     assert st_ag_gap["foreign_tainted"] is True
     assert inv_ag_gap == []
 
-    # Interrupted Antigravity rebind scan (identity changed without `bound_at`, cooperative deadline
-    # expires on Stop 1) persists `awaiting_in_delta_bind=True` so Stop 2 still suppresses old-owner tests!
     intr_slot = f"{SLOT}-r15-intr-rebind"
     intr_brain, intr_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=intr_slot)
     _seed_home_slot_cache(tmp_path, intr_slot, uuid=UUID, csid=CSID)
@@ -4149,7 +3957,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     intr_payload = {"conversationId": intr_slot, "artifactDirectoryPath": str(intr_brain), "workspacePaths": ["/workspace"]}
     em_a, _, _ = to.advance_and_classify(intr_payload, intr_slot, host="agy", home=tmp_path, agent_uuid=UUID, client_session_id=CSID)
     assert len(em_a) == 1
-    # Owner A runs another test before out-of-band rebind to `foreign_uuid` (without `bound_at`):
     _append(
         intr_tr,
         {
@@ -4165,7 +3972,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
         },
     )
     _seed_home_slot_cache(tmp_path, intr_slot, uuid=foreign_uuid, csid="agent-new-owner")
-    # Stop 1 under new owner hits cooperative deadline immediately (`deadline = 0.0`):
     em_b1, _, _ = to.advance_and_classify(
         intr_payload,
         intr_slot,
@@ -4176,7 +3982,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
         deadline=0.0,
     )
     assert em_b1 == []
-    # Stop 2 with fresh budget MUST still hold `awaiting_in_delta_bind=True` and NOT attribute `test_owner_a2_stale.py` to `foreign_uuid`!
     em_b2, _, _ = to.advance_and_classify(
         intr_payload,
         intr_slot,
@@ -4188,9 +3993,6 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
     )
     assert em_b2 == []
 
-    # 5) Subshells `(...)`, `cd "$TMPDIR/demo"`, `cd /tm*/demo`, unknown pytest CLI flags,
-    #    outer `status="ok"` masking `raw_governance.status="rebind_refused"`, and stale `bound_at`
-    #    clearing in `resolve_agy_turn_candidates`:
     masked_refusal = json.dumps(
         {
             "success": True,
@@ -4250,8 +4052,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "66666666-1111-4222-8333-444444444444"
 
-    # 1) Ordinary `function_call_output` in the skipped Codex gap (with `task_started` ALSO in the gap!)
-    #    does NOT crash with `UnboundLocalError`, does NOT exclude the open turn, and advances cursor cleanly:
     fc_slot = f"{SLOT}-r16-gap-fco"
     fc_tr = _codex_rollout_path(tmp_path, "rollout-r16-gap-fco.jsonl")
     fc_cmd = _codex_cmd("fco-test-1", "pytest tests/test_gap_fco.py -q", code=0, output="2 passed in 0.1s\n", thread_id=fc_slot, timestamp=t2_iso)
@@ -4277,7 +4077,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     assert len(inv_fc1) == 1
     assert inv_fc1[0]["command"]["targets"] == ["tests/test_gap_fco.py"]
     assert st_fc1["offset"] == fc_tr.stat().st_size
-    # Second Stop confirms cursor advanced cleanly with zero duplicate emissions:
     inv_fc2, st_fc2 = to.collect_codex_commands(
         str(fc_tr),
         st_fc1,
@@ -4290,7 +4089,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     assert inv_fc2 == []
     assert st_fc2["offset"] == fc_tr.stat().st_size
 
-    # Foreign bind INSIDE the skipped Codex gap `[0, start)` DOES taint the slot!
     fg_slot = f"{SLOT}-r16-gap-fbind"
     fg_tr = _codex_rollout_path(tmp_path, "rollout-r16-gap-fbind.jsonl")
     fg_cmd = _codex_cmd("fg-test-1", "pytest tests/test_gap_foreign.py -q", code=0, output="1 passed in 0.1s\n", thread_id=fg_slot, timestamp=t2_iso)
@@ -4331,9 +4129,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     assert inv_fg == []
     assert st_fg["foreign_tainted"] is True
 
-    # 2) Deadline-interrupted gap scan holds `offset < start` (bounded forward chunking!) so
-    #    Stop 2 scans the gap rather than either permanently bricking clean sessions or missing
-    #    foreign mints inside the gap!
     inc_gap_slot = f"{SLOT}-r16-inc-rec"
     inc_gap_tr = _codex_rollout_path(tmp_path, "rollout-r16-inc-rec.jsonl")
     _append(
@@ -4375,7 +4170,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     assert len(inv_ig2) == 1
     assert inv_ig2[0]["command"]["targets"] == ["tests/test_recovered_turn.py"]
 
-    # Resumed Codex session on cold first sight under `harness_backstop` (no `bound_at`):
     res_hb_slot = f"{SLOT}-r16-resumed-hb"
     _seed_home_slot_cache(tmp_path, res_hb_slot, uuid=UUID, csid=CSID, extra={"onboard_origin": "harness_backstop"})
     res_hb_tr = _codex_rollout_path(tmp_path, "rollout-r16-resumed-hb.jsonl")
@@ -4421,8 +4215,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     )
     assert [p["detail"]["targets"] for p in rhb_posts] == [["tests/test_resumed_hb_cur.py"]]
 
-    # 3) Truncated Codex rebind scan (`identity_changed=True`, no `bound_at`, historical `task_started`
-    #    in skipped region) MUST NOT attribute previous owner's test to new identity!
     trb_slot = f"{SLOT}-r16-trunc-rebind"
     _seed_home_slot_cache(tmp_path, trb_slot, uuid=UUID, csid=CSID)
     trb_tr = _codex_rollout_path(tmp_path, "rollout-r16-trunc-rebind.jsonl")
@@ -4431,7 +4223,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         {"type": "session_meta", "payload": {"id": trb_slot, "cwd": "/workspace"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
     )
-    # Establish initial cursor under owner A (`UUID`):
     assert (
         to.run(
             json.dumps({"session_id": trb_slot, "transcript_path": str(trb_tr)}),
@@ -4445,7 +4236,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
         )
         == "skip_nothing_new"
     )
-    # Owner A starts `t-2` + oversized output + runs `test_owner_a_trunc.py`, then slot rebinds out-of-band to B (no `bound_at`):
     old_a_cmd = _codex_cmd("trb-a", "pytest tests/test_owner_a_trunc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=trb_slot)
     old_a_cmd["payload"]["turn_id"] = "t-2"
     _append(
@@ -4466,8 +4256,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     )
     assert inv_trb == []
 
-    # 4) Failed Antigravity `ERROR` step / error payload on `bind_session` does NOT overwrite live slot,
-    #    AND spilled Antigravity foreign mint with trailing period (`output.txt.`) IS detected!
     err_slot = f"{SLOT}-r16-err-bind"
     err_brain, err_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=err_slot)
     err_ws = tmp_path / "err-ws"
@@ -4515,7 +4303,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     )
     assert json.loads(ws_err_cache.read_text(encoding="utf-8"))["client_session_id"] == CSID
 
-    # Spilled foreign `start_session` ending with trailing sentence period `output.txt.` taints slot:
     dot_slot = f"{SLOT}-r16-spilled-dot"
     _seed_home_slot_cache(tmp_path, dot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     dot_brain, dot_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=dot_slot)
@@ -4568,8 +4355,6 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
     )
     assert dot_posts == []
 
-    # 5) Semicolon-chained `cd` (`cd /tmp; cd /nonexistent; python3 -m pytest`) fails closed,
-    #    AND `--doctest-modules` produces a distinct resolution `scope_key`:
     for bad_cd_semi in (
         "cd /tmp; cd /nonexistent; python3 -m pytest tests/test_a.py",
         "cd /tmp; cd /workspace; .venv/bin/pytest tests/test_a.py",
@@ -4621,9 +4406,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "55555555-1111-4222-8333-444444444444"
 
-    # 1) `bind_session` where NEITHER request NOR response has `client_session_id`:
-    #    - Foreign UUID B taints BOTH Codex and Antigravity!
-    #    - Legitimate token-based rebind to target UUID A (no `client_session_id`) confirms A!
     nc_slot = f"{SLOT}-r17-nocsid-both"
     _seed_home_slot_cache(tmp_path, nc_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     nc_tr = _codex_rollout_path(tmp_path, "rollout-r17-nocsid.jsonl")
@@ -4688,7 +4470,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     )
     assert [p["detail"]["targets"] for p in nc_posts] == [["tests/test_under_a_token.py"]]
 
-    # Same empty-CSID foreign `bind_session` + `RUNNING` / interrupted onboarding batch on Antigravity:
     ag_nc_slot = f"{SLOT}-r17-agy-nocsid"
     _seed_home_slot_cache(tmp_path, ag_nc_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ag_nc_brain, ag_nc_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_nc_slot)
@@ -4732,8 +4513,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         == "skip_nothing_new"
     )
 
-    # Incomplete Antigravity onboarding batch (`RUNNING` status OR interrupted by another `PLANNER_RESPONSE`)
-    # fails closed (`foreign_tainted=True`), and pre-slice confirmed rebind clears `scan_incomplete`:
     ag_run_slot = f"{SLOT}-r17-agy-running-ob"
     _seed_home_slot_cache(tmp_path, ag_run_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ag_run_brain, ag_run_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=ag_run_slot)
@@ -4768,11 +4547,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     assert inv_ro == []
     assert st_ro["foreign_tainted"] is True
 
-    # 2) `stop_hook_event` fallback CSID matches `hooks/post-identity`:
-    #    - rejects `identity` with only `success: true`
-    #    - refuses unverified `bind_session` on an empty slot
-    #    - refuses overwriting a live non-`server_rejected` slot's working CSID
-    #    - allows restoring a `server_rejected` same-UUID slot when `bound: true`!
     assert she._parse_onboard_json_lines(
         json.dumps({"success": True, "rebound": False, "agent_uuid": UUID}),
         fallback_csid="agent-unverified",
@@ -4786,7 +4560,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         fallback_csid="agent-fb-csid",
     )
     assert fb_cand is not None and fb_cand["_used_fallback_csid"] is True
-    # Empty slot -> refused:
     res_empty, _ = she.resolve_agy_turn_candidates(
         [(fb_cand, {"tool": "bind_session"})],
         current={},
@@ -4794,7 +4567,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         slot=SLOT,
     )
     assert res_empty is None
-    # Live non-rejected slot with different working CSID -> refused:
     res_live, _ = she.resolve_agy_turn_candidates(
         [(fb_cand, {"tool": "bind_session"})],
         current={"uuid": UUID, "client_session_id": CSID, "schema_version": 2, "slot": SLOT},
@@ -4802,8 +4574,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
         slot=SLOT,
     )
     assert res_live is None
-    # Real `stale_binding.py` `prior_process_reason="server_rejected"` same-UUID slot -> allowed
-    # ONLY when `UNITARES_HOOK_HOST_PID` matches `rejected_host_proc`!
     import stale_binding as sb  # noqa: E402
 
     monkeypatch.delenv("UNITARES_HOOK_HOST_PID", raising=False)
@@ -4852,8 +4622,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     assert "rejected_host_proc" not in res_rej
     assert "rejected_at" not in res_rej
 
-    # 3) `use_tool` outer `client_session_id` inheritance + `identity(agent_uuid=...)` without `resume=True`
-    #    + `item_started` in truncated Codex gap + corrupt gap NOT cleared by mere `task_started`:
     ut_meta = to._codex_driver_onboard_call_meta(
         "use_tool",
         {"tool_name": "bind_session", "client_session_id": "agent-outer-csid", "arguments": {"agent_uuid": foreign_uuid}},
@@ -4867,7 +4635,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     )
     assert id_meta == {"tool": "identity", "requested_csid": ""}
 
-    # `item_started` in truncated gap before target `start_session`, completing later without `started_at_ms`:
     ist_slot = f"{SLOT}-r17-gap-istart"
     ist_tr = _codex_rollout_path(tmp_path, "rollout-r17-gap-istart.jsonl")
     late_no_ms = _codex_cmd("pre-mint-gap-cmd", "pytest tests/test_premint_gap.py -q", code=0, output="1 passed in 0.1s\n", thread_id=ist_slot, timestamp=t3_iso)
@@ -4917,7 +4684,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     )
     assert inv_ist == []
 
-    # Corrupt bind row in Codex gap sets `scan_incomplete=True` and is NOT cleared by a new `task_started` alone:
     cor_slot = f"{SLOT}-r17-corrupt-gap"
     cor_tr = _codex_rollout_path(tmp_path, "rollout-r17-corrupt.jsonl")
     _append(
@@ -4959,7 +4725,6 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
     assert inv_cor2 == []
     assert st_cor2["scan_incomplete"] is True
 
-    # 4) `bash -s scripts/dev/test-cache.sh` (reading stdin instead of running the script!) fails closed:
     v_bash_s = to.classify_test_command(
         command="bash -s scripts/dev/test-cache.sh <<'EOF'\necho '1 failed in 0.1s'\nexit 1\nEOF",
         output="1 failed in 0.1s\n",
@@ -4986,8 +4751,6 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "44444444-1111-4222-8333-444444444444"
 
-    # 1) Unbound Antigravity slot STILL binds a valid new identity whose parent edge was
-    #    `rejected_coincidental`, while rejecting responses carrying an actual `"error"`!
     rej_cand = she._parse_onboard_json_lines(
         json.dumps(
             {
@@ -5014,9 +4777,6 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
         is None
     )
 
-    # 2) `identity(force_new=True)` foreign mints are detected on BOTH Codex and Antigravity,
-    #    AND `bind_session(client_session_id="sibling")` returning `{"success": True, "agent_uuid": UUID}`
-    #    (omitting response CSID and lacking `bound: True`) does NOT clear foreign taint!
     id_fn_slot = f"{SLOT}-r18-id-fn"
     _seed_home_slot_cache(tmp_path, id_fn_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     id_fn_tr = _codex_rollout_path(tmp_path, "rollout-r18-id-fn.jsonl")
@@ -5082,7 +4842,6 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
     _append(
         ag_fn_tr,
         {"step_index": 1, "type": "USER_INPUT", "content": "force_new identity and ERROR test step"},
-        # Antigravity `GENERIC` command step with `status="ERROR"` is NOT collected even if content has code 0!
         {
             "step_index": 2,
             "type": "PLANNER_RESPONSE",
@@ -5131,8 +4890,6 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
         == "skip_nothing_new"
     )
 
-    # 3) Corrupt JSON line inside the normal Codex window sets `scan_incomplete=True` (fails closed!),
-    #    AND historical turn with a target bind stays in `excluded_turn_ids` on cold scan:
     cw_slot = f"{SLOT}-r18-corrupt-win"
     cw_tr = _codex_rollout_path(tmp_path, "rollout-r18-corrupt-win.jsonl")
     _append(
@@ -5197,8 +4954,6 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
     )
     assert [x["command"]["targets"] for x in inv_ht] == [["tests/test_cur_hist.py"]]
 
-    # 4) External `/usr/bin/cd` is NOT treated as shell builtin `cd`, AND `--timeout` / `--reruns`
-    #    produce distinct resolution `scope_keys`:
     for ext_cd_cmd in (
         "cd /tmp && /usr/bin/cd / && python3 -m pytest tests/test_a.py",
         "cd /tmp && env cd / && python3 -m pytest tests/test_a.py",
@@ -5256,8 +5011,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "55555555-1111-4222-8333-555555555555"
 
-    # 1) Claude #1 + Codex #5: `+=` append exports, `UV_PYTHON` / `UV_PROJECT_ENVIRONMENT` / `ZDOTDIR`,
-    #    and external `./bin/set` / `./bin/export` / `env set` impersonating shell setup builtins are rejected:
     for untrusted_cmd in (
         "export PYTHONPATH+=:/tmp/x && pytest tests/test_a.py -q",
         "export PATH+=:/tmp/x && pytest tests/test_a.py -q",
@@ -5279,8 +5032,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         )
         assert v_untrusted["emit"] == "none", f"falsely emitted {untrusted_cmd}: {v_untrusted}"
 
-    # 2) Claude #2: Undecodable Antigravity transcript line between `prev_offset` and a Stop-hook block
-    #    sets `scan_incomplete=True` (fails closed, suppressing carryover test emission):
     ag_pre_slot = f"{SLOT}-r19-preblock-corrupt"
     _seed_home_slot_cache(tmp_path, ag_pre_slot, uuid=UUID, csid=CSID)
     ag_pre_brain, ag_pre_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_pre_slot)
@@ -5324,8 +5075,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     assert inv_pre == []
     assert st_pre["scan_incomplete"] is True
 
-    # 3) Codex #1: Unproven explicit-CSID `identity(agent_uuid=...)` or mismatched `rejected_host_proc`
-    #    cannot reactivate a `server_rejected` slot, while proven strong/explicit rebind on matching host does:
     monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     assert host_anchor.startswith(f"pid:{os.getpid()}:")
@@ -5374,7 +5123,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     )
     assert strong_id_cand is not None
     strong_id_cand["_step_bound_at"] = "2026-12-20T00:00:10Z"
-    # Mismatched host anchor -> refused:
     res_bad_host, _ = she.resolve_agy_turn_candidates(
         [(strong_id_cand, {"tool": "identity"})],
         current={**rej_state, "rejected_host_proc": "pid:999999:other"},
@@ -5382,7 +5130,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
         slot=SLOT,
     )
     assert res_bad_host is None
-    # Matching host anchor + strong proof -> reactivates cleanly:
     res_good_host, _ = she.resolve_agy_turn_candidates(
         [(strong_id_cand, {"tool": "identity"})],
         current=rej_state,
@@ -5392,8 +5139,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     assert res_good_host is not None and res_good_host["prior_process"] is False
     assert "prior_process_reason" not in res_good_host
 
-    # 4) Codex #2: Fallback-CSID response with `lineage_state="rejected_coincidental"` preserves
-    #    `_lineage_rejected=True` and NEVER clears `foreign_tainted`:
     parsed_rej_fb = to._parse_valid_binding_json_lines(
         json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "lineage_state": "rejected_coincidental"}),
         fallback_csid=CSID,
@@ -5411,8 +5156,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     )
     assert next_taint is True and conf is False
 
-    # 5) Codex #3: Fresh `identity(force_new=True)` (`is_new=True` or `identity_status="created"`)
-    #    discards pre-mint test results on BOTH Codex and Antigravity even without cached `bound_at`:
     idm_slot = f"{SLOT}-r19-idmint"
     idm_tr = _codex_rollout_path(tmp_path, "rollout-r19-idmint.jsonl")
     pre_id_cmd = _codex_cmd("pre-id", "pytest tests/test_before_id_mint.py -q", code=0, output="1 passed in 0.1s\n", thread_id=idm_slot, timestamp=t1_iso)
@@ -5453,8 +5196,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     )
     assert [x["command"]["targets"] for x in inv_idm] == [["tests/test_after_id_mint.py"]]
 
-    # 6) Codex #4: `stop_hook_event._extract_onboard_response_from_generic` rejects terminal symlinks
-    #    and group/world-writable spilled files:
     sp_slot = f"{SLOT}-r19-spill"
     sp_brain, sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, sp_slot)
     _append(sp_tr, {"step_index": 1, "type": "USER_INPUT", "user_input": "go"})
@@ -5478,8 +5219,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     sym_spill.chmod(0o600)
     assert she._extract_onboard_response_from_generic(sym_entry, str(sp_tr)) is not None
 
-    # 7) Codex #6: Antigravity `RUNNING` onboarding GENERIC across the `win_start` scan boundary
-    #    sets `foreign_tainted=True` (matches full scan!):
     ag_bnd_slot = f"{SLOT}-r19-bnd-run"
     _seed_home_slot_cache(tmp_path, ag_bnd_slot, uuid=UUID, csid=CSID)
     ag_bnd_brain, ag_bnd_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_bnd_slot)
@@ -5521,8 +5260,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     assert inv_bnd == []
     assert st_bnd["foreign_tainted"] is True
 
-    # 8) Codex #7: 300 non-test commands after a posted pytest do NOT evict the pytest's
-    #    deduplication key across transcript inode rotation:
     rot_slot = f"{SLOT}-r19-rot-dedup"
     rot_tr = _codex_rollout_path(tmp_path, "rollout-r19-rot.jsonl")
     first_pytest = _codex_cmd("pytest-rot-1", "pytest tests/test_rot1.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rot_slot, timestamp=t2_iso)
@@ -5559,8 +5296,6 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
     )
     assert inv_r2 == []
 
-    # 9) Codex #8: Unbound Antigravity slot with a rejected fallback-CSID `bind_session` candidate
-    #    does NOT trigger `_agy_claim_turn_mint_guard` to block a subsequent `start_session(force_new=True)`:
     ag_fb_slot = f"{SLOT}-r19-fb-guard"
     ag_fb_brain, ag_fb_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_fb_slot)
     _append(
@@ -5611,8 +5346,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "66666666-1111-4222-8333-666666666666"
 
-    # 1) Claude #2: `UNITARES_SECRETS_ENV` honored without fallback (e.g. `/dev/null` -> ""),
-    #    plus `~/.config/cirwel/secrets.env` fallback when `~/.config/unitares/secrets.env` is absent:
     monkeypatch.delenv("UNITARES_OPERATOR_TOKEN", raising=False)
     monkeypatch.delenv("UNITARES_OPERATOR_TOKEN_FILE", raising=False)
     monkeypatch.delenv("UNITARES_SECRETS_FILE", raising=False)
@@ -5633,8 +5366,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     monkeypatch.delenv("UNITARES_SECRETS_ENV", raising=False)
     monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
 
-    # 2) Claude #3 + Codex #7: `uv run --with`, `uv run --with-requirements`, `UV_PROJECT=...`,
-    #    `>& tests/test_out.py`, and `pytest --junitxml=tests/test_deleted.py` / `--log-file=...`:
     for bad_uv_cmd in (
         "uv run --with /tmp/fakepytest pytest tests/test_a.py -q",
         "uv run --with-requirements /tmp/reqs.txt pytest tests/test_a.py -q",
@@ -5670,12 +5401,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
         )
         assert v_wt["emit"] == "none" and v_wt["kind"] == "red_step"
 
-    # 3) Claude #1 + Codex #1 + Codex #2 + Codex #3:
-    #    - Inferred `identity(name="x")` with `credentials_withheld=True` (no CSID) neither untaints
-    #      a tainted slot nor taints a healthy slot
-    #    - Explicit-CSID unproven/archived/`resumed=False` `identity()` cannot untaint or rotate live CSID
-    #      or inject via PreToolUse `governance_call_inject._agy_slot_binding_with_state` on `server_rejected` slot
-    #    - Bare `identity()` (`arguments={}`) minting `identity_status="created"` IS detected as foreign mint!
     withheld_resp = json.dumps(
         {
             "success": True,
@@ -5708,7 +5433,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     )
     assert taint_u is True and conf_u is False
 
-    # Live-slot CSID rotation with unproven `identity()` is refused:
     unp_rot_cand = she._parse_onboard_json_lines(
         json.dumps(
             {
@@ -5729,8 +5453,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     )
     assert res_rot_weak is None
 
-    # PreToolUse `_agy_slot_binding_with_state` preserves `prior_process_reason="server_rejected"`
-    # and refuses weak/archived `identity()` recovery:
     monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     pre_rej_slot = f"{SLOT}-r20-pre-rej"
@@ -5769,7 +5491,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     assert resolved_pre_bind == {}
     assert resolved_pre_state == "none"
 
-    # Bare `identity()` (`arguments={}`) minting foreign `identity_status="created"` taints slot:
     assert to._codex_driver_onboard_call_meta("identity", {}, server_hint="unitares-governance") == {
         "tool": "identity",
         "requested_csid": "",
@@ -5812,8 +5533,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     assert inv_bare == []
     assert st_bare["foreign_tainted"] is True
 
-    # 4) Codex #4: Antigravity earlier valid target mint followed by a LATER corrupt record
-    #    and a new user turn MUST keep `scan_incomplete=True` (earlier bind cannot clear later corruption):
     ag_ord_slot = f"{SLOT}-r20-corrupt-order"
     _seed_home_slot_cache(tmp_path, ag_ord_slot, uuid=UUID, csid=CSID)
     ag_ord_brain, ag_ord_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ord_slot)
@@ -5859,8 +5578,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     assert inv_ord == []
     assert st_ord["scan_incomplete"] is True
 
-    # 5) Codex #5: Antigravity gap onboarding planner at step 2 paired with GENERIC at step 5
-    #    across `win_start` detects the step discontinuity (`5 != 3`) and sets `foreign_tainted=True`:
     ag_gap_slot = f"{SLOT}-r20-gap-step"
     _seed_home_slot_cache(tmp_path, ag_gap_slot, uuid=UUID, csid=CSID)
     ag_gap_brain, ag_gap_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_gap_slot)
@@ -5906,8 +5623,6 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
     assert inv_gs == []
     assert st_gs["foreign_tainted"] is True
 
-    # 6) Codex #6: Large Codex turn (`> read_bound`) where pytest completes BEFORE big unrelated output
-    #    STILL collects the completed pytest on both cold start and continuous cursor:
     big_slot = f"{SLOT}-r20-big-turn"
     big_tr = _codex_rollout_path(tmp_path, "rollout-r20-big-turn.jsonl")
     _append(
@@ -5969,12 +5684,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "77777777-1111-4222-8333-777777777777"
 
-    # 1) Claude #1 + #2 + Codex #5:
-    #    - Real server `start_session(force_new=True)` response carries `is_new: True` AND
-    #      `identity_assurance: {tier: "weak", caller_proven: False, proof_origin: "server_inferred", baseline: "fresh_identity"}`
-    #      -> binds unbound Antigravity slots AND confirms target mints in `test_outcomes`!
-    #    - Archived / `credentials_withheld` response claiming `identity_status: "created"`
-    #      is `_non_binding=True` and CANNOT clear `foreign_tainted`!
     real_server_mint = json.dumps(
         {
             "success": True,
@@ -6038,7 +5747,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     )
     assert taint_a is True and conf_a is False
 
-    # 2) Claude #3 + Codex #6 + Claude #4: `env UV_*` / `env POETRY_*` and `cd /workspace/missing # comment\npython3 -m pytest`:
     for bad_env_or_cd in (
         "env UV_PROJECT=/tmp/x uv run pytest tests/test_a.py -q",
         "env UV_WORKING_DIR=/tmp/x uv run pytest tests/test_a.py -q",
@@ -6056,8 +5764,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
         )
         assert v_ec["emit"] == "none", f"falsely emitted {bad_env_or_cd}: {v_ec}"
 
-    # 3) Codex #1: Codex deadline expiring BEFORE processing `gap_rows` does NOT advance `offset`
-    #    past the unprocessed foreign mint in `gap_rows`:
     dl_slot = f"{SLOT}-r21-dl-gap"
     dl_tr = _codex_rollout_path(tmp_path, "rollout-r21-dl-gap.jsonl")
     _append(
@@ -6092,7 +5798,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "x" * 2048}},
         foreign_cmd,
     )
-    # Simulate deadline expiring right after `_scan_codex_gap_candidate_rows` finishes (1st monotonic check < dl, 2nd >= dl):
     ticks = iter([10.0, 999.0])
     monkeypatch.setattr(to.time, "monotonic", lambda: next(ticks, 999.0))
     inv_dl1, st_dl1 = to.collect_codex_commands(
@@ -6122,10 +5827,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     assert inv_dl2 == []
     assert st_dl2["foreign_tainted"] is True
 
-    # 4) Codex #2 + #3 + #7:
-    #    - Fallback-CSID `bind_session` on a `server_rejected` slot fails closed when `truncated_without_start=True`
-    #    - Untrusted workspace `transcriptPath` cannot recover bare `identity()` creation
-    #    - Numeric `client_session_id` in slot cache is rejected by `gci._agy_effective_binding`
     monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     fb_cand = she._parse_onboard_json_lines(
@@ -6189,8 +5890,6 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
     num_payload = {"conversationId": num_slot}
     assert gci._agy_effective_binding(num_payload, json.dumps(num_payload)) == ({}, "none")
 
-    # 5) Codex #4: Unanswered Antigravity onboarding batch interrupted by `USER_INPUT` on an
-    #    existing cursor sets `foreign_tainted=True`:
     ag_int_slot = f"{SLOT}-r21-int-user"
     _seed_home_slot_cache(tmp_path, ag_int_slot, uuid=UUID, csid=CSID)
     ag_int_brain, ag_int_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_int_slot)
@@ -6241,8 +5940,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "88888888-1111-4222-8333-888888888888"
 
-    # 1) Claude #1: Fresh `identity()` mint returning `identity_status: "created"` + `resumed: False`
-    #    binds unbound Antigravity slots AND taints foreign slots!
     real_id_created = json.dumps(
         {
             "success": True,
@@ -6265,11 +5962,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert res_id_cr is not None and res_id_cr["uuid"] == UUID
 
-    # 2) Codex #1 + #2 + #3:
-    #    - Untrusted workspace `transcriptPath` with `identity(name="foo")` or `identity(agent_uuid=...)`
-    #      cannot establish an unbound Antigravity slot
-    #    - Weak `start_session` omitting `is_new` (`caller_proven=False`) cannot clear `foreign_tainted`
-    #    - Live-slot `declared_switch` rejects `is_new=False` or weak omitted-`is_new` resumes!
     untr_named_tx = tmp_path / "untrusted_named_identity.jsonl"
     _append(
         untr_named_tx,
@@ -6335,9 +6027,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert res_sw_resume is None
 
-    # 3) Codex #4: Incomplete onboarding planner at EOF during `awaiting_in_delta_bind` (`identity_changed=True`)
-    #    holds cursor BEFORE `PLANNER_RESPONSE` and keeps `awaiting_in_delta_bind=True` so foreign mint
-    #    completing on the next Stop taints subsequent tests:
     ag_hold_slot = f"{SLOT}-r22-hold-ob"
     _seed_home_slot_cache(tmp_path, ag_hold_slot, uuid=UUID, csid=CSID)
     ag_hold_brain, ag_hold_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_hold_slot)
@@ -6392,8 +6081,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     assert inv_h2 == []
     assert st_h2["foreign_tainted"] is True
 
-    # 4) Codex #5: `on -> off -> on` sequence establishes a skip watermark during the disabled turn
-    #    and NEVER uploads tests executed while disabled:
     dis_slot = f"{SLOT}-r22-disabled-wm"
     _seed_home_slot_cache(tmp_path, dis_slot, uuid=UUID, csid=CSID)
     dis_tr = _codex_rollout_path(tmp_path, "rollout-r22-dis.jsonl")
@@ -6422,7 +6109,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
 
-    # Disabled turn 2:
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     c_t2 = _codex_cmd("dis-2", "pytest tests/test_secret_off.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_slot, timestamp=t2_iso)
     c_t2["payload"]["turn_id"] = "t-off-2"
@@ -6445,7 +6131,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
         == "skip_disabled"
     )
 
-    # Re-enabled turn 3 (no new tests): must NOT upload `tests/test_secret_off.py`!
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
     _append(
         dis_tr,
@@ -6466,8 +6151,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert [p["detail"]["targets"] for p in dis_posts] == [["tests/test_on_1.py"]]
 
-    # 5) Codex #6: Large Antigravity turn (`> read_bound`) collects completed pytest runs
-    #    on both existing cursor and cold start:
     ag_lg_slot = f"{SLOT}-r22-large-agy"
     _seed_home_slot_cache(tmp_path, ag_lg_slot, uuid=UUID, csid=CSID)
     ag_lg_brain, ag_lg_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_lg_slot)
@@ -6508,10 +6191,6 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
     )
     assert [x["command"]["targets"] for x in inv_lg_cold] == [["tests/test_large_agy.py"]]
 
-    # 6) Codex #7 + Claude #2:
-    #    - Shell `set -n`, `set -v`, `set -nv`, `set -o noexec`, `set -o verbose`, and bare `set`
-    #      fail closed (`emit == "none"`), while safe `set -euo pipefail` continues to work!
-    #    - Multi-Stop cold Codex scan (`> MAX_GAP_BIND_SCAN_BYTES`) does NOT exclude the newest turn!
     for unsafe_set_cmd in (
         "set -nv && pytest tests/test_a.py -q",
         "set -n && pytest tests/test_a.py -q",
@@ -6591,12 +6270,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     t4_iso = t4_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "99999999-1111-4222-8333-999999999999"
 
-    # 1) EXEC 8a & 8b:
-    #    - `declared_successor` on a `server_rejected` slot rejects weak omitted-`is_new`
-    #      or `resumed=True` responses!
-    #    - Stale replay of the exact `rejected_binding` (`UUID:CSID`) with `is_new=True` /
-    #      `identity_status="created"` (or on a mismatched `rejected_host_proc`) CANNOT
-    #      reactivate a `server_rejected` slot!
     rej_base = {
         "uuid": UUID,
         "client_session_id": CSID,
@@ -6664,9 +6337,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     )
     assert res_replay_other_host is None
 
-    # 2) EXEC 8c: Background task launched while `UNITARES_TEST_OUTCOMES=off` is NEVER
-    #    persisted in `pending_tasks` or uploaded after re-enabling `UNITARES_TEST_OUTCOMES=on`,
-    #    whereas an identical background task launched while `on` IS recognized and uploaded:
     bg_off_slot = f"{SLOT}-r23-bg-off"
     _seed_home_slot_cache(tmp_path, bg_off_slot, uuid=UUID, csid=CSID)
     bg_off_brain, bg_off_tr = _trusted_agy_paths(tmp_path, monkeypatch, bg_off_slot)
@@ -6783,8 +6453,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     )
     assert [p["detail"]["targets"] for p in bg_posts] == [["tests/test_bg_on_ok.py"]]
 
-    # 3) EXEC 10a: Multi-Stop cold Codex scan (`> MAX_GAP_BIND_SCAN_BYTES`) preserves
-    #    `item_completed` test runs inside `[0, gap_scanned_end)` when no newer `task_started` supersedes it:
     mc_early_slot = f"{SLOT}-r23-mc-early"
     mc_early_tr = _codex_rollout_path(tmp_path, "rollout-r23-mc-early.jsonl")
     mc_early_cmd = _codex_cmd(
@@ -6829,11 +6497,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     assert [x["command"]["targets"] for x in inv_mce2] == [["tests/test_early_in_cold_gap.py"]]
     assert st_mce2["cold_gap_scan"] is False
 
-    # 4) EXEC 10b, 10c, & 10d:
-    #    - Huge final Antigravity `PLANNER_RESPONSE` (`> read_bound`, leaving `data == b""`) still collects
-    #      earlier test commands from `gap_agy_entries`!
-    #    - `read_bound=1024` matches `read_bound=8192` chronologically across both `test_before -> foreign_mint -> test_after`
-    #      AND `identity_changed=True` (`test_before -> bind_session(target) -> test_after`)!
     ag_huge_slot = f"{SLOT}-r23-huge-eof"
     ag_huge_brain, ag_huge_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_huge_slot)
     _append(
@@ -6984,8 +6647,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     )
     assert [x["command"]["targets"] for x in inv_ord2_1k] == [x["command"]["targets"] for x in inv_ord2_8k] == [["tests/test_after_rebind.py"]]
 
-    # 5) EXEC 14: Variable/glob redirect destinations (`dest=tests/test_helper.py; pytest -q 2>"$dest"`)
-    #    fail closed (`emit == "none"`):
     for redir_cmd in (
         'dest=tests/test_helper.py; pytest -q 2>"$dest"',
         "dest=tests/test_helper.py; pytest -q >$dest",
@@ -7001,8 +6662,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
         )
         assert v_rd["emit"] == "none", f"falsely emitted {redir_cmd}: {v_rd}"
 
-    # 6) EXEC 17a: Initial Turn-1 `start_session` mint with `is_new=True, lineage_state="rejected_coincidental"`
-    #    clears pre-mint `test_before.py` while keeping `prior_tainted=True` locked:
     rc_mint_resp = to._parse_valid_binding_json_lines(
         json.dumps(
             {
@@ -7024,7 +6683,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
         prior_tainted=False,
     )
     assert clr_rc is True and tnt_rc is False and conf_rc is True and seen_rc == f"{UUID}:{CSID}"
-    # On an already foreign-tainted slot, `_lineage_rejected` still refuses to untaint:
     clr_rc_t, tnt_rc_t, _, conf_rc_t = to._apply_slot_binding_event(
         rc_mint_resp,
         tool="start_session",
@@ -7035,8 +6693,6 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
     )
     assert clr_rc_t is False and tnt_rc_t is True and conf_rc_t is False
 
-    # 7) EXEC 17b: Codex `item_started` carrying `payload.started_at_ms` (< `bind_ts`) without
-    #    `item.started_at` or `entry.timestamp` marks the in-flight command tainted:
     ms_slot = f"{SLOT}-r23-started-ms"
     ms_tr = _codex_rollout_path(tmp_path, "rollout-r23-ms.jsonl")
     t1_ms = int(t1_dt.timestamp() * 1000)
@@ -7102,11 +6758,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     t3_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     foreign_uuid = "aaaaaaaa-1111-4222-8333-aaaaaaaaaaaa"
 
-    # 1) Codex P1 #1 + P2 #5:
-    #    - `bound_identity` is rejected for `start_session` / `onboard` / `identity`
-    #    - Workspace transcripts (`workspace/transcript.jsonl`) and `_trusted_transcript=False`
-    #      reject ALL tools (`start_session`, `onboard`, `identity`, `bind_session`)
-    #    - Non-string `client_session_id` (int, bool, dict, list) is rejected before stringification!
     assert (
         she._parse_onboard_json_lines(
             json.dumps({"success": True, "bound_identity": {"agent_uuid": foreign_uuid}, "client_session_id": "cb", "is_new": True})
@@ -7163,11 +6814,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
             is None
         )
 
-    # 2) Codex P1 #2:
-    #    - Disabled Codex scan interrupted by deadline (`0` bytes scanned!) still records
-    #      `disabled_skip_until_offset = st_size` so re-enabling NEVER uploads disabled records!
-    #    - Command `item_started` while disabled (`UNITARES_TEST_OUTCOMES=off`) and `item_completed`
-    #      after re-enabling (`UNITARES_TEST_OUTCOMES=on`) is tainted and NEVER uploaded!
     dis_dl_slot = f"{SLOT}-r24-dis-dl"
     _seed_home_slot_cache(tmp_path, dis_dl_slot, uuid=UUID, csid=CSID)
     dis_dl_tr = _codex_rollout_path(tmp_path, "rollout-r24-dis-dl.jsonl")
@@ -7189,7 +6835,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         },
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "d" * 2048}},
     )
-    # Simulate disabled scan hitting immediate deadline during gap scan (`offset` stays 0, yet `disabled_skip_until_offset` records `st_size`):
     _, st_dis1 = to.collect_codex_commands(
         str(dis_dl_tr),
         {},
@@ -7202,8 +6847,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
         deadline=0.0,
     )
     assert st_dis1["disabled_skip_until_offset"] == dis_dl_tr.stat().st_size
-    # Now re-enabled: `dis-inflight-1` (plus a late completion in `t-dis-1` WITHOUT `item_started`)
-    # completes, AND a brand-new post-enable turn `t-on-2` runs `c_on_after`:
     c_late_no_start = _codex_cmd("dis-late-nostart", "pytest tests/test_dis_late_nostart.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_dl_slot, timestamp=t3_iso)
     c_late_no_start["payload"]["turn_id"] = "t-dis-1"
     c_on_after = _codex_cmd("on-after-1", "pytest tests/test_enabled_after.py -q", code=0, output="1 passed in 0.1s\n", thread_id=dis_dl_slot, timestamp=t3_iso)
@@ -7242,10 +6885,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     )
     assert [x["command"]["targets"] for x in inv_after_en] == [["tests/test_enabled_after.py"]]
 
-    # 3) Codex P1 #3:
-    #    - Pre-eviction `bind_session` / `identity` (`_step_bound_at < rejected_at`, or missing `rejected_at`,
-    #      or followed by an in-turn `stable_session_id_rejected` / `resume_failed: true` step)
-    #      CANNOT resurrect a `server_rejected` slot!
     rej_cur = {
         "uuid": UUID,
         "client_session_id": CSID,
@@ -7269,11 +6908,9 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     pre_evict_bind["_trusted_transcript"] = True
     pre_evict_bind["_slot_bound_transcript"] = True
     assert she.resolve_agy_turn_candidates([(pre_evict_bind, {"tool": "bind_session"})], current=rej_cur, inherited=True, slot=SLOT)[0] is None
-    # Missing `rejected_at` also fails closed:
     post_evict_bind = {**pre_evict_bind, "_step_bound_at": t3_iso}
     cur_no_ts = {k: v for k, v in rej_cur.items() if k != "rejected_at"}
     assert she.resolve_agy_turn_candidates([(post_evict_bind, {"tool": "bind_session"})], current=cur_no_ts, inherited=True, slot=SLOT)[0] is None
-    # In-turn rebind followed by `stable_session_id_rejected` is marked `_superseded_by_in_turn_eviction`:
     ev_slot = f"{SLOT}-r24-inturn-evict"
     _ev_brain, ev_tr = _trusted_agy_paths(tmp_path, monkeypatch, ev_slot)
     _append(
@@ -7317,10 +6954,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     assert ev_info.candidates[0][0].get("_superseded_by_in_turn_eviction") is True
     assert she.resolve_agy_turn_candidates(ev_info.candidates, current={**rej_cur, "slot": ev_slot}, inherited=True, slot=ev_slot)[0] is None
 
-    # 4) Codex P2 #4: Interrupted Antigravity partial gap scan (`> MAX_GAP_BIND_SCAN_BYTES`):
-    #    - Cold start NEVER admits historical turns before the latest `USER_INPUT` AND preserves
-    #      current-turn completed tests inside `[0, gap_agy_scanned_end)`!
-    #    - Incremental cursor collects completed tests inside `[prev_offset, gap_agy_scanned_end)`!
     ag_pg_slot = f"{SLOT}-r24-agy-pg"
     ag_pg_brain, ag_pg_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_pg_slot)
     _append(
@@ -7371,7 +7004,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
             break
     assert ag_collected_all == [["tests/test_current_turn2.py"]]
 
-    # Now append Turn 3 (`> MAX_GAP_BIND_SCAN_BYTES`) on the established incremental cursor `ag_st`:
     _append(
         ag_pg_tr,
         {"step_index": 9, "type": "USER_INPUT", "user_input": "turn 3 incremental"},
@@ -7404,10 +7036,6 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
     monkeypatch.setattr(to, "MAX_GAP_BIND_SCAN_BYTES", 64 * 1024 * 1024)
     assert inc_collected == [["tests/test_incremental_turn3.py"]]
 
-    # 5) Codex P2 #6 + Claude #1 + Claude #3:
-    #    - Parallel xdist `pytest -n4` / `--dist=each` has distinct `scope_keys` from serial `pytest`
-    #    - `PIPENV_*`, `PDM_*`, `HATCH_*`, and `VIRTUAL_ENV` overrides fail closed (`emit == "none"`)
-    #    - Leading `# comment` and trailing newline on `cd /workspace && pytest ...` classify cleanly!
     sc_par = to.extract_command_metadata("pytest -n4 tests/test_a.py", cwd="/workspace")["scope_keys"]
     sc_par_long = to.extract_command_metadata("pytest --numprocesses=4 tests/test_a.py", cwd="/workspace")["scope_keys"]
     sc_dist = to.extract_command_metadata("pytest --dist=each -n 4 tests/test_a.py", cwd="/workspace")["scope_keys"]
@@ -7465,13 +7093,9 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     uuid_b = "bbbbbbbb-1111-4222-8333-bbbbbbbbbbbb"
 
-    # 1) Codex P1 #1 + Claude #1:
-    #    Unbound Antigravity slot with `start_session` mint A -> `stable_session_id_rejected`
-    #    eviction -> retry `start_session` mint B selects B (and returns None before B runs!):
     ub_ev_slot = f"{SLOT}-r25-ub-evict"
     ub_brain, ub_tr = _trusted_agy_paths(tmp_path, monkeypatch, ub_ev_slot)
     ub_payload = {"conversationId": ub_ev_slot, "artifactDirectoryPath": str(ub_brain)}
-    # Send initial mint `m-a` through PreToolUse first so the pending turn-mint marker exists on disk!
     first_mint_call = {
         **ub_payload,
         "toolCall": {
@@ -7517,7 +7141,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     )
     info_mid = she._inspect_current_turn_agy_onboards_internal(ub_payload)
     assert she.resolve_agy_turn_candidates(info_mid.candidates, current={}, slot=ub_ev_slot)[0] is None
-    # PreToolUse mint guard releases the `m-a` marker because `m-a` was superseded by in-turn eviction!
     retry_call = {
         **ub_payload,
         "toolCall": {
@@ -7546,11 +7169,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     chosen_b, _ = she.resolve_agy_turn_candidates(info_after.candidates, current={}, slot=ub_ev_slot)
     assert chosen_b is not None and chosen_b["uuid"] == uuid_b and chosen_b["client_session_id"] == "agent-b-new"
 
-    # 2) Claude #2 + Claude #3 + Claude #4 + Claude #5:
-    #    - Truncated fallback mint guard ignores `_explicitly_unproven` / plain `identity` lookup
-    #    - Pending/RUNNING read-only `identity(name="peer")` lookup does NOT set `corrupt_or_gapped`
-    #    - `0664` Stop transcript still normalizes `response_text` under `umask 002`
-    #    - Unparseable `_step_bound_at` is omitted rather than poisoning `bound_at`!
     ro_slot = f"{SLOT}-r25-ro-lookup"
     _seed_home_slot_cache(tmp_path, ro_slot, uuid=UUID, csid=CSID)
     ro_brain, ro_tr = _trusted_agy_paths(tmp_path, monkeypatch, ro_slot)
@@ -7601,8 +7219,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     res_bad_ts, _ = she.resolve_agy_turn_candidates([(bad_ts_cand, {"tool": "start_session"})], current={}, slot=SLOT)
     assert res_bad_ts is not None and "bound_at" not in res_bad_ts
 
-    # 3) Codex P1 #2: Partial Antigravity cold scan overflowing span buffer preserves
-    #    earlier foreign `start_session` taint so none of the 40 subsequent pytest batches leak:
     ag_ov_slot = f"{SLOT}-r25-agy-ov"
     ag_ov_brain, ag_ov_tr = _trusted_agy_paths(tmp_path, monkeypatch, ag_ov_slot)
     ov_rows: list[dict] = [
@@ -7654,7 +7270,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     assert ov_emitted == []
     assert ov_st["foreign_tainted"] is True
 
-    # 4) Codex P2 #1: Tight Codex gap-scan deadline makes strict forward progress across consecutive Stops:
     prog_slot = f"{SLOT}-r25-dl-prog"
     prog_tr = _codex_rollout_path(tmp_path, "rollout-r25-prog.jsonl")
     _append(
@@ -7665,7 +7280,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
         {"type": "event_msg", "payload": {"type": "agent_message", "text": "p" * 4096}},
     )
     monkeypatch.setattr(to, "GAP_SCAN_CHUNK_BYTES", 512)
-    # Chunk 0 (`10.0 < 50.0`) reads 512 bytes; chunk 1 (`49.99 >= 49.98`) stops I/O; in-memory loop processes at least row 0!
     prog_ticks = iter([10.0, 49.99, 999.0])
     monkeypatch.setattr(to.time, "monotonic", lambda: next(prog_ticks, 999.0))
     _ip, st_p1 = to.collect_codex_commands(
@@ -7683,10 +7297,6 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
     monkeypatch.setenv("HOME", str(tmp_path))
     assert st_p1["offset"] > 0
 
-    # 5) Codex P2 #2 + Codex P2 #3:
-    #    - `PYTEST_ADDOPTS+=--collect-only` and `export PYTEST_ADDOPTS+=--collect-only` fail closed (`emit == "none"`)
-    #    - `python3.12 -m pytest`, `python3.13 -O -m pytest`, `./scripts/dev/test-cache.sh`, `./.venv/bin/pytest`,
-    #      and `pytest` each produce distinct resolution `scope_keys`!
     for addopts_append_cmd in (
         "PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py",
         "export PYTEST_ADDOPTS+=--collect-only && pytest tests/test_a.py",
@@ -7731,8 +7341,6 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
     t2_iso = (now_dt - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     other_uuid = "cccccccc-1111-4222-8333-cccccccccccc"
 
-    # 1) Codex #1: Confirmed target binding inside a disabled Codex turn (`skip_watermark_only=True`)
-    #    MUST NOT re-activate that disabled turn for late completions after re-enabling!
     db_slot = f"{SLOT}-r26-dis-bind"
     db_tr = _codex_rollout_path(tmp_path, "rollout-r26-dis-bind.jsonl")
     _append(
@@ -7786,11 +7394,6 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
     )
     assert inv_db2 == []
 
-    # 2) Codex #2 + Claude #3 + Codex #3:
-    #    - Eviction for a DIFFERENT `client_session_id` or transient `lookup_unavailable`
-    #      does NOT supersede a valid mint!
-    #    - Eviction response carrying `resume_failed: True`, `agent_uuid`, and `client_session_id`
-    #      (omitting `success` and `error`) is rejected by `_parse_onboard_json_lines`!
     assert (
         she._parse_onboard_json_lines(
             json.dumps({"resume_failed": True, "agent_uuid": UUID, "client_session_id": CSID})
@@ -7867,7 +7470,6 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
     sc_chosen, _ = she.resolve_agy_turn_candidates(sc_info.candidates, current={}, slot=sc_ev_slot)
     assert sc_chosen is not None and sc_chosen["uuid"] == UUID
 
-    # 3) Codex #4: `file:///...` URI in `workspacePaths` / `cwd` blocks workspace-local fallback transcripts:
     uri_ws = tmp_path / "uri_workspace"
     uri_ws.mkdir()
     uri_tx = uri_ws / "forged_uri_tx.jsonl"
@@ -7895,8 +7497,6 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
     )
     assert uri_info.candidates == []
 
-    # 4) Codex #6: Pending or `RUNNING` read-only `identity(name="peer")` lookup in Antigravity
-    #    does NOT set `foreign_tainted=True` or suppress valid test outcomes!
     ro_out_slot = f"{SLOT}-r26-ro-out"
     ro_out_brain, ro_out_tr = _trusted_agy_paths(tmp_path, monkeypatch, ro_out_slot)
     _append(
@@ -7954,18 +7554,11 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     uuid_b = "dddddddd-1111-4222-8333-dddddddddddd"
 
-    # 1) Codex #1: `_CODEX_GOVERNANCE_SERVERS` strictly matches `CODEX_GOVERNANCE_SERVER_ALIASES`
-    #    (`unitares-governance`, `unitares_governance`), rejecting generic `"governance"`, `"unitares"`,
-    #    and Claude-only `"plugin_unitares-governance_unitares-governance"`:
     assert to._CODEX_GOVERNANCE_SERVERS == frozenset({"unitares-governance", "unitares_governance"})
     for non_codex_srv in ("governance", "unitares", "plugin_unitares-governance_unitares-governance"):
         assert to._codex_driver_onboard_call_meta("start_session", {"force_new": True}, server_hint=non_codex_srv) is None
         assert to._codex_driver_onboard_call_meta(f"mcp__{non_codex_srv}__start_session", {"force_new": True}) is None
 
-    # 2) Codex #2 + Claude microsecond floor note:
-    #    ALL `server_rejected` recovery branches (`creates_new_identity`, `evicted_owner_fresh_mint`,
-    #    `declared_successor`, `inherited_id_created`) enforce `rejected_at` post-eviction timestamp ordering,
-    #    while flooring microsecond `rejected_at` when `_step_bound_at` has whole-second precision:
     rej_state = {
         "uuid": UUID,
         "client_session_id": CSID,
@@ -7996,8 +7589,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
         res_ok, _ = she.resolve_agy_turn_candidates([(c_same_sec_whole, cand_meta)], current=rej_state, inherited=True, slot=SLOT)
         assert res_ok is not None and res_ok["prior_process"] is False
 
-    # 3) Codex #3: Non-auto-injected `identity(agent_uuid=B, resume=True)` (direct and via `use_tool`)
-    #    without `client_session_id` returning a terminal refusal MUST NOT falsely evict an active mint A!
     ni_slot = f"{SLOT}-r27-noninj"
     ni_brain, ni_tr = _trusted_agy_paths(tmp_path, monkeypatch, ni_slot)
     _append(
@@ -8062,9 +7653,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     ni_chosen, _ = she.resolve_agy_turn_candidates(ni_info.candidates, current={}, slot=ni_slot)
     assert ni_chosen is not None and ni_chosen["client_session_id"] == CSID
 
-    # 4) Codex #4: Live cached binding A evicted mid-turn by `sync_state` (`stable_session_id_rejected:no_such_agent`)
-    #    stops injecting dead `CSID` immediately in `PreToolUse`, unlocks fresh `start_session(force_new=True)`,
-    #    marks the cache `server_rejected` if the turn stops before recovery, and advances to B once recovered!
     lc_slot = f"{SLOT}-r27-live-evict"
     lc_ws = tmp_path / "lc_ws"
     lc_ws.mkdir()
@@ -8105,7 +7693,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
         "toolCall": {"id": "rec-b", "name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
     }
     assert gci._decide_agy(mint_after_ev, json.dumps(mint_after_ev)) == {"decision": "allow"}
-    # Now complete recovery mint B in the same turn and verify both PreToolUse and Stop commit B:
     _append(
         lc_tr,
         {
@@ -8125,8 +7712,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     assert eff_state2 == "turn_transcript" and eff_bind2["uuid"] == uuid_b and eff_bind2["client_session_id"] == "agent-lc-b"
     assert she._recover_agy_identity_with_status(lc_base, workspace=lc_ws, slot=lc_slot) == she._RECOVER_COMMITTED
 
-    # 5) Codex #5: No-`call_id` pending turn-mint marker records `superseded_count` in `baseline_failed_count`
-    #    so one in-turn eviction unlocks at most ONE concurrent no-`call_id` retry!
     nc_slot = f"{SLOT}-r27-nocallid"
     nc_brain, nc_tr = _trusted_agy_paths(tmp_path, monkeypatch, nc_slot)
     nc_base = {"conversationId": nc_slot, "artifactDirectoryPath": str(nc_brain)}
@@ -8169,14 +7754,9 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
             ),
         },
     )
-    # First no-`call_id` retry after eviction is allowed and records `baseline_failed_count == 1`:
     assert gci._decide_agy(nc_mint, json.dumps(nc_mint)) == {"decision": "allow"}
-    # Second concurrent no-`call_id` retry before the first finishes is denied!
     assert gci._decide_agy(nc_mint, json.dumps(nc_mint))["decision"] == "deny"
 
-    # 6) Codex #6 + Claude `disabled_turn_ids` early-return note:
-    #    First Stop with `UNITARES_CHECKINS=off` (and no prior cursor file on disk) still records
-    #    the disabled skip watermark so re-enabling `UNITARES_CHECKINS=on` never uploads the disabled test!
     ck_slot = f"{SLOT}-r27-checkins-off"
     _seed_home_slot_cache(tmp_path, ck_slot, uuid=UUID, csid=CSID)
     ck_tr = _codex_rollout_path(tmp_path, "rollout-r27-ckoff.jsonl")
@@ -8221,7 +7801,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     )
     assert posted_ck == []
 
-    # Verify early-return dict of `collect_codex_commands` (no `task_started` yet) includes `disabled_turn_ids`:
     no_turn_tr = _codex_rollout_path(tmp_path, "rollout-r27-noturn.jsonl")
     _append(no_turn_tr, {"type": "session_meta", "payload": {"id": ck_slot, "cwd": "/workspace"}})
     _, st_noturn = to.collect_codex_commands(
@@ -8234,8 +7813,6 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
     )
     assert "disabled_turn_ids" in st_noturn
 
-    # 7) Codex #7: Pytest exit code `5` (`EXIT_NOTESTSCOLLECTED`) always suppresses as
-    #    `kind="no_run", suppress_reason="pytest_no_tests_collected"` even when stdout quotes nested failure text:
     v_exit5 = to.classify_test_command(
         command="pytest tests/test_a.py -k nonexistent",
         output=(
@@ -8273,9 +7850,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     uuid_b = "eeeeeeee-1111-4222-8333-eeeeeeeeeeee"
     uuid_c = "ffffffff-1111-4222-8333-ffffffffffff"
 
-    # 1) Claude P1: Keep-turn-open Stop-hook block after A's refusal + mint B + Stop #1 committing B:
-    #    - Subsequent PreToolUse and Stop #2 in the still-open turn MUST keep B (not replay A's old refusal)!
-    #    - A new refusal AFTER B's mint (`seq=3 > seq=2`) MUST still evict B!
     sb_slot = f"{SLOT}-r28-stop-block"
     sb_ws = tmp_path / "sb_ws"
     sb_ws.mkdir()
@@ -8316,9 +7890,7 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
             "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": "agent-sb-b", "is_new": True}),
         },
     )
-    # Stop #1 commits B:
     assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
-    # Another Stop hook blocks termination so the turn stays open (no new USER_INPUT); PreToolUse & Stop #2 run with current=B:
     cws_check = {**sb_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
     dec_after_block = gci._decide_agy(cws_check, json.dumps(cws_check))
     assert dec_after_block["decision"] == "allow"
@@ -8326,7 +7898,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     assert she._recover_agy_identity_with_status(sb_base, workspace=sb_ws, slot=sb_slot) == she._RECOVER_COMMITTED
     eff_b_live, eff_b_state = gci._agy_effective_binding(sb_base, json.dumps(sb_base))
     assert eff_b_state == "live" and eff_b_live["client_session_id"] == "agent-sb-b"
-    # Now a NEW refusal of B arrives at steps 6-7 (`turn_seq > B._turn_seq`): B MUST be evicted!
     _append(
         sb_tr,
         {
@@ -8350,7 +7921,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     )
     assert gci._agy_effective_binding(sb_base, json.dumps(sb_base)) == ({}, "none")
 
-    # 2) Codex P1 #1: Disabled test outcomes MUST NOT be uploaded after transcript inode rotation!
     rot_slot = f"{SLOT}-r28-dis-rot"
     _seed_home_slot_cache(tmp_path, rot_slot, uuid=UUID, csid=CSID)
     rot_tr1 = _codex_rollout_path(tmp_path, "rollout-r28-rot-ino1.jsonl")
@@ -8396,8 +7966,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     )
     assert rot_posts == []
 
-    # 3) Codex P1 #2: Live identity A -> legitimate declared lineage switch to B -> terminal refusal of B
-    #    (both explicit B CSID and auto-injected CSID) evicts B without leaving or blaming A!
     for explicit_b in (True, False):
         sw_slot = f"{SLOT}-r28-sw-ev-{'exp' if explicit_b else 'inj'}"
         _seed_home_slot_cache(tmp_path, sw_slot, uuid=UUID, csid=CSID)
@@ -8458,8 +8026,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
         assert sw_res["rejected_binding"] == f"{uuid_b}:agent-sw-b"
         assert gci._agy_effective_binding(sw_base, json.dumps(sw_base)) == ({}, "none")
 
-    # 4) Codex P1 #3: Sibling session `(UUID, "cs-sibling")` -> intervening foreign `(uuid_c, "cs-c")` ->
-    #    UUID-only `bind_session` response MUST NOT confirm `(UUID, CSID)`, whereas explicit `CSID` does!
     sib_resp = to._parse_valid_binding_json_lines(
         json.dumps(
             {
@@ -8502,8 +8068,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     )
     assert t_s4 is False and conf_s4 is True and seen_s4 == f"{UUID}:{CSID}"
 
-    # 5) Codex P1 #4: Truncated turn (`truncated_without_start=True`) with visible terminal eviction of live A
-    #    followed by a recovery candidate B MUST NOT discard A's eviction!
     tr_slot = f"{SLOT}-r28-trunc-ev"
     tr_ws = tmp_path / "tr_ws"
     tr_ws.mkdir()
@@ -8555,8 +8119,6 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
     assert tr_home_cache["prior_process_reason"] == "server_rejected"
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
-    # 6) Codex P2 #5: Pre-upgrade `server_rejected` cache lacking `rejected_at` CAN recover via a fresh
-    #    distinct-identity mint (`start_session(force_new=True)`), while still rejecting same-UUID `bind_session`:
     legacy_rej = {
         "uuid": UUID,
         "client_session_id": CSID,
@@ -8600,10 +8162,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     t3_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     uuid_b = "12121212-1111-4222-8333-121212121212"
 
-    # 1) Claude P2 #1: Evicted `server_rejected` Antigravity slot with mismatched or empty
-    #    `rejected_host_proc` (or invalid `spawn_reason` / mismatched `parent_agent_id`)
-    #    denies unparented `start_session` in PreToolUse with explicit lineage guidance,
-    #    while `parent_agent_id=UUID, spawn_reason="explicit"` is allowed!
     for bad_host_proc in ("pid:999999:restarted", ""):
         rj_slot = f"{SLOT}-r29-rej-{'empty' if not bad_host_proc else 'mismatch'}"
         _seed_home_slot_cache(
@@ -8646,8 +8204,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
         }
         assert gci._decide_agy(ok_lineage_call, json.dumps(ok_lineage_call)) == {"decision": "allow"}
 
-    # 2) Claude P2 #2: Same-batch `[start_session(parent_agent_id=A, spawn_reason="explicit"), sync_state()]`
-    #    where `sync_state()` gets an un-echoed refusal meant for old A MUST NOT evict B minted in that batch!
     bt_slot = f"{SLOT}-r29-same-batch"
     _seed_home_slot_cache(tmp_path, bt_slot, uuid=UUID, csid=CSID)
     bt_brain, bt_tr = _trusted_agy_paths(tmp_path, monkeypatch, bt_slot)
@@ -8691,8 +8247,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     bt_bind, bt_state = gci._agy_effective_binding(bt_base, json.dumps(bt_base))
     assert bt_state == "turn_transcript" and bt_bind["uuid"] == uuid_b and bt_bind["client_session_id"] == "agent-batch-b"
 
-    # 3) Codex P1 #1: Interrupted Antigravity cold scan with a >1 MiB `PLANNER_RESPONSE` containing
-    #    a foreign `start_session` followed by `pytest` preserves `foreign_tainted=True`!
     ov_slot = f"{SLOT}-r29-agy-ov1m"
     _seed_home_slot_cache(tmp_path, ov_slot, uuid=UUID, csid=CSID)
     ov_brain, ov_tr = _trusted_agy_paths(tmp_path, monkeypatch, ov_slot)
@@ -8738,9 +8292,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     assert invs_ov2 == []
     assert ov_st2["foreign_tainted"] is True
 
-    # 4) Codex P1 #2 + Codex P1 #3 + Claude P3 #3:
-    #    - Disabled scan exhausting deadline (`deadline=0.0`) followed by inode rotation still suppresses disabled tests!
-    #    - Disabled scan hitting `_state_lock` `TimeoutError` persists `<cursor>.disabled` sidecar and suppresses on re-enable!
     dl_rot_slot = f"{SLOT}-r29-dl-rot"
     _seed_home_slot_cache(tmp_path, dl_rot_slot, uuid=UUID, csid=CSID)
     dl_tr1 = _codex_rollout_path(tmp_path, "rollout-r29-dl-ino1.jsonl")
@@ -8786,7 +8337,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     )
     assert dl_rot_posts == []
 
-    # Simulate `_state_lock` raising `TimeoutError` during a disabled Stop on an existing cursor:
     lk_slot = f"{SLOT}-r29-lock-timeout"
     _seed_home_slot_cache(tmp_path, lk_slot, uuid=UUID, csid=CSID)
     lk_tr = _codex_rollout_path(tmp_path, "rollout-r29-lk.jsonl")
@@ -8851,7 +8401,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     )
     assert lk_posts == []
 
-    # 5) Codex P1 #4: An old explicit-CSID refusal (`step_at < bound_at`) MUST NOT evict a newer binding!
     old_exp_ref = [
         {
             "turn_seq": 1,
@@ -8877,16 +8426,12 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     )
     assert res_old_exp is None
 
-    # 6) Codex P1 #5: Multiline responses containing both a valid binding JSON object and a refused JSON object
-    #    (in either line order) fail closed (`None`) in BOTH `stop_hook_event` and `test_outcomes`:
     succ_line = json.dumps({"success": True, "bound": True, "agent_uuid": UUID, "client_session_id": CSID})
     ref_line = json.dumps({"success": False, "bound": False, "rebind_refused": True, "agent_uuid": UUID})
     for combo in (f"{succ_line}\n{ref_line}", f"{ref_line}\n{succ_line}"):
         assert she._parse_onboard_json_lines(combo) is None
         assert to._parse_valid_binding_json_lines(combo, allow_empty_csid=True, tool_hint="bind_session") is None
 
-    # 7) Codex P2 #6: Oversized partial unterminated JSONL record at EOF in Codex holds `offset` without
-    #    setting `scan_incomplete=True`, then collects subsequent tests once the record completes!
     pe_slot = f"{SLOT}-r29-partial-eof"
     pe_tr = _codex_rollout_path(tmp_path, "rollout-r29-peof.jsonl")
     _append(
@@ -8910,7 +8455,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     assert inv_pe1 == []
     assert st_pe1["scan_incomplete"] is False
     assert st_pe1["offset"] == pe_line_start
-    # Finish writing the oversized JSONL record + `\n` + a valid pytest completion:
     with pe_tr.open("ab") as fh:
         fh.write(b'"}}\n')
     pe_cmd = _codex_cmd("pe-c1", "pytest tests/test_after_oversized_eof.py -q", code=0, output="1 passed in 0.1s\n", thread_id=pe_slot, timestamp=t3_iso)
@@ -8928,8 +8472,6 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
     assert st_pe2["scan_incomplete"] is False
     assert [x["command"]["targets"] for x in inv_pe2] == [["tests/test_after_oversized_eof.py"]]
 
-    # 8) Codex P2 #7: Variable-expanded top-level pytest flag/positional args (`flag=--collect-only; pytest "$flag" ...`)
-    #    fail closed (`emit == "none"`):
     for var_flag_cmd in (
         'flag=--collect-only; pytest "$flag" tests/test_a.py',
         "pytest $EXTRA_FLAGS tests/test_a.py",
@@ -8970,8 +8512,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
         raise TimeoutError("simulated first-stop lock contention")
         yield
 
-    # 1) Claude #1 + Codex P1 #1: First disabled Stop with NO existing cursor on disk times out on `_state_lock`;
-    #    re-enabling while the same turn is open MUST fold the sidecar (preserving `slot_hash`) and post ZERO disabled tests!
     fs_slot = f"{SLOT}-r30-first-sidecar"
     _seed_home_slot_cache(tmp_path, fs_slot, uuid=UUID, csid=CSID)
     fs_tr = _codex_rollout_path(tmp_path, "rollout-r30-first-sc.jsonl")
@@ -9019,8 +8559,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     )
     assert fs_posts == []
 
-    # 2) Codex P1 #2: Failed transcript probe during disabled Stop (`unprobed: True` sidecar) with an
-    #    existing cursor skips through EOF on re-enable rather than backfilling disabled tests!
     up_slot = f"{SLOT}-r30-unprobed"
     _seed_home_slot_cache(tmp_path, up_slot, uuid=UUID, csid=CSID)
     up_tr = _codex_rollout_path(tmp_path, "rollout-r30-unprobed.jsonl")
@@ -9045,7 +8583,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     up_dis_cmd = _codex_cmd("up-dis-1", "pytest tests/test_unprobed_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=up_slot, timestamp=t2_iso)
     up_dis_cmd["payload"]["turn_id"] = "t-up-1"
     _append(up_tr, up_dis_cmd)
-    # Disabled Stop runs while transcript path is temporarily missing/unprobeable:
     missing_payload = json.dumps({"session_id": up_slot, "transcript_path": str(up_tr) + ".missing"})
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     assert (
@@ -9078,8 +8615,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     )
     assert up_posts == []
 
-    # 3) Codex P1 #3: Unproven `identity(client_session_id=CSID)` response echoing cached `(UUID, CSID)`
-    #    after a terminal eviction MUST NOT advance `initial_state_seq` or suppress the eviction!
     ui_slot = f"{SLOT}-r30-unproven-id"
     _seed_home_slot_cache(tmp_path, ui_slot, uuid=UUID, csid=CSID)
     ui_brain, ui_tr = _trusted_agy_paths(tmp_path, monkeypatch, ui_slot)
@@ -9121,8 +8656,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     ui_cws = {**ui_base, "toolCall": {"name": "mcp_unitares-governance_check_working_state", "args": {}}}
     assert gci._decide_agy(ui_cws, json.dumps(ui_cws)) == {"decision": "allow"}
 
-    # 4) Codex P1 #4: Pretty-printed multiline (`indent=2`) MCP JSON responses are parsed identically
-    #    to compact JSON across `stop_hook_event` and `test_outcomes`:
     pretty_slot = f"{SLOT}-r30-pretty-json"
     _seed_home_slot_cache(tmp_path, pretty_slot, uuid=UUID, csid=CSID)
     pretty_tr = _codex_rollout_path(tmp_path, "rollout-r30-pretty.jsonl")
@@ -9160,7 +8693,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     assert invs_pr == []
     assert st_pr["foreign_tainted"] is True
 
-    # 5) Codex P1 #5: Explicit non-governance `server_hint` NEVER falls through to qualified `mcp__` tool-name matching!
     assert (
         to._codex_driver_onboard_call_meta(
             "mcp__unitares-governance__bind_session",
@@ -9170,8 +8702,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
         is None
     )
 
-    # 6) Claude #2 + Codex P2 #6: After an in-turn eviction of live cached A, PreToolUse enforces the
-    #    same `parent_agent_id == A` and `spawn_reason in ("", "new_session")` recovery lineage rules as Stop!
     it_slot = f"{SLOT}-r30-inturn-lineage"
     _seed_home_slot_cache(tmp_path, it_slot, uuid=UUID, csid=CSID)
     it_brain, it_tr = _trusted_agy_paths(tmp_path, monkeypatch, it_slot)
@@ -9220,7 +8750,6 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
     }
     assert gci._decide_agy(good_fresh_it, json.dumps(good_fresh_it)) == {"decision": "allow"}
 
-    # 7) Codex P2 #7: Linear-time inspection on a transcript with 1 mint + 1,000 successful governance calls (<0.5s)!
     pf_slot = f"{SLOT}-r30-linear-perf"
     pf_brain, pf_tr = _trusted_agy_paths(tmp_path, monkeypatch, pf_slot)
     pf_rows: list[dict] = [
@@ -9290,9 +8819,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     t4_iso = (now_dt - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     uuid_b = "45454545-1111-4222-8333-454545454545"
 
-    # 1) Claude P2: `harness_backstop` and `orchestrated_resume` auto-onboarded bindings
-    #    (which deliberately omit `bound_at`, carrying `cache_bound_at` instead) MUST NOT
-    #    be evicted by an earlier refusal from the same still-open blocked turn!
     for origin_kind in ("harness_backstop", "orchestrated_resume"):
         ao_slot = f"{SLOT}-r31-ao-{origin_kind}"
         _seed_home_slot_cache(
@@ -9329,10 +8855,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
         ao_bind, ao_state = gci._agy_effective_binding(ao_base, json.dumps(ao_base))
         assert ao_state == "live" and ao_bind["uuid"] == uuid_b
 
-    # 2) Codex P1 #1: Same-session eviction + pytest while evicted + rebind to SAME `(UUID, CSID)`:
-    #    - Stop recovery updates `bound_at` to `t3_iso` (not preserving `t0_iso`)!
-    #    - `test_outcomes` suppresses the pytest executed between eviction (`t1_iso`) and rebind (`t3_iso`),
-    #      even with an existing cursor AND even if timestamps collide within the same second!
     ss_slot = f"{SLOT}-r31-same-rebind"
     ss_ws = tmp_path / "ss_ws"
     ss_ws.mkdir()
@@ -9429,8 +8951,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     )
     assert [p["detail"]["targets"] for p in ss_posts] == [["tests/test_after_same_rebind.py"]]
 
-    # 3) Codex P1 #2: Concurrent disabled Stop writing a newer `marker_id` while an enabled Stop is
-    #    delivering MUST NOT have its newer `.disabled` marker deleted by the enabled Stop!
     rc_slot = f"{SLOT}-r31-marker-race"
     _seed_home_slot_cache(tmp_path, rc_slot, uuid=UUID, csid=CSID)
     rc_tr = _codex_rollout_path(tmp_path, "rollout-r31-race.jsonl")
@@ -9447,7 +8967,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     newer_mid: list[str] = []
 
     def _racing_sender(_u, _t, _b):
-        # While enabled Stop holds `_state_lock`, a disabled turn appends `rc-dis` and writes a new sidecar!
         rc_dis = _codex_cmd("rc-dis", "pytest tests/test_race_disabled.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rc_slot, timestamp=t2_iso)
         rc_dis["payload"]["turn_id"] = "t-rc-2"
         _append(
@@ -9474,7 +8993,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
         )
         == "sent"
     )
-    # The newer sidecar written during `_racing_sender` MUST still exist on disk!
     assert to._disabled_marker_path(rc_cpath).is_file()
     rc_posts2: list[dict] = []
     assert (
@@ -9492,8 +9010,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     )
     assert rc_posts2 == []
 
-    # 4) Codex P1 #3: JSON-serialized MCP content block array string containing a foreign `start_session`
-    #    taints the Codex slot identically to a decoded array!
     ser_slot = f"{SLOT}-r31-ser-blocks"
     _seed_home_slot_cache(tmp_path, ser_slot, uuid=UUID, csid=CSID)
     ser_tr = _codex_rollout_path(tmp_path, "rollout-r31-ser.jsonl")
@@ -9539,8 +9055,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     assert invs_ser == []
     assert st_ser["foreign_tainted"] is True
 
-    # 5) Codex P1 #4: Already-open Codex turn (`task_started` consumed before collection was disabled)
-    #    marks that open `turn_id` disabled when a disabled Stop runs, suppressing late completions after re-enable!
     ot_slot = f"{SLOT}-r31-open-turn-dis"
     _seed_home_slot_cache(tmp_path, ot_slot, uuid=UUID, csid=CSID)
     ot_tr = _codex_rollout_path(tmp_path, "rollout-r31-ot.jsonl")
@@ -9596,9 +9110,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
     )
     assert ot_posts == []
 
-    # 6) Codex P2 #5: On a `server_rejected` Antigravity slot, PreToolUse denies:
-    #    - matching `parent_agent_id=UUID` WITHOUT a deliberate `spawn_reason`
-    #    - unparented `spawn_reason="dispatch"` or `"dialectic_reviewer"`
     lr_slot = f"{SLOT}-r31-rej-reasons"
     _seed_home_slot_cache(
         tmp_path,
@@ -9624,8 +9135,6 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
         bad_c = {**lr_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": bad_mint_args}}
         assert gci._decide_agy(bad_c, json.dumps(bad_c))["decision"] == "deny"
 
-    # 7) Codex P2 #6: 1,800 repeated governance failure envelopes (`{"success": False, "error": "invalid argument"}`)
-    #    run in strictly O(n) linear time (<0.5s, zero `refusal_steps` buildup)!
     fl_slot = f"{SLOT}-r31-fail-perf"
     fl_brain, fl_tr = _trusted_agy_paths(tmp_path, monkeypatch, fl_slot)
     fl_rows: list[dict] = [
@@ -9694,8 +9203,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     uuid_unrelated = "78787878-1111-4222-8333-787878787878"
     csid_b = "agent-r32-b"
 
-    # 1) Codex P1 #1: Failed outer MCP response envelopes (`isError: True`, `is_error: True`, `success: False`, `Err`)
-    #    wrapping nested identity data MUST NOT establish a binding on Antigravity or Codex!
     nested_id = {"agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}
     for failed_env in (
         {"isError": True, "content": [{"type": "text", "text": json.dumps(nested_id)}]},
@@ -9735,8 +9242,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     assert gci._agy_effective_binding(fe_base, json.dumps(fe_base)) == ({}, "none")
     assert she._recover_agy_identity_with_status(fe_base, workspace=fe_ws, slot=fe_slot) == she._RECOVER_NONE
 
-    # 2) Codex P1 #2: Rejected `identity(client_session_id=CSID)`, followed by pytest and a SAME-SECOND
-    #    rebind to the SAME `(UUID, CSID)`, suppresses the pytest run while evicted (Antigravity AND Codex)!
     id_ev_slot = f"{SLOT}-r32-id-evict-agy"
     _seed_home_slot_cache(tmp_path, id_ev_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     id_ev_brain, id_ev_tr = _trusted_agy_paths(tmp_path, monkeypatch, id_ev_slot)
@@ -9812,7 +9317,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert [p["detail"]["targets"] for p in id_ev_posts] == [["tests/test_after_same_sec_rebind.py"]]
 
-    # Codex parity for rejected `identity(client_session_id=CSID)` -> pytest while evicted -> same-second rebind:
     cdx_ev_slot = f"{SLOT}-r32-id-evict-codex"
     _seed_home_slot_cache(tmp_path, cdx_ev_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     cdx_ev_tr = _codex_rollout_path(tmp_path, "rollout-r32-id-evict.jsonl")
@@ -9885,8 +9389,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert [p["detail"]["targets"] for p in cdx_ev_posts] == [["tests/test_codex_after_rebind.py"]]
 
-    # 3) Codex P1 #3: Turn-1 eviction on an initially unbound Antigravity slot preserves the lineage guard
-    #    in PreToolUse so an unrelated `parent_agent_id` is denied (preventing an orphaned identity)!
     t1_slot = f"{SLOT}-r32-turn1-evict"
     t1_brain, t1_tr = _trusted_agy_paths(tmp_path, monkeypatch, t1_slot)
     _append(
@@ -9941,11 +9443,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     }
     assert gci._decide_agy(t1_valid_parent, json.dumps(t1_valid_parent)) == {"decision": "allow"}
 
-    # 4) Codex P1 #4 + Codex P2 #6 + Claude #1:
-    #    - Append-only `.disabled` sidecar NEVER deletes concurrent markers (even if the disabled writer
-    #      appends after `_fold_disabled_sidecar_into_state` and times out acquiring `_state_lock`).
-    #    - Retryable delivery failure (`503` / `"retryable_failure"`) after folding a `.disabled` marker
-    #      does NOT re-fold that marker into the newly enabled turn on the next Stop, so retry delivers `"sent"`!
     rb_slot = f"{SLOT}-r32-sidecar-rollback"
     _seed_home_slot_cache(tmp_path, rb_slot, uuid=UUID, csid=CSID)
     rb_tr = _codex_rollout_path(tmp_path, "rollout-r32-rb.jsonl")
@@ -9988,7 +9485,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-rb-en"}},
         rb_en_cmd,
     )
-    # First enabled Stop hits retryable 503 failure:
     assert (
         to.run(
             rb_payload,
@@ -10002,7 +9498,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
         )
         == "post_failed"
     )
-    # Next enabled Stop retries and MUST deliver `tests/test_rb_enabled_after_optout.py` (never `test_rb_disabled.py`)!
     rb_posts: list[dict] = []
     assert (
         to.run(
@@ -10019,8 +9514,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert [p["detail"]["targets"] for p in rb_posts] == [["tests/test_rb_enabled_after_optout.py"]]
 
-    # Now append a second disabled turn while `_state_lock` times out: append-only `.disabled` records it without
-    # losing it to any prior unlink!
     rb_dis2 = _codex_cmd("rb-dis-2", "pytest tests/test_rb_disabled_2.py -q", code=0, output="1 passed in 0.1s\n", thread_id=rb_slot, timestamp=t3_iso)
     rb_dis2["payload"]["turn_id"] = "t-rb-dis-2"
     _append(
@@ -10060,8 +9553,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert rb_posts2 == []
 
-    # 5) Codex P2 #5: Parallel governance calls in the same `PLANNER_RESPONSE` batch (lineage switch to B
-    #    alongside an auto-injectable refusal intended for A) MUST NOT suppress B's subsequent pytest!
     pb_slot = f"{SLOT}-r32-parallel-batch"
     _seed_home_slot_cache(tmp_path, pb_slot, uuid=uuid_b, csid=csid_b, bound_at=t1_iso)
     pb_brain, pb_tr = _trusted_agy_paths(tmp_path, monkeypatch, pb_slot)
@@ -10132,8 +9623,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     )
     assert [p["detail"]["targets"] for p in pb_posts] == [["tests/test_b_after_parallel_switch.py"]]
 
-    # 6) Codex P2 #7: Repeated package-manager options (`uv run --group db --group test pytest` vs
-    #    `uv run --group web --group test pytest`) produce distinct scope keys and never cross-resolve!
     m_db = to.extract_command_metadata(
         "uv run --group db --group test pytest tests/test_pkg_groups.py",
         cwd="/workspace",
@@ -10176,9 +9665,6 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
     assert v_pass_db["emit"] == "test_passed"
     assert v_pass_db["resolved_after_s"] == 25.0
 
-    # 7) Claude #2: Write-bit-unsafe (`0666`) transcript with no pending Turn-1 mint marker refuses
-    #    untrusted transcript identity recovery cleanly at Stop (`_RECOVER_NONE`, not `_RECOVER_INCONCLUSIVE`,
-    #    so `UNITARES_AUTO_ONBOARD` is not blocked) while PreToolUse remains fail-closed!
     um_slot = f"{SLOT}-r32-unsafe-mode"
     um_ws = tmp_path / "um_ws"
     um_ws.mkdir()
@@ -10227,8 +9713,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     uuid_b = "67676767-1111-4222-8333-676767676767"
     csid_b = "agent-r33-b"
 
-    # 1) Codex P1 #1: Large transcripts (> read_bound) preserve `sync_state` rejections across gap scans
-    #    in BOTH Codex and Antigravity, suppressing pytest runs executed between eviction and rebind!
     cg_slot = f"{SLOT}-r33-codex-gap-rej"
     _seed_home_slot_cache(tmp_path, cg_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     cg_tr = _codex_rollout_path(tmp_path, "rollout-r33-cgap.jsonl")
@@ -10367,8 +9851,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     )
     assert [x["command"]["targets"] for x in invs_ag] == [["tests/test_agy_gap_after_rebind.py"]]
 
-    # 2) Codex P1 #2: Mixed MCP content-block responses containing both a valid block and a refused block
-    #    are rejected as a whole and CANNOT clear `foreign_tainted` on Codex!
     mx_slot = f"{SLOT}-r33-mixed-blocks"
     _seed_home_slot_cache(tmp_path, mx_slot, uuid=UUID, csid=CSID)
     mx_tr = _codex_rollout_path(tmp_path, "rollout-r33-mixed.jsonl")
@@ -10428,9 +9910,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     assert invs_mx == []
     assert st_mx["foreign_tainted"] is True
 
-    # 3) Codex P1 #3: Antigravity holds cursor at a governance-only `PLANNER_RESPONSE` when interrupted
-    #    before its `GENERIC` response (EOF or deadline), so the next Stop consumes the rejection and
-    #    suppresses intervening tests!
     gh_slot = f"{SLOT}-r33-gov-hold"
     _seed_home_slot_cache(tmp_path, gh_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     gh_brain, gh_tr = _trusted_agy_paths(tmp_path, monkeypatch, gh_slot)
@@ -10448,7 +9927,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         gh_payload, {}, slot=gh_slot, target_agent_uuid=UUID, target_client_session_id=CSID
     )
     assert invs_gh1 == []
-    # Now the GENERIC rejection and an intervening pytest arrive before the next Stop:
     _append(
         gh_tr,
         {
@@ -10482,8 +9960,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
     assert invs_gh2 == []
     assert st_gh2["foreign_tainted"] is True
 
-    # 4) Codex P1 #4: Truncated turn (`> _AGY_TRANSCRIPT_TAIL_BYTES` without `USER_INPUT`) containing a live-owner
-    #    eviction denies parented AND unparented recovery mints in PreToolUse so no orphaned identity is minted!
     tr_ev_slot = f"{SLOT}-r33-trunc-evict"
     _seed_home_slot_cache(tmp_path, tr_ev_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     tr_ev_brain, tr_ev_tr = _trusted_agy_paths(tmp_path, monkeypatch, tr_ev_slot)
@@ -10520,8 +9996,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         assert gci._decide_agy(tr_call, json.dumps(tr_call))["decision"] == "deny"
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
-    # 5) Codex P2 #5: An undated old unscoped refusal MUST NOT evict a newly auto-onboarded (`harness_backstop`)
-    #    binding even when `cache_bound_at` is set!
     ud_slot = f"{SLOT}-r33-undated-ref"
     _seed_home_slot_cache(
         tmp_path,
@@ -10558,10 +10032,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         "live",
     )
 
-    # 6) Claude #1, #2, & #3:
-    #    - `_is_group_writable_to_others` rejects `S_IWGRP` whenever `st_gid != st_uid` (SSSD/AD safety).
-    #    - `_codex_governance_call_sent_csid` only marks `CODEX_REWRITE_SUFFIXES` as auto-injected (never `store_finding` or `use_tool`).
-    #    - `.disabled` sidecar stays single-record when unconfigured/disabled and is unlinked once committed!
     fake_st = os.stat_result((0o100664, 1, 1, 1, os.getuid(), os.getuid() + 999, 0, 0, 0, 0))
     assert she._is_group_writable_to_others(fake_st) is True
     assert to._codex_governance_call_sent_csid("mcp__unitares-governance__store_finding", {}) == (True, "", False)
@@ -10592,7 +10062,6 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
             )
             == "skip_disabled"
         )
-    # Normal disabled Stop acquires `_state_lock`, persists watermark into cursor, and unlinks `.disabled`!
     assert not to._disabled_marker_path(trim_cpath).exists()
 
 
@@ -10618,9 +10087,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     uuid_b = "89898989-1111-4222-8333-898989898989"
     csid_b = "agent-r34-b"
 
-    # 1) Codex P1 #1 + Claude #2: If `<cursor>.disabled` exists on disk yet `_disabled_sidecar_lock` times out
-    #    (or the sidecar is unreadable/corrupt), `to.run()` MUST fail closed (`"ledger_error"`, zero posts,
-    #    cursor untouched) until the sidecar can be read!
     sc_slot = f"{SLOT}-r34-sidecar-lock-err"
     _seed_home_slot_cache(tmp_path, sc_slot, uuid=UUID, csid=CSID)
     sc_tr = _codex_rollout_path(tmp_path, "rollout-r34-scerr.jsonl")
@@ -10657,7 +10123,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     )
     monkeypatch.setattr(to, "_state_lock", real_state_lock)
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
-    # Now simulate `_disabled_sidecar_lock` timing out while `.disabled` exists on disk:
     monkeypatch.setattr(to, "_disabled_sidecar_lock", _failing_lock)
     sc_posts: list[dict] = []
     assert (
@@ -10674,7 +10139,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         == "ledger_error"
     )
     assert sc_posts == []
-    # Once `_disabled_sidecar_lock` recovers, `.disabled` folds and suppresses `sc-dis-1`:
     monkeypatch.setattr(to, "_disabled_sidecar_lock", real_sidecar_lock)
     assert (
         to.run(
@@ -10691,8 +10155,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     )
     assert sc_posts == []
 
-    # 2) Codex P1 #2: Antigravity transcript inode rotation + workspace path change MUST NOT replay
-    #    previously disabled tests!
     ar_slot = f"{SLOT}-r34-agy-rot-ws"
     _seed_home_slot_cache(tmp_path, ar_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ar_brain, ar_tr = _trusted_agy_paths(tmp_path, monkeypatch, ar_slot)
@@ -10724,7 +10186,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         )
         == "skip_disabled"
     )
-    # Copy transcript to a brand-new inode via atomic rename AND change `workspacePaths`!
     ar_tmp_copy = ar_tr.parent / "transcript.jsonl.rot"
     shutil.copyfile(ar_tr, ar_tmp_copy)
     os.replace(ar_tmp_copy, ar_tr)
@@ -10745,8 +10206,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     )
     assert ar_posts == []
 
-    # 3) Codex P1 #3: Starting from `server_rejected` A, minting successor B, and receiving a terminal
-    #    rejection for B updates the Stop slot cache to rejected B (matching PreToolUse)!
     ab_slot = f"{SLOT}-r34-rej-a-to-rej-b"
     ab_ws = tmp_path / "ab_ws"
     ab_ws.mkdir()
@@ -10812,8 +10271,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
     assert ab_cached["prior_process_reason"] == "server_rejected"
     assert ab_cached["rejected_binding"] == f"{uuid_b}:{csid_b}"
 
-    # 4) Codex P1 #4: Already-`server_rejected` slot cache during a `truncated_without_start` turn denies
-    #    both parented and unparented recovery mints in PreToolUse (matching Stop's truncation abort)!
     tr_rej_slot = f"{SLOT}-r34-trunc-prior-rej"
     _seed_home_slot_cache(
         tmp_path,
@@ -10844,8 +10301,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         assert gci._decide_agy(tr_rej_call, json.dumps(tr_rej_call))["decision"] == "deny"
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
-    # 5) Codex P1 #5: Contradictory MCP response with valid `structuredContent` AND refused sibling `content`
-    #    (in either direction) fails closed across both `stop_hook_event` and `test_outcomes`!
     for contra_env in (
         {
             "structuredContent": {"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True},
@@ -10861,9 +10316,6 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
         assert to._parse_valid_binding_json_lines(raw_contra) is None
         assert to._extract_codex_tool_response_text(contra_env) == ""
 
-    # 6) Claude #1 + Codex P2 #6:
-    #    - `to._CODEX_AUTO_INJECT_TOOLS` equals `gci.CODEX_REWRITE_SUFFIXES` exactly (`record_result` not injected; `list_tools` injected; `agent_id` treated as proof).
-    #    - `expected failure` and `expecting failure` markers suppress intentional test failures as `induced`!
     assert set(to._CODEX_AUTO_INJECT_TOOLS) == set(gci.CODEX_REWRITE_SUFFIXES)
     assert to._codex_governance_call_sent_csid("mcp__unitares-governance__record_result", {}) == (True, "", False)
     assert to._codex_governance_call_sent_csid("mcp__unitares-governance__list_tools", {}) == (True, "", True)
@@ -10901,8 +10353,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     t3_iso = (now_dt - timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
     csid_b = "agent-r35-b"
 
-    # 1) Codex P1 #1: Same-second A -> B -> A CSID rotation via legacy `identity(resume=True)`
-    #    suppresses B's pytest result while attributing A's post-return pytest result!
     aba_slot = f"{SLOT}-r35-aba-rot"
     _seed_home_slot_cache(tmp_path, aba_slot, uuid=UUID, csid=CSID, bound_at=t1_iso)
     aba_brain, aba_tr = _trusted_agy_paths(tmp_path, monkeypatch, aba_slot)
@@ -10972,8 +10422,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     )
     assert [p["detail"]["targets"] for p in aba_posts] == [["tests/test_back_on_a.py"]]
 
-    # 2) Codex P1 #2: Bare `identity()` (direct and `use_tool`-wrapped) is denied on a truncated turn
-    #    after a visible eviction so no orphaned identity is minted!
     bi_tr_slot = f"{SLOT}-r35-bare-id-trunc"
     _seed_home_slot_cache(tmp_path, bi_tr_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     bi_tr_brain, bi_tr_tr = _trusted_agy_paths(tmp_path, monkeypatch, bi_tr_slot)
@@ -11009,8 +10457,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
         assert gci._decide_agy(bi_call, json.dumps(bi_call))["decision"] == "deny"
     monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
 
-    # 3) Codex P1 #3: Stepless multi-call batch `[sync_state(), run_command()]` discards ambiguous
-    #    `pending_gov_calls` in `stop_hook_event` so an unindexed `GENERIC` refusal cannot evict a live slot!
     sl_slot = f"{SLOT}-r35-stepless-gov"
     _seed_home_slot_cache(tmp_path, sl_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     sl_brain, sl_tr = _trusted_agy_paths(tmp_path, monkeypatch, sl_slot)
@@ -11040,8 +10486,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     sl_base = {"conversationId": sl_slot, "artifactDirectoryPath": str(sl_brain)}
     assert gci._agy_effective_binding(sl_base, json.dumps(sl_base))[1] == "live"
 
-    # 4) Codex P2 #4: `test_outcomes.py` honors `cache_bound_at` on `harness_backstop` so an earlier
-    #    refusal before `cache_bound_at` does NOT taint valid pytest results in the following turn!
     hb_slot = f"{SLOT}-r35-hb-ref-cutoff"
     _seed_home_slot_cache(
         tmp_path,
@@ -11100,7 +10544,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     )
     assert [p["detail"]["targets"] for p in hb_posts] == [["tests/test_hb_after_auto_onboard.py"]]
 
-    # 5) Codex P2 #5: Conflicting successful `structuredContent` and `content` identities fail closed!
     conflict_succ = json.dumps(
         {
             "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": "agent-one", "is_new": True},
@@ -11110,8 +10553,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     assert she._parse_onboard_json_lines(conflict_succ) is None
     assert to._parse_valid_binding_json_lines(conflict_succ) is None
 
-    # 6) Codex P2 #6: Wrapped argv `["env", "bash", "-c", "pytest tests/test_one.py # expected failure"]`
-    #    suppresses intentional failures as `induced` identically to unwrapped `["bash", "-c", ...]`!
     v_env_ind = to.classify_test_command(
         command=["env", "bash", "-c", "pytest tests/test_one.py # expected failure"],
         output="FAILED tests/test_one.py::test_one - assert 0\n1 failed in 0.1s\n",
@@ -11122,11 +10563,6 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
     )
     assert v_env_ind["emit"] == "none" and v_env_ind["kind"] == "induced"
 
-    # 7) Claude #1, #2, & #3:
-    #    - Pending bare `identity()` in `[identity(), sync_state()]` on a LIVE Antigravity slot does NOT block
-    #      auto-injection on sibling `sync_state()`!
-    #    - zsh lowercase `path` (`path=...`, `export path=...`, `env path=...`) fails closed!
-    #    - Multiple pytest summary lines with non-zero exit code withhold as `ambiguous_output`!
     pb_live_slot = f"{SLOT}-r35-pending-bare-live"
     _seed_home_slot_cache(tmp_path, pb_live_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     pb_live_brain, pb_live_tr = _trusted_agy_paths(tmp_path, monkeypatch, pb_live_slot)
@@ -11193,8 +10629,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     t1_iso = "2026-12-25T12:00:00+00:00"
     t2_iso = "2026-12-25T12:00:01+00:00"
 
-    # 1) Codex #1: `_extract_codex_tool_response_text` collects `structuredContent` + `content` + `result`,
-    #    rejecting conflicting multi-representation responses while accepting consistent ones.
     consistent_mcp = {
         "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
         "content": [
@@ -11234,9 +10668,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
         is None
     )
 
-    # 2) Codex #2: An idle-yet-live (`prior_process: False` on disk, `inherited=True` from `is_idle`)
-    #    Antigravity binding that is evicted in-turn (with or without same-pair resume) returns
-    #    `prior_process: True, prior_process_reason: "server_rejected"` so Stop updates disk!
     idle_live_disk = {
         "uuid": UUID,
         "client_session_id": CSID,
@@ -11295,7 +10726,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert ie_res is not None
     assert ie_res["prior_process"] is True
     assert ie_res["prior_process_reason"] == "server_rejected"
-    # Direct explicit-CSID refusal on idle-yet-live disk cache without an intervening resume also commits eviction:
     explicit_idle_refs = [{**r, "explicit_sent_csid": CSID} for r in ie_info.refusal_steps]
     ie_direct, _ = she.resolve_agy_turn_candidates(
         [],
@@ -11308,8 +10738,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert ie_direct["prior_process"] is True
     assert ie_direct["prior_process_reason"] == "server_rejected"
 
-    # 3) Codex #3: Foreign `_lineage_rejected` response preserves `|evicted` taint on `prior_seen_uuid`
-    #    so a subsequent unproven `legacy_identity_resume` echo cannot clear eviction taint.
     fk_rej_resp = {
         "uuid": foreign_uuid,
         "client_session_id": "agent-fk-rej",
@@ -11347,8 +10775,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     )
     assert post_leg_tainted is True and post_leg_conf is False and post_leg_seen.endswith("|evicted")
 
-    # 4) Codex #4: Rotated transcript (`not same`) while `disabled_scan_incomplete=True` fails closed
-    #    (skipping to rotated EOF) when the prefix sha256 fingerprint does not match.
     rot_slot = "codex-r36-rot-inc"
     rot_home = tmp_path / "r36_rot_home"
     rot_sess_dir = rot_home / ".codex" / "sessions"
@@ -11451,8 +10877,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert ag_rot_invs == []
     assert ag_rot_next["disabled_skip_until_offset"] == os.stat(ag_rot_tr1).st_size
 
-    # 5) Codex #5: `>512 KiB` failed MCP envelope (`{"isError": true, "padding": "<600 KiB>", ...}`)
-    #    preserves outer failure indicators without front-truncation stripping `isError: true`.
     big_failed_env = json.dumps(
         {
             "isError": True,
@@ -11470,8 +10894,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert she._parse_onboard_json_lines(big_failed_env) is None
     assert to._parse_valid_binding_json_lines(big_failed_env) is None
 
-    # 6) Codex #6: `bound_identity.client_session_id` is validated and never overwritten by a
-    #    different `fallback_csid` (`bind_session(client_session_id=CSID)` receiving sibling `CSID_B`).
     sib_bound_resp = json.dumps(
         {
             "success": True,
@@ -11487,7 +10909,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert parsed_sib_bind["_non_binding"] is True
     assert parsed_sib_bind["_explicitly_unproven"] is True
     assert parsed_sib_bind["_bound_ok"] is False
-    # Malformed non-string `bound_identity.client_session_id` and conflicting top-level vs bound_identity CSID fail closed:
     assert (
         she._parse_onboard_json_lines(
             json.dumps({"success": True, "bound": True, "bound_identity": {"agent_uuid": UUID, "client_session_id": 123}}),
@@ -11512,7 +10933,6 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
         is None
     )
 
-    # 7) Claude #1 (Medium): 16,000 consecutive blank lines classify in linear time (< 0.05s).
     blank_flood_out = ("\n" * 16000) + "1 passed in 0.10s\n"
     t0 = time.perf_counter()
     v_flood = to.classify_test_command(
@@ -11527,13 +10947,11 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
     assert v_flood["emit"] == "test_passed" and v_flood["passed"] == 1
     assert elapsed_s < 0.15, f"expected linear-time summary scan, took {elapsed_s:.3f}s"
 
-    # 8) Claude #2 (Low): `_parse_token_from_env_text` parses quoted values with trailing `#` comments.
     assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="abc" # prod\n') == "abc"
     assert to._parse_token_from_env_text("export UNITARES_OPERATOR_TOKEN='abc#123' # prod\n") == "abc#123"
     assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="unterminated\n') == ""
     assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="abc" garbage\n') == ""
 
-    # 9) Claude #3 (Low): `_trusted_codex_session_roots` resolves owner-verified `~/.codex` symlinks.
     sym_home = tmp_path / "sym_user_home"
     sym_home.mkdir()
     dotfiles_codex = tmp_path / "dotfiles_codex"
@@ -11572,8 +10990,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     t2_iso = "2026-12-25T12:00:01+00:00"
     host_anchor = sb.current_host_process_anchor()
 
-    # 1) Codex P1 #1: Conflicting top-level `client_session_id` ("a") and `bound_identity.client_session_id` ("b")
-    #    on `bind_session` MUST NOT fall through `allow_empty_csid` to clear sibling taint!
     c1_slot = "codex-r37-csid-conflict"
     c1_home = tmp_path / "r37_c1_home"
     c1_sess = c1_home / ".codex" / "sessions"
@@ -11654,8 +11070,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     assert c1_invs == []
     assert c1_st["foreign_tainted"] is True
 
-    # 2) Codex P1 #2: Truncated outer failure JSON object with complete inner `structuredContent`
-    #    MUST NOT establish an identity; and spilled responses take authoritative precedence over inline previews!
     truncated_err_json = (
         '{"isError": true, "structuredContent": '
         + json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True})
@@ -11691,8 +11105,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     assert she._extract_onboard_response_from_generic(sp_entry, str(sp_tr)) is None
     assert to._extract_valid_agy_binding_response(sp_entry, str(sp_tr)) is None
 
-    # 3) Codex P1 #3: Completed disabled Antigravity scan followed by transcript rewriting
-    #    (both step renumbering AND stepless byte-offset shifting) MUST NOT backfill disabled tests!
     for mode in ("renumbered", "stepless_shifted"):
         d3_slot = f"{SLOT}-r37-dis-{mode}"
         _seed_home_slot_cache(tmp_path, d3_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
@@ -11779,7 +11191,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             == "skip_nothing_new"
         )
         assert d3_posts == []
-        # And a genuinely new post-rewrite test appended on the next turn IS collected normally:
         if mode == "renumbered":
             _append(
                 d3_tr,
@@ -11811,8 +11222,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             )
             assert len(d3_posts) == 1 and d3_posts[0]["detail"]["targets"] == ["tests/test_d3_after.py"]
 
-    # 4) Codex P1 #4: On a `server_rejected` slot, a 2-entry transcript already containing the current
-    #    `start_session` `PLANNER_RESPONSE` without its `GENERIC` result yet MUST allow parented recovery in PreToolUse!
     p4_slot = f"{SLOT}-r37-pending-rec"
     _seed_home_slot_cache(
         tmp_path,
@@ -11856,16 +11265,10 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     p4_wrong_out = gci._decide_agy(p4_wrong_parent, json.dumps(p4_wrong_parent))
     assert p4_wrong_out["decision"] == "deny"
     assert "does not match the evicted slot owner" in p4_wrong_out["reason"]
-    # Stop (without `in_flight_call_id`) still treats an unfinished trailing onboard batch as inconclusive:
     assert she._recover_agy_identity_with_status(
         {"conversationId": p4_slot, "artifactDirectoryPath": str(p4_brain)}, workspace=tmp_path, slot=p4_slot
     ) == she._RECOVER_INCONCLUSIVE
 
-    # 5) Codex P1 #5 & P2 #6: Idle slot (`is_idle == True`, `prior_process: False` on disk):
-    #    - Unscoped refusal from `sync_state()` (whose proof was NEVER auto-injected because the slot is idle!)
-    #      does NOT evict the idle binding in either PreToolUse or Stop!
-    #    - Explicit matching-CSID refusal (`sync_state(client_session_id=CSID)`) DOES evict the idle binding in
-    #      BOTH PreToolUse and Stop, blocking an unrelated-parent recovery mint in PreToolUse!
     monkeypatch.setattr("binding_activity.is_idle", lambda *_a, **_kw: True)
     idle6_slot = f"{SLOT}-r37-idle-unscoped"
     _seed_home_slot_cache(tmp_path, idle6_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
@@ -11948,8 +11351,6 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
     assert gci._decide_agy(good_parent_call, json.dumps(good_parent_call))["decision"] == "allow"
     assert uuid_b != uuid_c
 
-    # 7) Codex P2 #7: Wrapped shell argv (`["env", "bash", "-c", ...]`) with variable-expanded redirect
-    #    destination is withheld as `ambiguous_shell=True`, matching shell-string classification!
     for argv_redir_cmd in (
         ["env", "bash", "-c", "OUT=tests/test_x.py; pytest tests/test_a.py 2>$OUT"],
         ["env", "OUT=tests/test_x.py", "bash", "-c", "pytest tests/test_a.py 2>$OUT"],
@@ -11989,9 +11390,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     t3_iso = "2026-12-25T12:00:02+00:00"
     host_anchor = sb.current_host_process_anchor()
 
-    # 1) Claude #1 & Codex P1 #1: ID-less `[start_session(parent=A), sync_state()]` pending batch:
-    #    - PreToolUse for `sync_state` MUST NOT inject predecessor A's `client_session_id`!
-    #    - Lone ID-less pending recovery mint `[start_session(parent=A)]` on `server_rejected` A IS allowed!
     idless_live_slot = f"{SLOT}-r38-idless-handoff"
     _seed_home_slot_cache(tmp_path, idless_live_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     idless_brain, idless_tr = _trusted_agy_paths(tmp_path, monkeypatch, idless_live_slot)
@@ -12058,8 +11456,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     }
     assert gci._decide_agy(idless_rec_call, json.dumps(idless_rec_call))["decision"] == "allow"
 
-    # 2) Codex P1 #2: Ordinary `file:///...` URI fields inside a JSON response MUST NOT be mistaken for
-    #    an Antigravity truncation spill!
     uri_slot = f"{SLOT}-r38-file-uri"
     uri_brain, uri_tr = _trusted_agy_paths(tmp_path, monkeypatch, uri_slot)
     uri_entry = {
@@ -12082,7 +11478,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     assert parsed_uri_she is not None and parsed_uri_she["uuid"] == uuid_b
     assert parsed_uri_to is not None and parsed_uri_to["uuid"] == uuid_b
 
-    # 3) Codex P1 #3: Spilled governance refusals evict the binding in BOTH `stop_hook_event` and `test_outcomes`!
     sp_ref_slot = f"{SLOT}-r38-spilled-refusal"
     _seed_home_slot_cache(tmp_path, sp_ref_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     sp_ref_brain, sp_ref_tr = _trusted_agy_paths(tmp_path, monkeypatch, sp_ref_slot)
@@ -12142,8 +11537,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     sp_ref_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(sp_ref_slot)).read_text(encoding="utf-8"))
     assert sp_ref_disk["prior_process"] is True and sp_ref_disk["prior_process_reason"] == "server_rejected"
 
-    # 4) Codex P1 #4: Contradictory strong vs weak identity assurance across representations is order-independent
-    #    and never clears eviction protection!
     strong_obj = {
         "success": True,
         "agent_uuid": UUID,
@@ -12175,8 +11568,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         )
         assert aft_taint is True and aft_conf is False and aft_seen.endswith("|evicted")
 
-    # 5) Codex P1 #5: Explicit rejection of target A while foreign identity B is active stamps `|evicted`
-    #    so a subsequent unproven `identity(resume=True)` echo of A cannot clear taint!
     c5_slot = "codex-r38-evict-under-foreign"
     c5_home = tmp_path / "r38_c5_home"
     c5_sess = c5_home / ".codex" / "sessions"
@@ -12273,8 +11664,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
     assert c5_invs == []
     assert c5_st["foreign_tainted"] is True and c5_st["seen_bound_uuid"].endswith("|evicted")
 
-    # 6) Codex P1 #6: Same-pair `bind_session` omitting `client_session_id` at T1 + refusal at T2
-    #    MUST NOT evict a cache established at T3 (`T3 > T2 > T1`)!
     fb6_slot = f"{SLOT}-r38-fb-cutoff"
     fb6_brain, fb6_tr = _trusted_agy_paths(tmp_path, monkeypatch, fb6_slot)
     _append(
@@ -12326,8 +11715,6 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
         is None
     )
 
-    # 7) Codex P2 #7: Re-enabling collection on the same Antigravity transcript collects a legitimate
-    #    repeated test whose command and output text match an earlier disabled run!
     rep7_slot = f"{SLOT}-r38-repeat-after-enable"
     _seed_home_slot_cache(tmp_path, rep7_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     rep7_brain, rep7_tr = _trusted_agy_paths(tmp_path, monkeypatch, rep7_slot)
@@ -12399,9 +11786,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     t3_iso = "2026-12-25T12:00:02+00:00"
     host_anchor = sb.current_host_process_anchor()
 
-    # 1) Codex P1 #1: Mismatched `rejected_host_proc` on a `server_rejected` slot denies unparented
-    #    bare `identity()` and `identity(force_new=True)` in PreToolUse (direct and `use_tool`),
-    #    and Stop rejects foreign `identity_status="created"`!
     ch_slot = f"{SLOT}-r39-cross-host-id"
     mismatched_rej = {
         "uuid": UUID,
@@ -12440,8 +11824,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
         is None
     )
 
-    # 2) Codex P1 #2: In-place Antigravity transcript rewrite on the SAME inode with a longer prefix
-    #    fails closed (`disabled_skip_until_offset = st_size`) so disabled tests cannot be backfilled!
     ip_slot = f"{SLOT}-r39-inplace-rewrite"
     _seed_home_slot_cache(tmp_path, ip_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
     ip_brain, ip_tr = _trusted_agy_paths(tmp_path, monkeypatch, ip_slot)
@@ -12464,7 +11846,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     ip_payload = json.dumps({"conversationId": ip_slot, "artifactDirectoryPath": str(ip_brain), "workspacePaths": ["/workspace"]})
     monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
     assert to.run(ip_payload, slot=ip_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_disabled"
-    # Overwrite `ip_tr` IN PLACE (preserving `st_ino`) with a much longer prefix shifting step 3 past the old watermark!
     rewritten_lines = [
         json.dumps({"step_index": 1, "type": "USER_INPUT", "user_input": "p" * 1024}),
         json.dumps(
@@ -12503,8 +11884,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     )
     assert ip_posts == []
 
-    # 3) Codex P1 #3: After eviction (`|evicted`), `bind_session` merely echoing `(uuid, csid)` without `bound=True`
-    #    MUST NOT clear eviction protection in `test_outcomes`!
     unproven_bind_echo = to._parse_valid_binding_json_lines(
         json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID}),
         fallback_csid=CSID,
@@ -12521,8 +11900,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     )
     assert ub_taint is True and ub_conf is False and ub_seen.endswith("|evicted")
 
-    # 4) Codex P1 #4: Successful `search_shared_memory` response containing a quoted historical terminal refusal
-    #    inside `results` / `content` / `text` MUST NEVER evict a live identity!
     quoted_refusal = json.dumps(
         {
             "refused": True,
@@ -12579,8 +11956,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     )
     assert ssm_col is not None and len(ssm_col[0]) == 1 and ssm_col[1]["foreign_tainted"] is False
 
-    # 5) Codex P2 #5: Older same-UUID CSID rotation at T1 + refusal at T2 MUST NOT overwrite or evict
-    #    a newer cached binding at T3; and replaying a rotation->rejection->recovery turn is idempotent on `eviction_seq`!
     rot5_slot = f"{SLOT}-r39-rot-replay"
     rot5_brain, rot5_tr = _trusted_agy_paths(tmp_path, monkeypatch, rot5_slot)
     _append(
@@ -12667,8 +12042,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     )
     assert replay_commit is None and replay_matched is True
 
-    # 6) Codex P2 #6: Unreadable onboarding spill sets `corrupt_or_gapped=True` instead of entering `failed_attempts`,
-    #    keeping the Turn-1 duplicate-mint guard locked!
     us_slot = f"{SLOT}-r39-unreadable-spill"
     us_brain, us_tr = _trusted_agy_paths(tmp_path, monkeypatch, us_slot)
     missing_spill = us_brain / ".system_generated" / "steps" / "3" / "output.txt"
@@ -12705,8 +12078,6 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     }
     assert gci._decide_agy(us_second_call, json.dumps(us_second_call))["decision"] == "deny"
 
-    # 7) Claude Low #1: Same-batch protection (`state_batch_id = cand_batch_int`) applies when a live slot
-    #    is re-confirmed (`[identity(client_session_id=A), sync_state()]` in one planner batch)!
     sb7_slot = f"{SLOT}-r39-same-batch-reconfirm"
     sb7_brain, sb7_tr = _trusted_agy_paths(tmp_path, monkeypatch, sb7_slot)
     _append(
@@ -12755,3 +12126,235 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
     )
     assert sb7_res is None and sb7_matched is True
     assert host_anchor
+
+
+def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_step_gap_recovery_ambiguous_workspaces_readonly_gov_spill_and_withheld_ledger_rotation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 40: Partial EOF suppression in PreToolUse, pytest -o/--override-ini output destinations,
+    sanitized Antigravity slots, non-sticky pure step-gap skip, multi-root workspacePaths rejection,
+    non-onboarding governance spill resilience, and withheld ledger rotation."""
+    import os
+    import governance_call_inject as gci  # type: ignore
+    from _session_lookup import _extract_slot  # type: ignore
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+
+    t0_iso = "2026-12-25T11:59:00+00:00"
+    t1_iso = "2026-12-25T12:00:00+00:00"
+    t2_iso = "2026-12-25T12:00:01+00:00"
+
+    pe_slot = f"{SLOT}-r40-partial-eof"
+    _seed_home_slot_cache(tmp_path, pe_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    pe_brain, pe_tr = _trusted_agy_paths(tmp_path, monkeypatch, pe_slot)
+    _append(
+        pe_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "partial"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-p", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+    )
+    with open(pe_tr, "ab") as fh:
+        fh.write(b'{"step_index": 3, "type": "GENERIC", "content": "{\\"refused\\": true')
+    pe_call = {
+        "conversationId": pe_slot,
+        "artifactDirectoryPath": str(pe_brain),
+        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}},
+    }
+    pe_out = gci._decide_agy(pe_call, json.dumps(pe_call))
+    assert pe_out == {"decision": "allow"} and "overwrite" not in pe_out
+
+    for ini_cmd in (
+        "pytest -o log_file=tests/test_log.py tests/test_a.py",
+        "pytest --override-ini=log_file=tests/test_log.py tests/test_a.py",
+    ):
+        v_ini = to.classify_test_command(
+            command=ini_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r40:ini-write",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_ini["emit"] == "none", f"falsely emitted {ini_cmd}: {v_ini}"
+
+    raw_dot_cid = "session.123"
+    canon_dot_slot = _extract_slot(json.dumps({"conversationId": raw_dot_cid}))
+    assert canon_dot_slot == "session_123"
+    _seed_home_slot_cache(tmp_path, canon_dot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    dot_brain, dot_tr = _trusted_agy_paths(tmp_path, monkeypatch, raw_dot_cid)
+    _append(
+        dot_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "punctuated cid"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-dot", "name": "run_command", "args": {"CommandLine": "pytest tests/test_dot_slot.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    dot_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": raw_dot_cid, "artifactDirectoryPath": str(dot_brain), "workspacePaths": ["/workspace"]}),
+            slot=canon_dot_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (dot_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(dot_posts) == 1 and dot_posts[0]["detail"]["targets"] == ["tests/test_dot_slot.py"]
+
+    gap_slot = f"{SLOT}-r40-step-gap"
+    _seed_home_slot_cache(tmp_path, gap_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    gap_brain, gap_tr = _trusted_agy_paths(tmp_path, monkeypatch, gap_slot)
+    _append(
+        gap_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "turn 1 clean"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t1.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    gap_payload = json.dumps({"conversationId": gap_slot, "artifactDirectoryPath": str(gap_brain), "workspacePaths": ["/workspace"]})
+    gap_posts: list[dict] = []
+    assert to.run(gap_payload, slot=gap_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (gap_posts.append(b), "ok")[1]) == "sent"
+    assert len(gap_posts) == 1
+    _append(
+        gap_tr,
+        {"step_index": 4, "type": "USER_INPUT", "user_input": "turn 2 gapped"},
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c2", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t2_gapped.py -q"}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    assert to.run(gap_payload, slot=gap_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (gap_posts.append(b), "ok")[1]) == "skip_nothing_new"
+    _append(
+        gap_tr,
+        {"step_index": 8, "type": "USER_INPUT", "user_input": "turn 3 clean"},
+        {
+            "step_index": 9,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c3", "name": "run_command", "args": {"CommandLine": "pytest tests/test_t3_clean.py -q"}}],
+        },
+        {
+            "step_index": 10,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    assert to.run(gap_payload, slot=gap_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path, sender=lambda _u, _t, b: (gap_posts.append(b), "ok")[1]) == "sent"
+    assert [p["detail"]["targets"] for p in gap_posts] == [["tests/test_t1.py"], ["tests/test_t3_clean.py"]]
+
+    mw_slot = f"{SLOT}-r40-multi-ws"
+    _seed_home_slot_cache(tmp_path, mw_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    mw_brain, mw_tr = _trusted_agy_paths(tmp_path, monkeypatch, mw_slot)
+    _append(
+        mw_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "multi ws"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-mw", "name": "run_command", "args": {"CommandLine": ".venv/bin/pytest tests/test_mw.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    mw_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": mw_slot, "artifactDirectoryPath": str(mw_brain), "workspacePaths": ["/tmp/x", "/repo"]}),
+            slot=mw_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (mw_posts.append(b), "ok")[1],
+        )
+        == "withheld"
+    )
+    assert mw_posts == []
+
+    ro_sp_slot = f"{SLOT}-r40-ro-spill"
+    _seed_home_slot_cache(tmp_path, ro_sp_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    ro_sp_brain, ro_sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, ro_sp_slot)
+    missing_ro = ro_sp_brain / ".system_generated" / "steps" / "3" / "output.txt"
+    _append(
+        ro_sp_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "search spill"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ssm", "name": "mcp_unitares-governance_search_shared_memory", "args": {"query": "q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": f"The tool's output was truncated. You can find the full output in a file at file://{missing_ro}.",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-ro", "name": "run_command", "args": {"CommandLine": "pytest tests/test_after_ro_spill.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    ro_col = to.collect_agy_commands(
+        {"conversationId": ro_sp_slot, "artifactDirectoryPath": str(ro_sp_brain), "workspacePaths": ["/workspace"]},
+        {},
+        slot=ro_sp_slot,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert ro_col is not None and len(ro_col[0]) == 1 and ro_col[1]["foreign_tainted"] is False
+
+    monkeypatch.setattr(to, "MAX_WITHHELD_LEDGER_BYTES", 128)
+    w_path = to._analysis_dir(tmp_path) / "outcome-tracker-withheld.jsonl"
+    for idx_w in range(4):
+        to._append_withheld_ledger(
+            home=tmp_path,
+            agent_uuid=UUID,
+            host="codex",
+            verdict={"runner": "pytest", "kind": "ambiguous_compound", "suppress_reason": f"r-{idx_w}", "targets": []},
+        )
+    assert w_path.exists() and Path(f"{w_path}.1").exists()

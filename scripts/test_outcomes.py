@@ -420,6 +420,17 @@ _PYTEST_OUTPUT_PATH_FLAGS = frozenset({
     "--log-file",
     "--basetemp",
     "--cov-report",
+    "-o",
+    "--override-ini",
+})
+
+_PYTEST_OUTPUT_INI_KEYS = frozenset({
+    "log_file",
+    "cache_dir",
+    "basetemp",
+    "junit_xml",
+    "junitxml",
+    "result_log",
 })
 
 
@@ -1373,6 +1384,17 @@ def _extract_pytest_output_dest(flag: str, val: str) -> str:
         return ""
     if flag == "--cov-report":
         return cleaned.partition(":")[2].strip() if ":" in cleaned else ""
+    if flag in ("-o", "--override-ini"):
+        ini_k, has_ini_eq, ini_v = cleaned.partition("=")
+        if not has_ini_eq:
+            return ""
+        clean_k = ini_k.strip().lower()
+        clean_v = ini_v.strip().strip("'\"")
+        if not clean_v:
+            return ""
+        if clean_k in _PYTEST_OUTPUT_INI_KEYS or _looks_like_test_path(clean_v):
+            return clean_v
+        return ""
     return cleaned
 
 
@@ -1429,6 +1451,8 @@ def _parse_runner_args_detailed(
                     )
                 ):
                     has_unknown_flag = True
+                if flag_name in ("-o", "--override-ini") and "=" not in eq_val:
+                    has_unknown_flag = True
                 if flag_name in _PYTEST_OUTPUT_PATH_FLAGS:
                     dest = _extract_pytest_output_dest(flag_name, eq_val)
                     if dest:
@@ -1482,6 +1506,8 @@ def _parse_runner_args_detailed(
                         tok in _PYTEST_OUTPUT_PATH_FLAGS
                         or tok in {"-p", "--import-mode", "-o", "--override-ini"}
                     ):
+                        has_unknown_flag = True
+                    if tok in ("-o", "--override-ini") and "=" not in val:
                         has_unknown_flag = True
                     if tok in _PYTEST_OUTPUT_PATH_FLAGS:
                         dest = _extract_pytest_output_dest(tok, val)
@@ -3105,6 +3131,9 @@ def classify_test_command(
     return result
 
 
+MAX_WITHHELD_LEDGER_BYTES = 2 * 1024 * 1024
+
+
 def _append_withheld_ledger(
     *,
     home: Path,
@@ -3131,6 +3160,12 @@ def _append_withheld_ledger(
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            st_cur = os.lstat(path)
+            if stat.S_ISREG(st_cur.st_mode) and st_cur.st_size >= MAX_WITHHELD_LEDGER_BYTES:
+                os.replace(str(path), f"{path}.1")
+        except FileNotFoundError:
+            pass
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(path), flags, 0o600)
         try:
@@ -6114,11 +6149,14 @@ def _resolve_agy_payload_cwd(payload: Mapping[str, Any]) -> tuple[str | None, bo
         if val is not None and not (isinstance(val, str) and not val.strip()):
             return _normalize_host_cwd(val)
     workspaces = payload.get("workspacePaths")
+    if workspaces is not None and not isinstance(workspaces, list):
+        return None, True
     if isinstance(workspaces, list) and workspaces:
         parsed_ws = [_normalize_host_cwd(w) for w in workspaces]
         valid = [cw for cw, bad in parsed_ws if cw is not None and not bad]
         if len(valid) == 1 and all(not bad for _cw, bad in parsed_ws):
             return valid[0], False
+        return None, True
     return None, False
 
 
@@ -6153,14 +6191,29 @@ def collect_agy_commands(
     """Extract unread Antigravity run_command executions for ``slot``."""
     if _has_conflicting_agy_slot_ids(payload):
         return None
-    session_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
-    if not session_id or session_id != slot:
+    raw_sid = payload.get("session_id")
+    raw_cid = payload.get("conversationId")
+    raw_session_id = str(raw_cid or raw_sid or "").strip()
+    if isinstance(raw_sid, str) and raw_sid.strip():
+        canonical_slot = raw_sid.strip()
+    elif isinstance(raw_cid, str) and raw_cid.strip():
+        canonical_slot = "".join(
+            c if c.isalnum() or c in ("-", "_") else "_" for c in raw_cid.strip()
+        )[:64]
+    else:
+        canonical_slot = ""
+    if (
+        not raw_session_id
+        or "/" in raw_session_id
+        or raw_session_id in (".", "..")
+        or (raw_session_id != slot and canonical_slot != slot)
+    ):
         return None
 
     agy_cwd, agy_cwd_bad = _resolve_agy_payload_cwd(payload)
     transcript_path = ""
     fd: int | None = None
-    for cand in _agy_transcript_candidates(payload, slot, require_slot_bound=True):
+    for cand in _agy_transcript_candidates(payload, raw_session_id, require_slot_bound=True):
         opened = _open_regular_transcript_fd(cand, check_write_bits=True)
         if opened is not None:
             transcript_path = cand
@@ -6578,13 +6631,9 @@ def collect_agy_commands(
                     and s_ent.get("status") not in {"RUNNING", "ERROR"}
                     and not s_ent.get("error")
                 ):
-                    dead_sl_objs, sl_spill_bad = _extract_agy_generic_dead_binding_objs(
+                    dead_sl_objs, _sl_spill_bad = _extract_agy_generic_dead_binding_objs(
                         s_ent, transcript_path
                     )
-                    if sl_spill_bad and not foreign_tainted:
-                        foreign_tainted = True
-                        sl_target_batch_id = 0
-                        pending_tasks.clear()
                     if dead_sl_objs:
                         try:
                             from stale_binding import (
@@ -6960,14 +7009,16 @@ def collect_agy_commands(
                     decoded_with_spans = list(gap_agy_entries) + list(all_decoded_with_spans)
             else:
                 if not ignore_pre_turn_binds:
-                    unrec_ob, _ugi, _ups, _ues = _scan_agy_binding_slice(
-                        list(gap_agy_entries) + list(all_decoded_with_spans)
-                    )
+                    unrec_slice = [
+                        it
+                        for it in (list(gap_agy_entries) + list(all_decoded_with_spans))
+                        if not established_cursor or it[1] > prev_offset
+                    ]
+                    unrec_ob, _ugi, _ups, _ues = _scan_agy_binding_slice(unrec_slice)
                     if unrec_ob:
                         foreign_tainted = True
                         pending_tasks.clear()
                 if corrupt_or_gapped:
-                    scan_incomplete = True
                     pending_tasks.clear()
                 if established_cursor:
                     return [], _with_agy_disabled_meta({
@@ -7272,13 +7323,9 @@ def collect_agy_commands(
                 and entry.get("status") not in {"RUNNING", "ERROR"}
                 and not entry.get("error")
             ):
-                dead_agy_objs, agy_spill_bad = _extract_agy_generic_dead_binding_objs(
+                dead_agy_objs, _agy_spill_bad = _extract_agy_generic_dead_binding_objs(
                     entry, transcript_path
                 )
-                if agy_spill_bad and not foreign_tainted:
-                    foreign_tainted = True
-                    target_bind_batch_id = 0
-                    pending_tasks.clear()
                 if dead_agy_objs:
                     try:
                         from stale_binding import (
@@ -7353,7 +7400,7 @@ def collect_agy_commands(
                     skip_watermark_only
                     or batch_planner_start < disabled_skip_until
                     or abs_start < disabled_skip_until
-                ) and task_id.startswith(f"{slot}/task-"):
+                ) and task_id.startswith(f"{raw_session_id}/task-"):
                     dis_bg_key = hashlib.sha256(
                         f"bg:{task_id}".encode("utf-8")
                     ).hexdigest()
@@ -7368,7 +7415,7 @@ def collect_agy_commands(
                     and not scan_incomplete
                     and post_bind_proven
                     and start_ts_ok
-                    and task_id.startswith(f"{slot}/task-")
+                    and task_id.startswith(f"{raw_session_id}/task-")
                 ):
                     bg_meta = dict(cmd_meta)
                     if step_start_ts is not None:
@@ -7456,7 +7503,7 @@ def collect_agy_commands(
             if abs_end <= effective_agy_floor:
                 continue
             content = str(entry.get("content") or "")
-            auth_done = _extract_authenticated_agy_task_completion(content, slot)
+            auth_done = _extract_authenticated_agy_task_completion(content, raw_session_id)
             if auth_done is None:
                 if (
                     not pending_batch
