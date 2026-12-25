@@ -519,7 +519,7 @@ fi
 # cleanly with zero network I/O when unconfigured or disabled via
 # UNITARES_TEST_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ) && -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
+  printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
     --client-session-id "${CSID}" \

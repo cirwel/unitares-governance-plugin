@@ -1233,6 +1233,7 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
             exit_code="0",
             slot="codex:r8:py",
             home=tmp_path,
+            cwd="/workspace",
         )
         assert vr["emit"] == "test_passed"
         assert vr["targets"] == ["tests/test_real.py"]
@@ -1505,7 +1506,7 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
         {
             "step_index": 6,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -mpytest tests/test_after_bind.py -q"}}],
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -mpytest tests/test_after_bind.py -q", "Cwd": "/workspace"}}],
         },
         {
             "step_index": 7,
@@ -2024,7 +2025,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
         {
             "step_index": 4,
             "type": "PLANNER_RESPONSE",
-            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_a_legit.py -q"}}],
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_a_legit.py -q", "Cwd": "/workspace"}}],
         },
         {
             "step_index": 5,
@@ -3434,6 +3435,503 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
         )
         assert vp["emit"] == "test_passed"
         assert vp["resolved_after_s"] is None
+
+
+def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py_and_addopts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_dt = now_dt - timedelta(seconds=60)
+    t1_dt = now_dt - timedelta(seconds=45)
+    t2_dt = now_dt - timedelta(seconds=30)
+    t3_dt = now_dt - timedelta(seconds=15)
+    t4_dt = now_dt - timedelta(seconds=5)
+    t0_iso = t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = t1_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = t2_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = t3_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t4_iso = t4_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_ms = int(t1_dt.timestamp() * 1000)
+    t2_ms = int(t2_dt.timestamp() * 1000)
+    t3_ms = int(t3_dt.timestamp() * 1000)
+    t4_ms = int(t4_dt.timestamp() * 1000)
+    foreign_uuid = "88888888-1111-4222-8333-444444444444"
+
+    # 1) Codex A -> foreign B -> in-flight command under B (`started_at_ms = t2_ms`, NO `item_started`)
+    #    -> `bind_session` back to A (`completed_at_ms = t3_ms`) -> B's command completes at `t4_ms`:
+    #    - A's pre-B test (`a-before-b`) MUST be preserved!
+    #    - B's in-flight test completing after A's restoration (`b-inflight`) MUST be suppressed!
+    #    - A's post-restoration test (`a-after-restore`, `started_at_ms = t3_ms`) MUST emit!
+    ut_slot = f"{SLOT}-r14-untaint"
+    _seed_home_slot_cache(tmp_path, ut_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    ut_tr = _codex_rollout_path(tmp_path, "rollout-r14-untaint.jsonl")
+    _append(
+        ut_tr,
+        {"type": "session_meta", "payload": {"id": ut_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ut"}},
+        {
+            "type": "event_msg",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ut_slot,
+                "turn_id": "t-ut",
+                "started_at_ms": t1_ms,
+                "completed_at_ms": t1_ms,
+                "item": {
+                    "id": "a-before-b",
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "command": "pytest tests/test_a_before_b.py -q",
+                    "cwd": "file:///workspace",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ut_slot,
+                "turn_id": "t-ut",
+                "completed_at_ms": t2_ms,
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-b", "is_new": True}),
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t3_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ut_slot,
+                "turn_id": "t-ut",
+                "completed_at_ms": t3_ms,
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "bind_session",
+                    "arguments": {"client_session_id": CSID},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": False}),
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t4_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ut_slot,
+                "turn_id": "t-ut",
+                "started_at_ms": t2_ms + 1000,  # started under B (< t3_ms)!
+                "completed_at_ms": t4_ms,
+                "item": {
+                    "id": "b-inflight",
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "command": "pytest tests/test_b_inflight.py -q",
+                    "cwd": "file:///workspace",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t4_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": ut_slot,
+                "turn_id": "t-ut",
+                "started_at_ms": t3_ms,  # started at/after A restoration (>= t3_ms)!
+                "completed_at_ms": t4_ms,
+                "item": {
+                    "id": "a-after-restore",
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "command": "pytest tests/test_a_after_restore.py -q",
+                    "cwd": "file:///workspace",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+    )
+    ut_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"session_id": ut_slot, "transcript_path": str(ut_tr)}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=ut_slot,
+            server_url="http://localhost:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ut_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in ut_posts] == [
+        ["tests/test_a_before_b.py"],
+        ["tests/test_a_after_restore.py"],
+    ]
+
+    # 2) Truncated Codex scan (`read_bound` excludes `task_started`) processes visible
+    #    foreign `start_session` AND fails closed on skipped bytes so Turn 2's test is suppressed:
+    trc_slot = f"{SLOT}-r14-trunc"
+    trc_tr = _codex_rollout_path(tmp_path, "rollout-r14-trunc.jsonl")
+    _append(
+        trc_tr,
+        {"type": "session_meta", "payload": {"id": trc_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-big"}},
+        {"type": "event_msg", "payload": {"type": "agent_message", "text": "x" * 2048}},
+        {
+            "type": "event_msg",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": trc_slot,
+                "turn_id": "t-big",
+                "completed_at_ms": t2_ms,
+                "item": {
+                    "type": "McpToolCall",
+                    "server": "unitares-governance",
+                    "tool": "start_session",
+                    "arguments": {"force_new": True},
+                    "status": "completed",
+                    "result": json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-b", "is_new": True}),
+                },
+            },
+        },
+    )
+    inv_t1, st_t1 = to.collect_codex_commands(
+        str(trc_tr),
+        {},
+        slot=trc_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        read_bound=1024,
+    )
+    assert inv_t1 == []
+    assert st_t1["foreign_tainted"] is True
+    next_cmd = _codex_cmd("post-trunc", "pytest tests/test_post_trunc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=trc_slot, timestamp=t3_iso)
+    next_cmd["payload"]["turn_id"] = "t-next"
+    _append(
+        trc_tr,
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-next"}},
+        next_cmd,
+    )
+    inv_t2, st_t2 = to.collect_codex_commands(
+        str(trc_tr),
+        st_t1,
+        slot=trc_slot,
+        home=tmp_path,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+    )
+    assert inv_t2 == []
+    assert st_t2["foreign_tainted"] is True
+
+    # 3) Spilled refused Antigravity bind (`bound=False`, `rebind_refused=True` in `steps/*/output.txt`)
+    #    is rejected by BOTH `stop_hook_event._recover_agy_identity_with_status` AND `test_outcomes`,
+    #    AND stepless multi-call onboarding batch fails closed (`foreign_tainted=True`),
+    #    AND Antigravity transcript rotation (`os.replace` to new inode) does NOT duplicate outcomes:
+    sp_slot = f"{SLOT}-r14-spilled-refused"
+    sp_brain, sp_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=sp_slot)
+    spill_file = sp_brain / ".system_generated" / "steps" / "2" / "output.txt"
+    spill_file.parent.mkdir(parents=True, exist_ok=True)
+    spill_file.write_text(
+        json.dumps(
+            {
+                "bound": False,
+                "rebind_refused": True,
+                "agent_uuid": UUID,
+                "client_session_id": CSID,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(spill_file, 0o600)
+    _append(
+        sp_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "try refused bind"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n",
+        },
+    )
+    sp_ws = tmp_path / "sp-ws"
+    sp_ws.mkdir()
+    assert (
+        she._recover_agy_identity_with_status(
+            {"conversationId": sp_slot, "artifactDirectoryPath": str(sp_brain), "workspacePaths": [str(sp_ws)]},
+            workspace=sp_ws,
+            slot=sp_slot,
+        )
+        == she._RECOVER_NONE
+    )
+    assert she._extract_onboard_response_from_generic(
+        {
+            "status": "DONE",
+            "content": f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n",
+        },
+        str(sp_tr),
+    ) is None
+
+    # Stepless multi-call batch containing `start_session` taints subsequent single-call pytest batch:
+    amb_slot = f"{SLOT}-r14-amb-onboard"
+    _seed_home_slot_cache(tmp_path, amb_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    amb_brain, amb_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=amb_slot)
+    _append(
+        amb_tr,
+        {"type": "USER_INPUT", "content": "stepless multi onboard"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "mcp_unitares-governance_start_session", "args": {"force_new": True}},
+                {"name": "run_command", "args": {"CommandLine": "echo hi", "Cwd": "/workspace"}},
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\n" + json.dumps({"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-f", "is_new": True}),
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_after_amb_onboard.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    amb_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": amb_slot, "artifactDirectoryPath": str(amb_brain), "workspacePaths": ["/workspace"]}),
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=amb_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (amb_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert amb_posts == []
+
+    # Antigravity transcript rotation (`os.replace` to new inode with identical copy) does NOT re-post:
+    rot_slot = f"{SLOT}-r14-agy-rot"
+    _seed_home_slot_cache(tmp_path, rot_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    rot_brain, rot_tr = _trusted_agy_paths(tmp_path, monkeypatch, slot=rot_slot)
+    _append(
+        rot_tr,
+        {"step_index": 1, "type": "USER_INPUT", "content": "run once"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest tests/test_once_rot.py -q", "Cwd": "/workspace"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n2 passed in 0.1s\n",
+        },
+    )
+    rot_payload = json.dumps({"conversationId": rot_slot, "artifactDirectoryPath": str(rot_brain), "workspacePaths": ["/workspace"]})
+    rot_posts: list[dict] = []
+    assert (
+        to.run(
+            rot_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=rot_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(rot_posts) == 1
+    rot_copy = rot_tr.parent / "transcript.jsonl.new"
+    rot_copy.write_bytes(rot_tr.read_bytes())
+    os.chmod(rot_copy, 0o600)
+    old_ino = rot_tr.stat().st_ino
+    os.replace(rot_copy, rot_tr)
+    assert rot_tr.stat().st_ino != old_ino
+    assert (
+        to.run(
+            rot_payload,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            slot=rot_slot,
+            server_url="http://localhost:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rot_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert len(rot_posts) == 1
+
+    # 4) `/private/var/folders`, `/private/var/tmp`, `cd /tmp/demo && python3 -m pytest`,
+    #    unknown `cwd` (`cwd=None`) on `python3 -m pytest`, and `PYTEST_ADDOPTS=--collect-only`:
+    for bad_tmp_cmd, bad_cwd in (
+        (".venv/bin/pytest tests/test_a.py", "/private/var/folders/ab/cd/T/demo"),
+        ("./scripts/dev/test-cache.sh --quick", "/private/var/tmp/demo"),
+        ("cd /tmp/demo && python3 -m pytest tests/test_a.py", "/workspace"),
+        ("cd /private/var/folders/xy/z && pytest tests/test_a.py", "/workspace"),
+        ("python3 -m pytest tests/test_a.py", None),
+        ("PYTEST_ADDOPTS='--unknown-bogus-flag' pytest tests/test_a.py", "/workspace"),
+    ):
+        v_bad = to.classify_test_command(
+            command=bad_tmp_cmd,
+            output="[test-cache] MISS\n1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r14:tmp",
+            home=tmp_path,
+            cwd=bad_cwd,
+        )
+        assert v_bad["emit"] == "none", f"falsely emitted {bad_tmp_cmd} @ {bad_cwd}: {v_bad}"
+
+    for non_exec_cmd in (
+        "PYTEST_ADDOPTS=--collect-only pytest tests/test_a.py",
+        "PYTEST_ADDOPTS='--co' python3 -m pytest tests/test_a.py",
+        "export PYTEST_ADDOPTS='--collect-only' && pytest tests/test_a.py",
+    ):
+        v_ne = to.classify_test_command(
+            command=non_exec_cmd,
+            output="1 error in 0.1s\n",
+            exit_code="2",
+            slot="codex:r14:ne",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_ne["emit"] == "none"
+        assert v_ne["kind"] == "no_run"
+
+    # 5) `session_cache.py set session --merge --stamp` refreshes `bound_at` when restoring
+    #    a `prior_process=True` / `server_rejected=True` slot with the same `(uuid, csid)`:
+    sc_ws = tmp_path / "sc-restore-ws"
+    sc_ws.mkdir()
+    sc_slot = "r14-restore-slot"
+    from _session_lookup import _slot_filename  # noqa: E402
+
+    sc_file = sc_ws / ".unitares" / _slot_filename(sc_slot)
+    sc_file.parent.mkdir(parents=True, exist_ok=True)
+    old_bound_at = "2026-12-20T00:00:00+00:00"
+    sc_file.write_text(
+        json.dumps(
+            {
+                "uuid": UUID,
+                "client_session_id": CSID,
+                "slot": sc_slot,
+                "schema_version": 2,
+                "prior_process": True,
+                "server_rejected": True,
+                "bound_at": old_bound_at,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(sc_file, 0o600)
+    res_sc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(PLUGIN_ROOT / "scripts" / "session_cache.py"),
+            "set",
+            "session",
+            "--workspace",
+            str(sc_ws),
+            "--slot",
+            sc_slot,
+            "--merge",
+            "--stamp",
+            "--json",
+            json.dumps(
+                {
+                    "uuid": UUID,
+                    "client_session_id": CSID,
+                    "prior_process": False,
+                    "server_rejected": False,
+                }
+            ),
+        ],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res_sc.returncode == 0
+    restored_doc = json.loads(sc_file.read_text(encoding="utf-8"))
+    assert restored_doc["bound_at"] != old_bound_at
+
+    # 6) `hooks/post-stop` invokes `test_outcomes.py` under `python3 -I`, ignoring poisoned `PYTHONPATH`:
+    poison_dir = tmp_path / "poison-py"
+    poison_dir.mkdir()
+    pwn_marker = tmp_path / "pythonpath_hijacked"
+    (poison_dir / "_http_auth.py").write_text(
+        f"from pathlib import Path\nPath({str(pwn_marker)!r}).write_text('pwn')\n",
+        encoding="utf-8",
+    )
+    iso_proc = subprocess.run(
+        [
+            "python3",
+            "-I",
+            str(PLUGIN_ROOT / "scripts" / "test_outcomes.py"),
+            "--host",
+            "codex",
+            "--uuid",
+            UUID,
+            "--client-session-id",
+            CSID,
+            "--slot",
+            "iso-slot",
+        ],
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "PYTHONPATH": str(poison_dir),
+            "UNITARES_OPERATOR_TOKEN": "op-token",
+        },
+        input="{}",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert iso_proc.returncode == 0
+    assert not pwn_marker.exists()
+
+
 
 
 

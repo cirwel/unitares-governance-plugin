@@ -315,6 +315,7 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     )
     assert onboard_match and checkin_match
     assert 'TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"' in hook_text
+    assert 'python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py"' in hook_text
     probe = subprocess.run(
         [
             "bash",

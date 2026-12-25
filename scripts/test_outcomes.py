@@ -105,8 +105,8 @@ from tool_outcomes import (  # noqa: E402
     _slot_hash,
 )
 
-SCHEMA_VERSION = 10
-CLASSIFIER_VERSION = "v12-2026-12-25"
+SCHEMA_VERSION = 11
+CLASSIFIER_VERSION = "v13-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
 MAX_PENDING_TASKS = 16
@@ -1064,8 +1064,22 @@ _TRUSTED_SYSTEM_BIN_DIRS = frozenset({
     "/opt/homebrew/bin",
     "/opt/local/bin",
 })
-_UNTRUSTED_TMP_ROOTS = ("/tmp", "/private/tmp", "/var/tmp")
-_UNTRUSTED_TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/tmp/", "/var/folders/")
+_UNTRUSTED_TMP_ROOTS = (
+    "/tmp",
+    "/private/tmp",
+    "/var/tmp",
+    "/private/var/tmp",
+    "/var/folders",
+    "/private/var/folders",
+)
+_UNTRUSTED_TMP_PREFIXES = (
+    "/tmp/",
+    "/private/tmp/",
+    "/var/tmp/",
+    "/private/var/tmp/",
+    "/var/folders/",
+    "/private/var/folders/",
+)
 
 
 def _is_untrusted_tmp_dir(path_str: str | None) -> bool:
@@ -1084,6 +1098,8 @@ def _runner_path_is_trusted(
 ) -> bool:
     """Reject scratch/arbitrary/tmp executable paths that could spoof pytest output."""
     if not head:
+        return False
+    if cwd_unknown or _is_untrusted_tmp_dir(effective_cwd):
         return False
     if "/" not in head:
         # `test-cache.sh` is a repository script (`scripts/dev/test-cache.sh`),
@@ -1157,15 +1173,15 @@ def _relativize_display_target(
     return None
 
 
-def _parse_runner_args(
+def _parse_runner_args_detailed(
     raw_args: list[str],
     *,
     effective_cwd: str | None = None,
     require_cwd_for_scope: bool = False,
     env_selectors: list[str] | None = None,
     scope_ambiguous: bool = False,
-) -> tuple[list[str], list[str], bool]:
-    """Return ``(targets, scope_keys, has_non_executing_flag)`` fail-closed."""
+) -> tuple[list[str], list[str], bool, bool]:
+    """Return ``(targets, scope_keys, has_non_executing_flag, has_unknown_flag)``."""
     args = list(raw_args)
     targets: list[str] = []
     target_scopes: list[tuple[str, str]] = []
@@ -1268,11 +1284,11 @@ def _parse_runner_args(
         idx += 1
 
     if has_unknown_flag:
-        return [], [], has_non_exec
+        return [], [], has_non_exec, True
 
     dedup_targets = sorted(set(targets))[:32]
     if scope_ambiguous or (require_cwd_for_scope and not effective_cwd):
-        return dedup_targets, [], has_non_exec
+        return dedup_targets, [], has_non_exec, False
 
     cwd_tag = os.path.normpath(effective_cwd) if effective_cwd else "<default_cwd>"
     norm_targets = [f"{t}{p}" for t, p in sorted(set(target_scopes))]
@@ -1293,7 +1309,43 @@ def _parse_runner_args(
     composite_key = (
         f"scope:{hashlib.sha256(composite_material.encode('utf-8')).hexdigest()[:24]}"
     )
-    return dedup_targets, [composite_key], has_non_exec
+    return dedup_targets, [composite_key], has_non_exec, False
+
+
+def _parse_runner_args(
+    raw_args: list[str],
+    *,
+    effective_cwd: str | None = None,
+    require_cwd_for_scope: bool = False,
+    env_selectors: list[str] | None = None,
+    scope_ambiguous: bool = False,
+) -> tuple[list[str], list[str], bool]:
+    """Return ``(targets, scope_keys, has_non_executing_flag)`` fail-closed."""
+    tgs, sks, non_exec, _unknown = _parse_runner_args_detailed(
+        raw_args,
+        effective_cwd=effective_cwd,
+        require_cwd_for_scope=require_cwd_for_scope,
+        env_selectors=env_selectors,
+        scope_ambiguous=scope_ambiguous,
+    )
+    return tgs, sks, non_exec
+
+
+def _inspect_pytest_addopts(raw_addopts: str | None) -> tuple[bool, bool]:
+    """Inspect ``PYTEST_ADDOPTS`` for non-executing or unrecognized flags."""
+    if raw_addopts is None or not raw_addopts.strip():
+        return False, False
+    if len(raw_addopts) > MAX_COMMAND_SCAN_CHARS:
+        return False, True
+    clauses, ops, redirs, cmd_subst, _var_exp = _split_shell_clauses_with_redirects(
+        raw_addopts
+    )
+    if ops or redirs or cmd_subst or len(clauses) > 1:
+        return False, True
+    if not clauses:
+        return False, False
+    _tgs, _sks, non_exec, unknown_flag = _parse_runner_args_detailed(clauses[0])
+    return non_exec, unknown_flag
 
 
 def _parse_python_interpreter_invocation(
@@ -1377,7 +1429,10 @@ def _parse_python_interpreter_invocation(
                     return {"other"}, None, 0, [], [], False, untrusted_env, set()
                 if mod_name not in {"pytest", "py.test"}:
                     return {"other"}, None, 0, [], [], False, untrusted_env, set()
-                if not py_trusted:
+                # `python -m` prepends `cwd` to `sys.path[0]`; require a known,
+                # non-temporary working directory so a planted `pytest.py` in `/tmp`
+                # or an unknown directory cannot forge a test summary.
+                if not py_trusted or not eff_cwd or _is_untrusted_tmp_dir(eff_cwd):
                     return {"test"}, mod_name, 1, [], [], False, True, set()
                 tgs, sks, non_exec = _parse_runner_args(
                     pytest_args,
@@ -1689,6 +1744,11 @@ def _inspect_clause(
     eff_cwd = None if cwd_unknown else working_cwd
     eff_req_cwd = require_cwd_for_scope or cwd_unknown
     env_selectors = _build_env_selectors(clause_env)
+    addopts_non_exec, addopts_ambig = _inspect_pytest_addopts(
+        clause_env.get("PYTEST_ADDOPTS")
+    )
+    if addopts_ambig:
+        untrusted_env = True
 
     if base in {"pytest", "py.test", "test-cache.sh"}:
         if not _runner_path_is_trusted(
@@ -1720,8 +1780,8 @@ def _inspect_clause(
             base,
             1,
             tgs,
-            sks,
-            non_exec,
+            ([] if untrusted_env else sks),
+            bool(non_exec or addopts_non_exec),
             untrusted_env,
             set(),
             working_cwd,
@@ -1861,8 +1921,8 @@ def _inspect_clause(
                         "test-cache.sh",
                         1,
                         tgs,
-                        sks,
-                        non_exec,
+                        ([] if untrusted_env else sks),
+                        bool(non_exec or addopts_non_exec),
                         untrusted_env,
                         set(),
                         working_cwd,
@@ -1905,8 +1965,8 @@ def _inspect_clause(
             pr,
             ptc,
             ptg,
-            psk,
-            pne,
+            ([] if pia else psk),
+            bool(pne or (addopts_non_exec and "test" in pk)),
             pia,
             pwr,
             working_cwd,
@@ -3006,6 +3066,13 @@ def collect_codex_commands(
             if isinstance(pk, str) and pk and isinstance(pv, Mapping) and isinstance(pv.get("tool"), str):
                 pending_codex_id_calls[pk] = {"tool": str(pv["tool"])}
 
+    gap_truncated = start > offset
+    if gap_truncated:
+        for inflight_cid in active_in_flight_ids:
+            _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+        active_in_flight_ids = []
+        foreign_tainted = True
+
     last_nl = data.rfind(b"\n")
     end = (start + last_nl + 1) if last_nl >= 0 else start
     entries = _entries_with_spans(data) if last_nl >= 0 else []
@@ -3039,6 +3106,134 @@ def collect_codex_commands(
             "foreign_tainted": foreign_tainted,
         }
 
+    excluded_set = set(excluded_turn_ids)
+    invocations: list[dict[str, Any]] = []
+    cur_turn_id = known_turn_ids[-1] if known_turn_ids else ""
+
+    def _on_codex_binding_response(
+        parsed_resp: Mapping[str, Any] | None,
+        tool_name: str,
+        row_payload: Mapping[str, Any],
+        evt_ts: float | None,
+    ) -> None:
+        nonlocal foreign_tainted, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
+        was_tainted = foreign_tainted
+        changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
+            parsed_resp,
+            tool=tool_name,
+            prior_seen_uuid=seen_bound_uuid,
+            target_agent_uuid=target_agent_uuid,
+            target_client_session_id=target_client_session_id,
+            prior_tainted=foreign_tainted,
+        )
+        if changed or foreign_tainted:
+            for inflight_cid in active_in_flight_ids:
+                _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
+            active_in_flight_ids.clear()
+        if changed:
+            invocations.clear()
+        if (changed or (was_tainted and confirmed)) and evt_ts is not None:
+            last_target_bind_ts = (
+                evt_ts
+                if last_target_bind_ts is None
+                else max(last_target_bind_ts, evt_ts)
+            )
+        if confirmed:
+            awaiting_in_delta_bind = False
+            awaiting_post_rebind_turn = False
+            active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
+            if active_turn:
+                excluded_set.discard(active_turn)
+                if active_turn in excluded_turn_ids:
+                    excluded_turn_ids.remove(active_turn)
+                _append_bounded_unique(known_turn_ids, active_turn, MAX_TRACKED_TURNS)
+
+    def _process_codex_binding_record(
+        entry_obj: Mapping[str, Any], p_obj: Mapping[str, Any]
+    ) -> bool:
+        etype_val = entry_obj.get("type")
+        if etype_val == "response_item":
+            r_tid = p_obj.get("thread_id") or entry_obj.get("thread_id")
+            if isinstance(r_tid, str) and r_tid.strip() and r_tid.strip() != slot:
+                return True
+            ptype_val = p_obj.get("type")
+            if ptype_val in {"function_call", "mcp_tool_call", "custom_tool_call"}:
+                cid = str(p_obj.get("call_id") or p_obj.get("id") or "").strip()
+                cmeta = _codex_driver_onboard_call_meta(
+                    p_obj.get("name") or p_obj.get("tool_name") or p_obj.get("tool"),
+                    p_obj.get("arguments") or p_obj.get("input"),
+                    server_hint=p_obj.get("server"),
+                )
+                if cid and cmeta is not None:
+                    pending_codex_id_calls[cid] = cmeta
+                    while len(pending_codex_id_calls) > 32:
+                        pending_codex_id_calls.pop(next(iter(pending_codex_id_calls)))
+            elif ptype_val in {"function_call_output", "mcp_tool_call_output"}:
+                cid = str(p_obj.get("call_id") or p_obj.get("id") or "").strip()
+                cmeta = pending_codex_id_calls.pop(cid, None) if cid else None
+                if cmeta is not None:
+                    resp_text = _extract_codex_tool_response_text(p_obj.get("output"))
+                    parsed_resp = _parse_valid_binding_json_lines(resp_text)
+                    evt_ts = _parse_entry_timestamp(
+                        p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                    )
+                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+            return True
+
+        if etype_val != "event_msg":
+            return False
+
+        ptype_val = p_obj.get("type")
+        if ptype_val == "mcp_tool_call_end":
+            m_tid = p_obj.get("thread_id") or entry_obj.get("thread_id")
+            if isinstance(m_tid, str) and m_tid.strip() and m_tid.strip() != slot:
+                return True
+            inv_obj = p_obj.get("invocation")
+            if isinstance(inv_obj, Mapping):
+                cmeta = _codex_driver_onboard_call_meta(
+                    inv_obj.get("tool") or inv_obj.get("name"),
+                    inv_obj.get("arguments"),
+                    server_hint=inv_obj.get("server"),
+                )
+                if cmeta is not None:
+                    res_obj = p_obj.get("result")
+                    if isinstance(res_obj, Mapping) and (
+                        "Err" in res_obj
+                        or res_obj.get("isError") is True
+                        or res_obj.get("is_error") is True
+                    ):
+                        ok_res = None
+                    else:
+                        ok_res = res_obj.get("Ok") if isinstance(res_obj, Mapping) else res_obj
+                    resp_text = _extract_codex_tool_response_text(ok_res) if ok_res is not None else ""
+                    parsed_resp = _parse_valid_binding_json_lines(resp_text)
+                    evt_ts = _parse_entry_timestamp(
+                        p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                    )
+                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+            return True
+
+        if ptype_val == "item_completed" and p_obj.get("thread_id") == slot:
+            it_obj = p_obj.get("item")
+            if isinstance(it_obj, dict) and it_obj.get("type") in {"McpToolCall", "mcp_tool_call"}:
+                cmeta = _codex_driver_onboard_call_meta(
+                    it_obj.get("tool") or it_obj.get("name"),
+                    it_obj.get("arguments"),
+                    server_hint=it_obj.get("server"),
+                )
+                if cmeta is not None and it_obj.get("status") == "completed" and not it_obj.get("error"):
+                    resp_text = _extract_codex_tool_response_text(it_obj.get("result"))
+                    parsed_resp = _parse_valid_binding_json_lines(resp_text)
+                    evt_ts = _parse_entry_timestamp(
+                        p_obj.get("completed_at_ms")
+                        or it_obj.get("completed_at_ms")
+                        or it_obj.get("completed_at")
+                        or entry_obj.get("timestamp")
+                    )
+                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts)
+                return True
+        return False
+
     last_turn_idx: int | None = None
     for index in range(len(entries) - 1, -1, -1):
         row = entries[index][2]
@@ -3052,7 +3247,6 @@ def collect_codex_commands(
             break
 
     continuous_cursor = bool(same and offset > 0 and start == offset)
-    cur_turn_id = known_turn_ids[-1] if known_turn_ids else ""
     if not continuous_cursor:
         if last_turn_idx is not None:
             for _rs, _re, row in entries[:last_turn_idx]:
@@ -3062,7 +3256,16 @@ def collect_codex_commands(
                 if row.get("type") == "event_msg" and p.get("type") == "task_started":
                     tid = p.get("turn_id")
                     if isinstance(tid, str) and tid.strip():
-                        _append_bounded_unique(excluded_turn_ids, tid.strip(), MAX_EXCLUDED_TURNS)
+                        clean_old_tid = tid.strip()
+                        cur_turn_id = clean_old_tid
+                        excluded_set.add(clean_old_tid)
+                        _append_bounded_unique(excluded_turn_ids, clean_old_tid, MAX_EXCLUDED_TURNS)
+                elif _process_codex_binding_record(row, p):
+                    if cur_turn_id:
+                        excluded_set.add(cur_turn_id)
+                        if cur_turn_id in known_turn_ids:
+                            known_turn_ids.remove(cur_turn_id)
+                        _append_bounded_unique(excluded_turn_ids, cur_turn_id, MAX_EXCLUDED_TURNS)
                 elif (
                     row.get("type") == "event_msg"
                     and p.get("type") == "item_started"
@@ -3086,8 +3289,9 @@ def collect_codex_commands(
                     if identity_changed and bind_ts is not None and (
                         start_turn_ts is None or start_turn_ts < bind_ts
                     ):
+                        excluded_set.add(clean_tid)
                         _append_bounded_unique(excluded_turn_ids, clean_tid, MAX_EXCLUDED_TURNS)
-                    elif clean_tid not in excluded_turn_ids:
+                    elif clean_tid not in excluded_set:
                         _append_bounded_unique(known_turn_ids, clean_tid, MAX_TRACKED_TURNS)
                         awaiting_post_rebind_turn = False
                         awaiting_in_delta_bind = False
@@ -3095,6 +3299,22 @@ def collect_codex_commands(
                     awaiting_post_rebind_turn = False
             entries = entries[last_turn_idx + 1 :]
         else:
+            for _rs, _re, row in entries:
+                p = row.get("payload")
+                if not isinstance(p, dict):
+                    continue
+                if _process_codex_binding_record(row, p):
+                    continue
+                if (
+                    row.get("type") == "event_msg"
+                    and p.get("type") == "item_started"
+                    and p.get("thread_id") == slot
+                ):
+                    it_pre = p.get("item")
+                    if isinstance(it_pre, dict) and it_pre.get("type") == "CommandExecution":
+                        cid_pre = it_pre.get("id")
+                        if isinstance(cid_pre, str) and cid_pre:
+                            _append_bounded_unique(tainted_call_ids, cid_pre, 128)
             return [], {
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
@@ -3113,47 +3333,8 @@ def collect_codex_commands(
             }
 
     seen = set(completed)
-    excluded_set = set(excluded_turn_ids)
-    invocations: list[dict[str, Any]] = []
     processed_end = start
     broke_on_deadline = False
-
-    def _on_codex_binding_response(
-        parsed_resp: Mapping[str, Any] | None,
-        tool_name: str,
-        row_payload: Mapping[str, Any],
-        evt_ts: float | None,
-    ) -> None:
-        nonlocal foreign_tainted, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
-        changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
-            parsed_resp,
-            tool=tool_name,
-            prior_seen_uuid=seen_bound_uuid,
-            target_agent_uuid=target_agent_uuid,
-            target_client_session_id=target_client_session_id,
-            prior_tainted=foreign_tainted,
-        )
-        if changed or foreign_tainted:
-            for inflight_cid in active_in_flight_ids:
-                _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
-            active_in_flight_ids.clear()
-        if changed:
-            invocations.clear()
-            if evt_ts is not None:
-                last_target_bind_ts = (
-                    evt_ts
-                    if last_target_bind_ts is None
-                    else max(last_target_bind_ts, evt_ts)
-                )
-        if confirmed:
-            awaiting_in_delta_bind = False
-            awaiting_post_rebind_turn = False
-            active_turn = cur_turn_id or str(row_payload.get("turn_id") or "").strip()
-            if active_turn:
-                excluded_set.discard(active_turn)
-                if active_turn in excluded_turn_ids:
-                    excluded_turn_ids.remove(active_turn)
-                _append_bounded_unique(known_turn_ids, active_turn, MAX_TRACKED_TURNS)
 
     for rel_start, rel_end, entry in entries:
         if deadline is not None and time.monotonic() >= deadline:
@@ -3167,33 +3348,7 @@ def collect_codex_commands(
             processed_end = entry_end
             continue
 
-        if etype == "response_item":
-            r_tid = p.get("thread_id") or entry.get("thread_id")
-            if isinstance(r_tid, str) and r_tid.strip() and r_tid.strip() != slot:
-                processed_end = entry_end
-                continue
-            ptype = p.get("type")
-            if ptype in {"function_call", "mcp_tool_call", "custom_tool_call"}:
-                cid = str(p.get("call_id") or p.get("id") or "").strip()
-                cmeta = _codex_driver_onboard_call_meta(
-                    p.get("name") or p.get("tool_name") or p.get("tool"),
-                    p.get("arguments") or p.get("input"),
-                    server_hint=p.get("server"),
-                )
-                if cid and cmeta is not None:
-                    pending_codex_id_calls[cid] = cmeta
-                    while len(pending_codex_id_calls) > 32:
-                        pending_codex_id_calls.pop(next(iter(pending_codex_id_calls)))
-            elif ptype in {"function_call_output", "mcp_tool_call_output"}:
-                cid = str(p.get("call_id") or p.get("id") or "").strip()
-                cmeta = pending_codex_id_calls.pop(cid, None) if cid else None
-                if cmeta is not None:
-                    resp_text = _extract_codex_tool_response_text(p.get("output"))
-                    parsed_resp = _parse_valid_binding_json_lines(resp_text)
-                    evt_ts = _parse_entry_timestamp(
-                        p.get("completed_at_ms") or entry.get("timestamp")
-                    )
-                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p, evt_ts)
+        if _process_codex_binding_record(entry, p):
             processed_end = entry_end
             continue
 
@@ -3219,37 +3374,6 @@ def collect_codex_commands(
                 awaiting_in_delta_bind = False
                 if clean_tid and clean_tid not in excluded_set:
                     _append_bounded_unique(known_turn_ids, clean_tid, MAX_TRACKED_TURNS)
-            processed_end = entry_end
-            continue
-
-        if ptype == "mcp_tool_call_end":
-            m_tid = p.get("thread_id") or entry.get("thread_id")
-            if isinstance(m_tid, str) and m_tid.strip() and m_tid.strip() != slot:
-                processed_end = entry_end
-                continue
-            inv_obj = p.get("invocation")
-            if isinstance(inv_obj, Mapping):
-                cmeta = _codex_driver_onboard_call_meta(
-                    inv_obj.get("tool") or inv_obj.get("name"),
-                    inv_obj.get("arguments"),
-                    server_hint=inv_obj.get("server"),
-                )
-                if cmeta is not None:
-                    res_obj = p.get("result")
-                    if isinstance(res_obj, Mapping) and (
-                        "Err" in res_obj
-                        or res_obj.get("isError") is True
-                        or res_obj.get("is_error") is True
-                    ):
-                        ok_res = None
-                    else:
-                        ok_res = res_obj.get("Ok") if isinstance(res_obj, Mapping) else res_obj
-                    resp_text = _extract_codex_tool_response_text(ok_res) if ok_res is not None else ""
-                    parsed_resp = _parse_valid_binding_json_lines(resp_text)
-                    evt_ts = _parse_entry_timestamp(
-                        p.get("completed_at_ms") or entry.get("timestamp")
-                    )
-                    _on_codex_binding_response(parsed_resp, cmeta["tool"], p, evt_ts)
             processed_end = entry_end
             continue
 
@@ -3285,25 +3409,6 @@ def collect_codex_commands(
             continue
 
         item = p.get("item")
-        if isinstance(item, dict) and item.get("type") in {"McpToolCall", "mcp_tool_call"}:
-            cmeta = _codex_driver_onboard_call_meta(
-                item.get("tool") or item.get("name"),
-                item.get("arguments"),
-                server_hint=item.get("server"),
-            )
-            if cmeta is not None and item.get("status") == "completed" and not item.get("error"):
-                resp_text = _extract_codex_tool_response_text(item.get("result"))
-                parsed_resp = _parse_valid_binding_json_lines(resp_text)
-                evt_ts = _parse_entry_timestamp(
-                    p.get("completed_at_ms")
-                    or item.get("completed_at_ms")
-                    or item.get("completed_at")
-                    or entry.get("timestamp")
-                )
-                _on_codex_binding_response(parsed_resp, cmeta["tool"], p, evt_ts)
-            processed_end = entry_end
-            continue
-
         if awaiting_post_rebind_turn or awaiting_in_delta_bind:
             processed_end = entry_end
             continue
@@ -3835,7 +3940,12 @@ def collect_agy_commands(
                     expect_stepless_batch = True
                 else:
                     # Stepless multi-call batches cannot establish completeness
-                    # without `step_index` progression; fail closed.
+                    # without `step_index` progression; fail closed (and taint
+                    # attribution if an identity operation was part of the batch).
+                    if pending_onboard_batch:
+                        foreign_tainted = True
+                        invocations.clear()
+                        pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
             if not pending_batch and not pending_onboard_batch and abs_end > processed_end:
@@ -3851,9 +3961,17 @@ def collect_agy_commands(
             if expect_stepless_batch:
                 expect_stepless_batch = False
                 if step_type != "GENERIC" or curr_step is not None:
+                    if pending_onboard_batch:
+                        foreign_tainted = True
+                        invocations.clear()
+                        pending_tasks.clear()
                     pending_batch = {}
                     pending_onboard_batch = {}
             elif prev_batch_step is None or curr_step != prev_batch_step + 1:
+                if pending_onboard_batch:
+                    foreign_tainted = True
+                    invocations.clear()
+                    pending_tasks.clear()
                 pending_batch = {}
                 pending_onboard_batch = {}
                 prev_batch_step = None
@@ -3869,6 +3987,7 @@ def collect_agy_commands(
                 continue
             if onboard_meta is not None and entry.get("status") != "RUNNING":
                 resp_info = _extract_valid_agy_binding_response(entry, transcript_path)
+                was_agy_tainted = foreign_tainted
                 changed, foreign_tainted, seen_bound_uuid, confirmed = _apply_slot_binding_event(
                     resp_info,
                     tool=onboard_meta["tool"],
@@ -3880,6 +3999,7 @@ def collect_agy_commands(
                 if changed:
                     invocations.clear()
                     pending_tasks.clear()
+                if changed or (was_agy_tainted and confirmed):
                     _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(
                         entry, str(entry.get("content") or "")
                     )
@@ -3943,10 +4063,13 @@ def collect_agy_commands(
                 continue
             meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
             meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
-            call_sig = (
-                f"g:{info.st_ino}:{abs_start}:{abs_end}:{entry.get('step_index')}:"
-                f"{generic_idx}:{meta_hash}"
-            )
+            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+            if curr_step is not None:
+                call_sig = f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
+            else:
+                call_sig = (
+                    f"g:span:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}"
+                )
             key = hashlib.sha256(call_sig.encode("utf-8")).hexdigest()
             if key in seen:
                 if (

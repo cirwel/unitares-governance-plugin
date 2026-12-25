@@ -1436,6 +1436,29 @@ def _agy_driver_onboard_call_offsets(entry: Mapping[str, Any]) -> set[int]:
     return set(_agy_driver_onboard_call_meta(entry))
 
 
+def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, Any]) -> bool:
+    """Return True when a governance response explicitly refuses binding/minting."""
+    if (
+        resp.get("refused") is True
+        or canonical.get("refused") is True
+        or resp.get("bound") is False
+        or canonical.get("bound") is False
+        or bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        or resp.get("isError") is True
+        or resp.get("is_error") is True
+        or canonical.get("isError") is True
+        or canonical.get("is_error") is True
+    ):
+        return True
+    status_val = str(resp.get("status") or canonical.get("status") or "").strip().lower()
+    return status_val in {
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "refused",
+        "error",
+    }
+
+
 def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard/identity JSON object from lines of text."""
     for line in reversed(text.splitlines()):
@@ -1451,6 +1474,8 @@ def _parse_onboard_json_lines(text: str) -> dict[str, Any] | None:
         canonical = resp.get("raw_governance")
         if not isinstance(canonical, dict):
             canonical = {}
+        if _onboard_json_is_refused(resp, canonical):
+            continue
         success = resp.get("success")
         if success is None:
             success = canonical.get("success", True)
