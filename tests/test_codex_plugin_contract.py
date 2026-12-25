@@ -314,8 +314,16 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         r'^CODEX_CHECKIN_TIMEOUT_CAP="(\d+)"$', hook_text, re.MULTILINE
     )
     assert onboard_match and checkin_match
-    assert int(onboard_match.group(1)) + int(checkin_match.group(1)) <= (
-        stop_handler["timeout"] - 5
+    continuity_budget_s = 3
+    tool_outcomes_budget_s = 2
+    test_outcomes_budget_s = 2
+    assert (
+        int(onboard_match.group(1))
+        + int(checkin_match.group(1))
+        + continuity_budget_s
+        + tool_outcomes_budget_s
+        + test_outcomes_budget_s
+        <= (stop_handler["timeout"] - 5)
     )
 
 

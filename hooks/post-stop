@@ -49,14 +49,14 @@ HOST_MODEL_TYPE="codex"
 [[ "${HOOK_HOST}" == "claude" ]] && HOST_MODEL_TYPE="claude-code"
 [[ "${HOOK_HOST}" == "agy" ]] && HOST_MODEL_TYPE="antigravity"
 
-# Codex and agy Stop have a 30-second outer timeout. Keep network work at or
-# below 20 seconds so payload normalization, cache I/O, and process startup
-# retain a meaningful margin. A pending continuity answer (only after an
-# opted-in compaction) adds at most 3 seconds, capped by its own wall clock.
+# Codex and agy Stop have a 30-second outer timeout. Keep primary network work
+# at or below 18 seconds (5s onboard + 13s check-in) so a pending continuity
+# answer (<=3s), tool-outcome counts (<=2s), and verified test outcomes (<=2s)
+# together stay within 25s (5s below the 30s manifest ceiling).
 # Operator overrides may lower these caps, never raise them for Codex/agy.
 # Claude's asynchronous hook keeps the configured defaults.
 CODEX_ONBOARD_TIMEOUT_CAP="5"
-CODEX_CHECKIN_TIMEOUT_CAP="15"
+CODEX_CHECKIN_TIMEOUT_CAP="13"
 
 _timeout_at_most() {
   if command -v awk >/dev/null 2>&1; then
@@ -93,6 +93,7 @@ SERVER_URL_OVERRIDE="${UNITARES_SERVER_URL-}"
 CHECKINS_OVERRIDE="${UNITARES_CHECKINS-}"
 TEST_OUTCOMES_OVERRIDE="${UNITARES_TEST_OUTCOMES-}"
 TEST_OUTCOMES_CLAUDE_OVERRIDE="${UNITARES_TEST_OUTCOMES_CLAUDE-}"
+ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE="${UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN-}"
 CHECKIN_LOG_OVERRIDE="${UNITARES_CHECKIN_LOG-}"
 AUTO_ONBOARD_OVERRIDE="${UNITARES_AUTO_ONBOARD-}"
 DISABLE_AUTO_ONBOARD_OVERRIDE="${UNITARES_DISABLE_AUTO_ONBOARD-}"
@@ -115,6 +116,9 @@ if [[ -n "${TEST_OUTCOMES_OVERRIDE}" ]]; then
 fi
 if [[ -n "${TEST_OUTCOMES_CLAUDE_OVERRIDE}" ]]; then
   UNITARES_TEST_OUTCOMES_CLAUDE="${TEST_OUTCOMES_CLAUDE_OVERRIDE}"
+fi
+if [[ -n "${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}" ]]; then
+  UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN="${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}"
 fi
 if [[ -n "${CHECKIN_LOG_OVERRIDE}" ]]; then
   UNITARES_CHECKIN_LOG="${CHECKIN_LOG_OVERRIDE}"
