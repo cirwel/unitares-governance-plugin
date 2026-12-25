@@ -390,6 +390,22 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
+def _identity_call_mints_without_proof(tool_input: dict) -> bool:
+    """Return True when an ``identity`` call would mint (``force_new`` or bare ``identity()``)."""
+    if str(tool_input.get("spawn_reason") or "").strip().lower() == "subagent":
+        return False
+    if _truthy(tool_input.get("force_new")):
+        return True
+    if _has_proof_field(tool_input):
+        return False
+    name = tool_input.get("name")
+    if isinstance(name, str) and name.strip():
+        return False
+    if _truthy(tool_input.get("resume")):
+        return False
+    return True
+
+
 def _proofless_identity_reason(
     tool_input: dict, raw: str, *, binding: dict | None = None
 ) -> str:
@@ -1233,6 +1249,7 @@ def _agy_effective_binding_with_eviction(
             inspection = _inspect_current_turn_agy_onboards_internal(
                 data,
                 require_slot_bound=True,
+                slot_already_live=is_live_cache,
             )
             prior_is_rejected = bool(
                 isinstance(prior_cached, dict)
@@ -1405,9 +1422,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if binding_unresolved:
                 if (
                     evicted_binding is not None
-                    and _truthy(merged_inner.get("force_new"))
-                    and str(merged_inner.get("spawn_reason") or "").strip().lower()
-                    != "subagent"
+                    and inner_tool == "identity"
+                    and _identity_call_mints_without_proof(merged_inner)
                 ):
                     rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
                     return _deny_output(
@@ -1453,9 +1469,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if binding_unresolved:
                 if (
                     evicted_binding is not None
-                    and _truthy(merged_inner.get("force_new"))
-                    and str(merged_inner.get("spawn_reason") or "").strip().lower()
-                    != "subagent"
+                    and inner_tool == "identity"
+                    and _identity_call_mints_without_proof(merged_inner)
                 ):
                     rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
                     return _deny_output(
@@ -1499,9 +1514,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if binding_unresolved:
             if (
                 evicted_binding is not None
-                and _truthy(tool_input.get("force_new"))
-                and str(tool_input.get("spawn_reason") or "").strip().lower()
-                != "subagent"
+                and suffix == "identity"
+                and _identity_call_mints_without_proof(tool_input)
             ):
                 rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
                 return _deny_output(

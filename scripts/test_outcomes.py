@@ -52,6 +52,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import socket
 import stat
@@ -145,6 +146,8 @@ _AFFIRMATIVE_VALUES = frozenset({"1", "true", "yes", "on"})
 _CODEX_GOVERNANCE_SERVERS = CODEX_GOVERNANCE_SERVER_ALIASES
 _UNTRUSTED_ENV_KEYS = frozenset({
     "PATH",
+    "FPATH",
+    "CDPATH",
     "PYTHONPATH",
     "PYTHONHOME",
     "PYTHONSTARTUP",
@@ -449,10 +452,11 @@ def _is_safe_shell_set_args(rest: list[str]) -> bool:
 
 
 def _is_untrusted_env_key(name: str) -> bool:
+    upper = name.upper()
     return (
-        name in _UNTRUSTED_ENV_KEYS
-        or name == "VIRTUAL_ENV"
-        or name.startswith(("UV_", "POETRY_", "PIPENV_", "PDM_", "HATCH_"))
+        upper in _UNTRUSTED_ENV_KEYS
+        or upper == "VIRTUAL_ENV"
+        or upper.startswith(("UV_", "POETRY_", "PIPENV_", "PDM_", "HATCH_"))
     )
 
 _NON_EXECUTING_PYTEST_FLAGS = frozenset({
@@ -747,6 +751,27 @@ def _slot_home_binding_metadata(
             return False, None, "", cache_gen
         return True, parsed_bind, bind_tag, cache_gen
     return True, None, bind_tag, cache_gen
+
+
+def _slot_home_refusal_cutoff(home: Path, slot: str) -> tuple[float | None, bool]:
+    """Return ``(refusal_cutoff_ts, is_auto_origin)`` from the slot's HOME cache."""
+    home_cand = home / ".unitares" / _slot_filename(slot)
+    raw = _read_private_file_text(home_cand)
+    if not raw:
+        return None, False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, False
+    if not isinstance(data, dict):
+        return None, False
+    is_auto = str(data.get("onboard_origin") or "").strip() in {
+        "harness_backstop",
+        "orchestrated_resume",
+    }
+    raw_ts = data.get("bound_at") or data.get("cache_bound_at")
+    cutoff = _parse_entry_timestamp(raw_ts) if raw_ts not in (None, "") else None
+    return cutoff, is_auto
 
 
 def _is_unrestored_backstop_binding(home: Path, slot: str) -> bool:
@@ -2513,6 +2538,29 @@ def _command_has_induced_marker(command: str) -> bool:
     return bool(_INDUCED.search(scrubbed))
 
 
+def _argv_has_induced_marker(argv: list[str]) -> bool:
+    """Detect explicit induced-failure markers in raw or shell-wrapped argv lists."""
+    quoted_parts: list[str] = []
+    idx = 0
+    n = len(argv)
+    while idx < n:
+        part = str(argv[idx])
+        base = part.rsplit("/", 1)[-1]
+        if (
+            base in {"sh", "bash", "zsh", "dash", "ksh"}
+            and idx + 2 < n
+            and str(argv[idx + 1]) in {"-c", "-lc"}
+        ):
+            script_stripped, _, _ = _strip_heredocs(str(argv[idx + 2]))
+            if _command_has_induced_marker(script_stripped):
+                return True
+            idx += 3
+            continue
+        quoted_parts.append(shlex.quote(part))
+        idx += 1
+    return bool(quoted_parts) and _command_has_induced_marker(" ".join(quoted_parts))
+
+
 def extract_command_metadata(
     raw_command: str | list[str],
     *,
@@ -2579,7 +2627,7 @@ def extract_command_metadata(
             "scope_keys": list(dict.fromkeys(csc))[:16] if not is_ambig else [],
             "wrote_test": any(_looks_like_test_path(p) for p in written),
             "tree_modified": bool(written),
-            "induced": False,
+            "induced": _argv_has_induced_marker(raw_command) if "test" in ck else False,
         }
 
     stripped, heredocs, oversized = _strip_heredocs(raw_command)
@@ -2906,10 +2954,16 @@ def classify_test_command(
     if (
         meta["test_clause_count"] == 1
         and not meta["ambiguous_shell"]
-        and code_int == 0
-        and (has_counted_failure or has_explicit_failure or summary_count > 1)
+        and (
+            (code_int != 5 and summary_count > 1)
+            or (code_int == 0 and (has_counted_failure or has_explicit_failure))
+        )
     ):
-        result["suppress_reason"] = "exit_zero_with_nested_failure_text"
+        result["suppress_reason"] = (
+            "exit_zero_with_nested_failure_text"
+            if code_int == 0
+            else "multiple_pytest_summaries_in_output"
+        )
         result["kind"] = "ambiguous_output"
         result.pop("_scope_keys", None)
         return result
@@ -3187,7 +3241,18 @@ def _codex_driver_onboard_call_meta(
     if raw_req_csid is not None and not isinstance(raw_req_csid, str):
         return None
     req_csid = raw_req_csid.strip() if isinstance(raw_req_csid, str) else ""
-    return {"tool": matched_tool, "requested_csid": req_csid}
+    has_legacy_resume = bool(
+        matched_tool == "identity"
+        and (
+            args_obj.get("resume") is True
+            or bool(str(args_obj.get("continuity_token") or "").strip())
+            or bool(req_csid)
+        )
+    )
+    out_cmeta = {"tool": matched_tool, "requested_csid": req_csid}
+    if has_legacy_resume:
+        out_cmeta["legacy_identity_resume"] = "1"
+    return out_cmeta
 
 
 _CODEX_AUTO_INJECT_TOOLS = tuple(sorted(CODEX_REWRITE_SUFFIXES))
@@ -3447,6 +3512,7 @@ def _parse_valid_binding_json_lines(
         if _binding_json_is_refused(raw_obj):
             return None
 
+    parsed_results: list[dict[str, Any]] = []
     for raw_obj in decoded_objs:
         parsed = _parse_onboard_json_lines(
             json.dumps(raw_obj),
@@ -3454,7 +3520,8 @@ def _parse_valid_binding_json_lines(
             allow_bound_identity=(tool_hint == "bind_session"),
         )
         if parsed is not None:
-            return parsed
+            parsed_results.append(parsed)
+            continue
         if allow_empty_csid:
             canon = (
                 raw_obj.get("raw_governance")
@@ -3653,19 +3720,40 @@ def _parse_valid_binding_json_lines(
                         or id_status == "resumed"
                     ):
                         is_new_v = False
-                return {
-                    "uuid": u_val,
-                    "client_session_id": fallback_csid.strip(),
-                    "_is_new": is_new_v,
-                    "_identity_status": id_status,
-                    "_positive_mint": pos_mint_r,
-                    "_server_proven_identity": server_proven_r,
-                    "_explicitly_unproven": explicit_unproven_r,
-                    "_non_binding": non_binding_r,
-                    "_bound_ok": bound_ok_r,
-                    "_lineage_rejected": lineage_rej,
-                }
-    return None
+                parsed_results.append(
+                    {
+                        "uuid": u_val,
+                        "client_session_id": fallback_csid.strip(),
+                        "_is_new": is_new_v,
+                        "_identity_status": id_status,
+                        "_positive_mint": pos_mint_r,
+                        "_server_proven_identity": server_proven_r,
+                        "_explicitly_unproven": explicit_unproven_r,
+                        "_non_binding": non_binding_r,
+                        "_bound_ok": bound_ok_r,
+                        "_lineage_rejected": lineage_rej,
+                    }
+                )
+    if not parsed_results:
+        return None
+    chosen_res = dict(parsed_results[0])
+    chosen_csid = str(chosen_res.get("client_session_id") or "").strip()
+    for alt in parsed_results[1:]:
+        if alt["uuid"] != chosen_res["uuid"]:
+            return None
+        alt_csid = str(alt.get("client_session_id") or "").strip()
+        if chosen_csid and alt_csid and alt_csid != chosen_csid:
+            return None
+        if not chosen_csid and alt_csid:
+            chosen_csid = alt_csid
+            chosen_res["client_session_id"] = alt_csid
+        if alt.get("_lineage_rejected"):
+            chosen_res["_lineage_rejected"] = True
+        if alt.get("_non_binding"):
+            chosen_res["_non_binding"] = True
+        if alt.get("_explicitly_unproven"):
+            chosen_res["_explicitly_unproven"] = True
+    return chosen_res
 
 
 def _extract_valid_agy_binding_response(
@@ -3714,6 +3802,7 @@ def _extract_valid_agy_binding_response(
 
 
 _SIBLING_AMBIGUOUS_TAG = "|sibling_ambiguous"
+_EVICTION_TAINT_TAG = "|evicted"
 
 
 def _apply_slot_binding_event(
@@ -3724,6 +3813,7 @@ def _apply_slot_binding_event(
     target_agent_uuid: str = "",
     target_client_session_id: str = "",
     prior_tainted: bool = False,
+    legacy_identity_resume: bool = False,
 ) -> tuple[bool, bool, str, bool]:
     """Return ``(clear_prior_invocations, foreign_tainted, next_seen_pair, confirmed_target)``."""
     if resp_info is None:
@@ -3741,11 +3831,17 @@ def _apply_slot_binding_event(
         if (target_agent_uuid and target_client_session_id)
         else target_agent_uuid
     )
-    had_sibling_tag = prior_seen_uuid.endswith(_SIBLING_AMBIGUOUS_TAG)
-    base_prior_seen = (
-        prior_seen_uuid[: -len(_SIBLING_AMBIGUOUS_TAG)]
-        if had_sibling_tag
+    had_eviction_tag = prior_seen_uuid.endswith(_EVICTION_TAINT_TAG)
+    stripped_evict = (
+        prior_seen_uuid[: -len(_EVICTION_TAINT_TAG)]
+        if had_eviction_tag
         else prior_seen_uuid
+    )
+    had_sibling_tag = stripped_evict.endswith(_SIBLING_AMBIGUOUS_TAG)
+    base_prior_seen = (
+        stripped_evict[: -len(_SIBLING_AMBIGUOUS_TAG)]
+        if had_sibling_tag
+        else stripped_evict
     )
     same_uuid_sibling_taint = bool(
         prior_tainted
@@ -3781,14 +3877,16 @@ def _apply_slot_binding_event(
     )
     cand_pair = f"{cand_uuid}:{eff_csid}" if target_client_session_id else cand_uuid
 
-    def _tainted_pair(pair: str) -> str:
-        base_p = (
-            pair[: -len(_SIBLING_AMBIGUOUS_TAG)]
-            if pair.endswith(_SIBLING_AMBIGUOUS_TAG)
-            else pair
-        )
+    def _tainted_pair(pair: str, *, preserve_eviction: bool = False) -> str:
+        base_p = pair
+        if base_p.endswith(_EVICTION_TAINT_TAG):
+            base_p = base_p[: -len(_EVICTION_TAINT_TAG)]
+        if base_p.endswith(_SIBLING_AMBIGUOUS_TAG):
+            base_p = base_p[: -len(_SIBLING_AMBIGUOUS_TAG)]
         if same_uuid_sibling_taint or is_current_sibling:
-            return f"{base_p}{_SIBLING_AMBIGUOUS_TAG}"
+            base_p = f"{base_p}{_SIBLING_AMBIGUOUS_TAG}"
+        if preserve_eviction and had_eviction_tag:
+            base_p = f"{base_p}{_EVICTION_TAINT_TAG}"
         return base_p
 
     is_new = resp_info.get("_is_new")
@@ -3815,7 +3913,7 @@ def _apply_slot_binding_event(
         return (
             False,
             prior_tainted,
-            (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+            (_tainted_pair(prior_seen_uuid, preserve_eviction=True) if prior_tainted else base_prior_seen),
             False,
         )
     is_fresh_mint = bool(
@@ -3826,10 +3924,21 @@ def _apply_slot_binding_event(
             or (tool == "identity" and positive_mint)
         )
     )
+    legacy_resume_ok = bool(
+        tool == "identity"
+        and legacy_identity_resume
+        and not non_binding
+        and not explicitly_unproven
+        and bool(cand_csid)
+    )
     if tool == "identity":
         proven_bind = bool(
             not non_binding
-            and (positive_mint or resp_info.get("_server_proven_identity") is True)
+            and (
+                positive_mint
+                or resp_info.get("_server_proven_identity") is True
+                or (legacy_resume_ok and not (prior_tainted and had_eviction_tag))
+            )
         )
     elif tool == "bind_session":
         proven_bind = bool(
@@ -3866,19 +3975,19 @@ def _apply_slot_binding_event(
             )
     if target_agent_uuid:
         if not matches_target:
-            if not proven_bind and tool == "identity":
+            if not (proven_bind or legacy_resume_ok) and tool == "identity":
                 return (
                     False,
                     prior_tainted,
-                    (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+                    (_tainted_pair(prior_seen_uuid, preserve_eviction=True) if prior_tainted else base_prior_seen),
                     False,
                 )
-            return False, True, _tainted_pair(cand_pair), False
+            return False, True, _tainted_pair(cand_pair, preserve_eviction=True), False
         if not proven_bind:
             return (
                 False,
                 prior_tainted,
-                (_tainted_pair(prior_seen_uuid) if prior_tainted else base_prior_seen),
+                (_tainted_pair(prior_seen_uuid, preserve_eviction=True) if prior_tainted else base_prior_seen),
                 False,
             )
         if (
@@ -4247,6 +4356,8 @@ def collect_codex_commands(
     target_agent_uuid: str = "",
     target_client_session_id: str = "",
     bind_ts: float | None = None,
+    refusal_cutoff_ts: float | None = None,
+    is_auto_origin: bool = False,
     identity_changed: bool = False,
     ignore_pre_turn_binds: bool = False,
     skip_watermark_only: bool = False,
@@ -4487,6 +4598,7 @@ def collect_codex_commands(
                 pending_codex_id_calls[pk] = {
                     "tool": str(pv["tool"]),
                     "requested_csid": str(pv.get("requested_csid") or ""),
+                    "legacy_identity_resume": str(pv.get("legacy_identity_resume") or ""),
                 }
     pending_codex_gov_calls: dict[str, dict[str, Any]] = {}
     if same and isinstance(previous.get("pending_codex_gov_calls"), Mapping):
@@ -4591,6 +4703,7 @@ def collect_codex_commands(
         *,
         allow_activate_turn: bool = True,
         evt_entry_start: int = 0,
+        legacy_identity_resume: bool = False,
     ) -> None:
         nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts
         was_tainted = foreign_tainted
@@ -4601,6 +4714,7 @@ def collect_codex_commands(
             target_agent_uuid=target_agent_uuid,
             target_client_session_id=target_client_session_id,
             prior_tainted=foreign_tainted,
+            legacy_identity_resume=legacy_identity_resume,
         )
         if changed or foreign_tainted:
             for inflight_cid in active_in_flight_ids:
@@ -4644,10 +4758,24 @@ def collect_codex_commands(
         )
 
     def _check_codex_dead_binding_output(
-        raw_out_obj: Any, *, exp_csid: str, auto_match: bool
+        raw_out_obj: Any,
+        *,
+        exp_csid: str,
+        auto_match: bool,
+        evt_ts: float | None = None,
     ) -> None:
-        nonlocal foreign_tainted
+        nonlocal foreign_tainted, seen_bound_uuid
         if not target_client_session_id or foreign_tainted:
+            return
+        eff_cut = last_target_bind_ts if last_target_bind_ts is not None else refusal_cutoff_ts
+        if eff_cut is not None and evt_ts is not None and evt_ts < float(math.floor(eff_cut)):
+            return
+        if (
+            last_target_bind_ts is None
+            and is_auto_origin
+            and not exp_csid
+            and (refusal_cutoff_ts is None or evt_ts is None)
+        ):
             return
         dead_c_objs = _filter_dead_binding_candidate_objs(
             _unwrap_json_text_blocks(raw_out_obj)
@@ -4671,6 +4799,8 @@ def collect_codex_commands(
                 is not None
             ):
                 foreign_tainted = True
+                if not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG):
+                    seen_bound_uuid = f"{seen_bound_uuid}{_EVICTION_TAINT_TAG}"
                 for inflight_cid in active_in_flight_ids:
                     _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
                 active_in_flight_ids.clear()
@@ -4687,11 +4817,11 @@ def collect_codex_commands(
             if target_agent_uuid
             else ""
         )
-        base_seen = (
-            seen_bound_uuid[: -len(_SIBLING_AMBIGUOUS_TAG)]
-            if seen_bound_uuid.endswith(_SIBLING_AMBIGUOUS_TAG)
-            else seen_bound_uuid
-        )
+        base_seen = seen_bound_uuid
+        if base_seen.endswith(_EVICTION_TAINT_TAG):
+            base_seen = base_seen[: -len(_EVICTION_TAINT_TAG)]
+        if base_seen.endswith(_SIBLING_AMBIGUOUS_TAG):
+            base_seen = base_seen[: -len(_SIBLING_AMBIGUOUS_TAG)]
         return not target_p or base_seen == target_p
 
     def _process_codex_binding_record(
@@ -4742,12 +4872,12 @@ def collect_codex_commands(
                 cmeta = pending_codex_id_calls.pop(cid, None) if cid else None
                 gmeta = pending_codex_gov_calls.pop(cid, None) if cid else None
                 raw_out = p_obj.get("output")
+                evt_ts = _parse_entry_timestamp(
+                    p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                )
                 if cmeta is not None:
                     resp_text = _extract_codex_tool_response_text(raw_out)
                     parsed_resp = _parse_codex_bind_text(resp_text, cmeta)
-                    evt_ts = _parse_entry_timestamp(
-                        p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
-                    )
                     _on_codex_binding_response(
                         parsed_resp,
                         cmeta["tool"],
@@ -4755,12 +4885,14 @@ def collect_codex_commands(
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
                         evt_entry_start=entry_start_offset,
+                        legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),
                     )
                     if parsed_resp is None and gmeta is not None:
                         _check_codex_dead_binding_output(
                             raw_out,
                             exp_csid=str(gmeta.get("exp_csid") or ""),
                             auto_match=bool(gmeta.get("auto_match")),
+                            evt_ts=evt_ts,
                         )
                     return True, True
                 if gmeta is not None:
@@ -4768,6 +4900,7 @@ def collect_codex_commands(
                         raw_out,
                         exp_csid=str(gmeta.get("exp_csid") or ""),
                         auto_match=bool(gmeta.get("auto_match")),
+                        evt_ts=evt_ts,
                     )
             return True, False
 
@@ -4795,6 +4928,9 @@ def collect_codex_commands(
                     server_hint=m_srv,
                 )
                 res_obj = p_obj.get("result")
+                evt_ts = _parse_entry_timestamp(
+                    p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
+                )
                 if cmeta is not None:
                     if isinstance(res_obj, Mapping) and (
                         "Err" in res_obj
@@ -4806,9 +4942,6 @@ def collect_codex_commands(
                         ok_res = res_obj.get("Ok") if isinstance(res_obj, Mapping) else res_obj
                     resp_text = _extract_codex_tool_response_text(ok_res) if ok_res is not None else ""
                     parsed_resp = _parse_codex_bind_text(resp_text, cmeta)
-                    evt_ts = _parse_entry_timestamp(
-                        p_obj.get("completed_at_ms") or entry_obj.get("timestamp")
-                    )
                     _on_codex_binding_response(
                         parsed_resp,
                         cmeta["tool"],
@@ -4816,6 +4949,7 @@ def collect_codex_commands(
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
                         evt_entry_start=entry_start_offset,
+                        legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),
                     )
                     if parsed_resp is None and is_g:
                         _check_codex_dead_binding_output(
@@ -4824,6 +4958,7 @@ def collect_codex_commands(
                             auto_match=bool(
                                 auto_c and _codex_target_active_for_auto_inject()
                             ),
+                            evt_ts=evt_ts,
                         )
                     return True, True
                 if is_g:
@@ -4833,6 +4968,7 @@ def collect_codex_commands(
                         auto_match=bool(
                             auto_c and _codex_target_active_for_auto_inject()
                         ),
+                        evt_ts=evt_ts,
                     )
             return True, False
 
@@ -4852,15 +4988,15 @@ def collect_codex_commands(
                     i_args,
                     server_hint=i_srv,
                 )
+                evt_ts = _parse_entry_timestamp(
+                    p_obj.get("completed_at_ms")
+                    or it_obj.get("completed_at_ms")
+                    or it_obj.get("completed_at")
+                    or entry_obj.get("timestamp")
+                )
                 if cmeta is not None and it_obj.get("status") == "completed" and not it_obj.get("error"):
                     resp_text = _extract_codex_tool_response_text(it_obj.get("result"))
                     parsed_resp = _parse_codex_bind_text(resp_text, cmeta)
-                    evt_ts = _parse_entry_timestamp(
-                        p_obj.get("completed_at_ms")
-                        or it_obj.get("completed_at_ms")
-                        or it_obj.get("completed_at")
-                        or entry_obj.get("timestamp")
-                    )
                     _on_codex_binding_response(
                         parsed_resp,
                         cmeta["tool"],
@@ -4868,6 +5004,7 @@ def collect_codex_commands(
                         evt_ts,
                         allow_activate_turn=allow_activate_turn,
                         evt_entry_start=entry_start_offset,
+                        legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),
                     )
                     if parsed_resp is None and is_g:
                         _check_codex_dead_binding_output(
@@ -4876,6 +5013,7 @@ def collect_codex_commands(
                             auto_match=bool(
                                 auto_c and _codex_target_active_for_auto_inject()
                             ),
+                            evt_ts=evt_ts,
                         )
                     return True, True
                 if is_g:
@@ -4887,6 +5025,7 @@ def collect_codex_commands(
                         auto_match=bool(
                             auto_c and _codex_target_active_for_auto_inject()
                         ),
+                        evt_ts=evt_ts,
                     )
                 if cmeta is not None:
                     return True, False
@@ -5768,6 +5907,8 @@ def collect_agy_commands(
     target_agent_uuid: str = "",
     target_client_session_id: str = "",
     bind_ts: float | None = None,
+    refusal_cutoff_ts: float | None = None,
+    is_auto_origin: bool = False,
     identity_changed: bool = False,
     ignore_pre_turn_binds: bool = False,
     skip_watermark_only: bool = False,
@@ -6004,6 +6145,7 @@ def collect_agy_commands(
             target_agent_uuid=target_agent_uuid,
             target_client_session_id=target_client_session_id,
             prior_tainted=foreign_tainted,
+            legacy_identity_resume=(ob_meta.get("legacy_identity_resume") == "1"),
         )
         if changed:
             pending_tasks.clear()
@@ -6024,7 +6166,41 @@ def collect_agy_commands(
         return resp_info, confirmed
 
     def _has_binding_ob(ob_dict: Mapping[str, Mapping[str, str]]) -> bool:
-        return any(m.get("readonly_lookup") != "1" for m in ob_dict.values())
+        live_slot_active = bool(
+            target_agent_uuid
+            and target_client_session_id
+            and not awaiting_in_delta_bind
+            and not foreign_tainted
+        )
+        for m in ob_dict.values():
+            if m.get("readonly_lookup") == "1":
+                continue
+            if live_slot_active and m.get("bare_identity") == "1":
+                continue
+            return True
+        return False
+
+    def _agy_refusal_predates_target_bind(
+        ent_obj: Mapping[str, Any], exp_csid_val: str
+    ) -> bool:
+        _r_st, r_end_ts = _extract_agy_step_start_and_end_ts(
+            ent_obj, str(ent_obj.get("content") or "")
+        )
+        eff_cut = (
+            last_target_bind_ts
+            if last_target_bind_ts is not None
+            else (bind_ts if bind_ts is not None else refusal_cutoff_ts)
+        )
+        if eff_cut is not None and r_end_ts is not None and r_end_ts < float(math.floor(eff_cut)):
+            return True
+        if (
+            last_target_bind_ts is None
+            and is_auto_origin
+            and not exp_csid_val
+            and (eff_cut is None or r_end_ts is None)
+        ):
+            return True
+        return False
 
     def _scan_agy_binding_slice(
         slice_entries: list[tuple[int, int, Mapping[str, Any]]],
@@ -6032,7 +6208,7 @@ def collect_agy_commands(
         init_state: tuple[dict[str, dict[str, str]], int, int | None, bool] | None = None,
         stop_when_empty: bool = False,
     ) -> tuple[dict[str, dict[str, str]], int, int | None, bool]:
-        nonlocal foreign_tainted
+        nonlocal foreign_tainted, seen_bound_uuid
         if init_state is not None:
             p_ob, g_idx, p_step, exp_stepless = (
                 dict(init_state[0]),
@@ -6153,6 +6329,8 @@ def collect_agy_commands(
                             _sl_cls_dead = None  # type: ignore[assignment]
                         if _sl_cls_dead is not None:
                             exp_cs, auto_cs = gov_m
+                            if _agy_refusal_predates_target_bind(s_ent, exp_cs):
+                                continue
                             same_sl_b = bool(
                                 sl_target_batch_id > 0
                                 and sl_batch_id == sl_target_batch_id
@@ -6172,6 +6350,8 @@ def collect_agy_commands(
                                     is not None
                                 ):
                                     foreign_tainted = True
+                                    if not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG):
+                                        seen_bound_uuid = f"{seen_bound_uuid}{_EVICTION_TAINT_TAG}"
                                     sl_target_batch_id = 0
                                     pending_tasks.clear()
                                     break
@@ -6793,6 +6973,9 @@ def collect_agy_commands(
                         target_agent_uuid=target_agent_uuid,
                         target_client_session_id=target_client_session_id,
                         prior_tainted=foreign_tainted,
+                        legacy_identity_resume=(
+                            onboard_meta.get("legacy_identity_resume") == "1"
+                        ),
                     )
                     if foreign_tainted:
                         target_bind_batch_id = 0
@@ -6834,28 +7017,31 @@ def collect_agy_commands(
                         _agy_cls_dead = None  # type: ignore[assignment]
                     if _agy_cls_dead is not None:
                         exp_c, auto_c = gov_meta
-                        same_batch_as_target_bind = bool(
-                            target_bind_batch_id > 0
-                            and planner_batch_id == target_bind_batch_id
-                        )
-                        in_match = (
-                            (exp_c == target_client_session_id)
-                            if exp_c
-                            else bool(auto_c and not same_batch_as_target_bind)
-                        )
-                        for d_obj in dead_agy_objs:
-                            if (
-                                _agy_cls_dead(
-                                    d_obj,
-                                    cached_csid=target_client_session_id,
-                                    input_matches_cached_csid=in_match,
-                                )
-                                is not None
-                            ):
-                                foreign_tainted = True
-                                target_bind_batch_id = 0
-                                pending_tasks.clear()
-                                break
+                        if not _agy_refusal_predates_target_bind(entry, exp_c):
+                            same_batch_as_target_bind = bool(
+                                target_bind_batch_id > 0
+                                and planner_batch_id == target_bind_batch_id
+                            )
+                            in_match = (
+                                (exp_c == target_client_session_id)
+                                if exp_c
+                                else bool(auto_c and not same_batch_as_target_bind)
+                            )
+                            for d_obj in dead_agy_objs:
+                                if (
+                                    _agy_cls_dead(
+                                        d_obj,
+                                        cached_csid=target_client_session_id,
+                                        input_matches_cached_csid=in_match,
+                                    )
+                                    is not None
+                                ):
+                                    foreign_tainted = True
+                                    if not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG):
+                                        seen_bound_uuid = f"{seen_bound_uuid}{_EVICTION_TAINT_TAG}"
+                                    target_bind_batch_id = 0
+                                    pending_tasks.clear()
+                                    break
             if (
                 not cmd_meta
                 or entry.get("status") in {"RUNNING", "ERROR"}
@@ -7295,6 +7481,9 @@ def _collect_and_classify_unlocked(
         if bind_ts is None or float(prev_bind_ts) > bind_ts:
             bind_ts = float(prev_bind_ts)
 
+    refusal_cutoff_ts, is_auto_origin = _slot_home_refusal_cutoff(home, slot)
+    if bind_ts is not None and (refusal_cutoff_ts is None or bind_ts > refusal_cutoff_ts):
+        refusal_cutoff_ts = bind_ts
     prev_offset = int(clean_state.get("offset", 0) or 0)
     ignore_pre_turn_binds = bool(
         not had_prior_cursor
@@ -7310,6 +7499,8 @@ def _collect_and_classify_unlocked(
             target_agent_uuid=agent_uuid,
             target_client_session_id=client_session_id,
             bind_ts=bind_ts,
+            refusal_cutoff_ts=refusal_cutoff_ts,
+            is_auto_origin=is_auto_origin,
             identity_changed=identity_changed,
             ignore_pre_turn_binds=ignore_pre_turn_binds,
             skip_watermark_only=skip_watermark_only,
@@ -7323,6 +7514,8 @@ def _collect_and_classify_unlocked(
             target_agent_uuid=agent_uuid,
             target_client_session_id=client_session_id,
             bind_ts=bind_ts,
+            refusal_cutoff_ts=refusal_cutoff_ts,
+            is_auto_origin=is_auto_origin,
             identity_changed=identity_changed,
             ignore_pre_turn_binds=ignore_pre_turn_binds,
             skip_watermark_only=skip_watermark_only,

@@ -1943,6 +1943,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         )
         is_bare_identity = bool(
             matched_tool == "identity"
+            and tool_args.get("force_new") is not True
             and not (
                 has_legacy_resume_arg
                 or bool(_strict_str_id(tool_args.get("agent_uuid")))
@@ -2056,6 +2057,7 @@ def _parse_onboard_json_lines(
             return None
         decoded_objs.append((resp, canonical))
 
+    parsed_candidates: list[dict[str, Any]] = []
     for resp, canonical in decoded_objs:
         success = resp.get("success")
         if success is None:
@@ -2230,41 +2232,56 @@ def _parse_onboard_json_lines(
         )
         if used_fallback_csid and lineage_rejected:
             continue
-        return {
-            "uuid": uuid_val,
-            "agent_id": str(resp.get("agent_id") or canonical.get("agent_id") or "").strip(),
-            "client_session_id": csid_val,
-            "display_name": str(
-                resp.get("display_name") or canonical.get("display_name") or ""
-            ).strip(),
-            "session_resolution_source": str(
-                resp.get("session_resolution_source")
-                or canonical.get("session_resolution_source")
-                or ""
-            ).strip(),
-            "onboard_origin": str(
-                summary.get("onboard_origin")
-                or canon_summary.get("onboard_origin")
-                or resp.get("onboard_origin")
-                or "agent"
-            ).strip(),
-            "onboard_origin_basis": str(
-                summary.get("onboard_origin_basis")
-                or canon_summary.get("onboard_origin_basis")
-                or resp.get("onboard_origin_basis")
-                or ""
-            ).strip(),
-            "_is_new": is_new_val,
-            "_identity_status": identity_status,
-            "_positive_mint": positive_mint,
-            "_server_proven_identity": server_proven_identity,
-            "_explicitly_unproven": explicitly_unproven,
-            "_non_binding": non_binding_resp,
-            "_bound_ok": bound_ok,
-            "_lineage_state": lineage_state,
-            "_lineage_rejected": lineage_rejected,
-            "_used_fallback_csid": used_fallback_csid,
-        }
+        parsed_candidates.append(
+            {
+                "uuid": uuid_val,
+                "agent_id": str(resp.get("agent_id") or canonical.get("agent_id") or "").strip(),
+                "client_session_id": csid_val,
+                "display_name": str(
+                    resp.get("display_name") or canonical.get("display_name") or ""
+                ).strip(),
+                "session_resolution_source": str(
+                    resp.get("session_resolution_source")
+                    or canonical.get("session_resolution_source")
+                    or ""
+                ).strip(),
+                "onboard_origin": str(
+                    summary.get("onboard_origin")
+                    or canon_summary.get("onboard_origin")
+                    or resp.get("onboard_origin")
+                    or "agent"
+                ).strip(),
+                "onboard_origin_basis": str(
+                    summary.get("onboard_origin_basis")
+                    or canon_summary.get("onboard_origin_basis")
+                    or resp.get("onboard_origin_basis")
+                    or ""
+                ).strip(),
+                "_is_new": is_new_val,
+                "_identity_status": identity_status,
+                "_positive_mint": positive_mint,
+                "_server_proven_identity": server_proven_identity,
+                "_explicitly_unproven": explicitly_unproven,
+                "_non_binding": non_binding_resp,
+                "_bound_ok": bound_ok,
+                "_lineage_state": lineage_state,
+                "_lineage_rejected": lineage_rejected,
+                "_used_fallback_csid": used_fallback_csid,
+            }
+        )
+    if not parsed_candidates:
+        return None
+    first = dict(parsed_candidates[0])
+    for other in parsed_candidates[1:]:
+        if other["uuid"] != first["uuid"] or other["client_session_id"] != first["client_session_id"]:
+            return None
+        if other.get("_lineage_rejected"):
+            first["_lineage_rejected"] = True
+        if other.get("_non_binding"):
+            first["_non_binding"] = True
+        if other.get("_explicitly_unproven"):
+            first["_explicitly_unproven"] = True
+    return first
     return None
 
 
@@ -2397,6 +2414,7 @@ def _inspect_current_turn_agy_onboards_internal(
     *,
     require_slot_bound: bool = False,
     workspace: str | Path | None = None,
+    slot_already_live: bool = False,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     if _has_conflicting_agy_slot_ids(payload):
@@ -2502,9 +2520,16 @@ def _inspect_current_turn_agy_onboards_internal(
     batch_discontinuity = False
     active_csid_cache = ""
     active_csid_dirty = False
+    has_live_slot_so_far = bool(slot_already_live)
 
     def _has_binding_pending(pm: Mapping[int, Mapping[str, str]]) -> bool:
-        return any(m.get("readonly_lookup") != "1" for m in pm.values())
+        for m in pm.values():
+            if m.get("readonly_lookup") == "1":
+                continue
+            if has_live_slot_so_far and m.get("bare_identity") == "1":
+                continue
+            return True
+        return False
 
     for entry in turn_entries:
         step_type = entry.get("type")
@@ -2523,17 +2548,19 @@ def _inspect_current_turn_agy_onboards_internal(
                             pending_gov_calls[c_i] = (sent_csid, auto_inj)
             generic_idx = 0
             allow_stepless_single = False
-            prev_batch_step = _int_step_or_none(entry) if pending_meta else None
-            if pending_meta and prev_batch_step is None:
+            has_tracked = bool(pending_meta or pending_gov_calls)
+            prev_batch_step = _int_step_or_none(entry) if has_tracked else None
+            if has_tracked and prev_batch_step is None:
                 if isinstance(raw_calls, list) and len(raw_calls) == 1:
                     allow_stepless_single = True
                 else:
                     if _has_binding_pending(pending_meta):
                         batch_discontinuity = True
                     pending_meta.clear()
+                    pending_gov_calls.clear()
             continue
 
-        if pending_meta:
+        if pending_meta or pending_gov_calls:
             curr_step = _int_step_or_none(entry)
             if allow_stepless_single:
                 allow_stepless_single = False
@@ -2541,16 +2568,18 @@ def _inspect_current_turn_agy_onboards_internal(
                     if _has_binding_pending(pending_meta):
                         batch_discontinuity = True
                     pending_meta.clear()
+                    pending_gov_calls.clear()
             elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
                 or curr_step != prev_batch_step + 1
             ):
                 # Require contiguous +1 step_index progression up to the last
-                # pending onboard call in the batch.
+                # pending onboard/governance call in the batch.
                 if _has_binding_pending(pending_meta):
                     batch_discontinuity = True
                 pending_meta.clear()
+                pending_gov_calls.clear()
                 prev_batch_step = None
             else:
                 prev_batch_step = curr_step
@@ -2624,6 +2653,11 @@ def _inspect_current_turn_agy_onboards_internal(
                         if _strict_str_id(prev_cand.get("client_session_id")) in evicted_csids:
                             prev_cand["_superseded_by_in_turn_eviction"] = True
                     active_csid_dirty = True
+                    if not slot_already_live and all(
+                        bool(p_c.get("_superseded_by_in_turn_eviction"))
+                        for p_c, _ in candidates
+                    ):
+                        has_live_slot_so_far = False
             if dead_objs and is_slot_bound_tx:
                 refusal_steps.append(
                     {
@@ -2667,6 +2701,11 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate["_turn_refusal_steps"] = refusal_steps
                         candidates.append((candidate, call_meta))
                         active_csid_dirty = True
+                        if (
+                            not candidate.get("_non_binding")
+                            and not candidate.get("_explicitly_unproven")
+                        ):
+                            has_live_slot_so_far = True
                     elif call_meta.get("readonly_lookup") != "1":
                         failed_attempts.append(
                             {
@@ -2675,7 +2714,7 @@ def _inspect_current_turn_agy_onboards_internal(
                                 "step_index": entry.get("step_index"),
                             }
                         )
-                if not pending_meta:
+                if not pending_meta and not pending_gov_calls:
                     prev_batch_step = None
             generic_idx += 1
 
@@ -3387,7 +3426,45 @@ def _recover_agy_identity_with_status(
     if not slot_clean:
         return _RECOVER_NONE
     payload = _decode_payload(raw)
-    info = _inspect_current_turn_agy_onboards_internal(payload, workspace=workspace)
+    slot_live_before_turn = False
+    try:
+        try:
+            from _session_lookup import (
+                load_authoritative_session_for_hook,
+                resolve_proof_session_file,
+            )
+            from binding_activity import is_idle as _probe_binding_idle
+        except ModuleNotFoundError:
+            from scripts._session_lookup import (
+                load_authoritative_session_for_hook,
+                resolve_proof_session_file,
+            )
+            from scripts.binding_activity import is_idle as _probe_binding_idle
+        prior_rec = load_authoritative_session_for_hook(
+            Path(workspace).expanduser().resolve(),
+            raw if isinstance(raw, str) else json.dumps(payload),
+        )
+        if (
+            isinstance(prior_rec, dict)
+            and prior_rec.get("prior_process") is not True
+            and _strict_str_id(prior_rec.get("uuid"))
+            and _strict_str_id(prior_rec.get("client_session_id"))
+        ):
+            proof_p = resolve_proof_session_file(slot_clean)
+            if proof_p is None or not _probe_binding_idle(
+                proof_p,
+                slot_clean,
+                _strict_str_id(prior_rec.get("uuid")),
+                _strict_str_id(prior_rec.get("client_session_id")),
+            ):
+                slot_live_before_turn = True
+    except Exception:
+        slot_live_before_turn = False
+    info = _inspect_current_turn_agy_onboards_internal(
+        payload,
+        workspace=workspace,
+        slot_already_live=slot_live_before_turn,
+    )
     candidates = info.candidates
     refusal_steps = info.refusal_steps
     truncated_without_start = info.truncated_without_start

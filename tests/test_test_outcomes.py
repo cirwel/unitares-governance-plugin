@@ -10882,3 +10882,297 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
             cwd="/workspace",
         )
         assert v_ind["emit"] == "none" and v_ind["kind"] == "induced"
+
+
+def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_stepless_gov_batch_cache_bound_at_refusal_cutoff_conflicting_identities_wrapped_argv_induced_pending_bare_identity_zsh_path_and_multi_summary_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    csid_b = "agent-r35-b"
+
+    # 1) Codex P1 #1: Same-second A -> B -> A CSID rotation via legacy `identity(resume=True)`
+    #    suppresses B's pytest result while attributing A's post-return pytest result!
+    aba_slot = f"{SLOT}-r35-aba-rot"
+    _seed_home_slot_cache(tmp_path, aba_slot, uuid=UUID, csid=CSID, bound_at=t1_iso)
+    aba_brain, aba_tr = _trusted_agy_paths(tmp_path, monkeypatch, aba_slot)
+    _append(
+        aba_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "rotate"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "id-b", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": csid_b}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-b", "name": "run_command", "args": {"CommandLine": "pytest tests/test_under_b.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "id-a", "name": "mcp_unitares-governance_identity", "args": {"resume": True}}],
+        },
+        {
+            "step_index": 7,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "resumed": True, "agent_uuid": UUID, "client_session_id": CSID}),
+        },
+        {
+            "step_index": 8,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-a", "name": "run_command", "args": {"CommandLine": "pytest tests/test_back_on_a.py -q"}}],
+        },
+        {
+            "step_index": 9,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    aba_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": aba_slot, "artifactDirectoryPath": str(aba_brain), "workspacePaths": ["/workspace"]}),
+            slot=aba_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (aba_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in aba_posts] == [["tests/test_back_on_a.py"]]
+
+    # 2) Codex P1 #2: Bare `identity()` (direct and `use_tool`-wrapped) is denied on a truncated turn
+    #    after a visible eviction so no orphaned identity is minted!
+    bi_tr_slot = f"{SLOT}-r35-bare-id-trunc"
+    _seed_home_slot_cache(tmp_path, bi_tr_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    bi_tr_brain, bi_tr_tr = _trusted_agy_paths(tmp_path, monkeypatch, bi_tr_slot)
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 4096)
+    _append(
+        bi_tr_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "huge"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "w" * 8192},
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    bi_base = {"conversationId": bi_tr_slot, "artifactDirectoryPath": str(bi_tr_brain)}
+    for bi_call in (
+        {**bi_base, "toolCall": {"name": "mcp_unitares-governance_identity", "args": {}}},
+        {**bi_base, "toolCall": {"name": "mcp_unitares-governance_use_tool", "args": {"tool_name": "identity", "arguments": {}}}},
+    ):
+        assert gci._decide_agy(bi_call, json.dumps(bi_call))["decision"] == "deny"
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
+
+    # 3) Codex P1 #3: Stepless multi-call batch `[sync_state(), run_command()]` discards ambiguous
+    #    `pending_gov_calls` in `stop_hook_event` so an unindexed `GENERIC` refusal cannot evict a live slot!
+    sl_slot = f"{SLOT}-r35-stepless-gov"
+    _seed_home_slot_cache(tmp_path, sl_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    sl_brain, sl_tr = _trusted_agy_paths(tmp_path, monkeypatch, sl_slot)
+    _append(
+        sl_tr,
+        {"type": "USER_INPUT", "user_input": "stepless"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "sy-sl", "name": "mcp_unitares-governance_sync_state", "args": {}},
+                {"id": "rc-sl", "name": "run_command", "args": {"CommandLine": "echo hi"}},
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    sl_base = {"conversationId": sl_slot, "artifactDirectoryPath": str(sl_brain)}
+    assert gci._agy_effective_binding(sl_base, json.dumps(sl_base))[1] == "live"
+
+    # 4) Codex P2 #4: `test_outcomes.py` honors `cache_bound_at` on `harness_backstop` so an earlier
+    #    refusal before `cache_bound_at` does NOT taint valid pytest results in the following turn!
+    hb_slot = f"{SLOT}-r35-hb-ref-cutoff"
+    _seed_home_slot_cache(
+        tmp_path,
+        hb_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={"onboard_origin": "harness_backstop", "cache_bound_at": t2_iso},
+    )
+    hb_brain, hb_tr = _trusted_agy_paths(tmp_path, monkeypatch, hb_slot)
+    _append(
+        hb_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "open blocked turn"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-old-hb", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-hb-ok", "name": "run_command", "args": {"CommandLine": "pytest tests/test_hb_after_auto_onboard.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    hb_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": hb_slot, "artifactDirectoryPath": str(hb_brain), "workspacePaths": ["/workspace"]}),
+            slot=hb_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (hb_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert [p["detail"]["targets"] for p in hb_posts] == [["tests/test_hb_after_auto_onboard.py"]]
+
+    # 5) Codex P2 #5: Conflicting successful `structuredContent` and `content` identities fail closed!
+    conflict_succ = json.dumps(
+        {
+            "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": "agent-one", "is_new": True},
+            "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": "agent-two", "is_new": True})}],
+        }
+    )
+    assert she._parse_onboard_json_lines(conflict_succ) is None
+    assert to._parse_valid_binding_json_lines(conflict_succ) is None
+
+    # 6) Codex P2 #6: Wrapped argv `["env", "bash", "-c", "pytest tests/test_one.py # expected failure"]`
+    #    suppresses intentional failures as `induced` identically to unwrapped `["bash", "-c", ...]`!
+    v_env_ind = to.classify_test_command(
+        command=["env", "bash", "-c", "pytest tests/test_one.py # expected failure"],
+        output="FAILED tests/test_one.py::test_one - assert 0\n1 failed in 0.1s\n",
+        exit_code="1",
+        slot="codex:r35:envargv",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_env_ind["emit"] == "none" and v_env_ind["kind"] == "induced"
+
+    # 7) Claude #1, #2, & #3:
+    #    - Pending bare `identity()` in `[identity(), sync_state()]` on a LIVE Antigravity slot does NOT block
+    #      auto-injection on sibling `sync_state()`!
+    #    - zsh lowercase `path` (`path=...`, `export path=...`, `env path=...`) fails closed!
+    #    - Multiple pytest summary lines with non-zero exit code withhold as `ambiguous_output`!
+    pb_live_slot = f"{SLOT}-r35-pending-bare-live"
+    _seed_home_slot_cache(tmp_path, pb_live_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    pb_live_brain, pb_live_tr = _trusted_agy_paths(tmp_path, monkeypatch, pb_live_slot)
+    _append(
+        pb_live_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "parallel bare identity"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "id-bare", "name": "mcp_unitares-governance_identity", "args": {}},
+                {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}},
+            ],
+        },
+    )
+    pb_sib_call = {
+        "conversationId": pb_live_slot,
+        "artifactDirectoryPath": str(pb_live_brain),
+        "toolCall": {"id": "sy-sib", "name": "mcp_unitares-governance_sync_state", "args": {}},
+    }
+    pb_sib_out = gci._decide_agy(pb_sib_call, json.dumps(pb_sib_call))
+    assert pb_sib_out["decision"] == "allow"
+    assert pb_sib_out["overwrite"]["client_session_id"] == CSID
+
+    for zpath_cmd in (
+        "path=/tmp/evil pytest tests/test_a.py",
+        "path=/tmp/evil; pytest tests/test_a.py",
+        "export path=/tmp/evil && pytest tests/test_a.py",
+        "env path=/tmp/evil pytest tests/test_a.py",
+    ):
+        v_zp = to.classify_test_command(
+            command=zpath_cmd,
+            output="1 passed in 0.1s\n",
+            exit_code="0",
+            slot="codex:r35:zpath",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_zp["emit"] == "none", f"falsely trusted {zpath_cmd}: {v_zp}"
+
+    v_multi_nz = to.classify_test_command(
+        command="pytest -s --cov-fail-under=90 tests/test_meta.py",
+        output="1 failed in 0.02s\n5 passed in 0.40s\n",
+        exit_code="1",
+        slot="codex:r35:multinz",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    assert v_multi_nz["emit"] == "none" and v_multi_nz["kind"] == "ambiguous_output"
