@@ -91,6 +91,8 @@ done
 
 SERVER_URL_OVERRIDE="${UNITARES_SERVER_URL-}"
 CHECKINS_OVERRIDE="${UNITARES_CHECKINS-}"
+TEST_OUTCOMES_OVERRIDE="${UNITARES_TEST_OUTCOMES-}"
+TEST_OUTCOMES_CLAUDE_OVERRIDE="${UNITARES_TEST_OUTCOMES_CLAUDE-}"
 CHECKIN_LOG_OVERRIDE="${UNITARES_CHECKIN_LOG-}"
 AUTO_ONBOARD_OVERRIDE="${UNITARES_AUTO_ONBOARD-}"
 DISABLE_AUTO_ONBOARD_OVERRIDE="${UNITARES_DISABLE_AUTO_ONBOARD-}"
@@ -107,6 +109,12 @@ if [[ -n "${SERVER_URL_OVERRIDE}" ]]; then
 fi
 if [[ -n "${CHECKINS_OVERRIDE}" ]]; then
   UNITARES_CHECKINS="${CHECKINS_OVERRIDE}"
+fi
+if [[ -n "${TEST_OUTCOMES_OVERRIDE}" ]]; then
+  UNITARES_TEST_OUTCOMES="${TEST_OUTCOMES_OVERRIDE}"
+fi
+if [[ -n "${TEST_OUTCOMES_CLAUDE_OVERRIDE}" ]]; then
+  UNITARES_TEST_OUTCOMES_CLAUDE="${TEST_OUTCOMES_CLAUDE_OVERRIDE}"
 fi
 if [[ -n "${CHECKIN_LOG_OVERRIDE}" ]]; then
   UNITARES_CHECKIN_LOG="${CHECKIN_LOG_OVERRIDE}"
@@ -492,6 +500,20 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
 # does not alter the check-in above. Disable with UNITARES_TOOL_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGIN_ROOT}/scripts/tool_outcomes.py" ]]; then
   printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
+    --host "${HOOK_HOST}" \
+    --uuid "${UUID}" \
+    --client-session-id "${CSID}" \
+    --slot "${RAW_SLOT:-${SLOT:-}}" \
+    --server-url "${SERVER_URL}" \
+    >/dev/null 2>&1 || true
+fi
+
+# Verified external test outcomes (pytest / test-cache.sh) for Codex and
+# Antigravity (plus opt-in Claude via UNITARES_TEST_OUTCOMES_CLAUDE=on).
+# Requires an operator credential; skips cleanly with zero network I/O when
+# unconfigured or disabled via UNITARES_TEST_OUTCOMES=off.
+if [[ -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
+  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
     --client-session-id "${CSID}" \
