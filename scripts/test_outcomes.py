@@ -167,17 +167,17 @@ _UNTRUSTED_ENV_KEYS = frozenset({
 })
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_HEREDOC_DELIM_RE = re.compile(r"^<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_HEREDOC_DELIM_RE = re.compile(r"^<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _SUMMARY_ITEM = (
-    r"\d+\s+(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed"
-    r"|warnings?|rerun|subtests?\s+passed)"
+    r"\d+[ \t]+(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed"
+    r"|warnings?|rerun|subtests?[ \t]+passed)"
 )
 _SUMMARY = re.compile(
-    rf"^\s*(?:[✅❌]\s+)?(?:=+\s+)?({_SUMMARY_ITEM}(?:,\s*{_SUMMARY_ITEM})*)"
-    rf"\s+in\s+\d+(?:\.\d+)?\s*s(?:\s+\([0-9:]+\))?(?:\s+=+)?\s*$",
+    rf"^[ \t]*(?:[✅❌][ \t]+)?(?:=+[ \t]+)?({_SUMMARY_ITEM}(?:,[ \t]*{_SUMMARY_ITEM})*)"
+    rf"[ \t]+in[ \t]+\d+(?:\.\d+)?[ \t]*s(?:[ \t]+\([0-9:]+\))?(?:[ \t]+=+)?[ \t]*\r?$",
     re.MULTILINE,
 )
-_COUNT = re.compile(r"\b(\d+)\s+(passed|failed|errors?|skipped)\b")
+_COUNT = re.compile(r"\b(\d+)[ \t]+(passed|failed|errors?|skipped)\b")
 _TEST_CACHE_HIT_RE = re.compile(
     r"(?:^|\n)\[test-cache\]\s+(?:HIT\b|cache hit\b)",
     re.IGNORECASE,
@@ -216,22 +216,22 @@ _INDUCED = re.compile(
 )
 
 _TOKEN_LINE_RE = re.compile(
-    r"^\s*(?:export\s+)?UNITARES_OPERATOR_TOKEN\s*=\s*(.*?)\s*$"
+    r"^[ \t]*(?:export[ \t]+)?UNITARES_OPERATOR_TOKEN[ \t]*=[ \t]*(.*?)[ \t]*$"
 )
-_ENV_KV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
-_AGY_HEADER_EXIT_CODE_RE = re.compile(r"^Command exited with code (-?\d+)\.\s*$", re.MULTILINE)
+_ENV_KV_LINE_RE = re.compile(r"^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)$")
+_AGY_HEADER_EXIT_CODE_RE = re.compile(r"^Command exited with code (-?\d+)\.[ \t]*\r?$", re.MULTILINE)
 _AGY_STEP_META_PREFIX_RE = re.compile(
-    r"^(?:\s*(?:Created At|Completed At):\s*[^\r\n]*\r?\n)+"
+    r"^(?:[ \t]*(?:Created At|Completed At):[ \t]*[^\r\n]*\r?\n)+"
 )
-_AGY_COMPLETED_AT_RE = re.compile(r"^\s*Completed At:\s*(\S+)", re.MULTILINE)
-_AGY_CREATED_AT_RE = re.compile(r"^\s*Created At:\s*(\S+)", re.MULTILINE)
+_AGY_COMPLETED_AT_RE = re.compile(r"^[ \t]*Completed At:[ \t]*(\S+)", re.MULTILINE)
+_AGY_CREATED_AT_RE = re.compile(r"^[ \t]*Created At:[ \t]*(\S+)", re.MULTILINE)
 _AGY_MSG_TS_RE = re.compile(r"\[Message\]\s+timestamp=(\S+)")
 _AGY_BG_TASK_RE = re.compile(
-    r"^\s*Tool is running as a background task with task id:\s*([^\s\"'<>]+)"
+    r"^[ \t]*Tool is running as a background task with task id:[ \t]*([^\s\"'<>]+)"
 )
 _AGY_TRUNCATION_SPILL_RE = re.compile(
-    r"^\s*The tool's output was truncated(?: due to being too long)?\."
-    r"\s+You can find the full output in a file at file://(/[^\s\"'<>]+)"
+    r"^[ \t]*The tool's output was truncated(?: due to being too long)?\."
+    r"(?:[ \t]+|\r?\n[ \t]*)You can find the full output in a file at file://(/[^\s\"'<>]+)"
 )
 _AGY_AUTH_TASK_DONE_RE = re.compile(
     r"^\[Message\](?:\s+timestamp=\S+)?\s+sender=(\S+)(?:\s+priority=\S+)?"
@@ -525,17 +525,31 @@ def cursor_path(home: Path, slot: str, host: str) -> Path:
 
 def _trusted_codex_session_roots(home: Path | None = None) -> tuple[Path, ...]:
     roots: list[Path] = []
+    uid = os.geteuid()
+
+    def _append_resolved_subroots(base_dir: Path) -> None:
+        for sub_name in ("sessions", "archived_sessions"):
+            cand_sub = base_dir / sub_name
+            try:
+                if os.path.islink(cand_sub) and os.lstat(cand_sub).st_uid != uid:
+                    continue
+                roots.append(cand_sub.resolve())
+            except OSError:
+                continue
+
     resolved_home = (home or Path.home()).expanduser()
     try:
-        home_codex = resolved_home.resolve() / ".codex"
-        roots.extend((home_codex / "sessions", home_codex / "archived_sessions"))
+        dot_codex = resolved_home.resolve() / ".codex"
+        if not os.path.islink(dot_codex) or os.lstat(dot_codex).st_uid == uid:
+            _append_resolved_subroots(dot_codex.resolve())
     except OSError:
         pass
     raw_codex_home = (os.environ.get("CODEX_HOME") or "").strip()
     if raw_codex_home:
         try:
-            env_codex = Path(raw_codex_home).expanduser().resolve()
-            roots.extend((env_codex / "sessions", env_codex / "archived_sessions"))
+            raw_env_path = Path(raw_codex_home).expanduser()
+            if not os.path.islink(raw_env_path) or os.lstat(raw_env_path).st_uid == uid:
+                _append_resolved_subroots(raw_env_path.resolve())
         except OSError:
             pass
     return tuple(roots)
@@ -799,11 +813,32 @@ def _parse_token_from_env_text(text: str, *, allow_bare: bool = False) -> str:
         match = _TOKEN_LINE_RE.match(line)
         if match:
             val = match.group(1).strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
-            else:
-                val = val.split("#", 1)[0].strip()
-            return val
+            if not val:
+                return ""
+            if val[0] in ("'", '"'):
+                quote = val[0]
+                chars: list[str] = []
+                idx = 1
+                closed = False
+                while idx < len(val):
+                    ch = val[idx]
+                    if quote == '"' and ch == "\\" and idx + 1 < len(val) and val[idx + 1] in ('"', "\\"):
+                        chars.append(val[idx + 1])
+                        idx += 2
+                        continue
+                    if ch == quote:
+                        closed = True
+                        idx += 1
+                        break
+                    chars.append(ch)
+                    idx += 1
+                if not closed:
+                    return ""
+                trailing = val[idx:].strip()
+                if trailing and not trailing.startswith("#"):
+                    return ""
+                return "".join(chars)
+            return val.split("#", 1)[0].strip()
     if allow_bare:
         lines = [
             ln.strip()
@@ -3390,13 +3425,16 @@ def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
                     or _binding_json_is_refused(decoded)
                 ):
                     return ""
-                if any(
-                    k in decoded
-                    for k in ("content", "structuredContent", "output", "result", "text")
-                ) and not any(
+                str_is_direct_app = any(
                     k in decoded
                     for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
-                ):
+                )
+                str_wrapper_keys = (
+                    ("content", "structuredContent", "output", "result")
+                    if str_is_direct_app
+                    else ("content", "structuredContent", "output", "result", "text")
+                )
+                if any(k in decoded for k in str_wrapper_keys):
                     unwrapped_d = _extract_codex_tool_response_text(decoded, _depth + 1)
                     return unwrapped_d if unwrapped_d else obj
         return obj
@@ -3408,28 +3446,63 @@ def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
             or _binding_json_is_refused(obj)
         ):
             return ""
+        is_direct_app = any(
+            k in obj
+            for k in (
+                "agent_uuid",
+                "uuid",
+                "bound_identity",
+                "raw_governance",
+                "refused",
+                "resume_failed",
+                "unbound_reason",
+                "surface_context",
+            )
+        )
+        combined_parts: list[str] = []
+        if is_direct_app:
+            try:
+                combined_parts.append(
+                    json.dumps(
+                        {
+                            k: v
+                            for k, v in obj.items()
+                            if k not in ("structuredContent", "content", "output", "result")
+                        }
+                    )
+                )
+            except (TypeError, ValueError):
+                pass
         if isinstance(obj.get("structuredContent"), (Mapping, list, str)):
             unwrapped_sc = _extract_codex_tool_response_text(
                 obj["structuredContent"], _depth + 1
             )
             if unwrapped_sc:
-                return unwrapped_sc
+                combined_parts.append(unwrapped_sc)
         content = obj.get("content")
         if isinstance(content, list):
-            parts = [
-                _extract_codex_tool_response_text(it.get("text"), _depth + 1)
-                for it in content
-                if isinstance(it, Mapping) and isinstance(it.get("text"), str)
-            ]
-            non_empty = [p for p in parts if p]
-            if non_empty:
-                return "\n".join(non_empty)
-        for key in ("output", "result", "text"):
+            for it in content:
+                if isinstance(it, Mapping) and isinstance(it.get("text"), str):
+                    p = _extract_codex_tool_response_text(it.get("text"), _depth + 1)
+                elif isinstance(it, (Mapping, list, str)):
+                    p = _extract_codex_tool_response_text(it, _depth + 1)
+                else:
+                    p = ""
+                if p:
+                    combined_parts.append(p)
+        elif isinstance(content, (Mapping, str)):
+            unwrapped_c = _extract_codex_tool_response_text(content, _depth + 1)
+            if unwrapped_c:
+                combined_parts.append(unwrapped_c)
+        wrapper_keys = ("output", "result") if is_direct_app else ("output", "result", "text")
+        for key in wrapper_keys:
             val = obj.get(key)
-            if isinstance(val, str):
-                return _extract_codex_tool_response_text(val, _depth + 1)
-            if isinstance(val, (Mapping, list)):
-                return _extract_codex_tool_response_text(val, _depth + 1)
+            if isinstance(val, (str, Mapping, list)):
+                unwrapped_v = _extract_codex_tool_response_text(val, _depth + 1)
+                if unwrapped_v:
+                    combined_parts.append(unwrapped_v)
+        if combined_parts:
+            return "\n".join(combined_parts)
         try:
             return json.dumps(dict(obj))
         except (TypeError, ValueError):
@@ -3531,11 +3604,12 @@ def _parse_valid_binding_json_lines(
             bound_id = (
                 raw_obj.get("bound_identity")
                 if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict))
-                else (
-                    canon.get("bound_identity")
-                    if (tool_hint == "bind_session" and isinstance(canon.get("bound_identity"), dict))
-                    else {}
-                )
+                else {}
+            )
+            canon_bound_id = (
+                canon.get("bound_identity")
+                if (tool_hint == "bind_session" and isinstance(canon.get("bound_identity"), dict))
+                else {}
             )
             bad_id_field = False
             for src_m, k_id in (
@@ -3545,8 +3619,12 @@ def _parse_valid_binding_json_lines(
                 (canon, "uuid"),
                 (bound_id, "agent_uuid"),
                 (bound_id, "uuid"),
+                (canon_bound_id, "agent_uuid"),
+                (canon_bound_id, "uuid"),
                 (raw_obj, "client_session_id"),
                 (canon, "client_session_id"),
+                (bound_id, "client_session_id"),
+                (canon_bound_id, "client_session_id"),
             ):
                 if k_id in src_m and src_m[k_id] is not None and not isinstance(src_m[k_id], str):
                     bad_id_field = True
@@ -3669,15 +3747,23 @@ def _parse_valid_binding_json_lines(
                 )
             if not pos_ok:
                 continue
-            u_val = str(
-                raw_obj.get("agent_uuid")
-                or raw_obj.get("uuid")
-                or canon.get("agent_uuid")
-                or canon.get("uuid")
-                or bound_id.get("agent_uuid")
-                or bound_id.get("uuid")
-                or ""
-            ).strip()
+            exp_u_vals = [
+                str(v).strip()
+                for v in (
+                    raw_obj.get("agent_uuid"),
+                    raw_obj.get("uuid"),
+                    canon.get("agent_uuid"),
+                    canon.get("uuid"),
+                    bound_id.get("agent_uuid"),
+                    bound_id.get("uuid"),
+                    canon_bound_id.get("agent_uuid"),
+                    canon_bound_id.get("uuid"),
+                )
+                if isinstance(v, str) and v.strip()
+            ]
+            if len(set(exp_u_vals)) > 1:
+                return None
+            u_val = exp_u_vals[0] if exp_u_vals else ""
             if _UUID_RE.fullmatch(u_val):
                 summary_d = (
                     raw_obj.get("state_summary")
@@ -3902,7 +3988,7 @@ def _apply_slot_binding_event(
     )
     if resp_info.get("_lineage_rejected"):
         if target_agent_uuid and not matches_target:
-            return False, True, _tainted_pair(cand_pair), False
+            return False, True, _tainted_pair(cand_pair, preserve_eviction=True), False
         if (
             not prior_tainted
             and positive_mint
@@ -4419,15 +4505,19 @@ def collect_codex_commands(
         )
         if prev_dis_pending_eof:
             prev_disabled_skip = max(prev_disabled_skip, info.st_size)
-        if (
-            not same
-            and prev_dis_fsize > 0
-            and prev_dis_tail_sha
-            and info.st_size >= prev_dis_fsize
-        ):
-            rot_tail = _read_range(fd, max(0, prev_dis_fsize - 4096), prev_dis_fsize)
-            if hashlib.sha256(rot_tail).hexdigest()[:32] == prev_dis_tail_sha:
-                prev_disabled_skip = max(prev_disabled_skip, prev_dis_fsize)
+        if not same:
+            rot_prefix_matched = False
+            if (
+                prev_dis_fsize > 0
+                and prev_dis_tail_sha
+                and info.st_size >= prev_dis_fsize
+            ):
+                rot_tail = _read_range(fd, max(0, prev_dis_fsize - 4096), prev_dis_fsize)
+                if hashlib.sha256(rot_tail).hexdigest()[:32] == prev_dis_tail_sha:
+                    prev_disabled_skip = max(prev_disabled_skip, prev_dis_fsize)
+                    rot_prefix_matched = True
+            if not rot_prefix_matched and prev_dis_incomplete:
+                prev_disabled_skip = max(prev_disabled_skip, info.st_size)
         disabled_skip_until = (
             max(prev_disabled_skip, info.st_size)
             if skip_watermark_only
@@ -5976,17 +6066,21 @@ def collect_agy_commands(
         )
         if prev_agy_dis_pending_eof:
             prev_agy_disabled_skip = max(prev_agy_disabled_skip, info.st_size)
-        if (
-            not same
-            and prev_agy_dis_fsize > 0
-            and prev_agy_dis_sha
-            and info.st_size >= prev_agy_dis_fsize
-        ):
-            rot_agy_tail = _read_range(
-                fd, max(0, prev_agy_dis_fsize - 4096), prev_agy_dis_fsize
-            )
-            if hashlib.sha256(rot_agy_tail).hexdigest()[:32] == prev_agy_dis_sha:
-                prev_agy_disabled_skip = max(prev_agy_disabled_skip, prev_agy_dis_fsize)
+        if not same:
+            rot_agy_prefix_matched = False
+            if (
+                prev_agy_dis_fsize > 0
+                and prev_agy_dis_sha
+                and info.st_size >= prev_agy_dis_fsize
+            ):
+                rot_agy_tail = _read_range(
+                    fd, max(0, prev_agy_dis_fsize - 4096), prev_agy_dis_fsize
+                )
+                if hashlib.sha256(rot_agy_tail).hexdigest()[:32] == prev_agy_dis_sha:
+                    prev_agy_disabled_skip = max(prev_agy_disabled_skip, prev_agy_dis_fsize)
+                    rot_agy_prefix_matched = True
+            if not rot_agy_prefix_matched and prev_agy_dis_inc:
+                prev_agy_disabled_skip = max(prev_agy_disabled_skip, info.st_size)
         disabled_skip_until = (
             max(prev_agy_disabled_skip, info.st_size)
             if skip_watermark_only

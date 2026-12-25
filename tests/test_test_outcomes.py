@@ -11176,3 +11176,373 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
         cwd="/workspace",
     )
     assert v_multi_nz["emit"] == "none" and v_multi_nz["kind"] == "ambiguous_output"
+
+
+def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_eviction_taint_rotated_incomplete_disabled_oversized_error_envelope_bound_identity_csid_regex_perf_quoted_token_comments_and_codex_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 36: Codex multi-repr conflict, idle->evicted cache commit, foreign lineage eviction taint,
+    rotated incomplete-disabled fail-closed skip, >512 KiB failed MCP envelope, bound_identity CSID
+    validation, linear blank-line regex scan, quoted token inline comments, and ~/.codex symlink."""
+    import os
+    import time
+    import governance_call_inject as gci  # type: ignore
+    import stop_hook_event as she  # type: ignore
+
+    foreign_uuid = "22222222-2222-4222-8222-222222222222"
+    t1_iso = "2026-12-25T12:00:00+00:00"
+    t2_iso = "2026-12-25T12:00:01+00:00"
+
+    # 1) Codex #1: `_extract_codex_tool_response_text` collects `structuredContent` + `content` + `result`,
+    #    rejecting conflicting multi-representation responses while accepting consistent ones.
+    consistent_mcp = {
+        "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
+        "content": [
+            {
+                "type": "text",
+                "text": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}),
+            }
+        ],
+    }
+    conflicting_mcp = {
+        "structuredContent": {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True},
+        "content": [
+            {
+                "type": "text",
+                "text": json.dumps(
+                    {"success": True, "agent_uuid": foreign_uuid, "client_session_id": "agent-foreign", "is_new": True}
+                ),
+            }
+        ],
+    }
+    assert (
+        to._parse_valid_binding_json_lines(
+            to._extract_codex_tool_response_text(consistent_mcp), tool_hint="start_session"
+        )
+        is not None
+    )
+    assert (
+        to._parse_valid_binding_json_lines(
+            to._extract_codex_tool_response_text(conflicting_mcp), tool_hint="start_session"
+        )
+        is None
+    )
+    assert (
+        to._parse_valid_binding_json_lines(
+            to._extract_codex_tool_response_text(json.dumps(conflicting_mcp)), tool_hint="start_session"
+        )
+        is None
+    )
+
+    # 2) Codex #2: An idle-yet-live (`prior_process: False` on disk, `inherited=True` from `is_idle`)
+    #    Antigravity binding that is evicted in-turn (with or without same-pair resume) returns
+    #    `prior_process: True, prior_process_reason: "server_rejected"` so Stop updates disk!
+    idle_live_disk = {
+        "uuid": UUID,
+        "client_session_id": CSID,
+        "prior_process": False,
+        "slot": SLOT,
+        "bound_at": t1_iso,
+    }
+    idle_evict_slot = f"{SLOT}-r36-idle-evict"
+    idle_evict_brain, idle_evict_tr = _trusted_agy_paths(tmp_path, monkeypatch, idle_evict_slot)
+    _append(
+        idle_evict_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "resume after idle"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "b-same", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-ev", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    ie_info = she._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": idle_evict_slot, "artifactDirectoryPath": str(idle_evict_brain)}
+    )
+    ie_res, _ = she.resolve_agy_turn_candidates(
+        ie_info.candidates,
+        current={**idle_live_disk, "slot": idle_evict_slot},
+        inherited=True,
+        slot=idle_evict_slot,
+        refusal_steps=ie_info.refusal_steps,
+    )
+    assert ie_res is not None
+    assert ie_res["prior_process"] is True
+    assert ie_res["prior_process_reason"] == "server_rejected"
+    # Direct refusal on idle-yet-live disk cache without an intervening resume also commits eviction:
+    ie_direct, _ = she.resolve_agy_turn_candidates(
+        [],
+        current={**idle_live_disk, "slot": idle_evict_slot},
+        inherited=True,
+        slot=idle_evict_slot,
+        refusal_steps=ie_info.refusal_steps,
+    )
+    assert ie_direct is not None
+    assert ie_direct["prior_process"] is True
+    assert ie_direct["prior_process_reason"] == "server_rejected"
+
+    # 3) Codex #3: Foreign `_lineage_rejected` response preserves `|evicted` taint on `prior_seen_uuid`
+    #    so a subsequent unproven `legacy_identity_resume` echo cannot clear eviction taint.
+    fk_rej_resp = {
+        "uuid": foreign_uuid,
+        "client_session_id": "agent-fk-rej",
+        "_is_new": True,
+        "_positive_mint": True,
+        "_lineage_rejected": True,
+    }
+    _, fk_tainted, fk_seen, fk_conf = to._apply_slot_binding_event(
+        fk_rej_resp,
+        tool="start_session",
+        prior_seen_uuid=f"{UUID}:{CSID}|evicted",
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=True,
+    )
+    assert fk_tainted is True and fk_conf is False
+    assert fk_seen.endswith("|evicted")
+    unproven_leg = {
+        "uuid": UUID,
+        "client_session_id": CSID,
+        "_is_new": False,
+        "_positive_mint": False,
+        "_server_proven_identity": False,
+        "_explicitly_unproven": False,
+        "_non_binding": False,
+    }
+    _, post_leg_tainted, post_leg_seen, post_leg_conf = to._apply_slot_binding_event(
+        unproven_leg,
+        tool="identity",
+        prior_seen_uuid=fk_seen,
+        target_agent_uuid=UUID,
+        target_client_session_id=CSID,
+        prior_tainted=fk_tainted,
+        legacy_identity_resume=True,
+    )
+    assert post_leg_tainted is True and post_leg_conf is False and post_leg_seen.endswith("|evicted")
+
+    # 4) Codex #4: Rotated transcript (`not same`) while `disabled_scan_incomplete=True` fails closed
+    #    (skipping to rotated EOF) when the prefix sha256 fingerprint does not match.
+    rot_slot = "codex-r36-rot-inc"
+    rot_home = tmp_path / "r36_rot_home"
+    rot_sess_dir = rot_home / ".codex" / "sessions"
+    rot_sess_dir.mkdir(parents=True)
+    rot_tr_1 = rot_sess_dir / "rot1.jsonl"
+    rot_tr_2 = rot_sess_dir / "rot2.jsonl"
+    for r_tr, msg in ((rot_tr_1, "old disabled"), (rot_tr_2, "rewritten disabled")):
+        _append(
+            r_tr,
+            {"type": "session_meta", "payload": {"id": rot_slot, "cwd": "/workspace"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dis"}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c-dis",
+                    "arguments": json.dumps({"cmd": f"pytest tests/test_dis.py -q # {msg}", "workdir": "/workspace"}),
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "c-dis",
+                    "output": "Process exited with code 0\nOutput:\n1 passed in 0.1s\n",
+                },
+            },
+        )
+    inc_prev_state = {
+        "schema_version": to.SCHEMA_VERSION,
+        "inode": os.stat(rot_tr_1).st_ino,
+        "device": os.stat(rot_tr_1).st_dev,
+        "offset": 0,
+        "disabled_skip_until_offset": os.stat(rot_tr_1).st_size,
+        "disabled_scan_incomplete": True,
+        "disabled_file_size": os.stat(rot_tr_1).st_size,
+        "disabled_tail_sha256": "deadbeef" * 4,
+    }
+    rot_res = to.collect_codex_commands(
+        str(rot_tr_2), inc_prev_state, slot=rot_slot, home=rot_home
+    )
+    assert rot_res is not None
+    rot_invs, rot_next = rot_res
+    assert rot_invs == []
+    assert rot_next["disabled_skip_until_offset"] == os.stat(rot_tr_2).st_size
+
+    ag_rot_slot = f"{SLOT}-r36-agy-rot-inc"
+    ag_rot_brain, ag_rot_tr1 = _trusted_agy_paths(tmp_path, monkeypatch, ag_rot_slot)
+    _append(
+        ag_rot_tr1,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    old_ag_ino = os.stat(ag_rot_tr1).st_ino
+    ag_rot_tmp = ag_rot_tr1.parent / "transcript.jsonl.new"
+    _append(
+        ag_rot_tmp,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "compacted disabled run"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_ag_dis.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    os.replace(ag_rot_tmp, ag_rot_tr1)
+    assert os.stat(ag_rot_tr1).st_ino != old_ag_ino
+    ag_rot_res = to.collect_agy_commands(
+        {"conversationId": ag_rot_slot, "artifactDirectoryPath": str(ag_rot_brain)},
+        {
+            "schema_version": to.SCHEMA_VERSION,
+            "inode": old_ag_ino,
+            "device": os.stat(ag_rot_tr1).st_dev,
+            "offset": 0,
+            "disabled_skip_until_offset": 200,
+            "disabled_scan_incomplete": True,
+            "disabled_file_size": 200,
+            "disabled_tail_sha256": "cafebabe" * 4,
+        },
+        slot=ag_rot_slot,
+    )
+    assert ag_rot_res is not None
+    ag_rot_invs, ag_rot_next = ag_rot_res
+    assert ag_rot_invs == []
+    assert ag_rot_next["disabled_skip_until_offset"] == os.stat(ag_rot_tr1).st_size
+
+    # 5) Codex #5: `>512 KiB` failed MCP envelope (`{"isError": true, "padding": "<600 KiB>", ...}`)
+    #    preserves outer failure indicators without front-truncation stripping `isError: true`.
+    big_failed_env = json.dumps(
+        {
+            "isError": True,
+            "padding": "x" * 620000,
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {"success": True, "agent_uuid": UUID, "client_session_id": CSID, "is_new": True}
+                    ),
+                }
+            ],
+        }
+    )
+    assert she._parse_onboard_json_lines(big_failed_env) is None
+    assert to._parse_valid_binding_json_lines(big_failed_env) is None
+
+    # 6) Codex #6: `bound_identity.client_session_id` is validated and never overwritten by a
+    #    different `fallback_csid` (`bind_session(client_session_id=CSID)` receiving sibling `CSID_B`).
+    sib_bound_resp = json.dumps(
+        {
+            "success": True,
+            "bound": True,
+            "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"},
+        }
+    )
+    parsed_sib_bind = she._parse_onboard_json_lines(
+        sib_bound_resp, fallback_csid=CSID, allow_bound_identity=True
+    )
+    assert parsed_sib_bind is not None
+    assert parsed_sib_bind["client_session_id"] == "agent-sibling-b"
+    assert parsed_sib_bind["_non_binding"] is True
+    assert parsed_sib_bind["_explicitly_unproven"] is True
+    assert parsed_sib_bind["_bound_ok"] is False
+    # Malformed non-string `bound_identity.client_session_id` and conflicting top-level vs bound_identity CSID fail closed:
+    assert (
+        she._parse_onboard_json_lines(
+            json.dumps({"success": True, "bound": True, "bound_identity": {"agent_uuid": UUID, "client_session_id": 123}}),
+            fallback_csid=CSID,
+            allow_bound_identity=True,
+        )
+        is None
+    )
+    assert (
+        she._parse_onboard_json_lines(
+            json.dumps(
+                {
+                    "success": True,
+                    "bound": True,
+                    "client_session_id": CSID,
+                    "bound_identity": {"agent_uuid": UUID, "client_session_id": "agent-sibling-b"},
+                }
+            ),
+            fallback_csid=CSID,
+            allow_bound_identity=True,
+        )
+        is None
+    )
+
+    # 7) Claude #1 (Medium): 16,000 consecutive blank lines classify in linear time (< 0.05s).
+    blank_flood_out = ("\n" * 16000) + "1 passed in 0.10s\n"
+    t0 = time.perf_counter()
+    v_flood = to.classify_test_command(
+        command="pytest tests/test_perf.py -q",
+        output=blank_flood_out,
+        exit_code="0",
+        slot="codex:r36:perf",
+        home=tmp_path,
+        cwd="/workspace",
+    )
+    elapsed_s = time.perf_counter() - t0
+    assert v_flood["emit"] == "test_passed" and v_flood["passed"] == 1
+    assert elapsed_s < 0.15, f"expected linear-time summary scan, took {elapsed_s:.3f}s"
+
+    # 8) Claude #2 (Low): `_parse_token_from_env_text` parses quoted values with trailing `#` comments.
+    assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="abc" # prod\n') == "abc"
+    assert to._parse_token_from_env_text("export UNITARES_OPERATOR_TOKEN='abc#123' # prod\n") == "abc#123"
+    assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="unterminated\n') == ""
+    assert to._parse_token_from_env_text('UNITARES_OPERATOR_TOKEN="abc" garbage\n') == ""
+
+    # 9) Claude #3 (Low): `_trusted_codex_session_roots` resolves owner-verified `~/.codex` symlinks.
+    sym_home = tmp_path / "sym_user_home"
+    sym_home.mkdir()
+    dotfiles_codex = tmp_path / "dotfiles_codex"
+    (dotfiles_codex / "sessions").mkdir(parents=True)
+    os.chmod(dotfiles_codex, 0o700)
+    os.chmod(dotfiles_codex / "sessions", 0o700)
+    (sym_home / ".codex").symlink_to(dotfiles_codex)
+    sym_tx = sym_home / ".codex" / "sessions" / "sym_sess.jsonl"
+    _append(sym_tx, {"type": "session_meta", "payload": {"id": "sym-slot", "cwd": "/workspace"}})
+    os.chmod(sym_tx, 0o600)
+    sym_fd = to._open_trusted_codex_jsonl_fd(str(sym_tx), home=sym_home)
+    assert sym_fd is not None
+    os.close(sym_fd)

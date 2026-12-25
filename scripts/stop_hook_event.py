@@ -1576,6 +1576,9 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
     return []
 
 
+_MAX_JSON_EXTRACT_CHARS = 8 * 1024 * 1024
+
+
 def _extract_top_level_json_dicts(
     content: Any, *, _depth: int = 0
 ) -> list[dict[str, Any]]:
@@ -1584,7 +1587,8 @@ def _extract_top_level_json_dicts(
         return []
     if not isinstance(content, str) or ("{" not in content and "[" not in content):
         return []
-    text = content if len(content) <= 524288 else content[-524288:]
+    front_truncated = len(content) > _MAX_JSON_EXTRACT_CHARS
+    text = content[-_MAX_JSON_EXTRACT_CHARS:] if front_truncated else content
     stripped_all = text.strip()
     if stripped_all.startswith("[") and stripped_all.endswith("]"):
         try:
@@ -1594,6 +1598,8 @@ def _extract_top_level_json_dicts(
         if isinstance(arr, list):
             unwrapped_arr = _unwrap_json_text_blocks(arr, _depth + 1)
             if unwrapped_arr:
+                if front_truncated:
+                    return [{**d, "_outer_envelope_failed": True} for d in unwrapped_arr]
                 return unwrapped_arr
     if "{" not in text:
         return []
@@ -1631,6 +1637,8 @@ def _extract_top_level_json_dicts(
         else:
             pos = brace + 1
     objs.reverse()
+    if front_truncated:
+        return [{**d, "_outer_envelope_failed": True} for d in objs]
     return objs
 
 
@@ -2065,11 +2073,12 @@ def _parse_onboard_json_lines(
         if success is not True:
             continue
         bound_id: dict[str, Any] = {}
+        canon_bound_id: dict[str, Any] = {}
         if allow_bound_identity:
             if isinstance(resp.get("bound_identity"), dict):
                 bound_id = resp["bound_identity"]
-            elif isinstance(canonical.get("bound_identity"), dict):
-                bound_id = canonical["bound_identity"]
+            if isinstance(canonical.get("bound_identity"), dict):
+                canon_bound_id = canonical["bound_identity"]
         malformed_id_type = False
         for src_d, id_k in (
             (resp, "agent_uuid"),
@@ -2078,28 +2087,53 @@ def _parse_onboard_json_lines(
             (canonical, "uuid"),
             (bound_id, "agent_uuid"),
             (bound_id, "uuid"),
+            (canon_bound_id, "agent_uuid"),
+            (canon_bound_id, "uuid"),
             (resp, "client_session_id"),
             (canonical, "client_session_id"),
+            (bound_id, "client_session_id"),
+            (canon_bound_id, "client_session_id"),
         ):
             if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k], str):
                 malformed_id_type = True
                 break
         if malformed_id_type:
             continue
-        uuid_val = (
-            _strict_str_id(resp.get("agent_uuid"))
-            or _strict_str_id(resp.get("uuid"))
-            or _strict_str_id(canonical.get("agent_uuid"))
-            or _strict_str_id(canonical.get("uuid"))
-            or _strict_str_id(bound_id.get("agent_uuid"))
-            or _strict_str_id(bound_id.get("uuid"))
-        )
-        raw_csid = (
-            _strict_str_id(resp.get("client_session_id"))
-            or _strict_str_id(canonical.get("client_session_id"))
-        )
+        explicit_uuids = [
+            u
+            for u in (
+                _strict_str_id(resp.get("agent_uuid")),
+                _strict_str_id(resp.get("uuid")),
+                _strict_str_id(canonical.get("agent_uuid")),
+                _strict_str_id(canonical.get("uuid")),
+                _strict_str_id(bound_id.get("agent_uuid")),
+                _strict_str_id(bound_id.get("uuid")),
+                _strict_str_id(canon_bound_id.get("agent_uuid")),
+                _strict_str_id(canon_bound_id.get("uuid")),
+            )
+            if u
+        ]
+        if len(set(explicit_uuids)) > 1:
+            return None
+        uuid_val = explicit_uuids[0] if explicit_uuids else ""
+        explicit_csids = [
+            c
+            for c in (
+                _strict_str_id(resp.get("client_session_id")),
+                _strict_str_id(canonical.get("client_session_id")),
+                _strict_str_id(bound_id.get("client_session_id")),
+                _strict_str_id(canon_bound_id.get("client_session_id")),
+            )
+            if c
+        ]
+        if len(set(explicit_csids)) > 1:
+            return None
+        raw_csid = explicit_csids[0] if explicit_csids else ""
         used_fallback_csid = False
         fb_clean = _strict_str_id(fallback_csid)
+        requested_csid_mismatch = bool(
+            allow_bound_identity and fb_clean and raw_csid and raw_csid != fb_clean
+        )
         if raw_csid:
             csid_val = raw_csid
         elif fb_clean and (
@@ -2172,7 +2206,10 @@ def _parse_onboard_json_lines(
             and not raw_is_created
         )
         non_binding_resp = bool(
-            credentials_withheld or archived_resp or resumed_false
+            credentials_withheld
+            or archived_resp
+            or resumed_false
+            or requested_csid_mismatch
         )
         is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
         if is_new_val is None and not non_binding_resp:
@@ -2788,19 +2825,22 @@ def resolve_agy_turn_candidates(
     initial_uuid = state_uuid
     initial_csid = state_csid
     state_inherited = bool(inherited)
-    initial_was_live = bool(
+    initial_cache_was_usable = bool(
         state_uuid
         and state_csid
-        and not state_inherited
         and state.get("prior_process") is not True
+    )
+    initial_was_live = bool(
+        initial_cache_was_usable
+        and not state_inherited
     )
     initial_bound_ts = (
         _parse_iso_timestamp_s(state.get("bound_at") or state.get("cache_bound_at"))
-        if initial_was_live
+        if initial_cache_was_usable
         else None
     )
     initial_is_auto_origin = bool(
-        initial_was_live
+        initial_cache_was_usable
         and _strict_str_id(state.get("onboard_origin"))
         in ("harness_backstop", "orchestrated_resume")
     )
@@ -2893,7 +2933,12 @@ def resolve_agy_turn_candidates(
             and (state_uuid != initial_uuid or state_csid != initial_csid)
         )
         if (
-            (initial_was_live or owner_changed or return_in_turn_eviction)
+            (
+                initial_was_live
+                or initial_cache_was_usable
+                or owner_changed
+                or return_in_turn_eviction
+            )
             and mutated
             and state.get("prior_process") is True
             and bool(state_uuid)
@@ -2947,8 +2992,8 @@ def resolve_agy_turn_candidates(
             if (
                 not state_uuid
                 or not state_csid
-                or state_inherited
                 or state.get("prior_process") is True
+                or (state_inherited and not initial_cache_was_usable)
             ):
                 continue
             exp_sent = _strict_str_id(ref_step.get("explicit_sent_csid"))
@@ -3170,8 +3215,10 @@ def resolve_agy_turn_candidates(
                     (slot_is_server_rejected and proven_rebind_after_eviction)
                     or (
                         not has_server_rejected_reason
-                        and not state_inherited
-                        and not state_csid
+                        and (
+                            (not state_inherited and not state_csid)
+                            or (initial_cache_was_usable and cand_csid == state_csid)
+                        )
                     )
                 )
             ):
@@ -3400,6 +3447,7 @@ def resolve_agy_turn_candidates(
         if (
             (
                 not initial_was_live
+                and not initial_cache_was_usable
                 and not owner_changed
                 and not return_in_turn_eviction
             )

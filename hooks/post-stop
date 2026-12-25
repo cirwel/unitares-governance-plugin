@@ -515,9 +515,10 @@ if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGI
 fi
 
 # Verified external test outcomes (pytest / test-cache.sh) for synchronous
-# Stop hosts (Codex and Antigravity). Requires an operator credential; skips
-# cleanly with zero network I/O when unconfigured or disabled via
-# UNITARES_TEST_OUTCOMES=off.
+# Stop hosts (Codex and Antigravity). Requires an operator credential; when
+# unconfigured or disabled via UNITARES_TEST_OUTCOMES=off (or
+# UNITARES_CHECKINS=off), performs zero network I/O while recording a local
+# skip watermark on bound slots so disabled runs are not backfilled later.
 if [[ ( "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ) && -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
   printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
     --host "${HOOK_HOST}" \
