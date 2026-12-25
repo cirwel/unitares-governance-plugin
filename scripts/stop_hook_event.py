@@ -586,7 +586,7 @@ def _read_agy_transcript_tail(
     for path in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
-        fd = _open_regular_transcript_fd(path, check_write_bits=require_slot_bound)
+        fd = _open_regular_transcript_fd(path, check_write_bits=True)
         if fd is None:
             continue
         try:
@@ -1414,6 +1414,17 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
         if spawn_reason == "subagent":
             continue
+        is_bare_identity = bool(
+            matched_tool == "identity"
+            and not (
+                tool_args.get("resume") is True
+                or tool_args.get("continuity_token")
+                or tool_args.get("client_session_id")
+                or tool_args.get("agent_uuid")
+                or tool_args.get("uuid")
+                or tool_args.get("name")
+            )
+        )
         parent_agent_id = str(tool_args.get("parent_agent_id") or "").strip()
         requested_csid = str(tool_args.get("client_session_id") or "").strip()
         call_id = str(call.get("id") or "").strip()
@@ -1423,6 +1434,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             "spawn_reason": spawn_reason,
             "requested_csid": requested_csid,
             "call_id": call_id,
+            "bare_identity": "1" if is_bare_identity else "",
         }
     return matched
 
@@ -1539,14 +1551,6 @@ def _parse_onboard_json_lines(
         identity_status = str(
             resp.get("identity_status") or canonical.get("identity_status") or ""
         ).strip().lower()
-        is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
-        if is_new_val is None and identity_status == "created":
-            is_new_val = True
-        positive_mint = bool(
-            resp.get("is_new") is True
-            or canonical.get("is_new") is True
-            or identity_status == "created"
-        )
         id_ctx = (
             resp.get("identity_context")
             if isinstance(resp.get("identity_context"), dict)
@@ -1592,14 +1596,29 @@ def _parse_onboard_json_lines(
         resumed_false = bool(
             resp.get("resumed") is False or canonical.get("resumed") is False
         )
+        non_binding_resp = bool(
+            credentials_withheld or archived_resp or resumed_false
+        )
+        is_new_val = resp.get("is_new") if "is_new" in resp else canonical.get("is_new")
+        if is_new_val is None and identity_status == "created" and not non_binding_resp:
+            is_new_val = True
+        positive_mint = bool(
+            not non_binding_resp
+            and (
+                resp.get("is_new") is True
+                or canonical.get("is_new") is True
+                or identity_status == "created"
+            )
+        )
+        # Note: fresh mints report `identity_assurance: {tier: "weak", caller_proven: false,
+        # proof_origin: "server_inferred"}` by construction on the server (`envelope_helpers.py`),
+        # so weak assurance disqualifies only non-mint resumes/rebinds, never `positive_mint`.
         explicitly_unproven = bool(
-            credentials_withheld
-            or assurance_explicitly_weak
-            or archived_resp
-            or resumed_false
+            non_binding_resp or (assurance_explicitly_weak and not positive_mint)
         )
         server_proven_identity = bool(
-            not explicitly_unproven
+            not non_binding_resp
+            and not assurance_explicitly_weak
             and (
                 any(
                     d.get("caller_proven") is True
@@ -1617,7 +1636,8 @@ def _parse_onboard_json_lines(
             )
         )
         bound_ok = bool(
-            not explicitly_unproven
+            not non_binding_resp
+            and not assurance_explicitly_weak
             and (resp.get("bound") is True or canonical.get("bound") is True)
             and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
         )
@@ -1666,6 +1686,7 @@ def _parse_onboard_json_lines(
             "_positive_mint": positive_mint,
             "_server_proven_identity": server_proven_identity,
             "_explicitly_unproven": explicitly_unproven,
+            "_non_binding": non_binding_resp,
             "_bound_ok": bound_ok,
             "_lineage_state": lineage_state,
             "_lineage_rejected": lineage_rejected,
@@ -1867,6 +1888,9 @@ def _inspect_current_turn_agy_onboards_internal(
             last_step=last_step,
         )
 
+    is_trusted_tx = bool(session_id) and _is_trusted_slot_bound_transcript(
+        transcript_path_used, session_id
+    )
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     pending_meta: dict[int, dict[str, str]] = {}
@@ -1918,16 +1942,19 @@ def _inspect_current_turn_agy_onboards_internal(
             if call_meta is not None:
                 if entry.get("status") == "RUNNING":
                     batch_discontinuity = True
+                elif call_meta.get("bare_identity") == "1" and not is_trusted_tx:
+                    pass
                 else:
                     fb_csid = (
                         str(call_meta.get("requested_csid") or "").strip()
-                        if call_meta.get("tool") == "bind_session"
+                        if (call_meta.get("tool") == "bind_session" and is_trusted_tx)
                         else ""
                     )
                     candidate = _extract_onboard_response_from_generic(
                         entry, transcript_path_used, fallback_csid=fb_csid
                     )
                     if candidate is not None:
+                        candidate["_trusted_transcript"] = is_trusted_tx
                         candidates.append((candidate, call_meta))
                     else:
                         failed_attempts.append(
@@ -2060,7 +2087,9 @@ def resolve_agy_turn_candidates(
         tool_name = str(meta.get("tool") or "").strip()
         if used_fallback_csid:
             if not (
-                tool_name == "bind_session"
+                candidate.get("_trusted_transcript", True) is True
+                and not candidate.get("_non_binding")
+                and tool_name == "bind_session"
                 and candidate.get("_bound_ok") is True
                 and bool(state_uuid)
                 and cand_uuid == state_uuid
@@ -2075,6 +2104,8 @@ def resolve_agy_turn_candidates(
                 )
             ):
                 continue
+            if slot_is_server_rejected and truncated_without_start:
+                return None, False
             if state.get("onboard_origin"):
                 entry_cache["onboard_origin"] = state["onboard_origin"]
             if state.get("onboard_origin_basis"):
@@ -2093,6 +2124,11 @@ def resolve_agy_turn_candidates(
             mutated = True
             continue
         if has_server_rejected_reason:
+            if (
+                candidate.get("_trusted_transcript", True) is not True
+                or candidate.get("_non_binding")
+            ):
+                continue
             if cand_uuid == state_uuid:
                 creates_new_identity = (
                     (
@@ -2239,6 +2275,7 @@ def resolve_agy_turn_candidates(
             and meta.get("parent_agent_id") == state_uuid
             and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
             and not lineage_rejected
+            and not candidate.get("_non_binding")
         )
         if declared_switch:
             state = {**state, **entry_cache}

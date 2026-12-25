@@ -1048,10 +1048,12 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
 
         slot = _extract_slot(raw)
         auth_cached = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
-        uuid = str(auth_cached.get("uuid") or "").strip()
-        csid = str(auth_cached.get("client_session_id") or "").strip()
+        raw_uuid = auth_cached.get("uuid")
+        raw_csid = auth_cached.get("client_session_id")
+        uuid = raw_uuid.strip() if isinstance(raw_uuid, str) else ""
+        csid = raw_csid.strip() if isinstance(raw_csid, str) else ""
         if auth_cached.get("prior_process") is True:
-            prior_cached = auth_cached
+            prior_cached = auth_cached if (uuid and csid) else {}
             cached = {}
         elif uuid and csid:
             cached = auth_cached

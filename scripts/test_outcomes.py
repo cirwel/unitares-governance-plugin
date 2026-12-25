@@ -104,8 +104,8 @@ from tool_outcomes import (  # noqa: E402
     _slot_hash,
 )
 
-SCHEMA_VERSION = 17
-CLASSIFIER_VERSION = "v19-2026-12-25"
+SCHEMA_VERSION = 18
+CLASSIFIER_VERSION = "v20-2026-12-25"
 CURSOR_DIRNAME = "test-outcomes"
 RESOLUTION_WINDOW_S = 24 * 3600
 MAX_COMPLETED_TEST_IDS = 1024
@@ -1024,6 +1024,7 @@ def _split_shell_clauses_with_redirects(
             if nl < 0:
                 break
             flush_clause()
+            operators.add("\n")
             idx = nl + 1
             continue
         if ch == "`":
@@ -1677,7 +1678,7 @@ def _inspect_clause(
                             env_match.group(2),
                             env_match.group(3),
                         )
-                        if k_name in _UNTRUSTED_ENV_KEYS:
+                        if _is_untrusted_env_key(k_name):
                             untrusted_env = True
                         elif k_plus == "+":
                             if k_name in clause_env:
@@ -3176,8 +3177,19 @@ def _parse_valid_binding_json_lines(
             resumed_false_r = bool(
                 raw_obj.get("resumed") is False or canon.get("resumed") is False
             )
+            non_binding_r = bool(
+                creds_withheld or archived_r or resumed_false_r
+            )
+            pos_mint_r = bool(
+                not non_binding_r
+                and (
+                    raw_obj.get("is_new") is True
+                    or canon.get("is_new") is True
+                    or id_status == "created"
+                )
+            )
             explicit_unproven_r = bool(
-                creds_withheld or assur_weak or archived_r or resumed_false_r
+                non_binding_r or (assur_weak and not pos_mint_r)
             )
             res_src_r = str(
                 raw_obj.get("session_resolution_source")
@@ -3186,7 +3198,8 @@ def _parse_valid_binding_json_lines(
                 or ""
             ).strip().lower()
             server_proven_r = bool(
-                not explicit_unproven_r
+                not non_binding_r
+                and not assur_weak
                 and (
                     any(
                         d.get("caller_proven") is True
@@ -3204,31 +3217,27 @@ def _parse_valid_binding_json_lines(
                 )
             )
             bound_ok_r = bool(
-                not explicit_unproven_r
+                not non_binding_r
+                and not assur_weak
                 and (raw_obj.get("bound") is True or canon.get("bound") is True)
                 and not bool(
                     raw_obj.get("rebind_refused") or canon.get("rebind_refused")
                 )
             )
-            pos_mint_r = bool(
-                raw_obj.get("is_new") is True
-                or canon.get("is_new") is True
-                or id_status == "created"
-            )
             if tool_hint == "bind_session":
-                pos_ok = not explicit_unproven_r and (
+                pos_ok = not non_binding_r and not assur_weak and (
                     bound_ok_r
                     or raw_obj.get("rebound") is True
                     or canon.get("rebound") is True
                 )
             elif tool_hint == "identity":
-                pos_ok = pos_mint_r or server_proven_r
+                pos_ok = not non_binding_r and (pos_mint_r or server_proven_r)
             else:
-                pos_ok = not explicit_unproven_r and (
+                pos_ok = not non_binding_r and (
                     pos_mint_r
                     or server_proven_r
                     or bound_ok_r
-                    or bool(bound_id)
+                    or (not assur_weak and bool(bound_id))
                 )
             if not pos_ok:
                 continue
@@ -3274,7 +3283,7 @@ def _parse_valid_binding_json_lines(
                     if "is_new" in raw_obj
                     else canon.get("is_new")
                 )
-                if is_new_v is None and id_status == "created":
+                if is_new_v is None and id_status == "created" and not non_binding_r:
                     is_new_v = True
                 return {
                     "uuid": u_val,
@@ -3284,6 +3293,7 @@ def _parse_valid_binding_json_lines(
                     "_positive_mint": pos_mint_r,
                     "_server_proven_identity": server_proven_r,
                     "_explicitly_unproven": explicit_unproven_r,
+                    "_non_binding": non_binding_r,
                     "_bound_ok": bound_ok_r,
                     "_lineage_rejected": lineage_rej,
                 }
@@ -3385,25 +3395,31 @@ def _apply_slot_binding_event(
             return False, True, cand_pair, False
         return False, prior_tainted, prior_seen_uuid, False
     is_new = resp_info.get("_is_new")
-    is_fresh_mint = (
-        (tool in {"onboard", "start_session"} and is_new is not False)
-        or (
-            tool == "identity"
-            and (
-                is_new is True
-                or resp_info.get("_positive_mint") is True
-                or resp_info.get("_identity_status") == "created"
+    non_binding = bool(resp_info.get("_non_binding"))
+    explicitly_unproven = bool(resp_info.get("_explicitly_unproven"))
+    is_fresh_mint = bool(
+        not non_binding
+        and (
+            (tool in {"onboard", "start_session"} and is_new is not False)
+            or (
+                tool == "identity"
+                and (
+                    is_new is True
+                    or resp_info.get("_positive_mint") is True
+                    or resp_info.get("_identity_status") == "created"
+                )
             )
         )
     )
-    explicitly_unproven = bool(resp_info.get("_explicitly_unproven"))
     if tool == "identity":
         proven_bind = bool(
-            is_fresh_mint or resp_info.get("_server_proven_identity") is True
+            not non_binding
+            and (is_fresh_mint or resp_info.get("_server_proven_identity") is True)
         )
     elif tool == "bind_session":
         proven_bind = bool(
-            not explicitly_unproven
+            not non_binding
+            and not explicitly_unproven
             and (
                 resp_info.get("_bound_ok") is True
                 or (
@@ -3414,10 +3430,13 @@ def _apply_slot_binding_event(
         )
     else:
         proven_bind = bool(
-            not explicitly_unproven
+            not non_binding
             and (
-                is_new is not False
-                or resp_info.get("_server_proven_identity") is True
+                is_fresh_mint
+                or (
+                    not explicitly_unproven
+                    and resp_info.get("_server_proven_identity") is True
+                )
             )
         )
     if target_agent_uuid:
@@ -4003,16 +4022,23 @@ def collect_codex_commands(
 
     if not continuous_cursor:
         if partial_gap:
+            cold_processed_end = offset
+            hit_cold_deadline = False
             for _gs, _ge, row in gap_rows:
+                if deadline is not None and time.monotonic() >= deadline:
+                    hit_cold_deadline = True
+                    break
                 if row.get("__corrupt_jsonl__") is True:
                     if not ignore_pre_turn_binds:
                         for inflight_cid in active_in_flight_ids:
                             _append_bounded_unique(tainted_call_ids, inflight_cid, 128)
                         active_in_flight_ids.clear()
                         scan_incomplete = True
+                    cold_processed_end = _ge
                     continue
                 p = row.get("payload")
                 if not isinstance(p, dict):
+                    cold_processed_end = _ge
                     continue
                 if row.get("type") == "event_msg" and p.get("type") == "task_started":
                     tid = p.get("turn_id")
@@ -4024,6 +4050,7 @@ def collect_codex_commands(
                 elif not ignore_pre_turn_binds and _process_codex_binding_record(
                     row, p, allow_activate_turn=False
                 )[0]:
+                    cold_processed_end = _ge
                     continue
                 elif (
                     row.get("type") == "event_msg"
@@ -4035,11 +4062,12 @@ def collect_codex_commands(
                         cid_pre = it_pre.get("id")
                         if isinstance(cid_pre, str) and cid_pre:
                             _append_bounded_unique(tainted_call_ids, cid_pre, 128)
+                cold_processed_end = _ge
             return [], {
                 "schema_version": SCHEMA_VERSION,
                 "inode": info.st_ino,
                 "device": info.st_dev,
-                "offset": gap_scanned_end,
+                "offset": cold_processed_end if hit_cold_deadline else gap_scanned_end,
                 "cold_gap_scan": True,
                 "completed": completed,
                 "known_turn_ids": known_turn_ids,
@@ -4192,11 +4220,10 @@ def collect_codex_commands(
                 "scan_incomplete": scan_incomplete,
             }
     else:
+        initial_processed_end = offset
         if partial_gap:
-            initial_processed_end = gap_scanned_end
             active_entries = gap_rows
         else:
-            initial_processed_end = offset
             active_entries = gap_rows + win_entries
             if last_nl < 0 and not active_entries:
                 return [], {
@@ -4221,11 +4248,11 @@ def collect_codex_commands(
 
     seen = set(completed)
     processed_end = initial_processed_end
-    broke_on_deadline = partial_gap
+    loop_hit_deadline = False
 
     for entry_start, entry_end, entry in active_entries:
         if deadline is not None and time.monotonic() >= deadline:
-            broke_on_deadline = True
+            loop_hit_deadline = True
             break
         if entry.get("__corrupt_jsonl__") is True:
             for inflight_cid in active_in_flight_ids:
@@ -4420,11 +4447,19 @@ def collect_codex_commands(
             "pre_binding_state": pre_binding_snapshot,
         })
 
+    broke_on_deadline = bool(loop_hit_deadline or partial_gap)
+    if loop_hit_deadline:
+        final_codex_offset = processed_end
+    elif partial_gap:
+        final_codex_offset = max(processed_end, gap_scanned_end)
+    else:
+        final_codex_offset = end
+
     return invocations, {
         "schema_version": SCHEMA_VERSION,
         "inode": info.st_ino,
         "device": info.st_dev,
-        "offset": max(processed_end, gap_scanned_end) if broke_on_deadline else end,
+        "offset": final_codex_offset,
         "cold_gap_scan": False,
         "completed": completed[-MAX_COMPLETED_TEST_IDS:],
         "known_turn_ids": known_turn_ids[-MAX_TRACKED_TURNS:],
@@ -5368,6 +5403,12 @@ def collect_agy_commands(
             })
             continue
 
+        if pending_onboard_batch and (
+            not same or prev_offset <= 0 or abs_end > prev_offset
+        ):
+            foreign_tainted = True
+            invocations.clear()
+            pending_tasks.clear()
         pending_batch = {}
         pending_onboard_batch = {}
         generic_idx = 0
