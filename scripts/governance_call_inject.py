@@ -932,6 +932,14 @@ def _agy_duplicate_mint_reason(
             and rej_uuid
             and rej_csid
         ):
+            if binding_unresolved:
+                return (
+                    "The current Antigravity turn's transcript exceeds the scan window "
+                    f"on server_rejected slot {rej_uuid}, so Stop cannot commit a "
+                    "replacement identity until this turn ends. Finish the current turn "
+                    "and run start_session at the start of the next turn (or pass "
+                    'spawn_reason="subagent" only when spawning a separate subagent).'
+                )
             if has_parent:
                 if parent != rej_uuid:
                     return (
@@ -1226,12 +1234,18 @@ def _agy_effective_binding_with_eviction(
                 data,
                 require_slot_bound=True,
             )
+            prior_is_rejected = bool(
+                isinstance(prior_cached, dict)
+                and prior_cached.get("prior_process") is True
+                and str(prior_cached.get("prior_process_reason") or "").strip()
+                == "server_rejected"
+            )
             if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
                     return cached, "truncated", None
                 if is_idle_cache and cached:
                     return cached, "truncated_idle", None
-                return {}, "truncated", None
+                return {}, "truncated", (prior_cached if prior_is_rejected else None)
             candidates = inspection.candidates
             refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
@@ -1257,11 +1271,23 @@ def _agy_effective_binding_with_eviction(
                         return chosen, "turn_transcript", None
                     if matched:
                         return cached, "live", None
+                elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
+                    chosen_tr, _ = resolve_agy_turn_candidates(
+                        candidates,
+                        current=(prior_cached or None),
+                        inherited=True,
+                        slot=slot,
+                        truncated_without_start=True,
+                        refusal_steps=refusal_steps,
+                        return_in_turn_eviction=True,
+                    )
+                    if chosen_tr and chosen_tr.get("prior_process") is True:
+                        return {}, "truncated", chosen_tr
                 if is_live_cache and cached:
                     return cached, "truncated", None
                 if is_idle_cache and cached:
                     return cached, "truncated_idle", None
-                return {}, "truncated", None
+                return {}, "truncated", (prior_cached if prior_is_rejected else None)
             if candidates or (is_live_cache and refusal_steps):
                 chosen, _ = resolve_agy_turn_candidates(
                     candidates,

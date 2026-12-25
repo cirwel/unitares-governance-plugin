@@ -10594,3 +10594,291 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
         )
     # Normal disabled Stop acquires `_state_lock`, persists watermark into cursor, and unlinks `.disabled`!
     assert not to._disabled_marker_path(trim_cpath).exists()
+
+
+def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_rejected_successor_re_eviction_truncated_rejected_cache_mint_deny_conflicting_structured_content_codex_rewrite_import_and_expected_failure_induced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import shutil
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    import governance_call_inject as gci  # noqa: E402
+    import stale_binding as sb  # noqa: E402
+    import stop_hook_event as she  # noqa: E402
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+    host_anchor = sb.current_host_process_anchor()
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    t0_iso = (now_dt - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t1_iso = (now_dt - timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t2_iso = (now_dt - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t3_iso = (now_dt - timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    uuid_b = "89898989-1111-4222-8333-898989898989"
+    csid_b = "agent-r34-b"
+
+    # 1) Codex P1 #1 + Claude #2: If `<cursor>.disabled` exists on disk yet `_disabled_sidecar_lock` times out
+    #    (or the sidecar is unreadable/corrupt), `to.run()` MUST fail closed (`"ledger_error"`, zero posts,
+    #    cursor untouched) until the sidecar can be read!
+    sc_slot = f"{SLOT}-r34-sidecar-lock-err"
+    _seed_home_slot_cache(tmp_path, sc_slot, uuid=UUID, csid=CSID)
+    sc_tr = _codex_rollout_path(tmp_path, "rollout-r34-scerr.jsonl")
+    sc_dis_cmd = _codex_cmd("sc-dis-1", "pytest tests/test_sc_disabled_never_upload.py -q", code=0, output="1 passed in 0.1s\n", thread_id=sc_slot, timestamp=t1_iso)
+    sc_dis_cmd["payload"]["turn_id"] = "t-sc-1"
+    _append(
+        sc_tr,
+        {"type": "session_meta", "payload": {"id": sc_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-sc-1"}},
+        sc_dis_cmd,
+    )
+    sc_payload = json.dumps({"session_id": sc_slot, "transcript_path": str(sc_tr)})
+    real_state_lock = to._state_lock
+    real_sidecar_lock = to._disabled_sidecar_lock
+
+    @contextmanager
+    def _failing_lock(*_a, **_kw):
+        raise TimeoutError("simulated lock timeout")
+        yield
+
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    monkeypatch.setattr(to, "_state_lock", _failing_lock)
+    assert (
+        to.run(
+            sc_payload,
+            slot=sc_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    monkeypatch.setattr(to, "_state_lock", real_state_lock)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    # Now simulate `_disabled_sidecar_lock` timing out while `.disabled` exists on disk:
+    monkeypatch.setattr(to, "_disabled_sidecar_lock", _failing_lock)
+    sc_posts: list[dict] = []
+    assert (
+        to.run(
+            sc_payload,
+            slot=sc_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1],
+        )
+        == "ledger_error"
+    )
+    assert sc_posts == []
+    # Once `_disabled_sidecar_lock` recovers, `.disabled` folds and suppresses `sc-dis-1`:
+    monkeypatch.setattr(to, "_disabled_sidecar_lock", real_sidecar_lock)
+    assert (
+        to.run(
+            sc_payload,
+            slot=sc_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="codex",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (sc_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert sc_posts == []
+
+    # 2) Codex P1 #2: Antigravity transcript inode rotation + workspace path change MUST NOT replay
+    #    previously disabled tests!
+    ar_slot = f"{SLOT}-r34-agy-rot-ws"
+    _seed_home_slot_cache(tmp_path, ar_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    ar_brain, ar_tr = _trusted_agy_paths(tmp_path, monkeypatch, ar_slot)
+    _append(
+        ar_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "ar-c1", "name": "run_command", "args": {"CommandLine": "pytest tests/test_agy_rot_disabled.py -q"}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert (
+        to.run(
+            json.dumps({"conversationId": ar_slot, "artifactDirectoryPath": str(ar_brain), "workspacePaths": ["/workspace-old"]}),
+            slot=ar_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+        )
+        == "skip_disabled"
+    )
+    # Copy transcript to a brand-new inode via atomic rename AND change `workspacePaths`!
+    ar_tmp_copy = ar_tr.parent / "transcript.jsonl.rot"
+    shutil.copyfile(ar_tr, ar_tmp_copy)
+    os.replace(ar_tmp_copy, ar_tr)
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    ar_posts: list[dict] = []
+    assert (
+        to.run(
+            json.dumps({"conversationId": ar_slot, "artifactDirectoryPath": str(ar_brain), "workspacePaths": ["/workspace-new"]}),
+            slot=ar_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (ar_posts.append(b), "ok")[1],
+        )
+        == "skip_nothing_new"
+    )
+    assert ar_posts == []
+
+    # 3) Codex P1 #3: Starting from `server_rejected` A, minting successor B, and receiving a terminal
+    #    rejection for B updates the Stop slot cache to rejected B (matching PreToolUse)!
+    ab_slot = f"{SLOT}-r34-rej-a-to-rej-b"
+    ab_ws = tmp_path / "ab_ws"
+    ab_ws.mkdir()
+    _seed_home_slot_cache(
+        tmp_path,
+        ab_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": host_anchor,
+            "rejected_at": t0_iso,
+        },
+    )
+    ab_brain, ab_tr = _trusted_agy_paths(tmp_path, monkeypatch, ab_slot)
+    _append(
+        ab_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "recover then evict"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "m-succ-b",
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                }
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-ev-b", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    ab_base = {"conversationId": ab_slot, "artifactDirectoryPath": str(ab_brain)}
+    assert she._recover_agy_identity_with_status(ab_base, workspace=ab_ws, slot=ab_slot) == she._RECOVER_COMMITTED
+    ab_cached = json.loads((tmp_path / ".unitares" / to._slot_filename(ab_slot)).read_text(encoding="utf-8"))
+    assert ab_cached["uuid"] == uuid_b
+    assert ab_cached["prior_process"] is True
+    assert ab_cached["prior_process_reason"] == "server_rejected"
+    assert ab_cached["rejected_binding"] == f"{uuid_b}:{csid_b}"
+
+    # 4) Codex P1 #4: Already-`server_rejected` slot cache during a `truncated_without_start` turn denies
+    #    both parented and unparented recovery mints in PreToolUse (matching Stop's truncation abort)!
+    tr_rej_slot = f"{SLOT}-r34-trunc-prior-rej"
+    _seed_home_slot_cache(
+        tmp_path,
+        tr_rej_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": host_anchor,
+            "rejected_at": t0_iso,
+        },
+    )
+    tr_rej_brain, tr_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, tr_rej_slot)
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 4096)
+    _append(
+        tr_rej_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "huge turn on rejected cache"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "content": "q" * 8192},
+    )
+    tr_rej_base = {"conversationId": tr_rej_slot, "artifactDirectoryPath": str(tr_rej_brain)}
+    for tr_rej_args in (
+        {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+        {"force_new": True},
+    ):
+        tr_rej_call = {**tr_rej_base, "toolCall": {"name": "mcp_unitares-governance_start_session", "args": tr_rej_args}}
+        assert gci._decide_agy(tr_rej_call, json.dumps(tr_rej_call))["decision"] == "deny"
+    monkeypatch.setattr(she, "_AGY_TRANSCRIPT_TAIL_BYTES", 2 * 1024 * 1024)
+
+    # 5) Codex P1 #5: Contradictory MCP response with valid `structuredContent` AND refused sibling `content`
+    #    (in either direction) fails closed across both `stop_hook_event` and `test_outcomes`!
+    for contra_env in (
+        {
+            "structuredContent": {"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True},
+            "content": [{"type": "text", "text": json.dumps({"success": False, "refused": True, "agent_uuid": uuid_b})}],
+        },
+        {
+            "structuredContent": {"success": False, "refused": True, "agent_uuid": uuid_b},
+            "content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True})}],
+        },
+    ):
+        raw_contra = json.dumps(contra_env)
+        assert she._parse_onboard_json_lines(raw_contra) is None
+        assert to._parse_valid_binding_json_lines(raw_contra) is None
+        assert to._extract_codex_tool_response_text(contra_env) == ""
+
+    # 6) Claude #1 + Codex P2 #6:
+    #    - `to._CODEX_AUTO_INJECT_TOOLS` equals `gci.CODEX_REWRITE_SUFFIXES` exactly (`record_result` not injected; `list_tools` injected; `agent_id` treated as proof).
+    #    - `expected failure` and `expecting failure` markers suppress intentional test failures as `induced`!
+    assert set(to._CODEX_AUTO_INJECT_TOOLS) == set(gci.CODEX_REWRITE_SUFFIXES)
+    assert to._codex_governance_call_sent_csid("mcp__unitares-governance__record_result", {}) == (True, "", False)
+    assert to._codex_governance_call_sent_csid("mcp__unitares-governance__list_tools", {}) == (True, "", True)
+    assert to._codex_governance_call_sent_csid("mcp__unitares-governance__sync_state", {"agent_id": "a1"}) == (True, "", False)
+
+    for ind_cmd in (
+        "pytest tests/test_demo.py -q # expected failure",
+        "pytest tests/test_demo.py -q # expecting failure",
+    ):
+        v_ind = to.classify_test_command(
+            command=ind_cmd,
+            output="FAILED tests/test_demo.py::test_x - assert 0\n1 failed in 0.1s\n",
+            exit_code="1",
+            slot="codex:r34:induced",
+            home=tmp_path,
+            cwd="/workspace",
+        )
+        assert v_ind["emit"] == "none" and v_ind["kind"] == "induced"

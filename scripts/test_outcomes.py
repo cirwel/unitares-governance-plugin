@@ -86,6 +86,10 @@ from activity_observer import (  # noqa: E402
     _truthy,
     _write_state,
 )
+from governance_call_inject import (  # noqa: E402
+    CODEX_REWRITE_SUFFIXES,
+    PROOF_FIELDS,
+)
 from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES  # noqa: E402
 from stop_hook_event import (  # noqa: E402
     _AGY_GOVERNANCE_SERVERS,
@@ -202,7 +206,7 @@ _INDUCED = re.compile(
     r"simulate\s+(?:a\s+)?(?:fail(?:ure)?|regression|break|error)\b"
     r"|deliberately\b"
     r"|induce[sd]?\b"
-    r"|expect(?:ed|ing)?[\s_-]*(?:to\s+)?fail\b"
+    r"|expect(?:ed|ing)?[\s_-]*(?:to\s+|a\s+)?fail(?:ure|s|ing|ed)?\b"
     r"|regression\s+this\s+test\b"
     r")|\bgit\s+stash(?:\s+(?:push|save)\b|\s*$|\s+-[A-Za-z-])|\.bak\b",
     re.IGNORECASE,
@@ -3186,15 +3190,7 @@ def _codex_driver_onboard_call_meta(
     return {"tool": matched_tool, "requested_csid": req_csid}
 
 
-_CODEX_AUTO_INJECT_TOOLS = (
-    "sync_state",
-    "process_agent_update",
-    "record_result",
-    "request_review",
-    "check_working_state",
-    "get_governance_metrics",
-    "self_recovery",
-)
+_CODEX_AUTO_INJECT_TOOLS = tuple(sorted(CODEX_REWRITE_SUFFIXES))
 
 
 def _codex_governance_call_sent_csid(
@@ -3251,7 +3247,7 @@ def _codex_governance_call_sent_csid(
         return any(
             isinstance(m.get(pk), str) and bool(m[pk].strip())
             or (m.get(pk) is not None and not isinstance(m.get(pk), str))
-            for pk in ("client_session_id", "continuity_token", "agent_uuid")
+            for pk in PROOF_FIELDS
         )
 
     def _flat(m: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -4314,7 +4310,6 @@ def collect_codex_commands(
             prev_disabled_skip = max(prev_disabled_skip, info.st_size)
         if (
             not same
-            and prev_dis_incomplete
             and prev_dis_fsize > 0
             and prev_dis_tail_sha
             and info.st_size >= prev_dis_fsize
@@ -4328,13 +4323,22 @@ def collect_codex_commands(
             else prev_disabled_skip
         )
         if skip_watermark_only or prev_dis_pending_eof:
-            disabled_file_size = info.st_size
+            disabled_file_size = disabled_skip_until
             disabled_tail_sha256 = (
                 hashlib.sha256(
-                    _read_range(fd, max(0, info.st_size - 4096), info.st_size)
+                    _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
                 ).hexdigest()[:32]
-                if info.st_size > 0
+                if disabled_skip_until > 0
                 else ""
+            )
+        elif disabled_skip_until > 0:
+            disabled_file_size = disabled_skip_until
+            disabled_tail_sha256 = (
+                prev_dis_tail_sha
+                if (prev_dis_fsize == disabled_skip_until and prev_dis_tail_sha)
+                else hashlib.sha256(
+                    _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
+                ).hexdigest()[:32]
             )
         else:
             disabled_file_size = prev_dis_fsize if prev_dis_incomplete else 0
@@ -4526,10 +4530,11 @@ def collect_codex_commands(
                     )
                 )
             )
+        keep_codex_dis_fp = bool(dis_inc or disabled_skip_until > 0)
         st_dict["disabled_scan_incomplete"] = dis_inc
         st_dict["disabled_pending_eof"] = False
-        st_dict["disabled_file_size"] = disabled_file_size if dis_inc else 0
-        st_dict["disabled_tail_sha256"] = disabled_tail_sha256 if dis_inc else ""
+        st_dict["disabled_file_size"] = disabled_file_size if keep_codex_dis_fp else 0
+        st_dict["disabled_tail_sha256"] = disabled_tail_sha256 if keep_codex_dis_fp else ""
         if "last_folded_disabled_marker_id" in previous:
             st_dict["last_folded_disabled_marker_id"] = previous[
                 "last_folded_disabled_marker_id"
@@ -5832,7 +5837,6 @@ def collect_agy_commands(
             prev_agy_disabled_skip = max(prev_agy_disabled_skip, info.st_size)
         if (
             not same
-            and prev_agy_dis_inc
             and prev_agy_dis_fsize > 0
             and prev_agy_dis_sha
             and info.st_size >= prev_agy_dis_fsize
@@ -5848,13 +5852,22 @@ def collect_agy_commands(
             else prev_agy_disabled_skip
         )
         if skip_watermark_only or prev_agy_dis_pending_eof:
-            agy_dis_fsize = info.st_size
+            agy_dis_fsize = disabled_skip_until
             agy_dis_sha = (
                 hashlib.sha256(
-                    _read_range(fd, max(0, info.st_size - 4096), info.st_size)
+                    _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
                 ).hexdigest()[:32]
-                if info.st_size > 0
+                if disabled_skip_until > 0
                 else ""
+            )
+        elif disabled_skip_until > 0:
+            agy_dis_fsize = disabled_skip_until
+            agy_dis_sha = (
+                prev_agy_dis_sha
+                if (prev_agy_dis_fsize == disabled_skip_until and prev_agy_dis_sha)
+                else hashlib.sha256(
+                    _read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)
+                ).hexdigest()[:32]
             )
         else:
             agy_dis_fsize = prev_agy_dis_fsize if prev_agy_dis_inc else 0
@@ -6191,10 +6204,11 @@ def collect_agy_commands(
                     )
                 )
             )
+        keep_agy_dis_fp = bool(dis_inc or disabled_skip_until > 0)
         st_dict["disabled_scan_incomplete"] = dis_inc
         st_dict["disabled_pending_eof"] = False
-        st_dict["disabled_file_size"] = agy_dis_fsize if dis_inc else 0
-        st_dict["disabled_tail_sha256"] = agy_dis_sha if dis_inc else ""
+        st_dict["disabled_file_size"] = agy_dis_fsize if keep_agy_dis_fp else 0
+        st_dict["disabled_tail_sha256"] = agy_dis_sha if keep_agy_dis_fp else ""
         if "last_folded_disabled_marker_id" in previous:
             st_dict["last_folded_disabled_marker_id"] = previous[
                 "last_folded_disabled_marker_id"
@@ -6676,12 +6690,16 @@ def collect_agy_commands(
                             cmd_cwd, cmd_cwd_bad = _resolve_agy_run_command_cwd(
                                 args, agy_cwd, agy_cwd_bad
                             )
-                            pending_batch[str(idx)] = extract_command_metadata(
+                            extracted_meta = extract_command_metadata(
                                 cmd_val,
                                 cwd=cmd_cwd,
                                 cwd_unknown=cmd_cwd_bad,
                                 require_cwd_for_scope=True,
                             )
+                            extracted_meta["_raw_cmd_sig"] = hashlib.sha256(
+                                cmd_val.encode("utf-8")
+                            ).hexdigest()[:16]
+                            pending_batch[str(idx)] = extracted_meta
             if has_tracked_call:
                 if curr_step is not None:
                     prev_batch_step = curr_step
@@ -6909,8 +6927,12 @@ def collect_agy_commands(
                 ):
                     processed_end = abs_end
                 continue
-            meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
-            meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
+            raw_cmd_sig = cmd_meta.pop("_raw_cmd_sig", None)
+            if isinstance(raw_cmd_sig, str) and raw_cmd_sig:
+                meta_hash = raw_cmd_sig
+            else:
+                meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
+                meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
             if curr_step is not None:
                 call_sig = f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
@@ -7180,6 +7202,7 @@ def _collect_and_classify_unlocked(
             state.get("disabled_scan_incomplete") is True
             or state.get("disabled_pending_eof") is True
             or "last_folded_disabled_marker_id" in state
+            or int(state.get("disabled_skip_until_offset", 0) or 0) > 0
         ):
             for dis_k in (
                 "inode",
@@ -7777,28 +7800,39 @@ def _fold_disabled_sidecar_into_state(
     state: Mapping[str, Any] | None,
     *,
     slot_hash: str = "",
-) -> tuple[dict[str, Any], str]:
-    """Fold any uncommitted `<cursor>.disabled` marker -> ``(merged_state, marker_id)``."""
+) -> tuple[dict[str, Any], str, bool]:
+    """Fold any uncommitted `<cursor>.disabled` marker -> ``(merged_state, marker_id, sidecar_error)``."""
     merged = dict(state or {})
     m_path = _disabled_marker_path(c_path)
+    try:
+        os.lstat(str(m_path))
+    except (FileNotFoundError, NotADirectoryError):
+        return merged, "", False
+    except OSError:
+        return merged, "", True
     raw_m: dict[str, Any] | None = None
     try:
         with _disabled_sidecar_lock(m_path):
-            if not m_path.is_file():
-                return merged, ""
+            try:
+                st_m = os.lstat(str(m_path))
+            except (FileNotFoundError, NotADirectoryError):
+                return merged, "", False
+            if not stat.S_ISREG(st_m.st_mode):
+                return merged, "", True
             raw_txt = m_path.read_text(encoding="utf-8").strip()
             if not raw_txt:
-                return merged, ""
+                return merged, "", True
             decoded_m = json.loads(raw_txt.splitlines()[-1])
-            if isinstance(decoded_m, dict):
-                raw_m = decoded_m
+            if not isinstance(decoded_m, dict):
+                return merged, "", True
+            raw_m = decoded_m
     except (OSError, ValueError, TimeoutError):
-        return merged, ""
+        return merged, "", True
     if raw_m is None:
-        return merged, ""
+        return merged, "", True
     marker_id = str(raw_m.get("marker_id") or "legacy")
     if marker_id and str(merged.get("last_folded_disabled_marker_id") or "") == marker_id:
-        return merged, marker_id
+        return merged, marker_id, False
     merged["last_folded_disabled_marker_id"] = marker_id
     if slot_hash and "slot_hash" not in merged:
         merged["slot_hash"] = slot_hash
@@ -7867,7 +7901,7 @@ def _fold_disabled_sidecar_into_state(
                 _append_bounded_unique(tainted_list, cid, 128)
         merged["tainted_call_ids"] = tainted_list
         merged["active_in_flight_ids"] = []
-    return merged, marker_id
+    return merged, marker_id, False
 
 
 def run(
@@ -7913,11 +7947,13 @@ def run(
         slot_digest_for_sidecar = _slot_hash(f"{host}:{slot}")
         try:
             with _state_lock(w_path, timeout_s=w_wait):
-                w_state, w_marker_id = _fold_disabled_sidecar_into_state(
+                w_state, w_marker_id, w_sc_err = _fold_disabled_sidecar_into_state(
                     w_path,
                     _read_state(w_path),
                     slot_hash=slot_digest_for_sidecar,
                 )
+                if w_sc_err:
+                    return
                 w_plan = _collect_and_classify_unlocked(
                     w_payload,
                     slot,
@@ -7969,11 +8005,13 @@ def run(
     slot_digest_main = _slot_hash(f"{host}:{slot}")
     try:
         with _state_lock(path, timeout_s=lock_wait):
-            state, consumed_marker_id = _fold_disabled_sidecar_into_state(
+            state, consumed_marker_id, sidecar_err = _fold_disabled_sidecar_into_state(
                 path,
                 _read_state(path),
                 slot_hash=slot_digest_main,
             )
+            if sidecar_err:
+                return "ledger_error"
             plan = _collect_and_classify_unlocked(
                 payload,
                 slot,

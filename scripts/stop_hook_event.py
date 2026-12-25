@@ -1515,7 +1515,7 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
                 "Err",
             )
         )
-        if any(
+        is_direct_app = any(
             k in val
             for k in (
                 "agent_uuid",
@@ -1527,12 +1527,12 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
                 "unbound_reason",
                 "surface_context",
             )
-        ) or ("error_code" in val and not has_wrapper_children):
-            return _mark_failed([val])
+        ) or ("error_code" in val and not has_wrapper_children)
+        combined_sub: list[dict[str, Any]] = [val] if is_direct_app else []
         if isinstance(val.get("structuredContent"), (dict, list, str)):
-            sub = _unwrap_json_text_blocks(val["structuredContent"], _depth + 1)
-            if sub:
-                return _mark_failed(sub)
+            combined_sub.extend(
+                _unwrap_json_text_blocks(val["structuredContent"], _depth + 1)
+            )
         if isinstance(val.get("content"), list):
             acc: list[dict[str, Any]] = []
             for item in val["content"]:
@@ -1546,12 +1546,17 @@ def _unwrap_json_text_blocks(val: Any, _depth: int = 0) -> list[dict[str, Any]]:
                     )
             if acc:
                 acc.reverse()
-                return _mark_failed(acc)
-        for key in ("result", "output", "text", "Ok", "Err"):
+                combined_sub.extend(acc)
+        wrapper_keys = (
+            ("result", "output", "Ok", "Err")
+            if is_direct_app
+            else ("result", "output", "text", "Ok", "Err")
+        )
+        for key in wrapper_keys:
             if key in val and isinstance(val[key], (dict, list, str)):
-                sub = _unwrap_json_text_blocks(val[key], _depth + 1)
-                if sub:
-                    return _mark_failed(sub)
+                combined_sub.extend(_unwrap_json_text_blocks(val[key], _depth + 1))
+        if combined_sub:
+            return _mark_failed(combined_sub)
         return _mark_failed([val])
     if isinstance(val, list):
         acc_l: list[dict[str, Any]] = []
@@ -2741,6 +2746,8 @@ def resolve_agy_turn_candidates(
     state = dict(current or {})
     state_uuid = _strict_str_id(state.get("uuid"))
     state_csid = _strict_str_id(state.get("client_session_id"))
+    initial_uuid = state_uuid
+    initial_csid = state_csid
     state_inherited = bool(inherited)
     initial_was_live = bool(
         state_uuid
@@ -2841,8 +2848,13 @@ def resolve_agy_turn_candidates(
         return cached_host_anchor
 
     def _abort_on_truncation() -> tuple[dict[str, Any] | None, bool]:
+        owner_changed = bool(
+            initial_uuid
+            and initial_csid
+            and (state_uuid != initial_uuid or state_csid != initial_csid)
+        )
         if (
-            (initial_was_live or return_in_turn_eviction)
+            (initial_was_live or owner_changed or return_in_turn_eviction)
             and mutated
             and state.get("prior_process") is True
             and bool(state_uuid)
@@ -3341,8 +3353,17 @@ def resolve_agy_turn_candidates(
             mutated = True
     _advance_refusals_until(None)
     if mutated and state.get("prior_process") is True:
+        owner_changed = bool(
+            initial_uuid
+            and initial_csid
+            and (state_uuid != initial_uuid or state_csid != initial_csid)
+        )
         if (
-            (not initial_was_live and not return_in_turn_eviction)
+            (
+                not initial_was_live
+                and not owner_changed
+                and not return_in_turn_eviction
+            )
             or not state_uuid
             or not state_csid
         ):
