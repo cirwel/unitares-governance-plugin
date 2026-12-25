@@ -1400,8 +1400,15 @@ def _decide_agy(data: dict, raw: str) -> dict:
 
     eff_in_flight_suffix = suffix
     if suffix in GATEWAY_SUFFIXES:
+        inner_for_suf, _, _ = _parse_agy_gateway_args(tool_input)
+        merged_for_suf = (
+            _merge_agy_gateway_inner_args(tool_input, inner_for_suf)
+            if isinstance(inner_for_suf, dict)
+            else tool_input
+        )
+        src_for_suf = merged_for_suf if isinstance(merged_for_suf, dict) else tool_input
         gw_inner = str(
-            tool_input.get("tool_name") or tool_input.get("name") or ""
+            src_for_suf.get("tool_name") or src_for_suf.get("name") or ""
         ).strip().casefold()
         if gw_inner:
             eff_in_flight_suffix = gw_inner

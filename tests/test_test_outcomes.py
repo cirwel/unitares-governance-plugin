@@ -11963,3 +11963,411 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
             cwd="/workspace",
         )
         assert v_ar["emit"] == "none", f"falsely emitted {argv_redir_cmd}: {v_ar}"
+
+
+def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_contradictory_assurance_order_explicit_rejection_under_foreign_taint_same_pair_fallback_bind_cutoff_and_repeated_post_enable_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 38: ID-less pending planner batch handoff protection, ordinary file:// URIs in responses,
+    spilled governance refusals, order-independent contradictory identity assurance merge, explicit
+    rejection of target under foreign taint, same-pair fallback bind timestamp cutoff preservation,
+    and legitimate repeated post-enable Antigravity tests."""
+    import os
+    import governance_call_inject as gci  # type: ignore
+    import stale_binding as sb  # type: ignore
+    import stop_hook_event as she  # type: ignore
+
+    monkeypatch.setenv("UNITARES_OPERATOR_TOKEN", "op-token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("UNITARES_HOOK_HOST_PID", str(os.getpid()))
+
+    uuid_b = "22222222-2222-4222-8222-222222222222"
+    csid_b = "agent-r38-b"
+    t0_iso = "2026-12-25T11:59:00+00:00"
+    t1_iso = "2026-12-25T12:00:00+00:00"
+    t2_iso = "2026-12-25T12:00:01+00:00"
+    t3_iso = "2026-12-25T12:00:02+00:00"
+    host_anchor = sb.current_host_process_anchor()
+
+    # 1) Claude #1 & Codex P1 #1: ID-less `[start_session(parent=A), sync_state()]` pending batch:
+    #    - PreToolUse for `sync_state` MUST NOT inject predecessor A's `client_session_id`!
+    #    - Lone ID-less pending recovery mint `[start_session(parent=A)]` on `server_rejected` A IS allowed!
+    idless_live_slot = f"{SLOT}-r38-idless-handoff"
+    _seed_home_slot_cache(tmp_path, idless_live_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    idless_brain, idless_tr = _trusted_agy_paths(tmp_path, monkeypatch, idless_live_slot)
+    _append(
+        idless_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "handoff"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                },
+                {"name": "mcp_unitares-governance_sync_state", "args": {}},
+            ],
+        },
+    )
+    idless_sync_call = {
+        "conversationId": idless_live_slot,
+        "artifactDirectoryPath": str(idless_brain),
+        "toolCall": {"name": "mcp_unitares-governance_sync_state", "args": {}},
+    }
+    idless_sync_out = gci._decide_agy(idless_sync_call, json.dumps(idless_sync_call))
+    assert idless_sync_out == {"decision": "allow"}
+    assert "overwrite" not in idless_sync_out
+
+    idless_rej_slot = f"{SLOT}-r38-idless-rec"
+    _seed_home_slot_cache(
+        tmp_path,
+        idless_rej_slot,
+        uuid=UUID,
+        csid=CSID,
+        extra={
+            "prior_process": True,
+            "prior_process_reason": "server_rejected",
+            "rejected_binding": f"{UUID}:{CSID}",
+            "rejected_host_proc": host_anchor,
+            "rejected_at": t0_iso,
+        },
+    )
+    idless_rej_brain, idless_rej_tr = _trusted_agy_paths(tmp_path, monkeypatch, idless_rej_slot)
+    _append(
+        idless_rej_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "idless recover"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+                }
+            ],
+        },
+    )
+    idless_rec_call = {
+        "conversationId": idless_rej_slot,
+        "artifactDirectoryPath": str(idless_rej_brain),
+        "toolCall": {
+            "name": "mcp_unitares-governance_start_session",
+            "args": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+        },
+    }
+    assert gci._decide_agy(idless_rec_call, json.dumps(idless_rec_call))["decision"] == "allow"
+
+    # 2) Codex P1 #2: Ordinary `file:///...` URI fields inside a JSON response MUST NOT be mistaken for
+    #    an Antigravity truncation spill!
+    uri_slot = f"{SLOT}-r38-file-uri"
+    uri_brain, uri_tr = _trusted_agy_paths(tmp_path, monkeypatch, uri_slot)
+    uri_entry = {
+        "step_index": 3,
+        "type": "GENERIC",
+        "status": "DONE",
+        "completed_at": t1_iso,
+        "content": json.dumps(
+            {
+                "success": True,
+                "agent_uuid": uuid_b,
+                "client_session_id": csid_b,
+                "is_new": True,
+                "workspace": "file:///workspace/project",
+            }
+        ),
+    }
+    parsed_uri_she = she._extract_onboard_response_from_generic(uri_entry, str(uri_tr))
+    parsed_uri_to = to._extract_valid_agy_binding_response(uri_entry, str(uri_tr))
+    assert parsed_uri_she is not None and parsed_uri_she["uuid"] == uuid_b
+    assert parsed_uri_to is not None and parsed_uri_to["uuid"] == uuid_b
+
+    # 3) Codex P1 #3: Spilled governance refusals evict the binding in BOTH `stop_hook_event` and `test_outcomes`!
+    sp_ref_slot = f"{SLOT}-r38-spilled-refusal"
+    _seed_home_slot_cache(tmp_path, sp_ref_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    sp_ref_brain, sp_ref_tr = _trusted_agy_paths(tmp_path, monkeypatch, sp_ref_slot)
+    sp_ref_dir = sp_ref_brain / ".system_generated" / "steps" / "3"
+    sp_ref_dir.mkdir(parents=True)
+    sp_ref_file = sp_ref_dir / "output.txt"
+    sp_ref_file.write_text(
+        json.dumps(
+            {
+                "refused": True,
+                "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                "reason": "no_such_agent",
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(sp_ref_file, 0o600)
+    _append(
+        sp_ref_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "spilled refusal"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "sy-sp", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": f"The tool's output was truncated. You can find the full output in a file at file://{sp_ref_file}.",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-sp", "name": "run_command", "args": {"CommandLine": "pytest tests/test_sp_ref.py -q"}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    sp_ref_payload = {"conversationId": sp_ref_slot, "artifactDirectoryPath": str(sp_ref_brain), "workspacePaths": ["/workspace"]}
+    sp_ref_col = to.collect_agy_commands(
+        sp_ref_payload, {}, slot=sp_ref_slot, target_agent_uuid=UUID, target_client_session_id=CSID
+    )
+    assert sp_ref_col is not None
+    sp_ref_invs, sp_ref_st = sp_ref_col
+    assert sp_ref_invs == []
+    assert sp_ref_st["foreign_tainted"] is True
+    assert sp_ref_st["seen_bound_uuid"].endswith("|evicted")
+    sp_ref_ws = tmp_path / "sp_ref_ws"
+    sp_ref_ws.mkdir()
+    assert she._recover_agy_identity_with_status(sp_ref_payload, workspace=sp_ref_ws, slot=sp_ref_slot) == she._RECOVER_COMMITTED
+    sp_ref_disk = json.loads((tmp_path / ".unitares" / to._slot_filename(sp_ref_slot)).read_text(encoding="utf-8"))
+    assert sp_ref_disk["prior_process"] is True and sp_ref_disk["prior_process_reason"] == "server_rejected"
+
+    # 4) Codex P1 #4: Contradictory strong vs weak identity assurance across representations is order-independent
+    #    and never clears eviction protection!
+    strong_obj = {
+        "success": True,
+        "agent_uuid": UUID,
+        "client_session_id": CSID,
+        "resumed": True,
+        "identity_assurance": {"tier": "strong", "caller_proven": True},
+    }
+    weak_obj = {
+        "success": True,
+        "agent_uuid": UUID,
+        "client_session_id": CSID,
+        "resumed": True,
+        "identity_assurance": {"tier": "weak", "caller_proven": False, "proof_origin": "server_inferred"},
+    }
+    for first_o, second_o in ((strong_obj, weak_obj), (weak_obj, strong_obj)):
+        merged_text = f"{json.dumps(first_o)}\n{json.dumps(second_o)}"
+        m_she = she._parse_onboard_json_lines(merged_text)
+        m_to = to._parse_valid_binding_json_lines(merged_text, tool_hint="identity")
+        assert m_she is not None and m_she["_explicitly_unproven"] is True and m_she["_server_proven_identity"] is False
+        assert m_to is not None and m_to["_explicitly_unproven"] is True and m_to["_server_proven_identity"] is False
+        _, aft_taint, aft_seen, aft_conf = to._apply_slot_binding_event(
+            m_to,
+            tool="identity",
+            prior_seen_uuid=f"{UUID}:{CSID}|evicted",
+            target_agent_uuid=UUID,
+            target_client_session_id=CSID,
+            prior_tainted=True,
+            legacy_identity_resume=True,
+        )
+        assert aft_taint is True and aft_conf is False and aft_seen.endswith("|evicted")
+
+    # 5) Codex P1 #5: Explicit rejection of target A while foreign identity B is active stamps `|evicted`
+    #    so a subsequent unproven `identity(resume=True)` echo of A cannot clear taint!
+    c5_slot = "codex-r38-evict-under-foreign"
+    c5_home = tmp_path / "r38_c5_home"
+    c5_sess = c5_home / ".codex" / "sessions"
+    c5_sess.mkdir(parents=True)
+    c5_tx = c5_sess / "c5.jsonl"
+    _append(
+        c5_tx,
+        {"type": "session_meta", "payload": {"id": c5_slot, "cwd": "/workspace"}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-c5"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__unitares-governance__start_session",
+                "arguments": json.dumps({"force_new": True}),
+                "call_id": "m-b",
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t1_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "m-b",
+                "output": json.dumps({"success": True, "agent_uuid": uuid_b, "client_session_id": csid_b, "is_new": True}),
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__unitares-governance__sync_state",
+                "arguments": json.dumps({"client_session_id": CSID}),
+                "call_id": "rej-a",
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "rej-a",
+                "output": json.dumps(
+                    {
+                        "refused": True,
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                        "reason": "no_such_agent",
+                    }
+                ),
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "mcp__unitares-governance__identity",
+                "arguments": json.dumps({"resume": True}),
+                "call_id": "echo-a",
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t2_iso,
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "echo-a",
+                "output": json.dumps({"success": True, "agent_uuid": UUID, "client_session_id": CSID, "resumed": True}),
+            },
+        },
+        {
+            "type": "event_msg",
+            "timestamp": t3_iso,
+            "payload": {
+                "type": "item_completed",
+                "thread_id": c5_slot,
+                "turn_id": "t-c5",
+                "item": {
+                    "type": "CommandExecution",
+                    "id": "cmd-c5",
+                    "status": "completed",
+                    "command": "pytest tests/test_c5.py",
+                    "exit_code": 0,
+                    "aggregated_output": "1 passed in 0.1s\n",
+                },
+            },
+        },
+    )
+    os.chmod(c5_tx, 0o600)
+    c5_res = to.collect_codex_commands(
+        str(c5_tx), {}, slot=c5_slot, home=c5_home, target_agent_uuid=UUID, target_client_session_id=CSID
+    )
+    assert c5_res is not None
+    c5_invs, c5_st = c5_res
+    assert c5_invs == []
+    assert c5_st["foreign_tainted"] is True and c5_st["seen_bound_uuid"].endswith("|evicted")
+
+    # 6) Codex P1 #6: Same-pair `bind_session` omitting `client_session_id` at T1 + refusal at T2
+    #    MUST NOT evict a cache established at T3 (`T3 > T2 > T1`)!
+    fb6_slot = f"{SLOT}-r38-fb-cutoff"
+    fb6_brain, fb6_tr = _trusted_agy_paths(tmp_path, monkeypatch, fb6_slot)
+    _append(
+        fb6_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "old bind and refusal before T3"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "b-t1", "name": "mcp_unitares-governance_bind_session", "args": {"client_session_id": CSID}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t1_iso,
+            "content": json.dumps({"success": True, "bound": True, "agent_uuid": UUID}),
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "s-t2", "name": "mcp_unitares-governance_sync_state", "args": {}}],
+        },
+        {
+            "step_index": 5,
+            "type": "GENERIC",
+            "status": "DONE",
+            "completed_at": t2_iso,
+            "content": json.dumps(
+                {
+                    "refused": True,
+                    "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    "reason": "no_such_agent",
+                }
+            ),
+        },
+    )
+    fb6_info = she._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": fb6_slot, "artifactDirectoryPath": str(fb6_brain)}
+    )
+    t3_cache = {"uuid": UUID, "client_session_id": CSID, "prior_process": False, "slot": fb6_slot, "bound_at": t3_iso}
+    assert (
+        she.resolve_agy_turn_candidates(
+            fb6_info.candidates,
+            current=t3_cache,
+            inherited=False,
+            slot=fb6_slot,
+            refusal_steps=fb6_info.refusal_steps,
+        )[0]
+        is None
+    )
+
+    # 7) Codex P2 #7: Re-enabling collection on the same Antigravity transcript collects a legitimate
+    #    repeated test whose command and output text match an earlier disabled run!
+    rep7_slot = f"{SLOT}-r38-repeat-after-enable"
+    _seed_home_slot_cache(tmp_path, rep7_slot, uuid=UUID, csid=CSID, bound_at=t0_iso)
+    rep7_brain, rep7_tr = _trusted_agy_paths(tmp_path, monkeypatch, rep7_slot)
+    same_out = "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"
+    _append(
+        rep7_tr,
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "disabled run"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-dis", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}],
+        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "completed_at": t1_iso, "content": same_out},
+    )
+    rep7_payload = json.dumps({"conversationId": rep7_slot, "artifactDirectoryPath": str(rep7_brain), "workspacePaths": ["/workspace"]})
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert to.run(rep7_payload, slot=rep7_slot, agent_uuid=UUID, client_session_id=CSID, server_url="http://127.0.0.1:8767", host="agy", home=tmp_path) == "skip_disabled"
+    _append(
+        rep7_tr,
+        {"step_index": 4, "type": "USER_INPUT", "user_input": "enabled repeat"},
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "c-en", "name": "run_command", "args": {"CommandLine": "pytest tests/test_rep.py -q"}}],
+        },
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "completed_at": t2_iso, "content": same_out},
+    )
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    rep7_posts: list[dict] = []
+    assert (
+        to.run(
+            rep7_payload,
+            slot=rep7_slot,
+            agent_uuid=UUID,
+            client_session_id=CSID,
+            server_url="http://127.0.0.1:8767",
+            host="agy",
+            home=tmp_path,
+            sender=lambda _u, _t, b: (rep7_posts.append(b), "ok")[1],
+        )
+        == "sent"
+    )
+    assert len(rep7_posts) == 1 and rep7_posts[0]["detail"]["targets"] == ["tests/test_rep.py"]

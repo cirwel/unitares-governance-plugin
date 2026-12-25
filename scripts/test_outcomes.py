@@ -102,6 +102,7 @@ from stop_hook_event import (  # noqa: E402
     _agy_governance_call_sent_csid,
     _agy_transcript_candidates,
     _dir_is_safe_owned,
+    _extract_agy_generic_dead_binding_objs,
     _extract_onboard_response_from_generic,
     _extract_top_level_json_dicts,
     _filter_dead_binding_candidate_objs,
@@ -3922,6 +3923,37 @@ def _parse_valid_binding_json_lines(
             chosen_res["_non_binding"] = True
         if alt.get("_explicitly_unproven"):
             chosen_res["_explicitly_unproven"] = True
+        chosen_res["_positive_mint"] = bool(
+            not chosen_res.get("_non_binding")
+            and chosen_res.get("_positive_mint")
+            and alt.get("_positive_mint")
+        )
+        chosen_res["_server_proven_identity"] = bool(
+            not chosen_res.get("_non_binding")
+            and not chosen_res.get("_explicitly_unproven")
+            and chosen_res.get("_server_proven_identity")
+            and alt.get("_server_proven_identity")
+        )
+        chosen_res["_bound_ok"] = bool(
+            not chosen_res.get("_non_binding")
+            and not chosen_res.get("_explicitly_unproven")
+            and chosen_res.get("_bound_ok")
+            and alt.get("_bound_ok")
+        )
+        if chosen_res.get("_is_new") != alt.get("_is_new"):
+            chosen_res["_is_new"] = (
+                False
+                if (chosen_res.get("_is_new") is False or alt.get("_is_new") is False)
+                else None
+            )
+        if chosen_res.get("_identity_status") != alt.get("_identity_status"):
+            if chosen_res.get("_non_binding") and "archived" in (
+                chosen_res.get("_identity_status"),
+                alt.get("_identity_status"),
+            ):
+                chosen_res["_identity_status"] = "archived"
+            elif not chosen_res["_positive_mint"] and chosen_res.get("_identity_status") == "created":
+                chosen_res["_identity_status"] = str(alt.get("_identity_status") or "")
     return chosen_res
 
 
@@ -4106,7 +4138,10 @@ def _apply_slot_binding_event(
             not non_binding
             and (
                 positive_mint
-                or resp_info.get("_server_proven_identity") is True
+                or (
+                    not explicitly_unproven
+                    and resp_info.get("_server_proven_identity") is True
+                )
                 or (legacy_resume_ok and not (prior_tainted and had_eviction_tag))
             )
         )
@@ -4705,12 +4740,6 @@ def collect_codex_commands(
         if isinstance(previous.get("completed"), list)
         else []
     )
-    disabled_agy_sigs = (
-        [str(x) for x in previous.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
-        if isinstance(previous.get("disabled_agy_sigs"), list)
-        else []
-    )
-    disabled_agy_sig_set = set(disabled_agy_sigs)
     known_turn_ids = (
         [str(x) for x in previous.get("known_turn_ids", []) if isinstance(x, str) and x][
             -MAX_TRACKED_TURNS:
@@ -4956,7 +4985,9 @@ def collect_codex_commands(
         evt_ts: float | None = None,
     ) -> None:
         nonlocal foreign_tainted, seen_bound_uuid
-        if not target_client_session_id or foreign_tainted:
+        if not target_client_session_id or (
+            foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)
+        ):
             return
         eff_cut = last_target_bind_ts if last_target_bind_ts is not None else refusal_cutoff_ts
         if eff_cut is not None and evt_ts is not None and evt_ts < float(math.floor(eff_cut)):
@@ -4979,7 +5010,11 @@ def collect_codex_commands(
             )
         except Exception:
             return
-        in_match = (exp_csid == target_client_session_id) if exp_csid else bool(auto_match)
+        in_match = (
+            (exp_csid == target_client_session_id)
+            if exp_csid
+            else bool(auto_match and not foreign_tainted)
+        )
         for d_obj in dead_c_objs:
             if (
                 _codex_cls_dead(
@@ -6274,12 +6309,6 @@ def collect_agy_commands(
         if isinstance(previous.get("completed"), list)
         else []
     )
-    disabled_agy_sigs = (
-        [str(x) for x in previous.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
-        if isinstance(previous.get("disabled_agy_sigs"), list)
-        else []
-    )
-    disabled_agy_sig_set = set(disabled_agy_sigs)
     pending_tasks = (
         {
             str(k): _coerce_command_metadata(v)
@@ -6525,13 +6554,19 @@ def collect_agy_commands(
                     gov_m is not None
                     and sl_resp_info is None
                     and target_client_session_id
-                    and not foreign_tainted
+                    and not (
+                        foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)
+                    )
                     and s_ent.get("status") not in {"RUNNING", "ERROR"}
                     and not s_ent.get("error")
                 ):
-                    dead_sl_objs = _filter_dead_binding_candidate_objs(
-                        _extract_top_level_json_dicts(s_ent.get("content"))
+                    dead_sl_objs, sl_spill_bad = _extract_agy_generic_dead_binding_objs(
+                        s_ent, transcript_path
                     )
+                    if sl_spill_bad and not foreign_tainted:
+                        foreign_tainted = True
+                        sl_target_batch_id = 0
+                        pending_tasks.clear()
                     if dead_sl_objs:
                         try:
                             from stale_binding import (
@@ -6550,7 +6585,7 @@ def collect_agy_commands(
                             in_m_sl = (
                                 (exp_cs == target_client_session_id)
                                 if exp_cs
-                                else bool(auto_cs and not same_sl_b)
+                                else bool(auto_cs and not foreign_tainted and not same_sl_b)
                             )
                             for d_o in dead_sl_objs:
                                 if (
@@ -6601,8 +6636,6 @@ def collect_agy_commands(
         st_dict["disabled_pending_eof"] = False
         st_dict["disabled_file_size"] = agy_dis_fsize if keep_agy_dis_fp else 0
         st_dict["disabled_tail_sha256"] = agy_dis_sha if keep_agy_dis_fp else ""
-        if disabled_agy_sigs:
-            st_dict["disabled_agy_sigs"] = disabled_agy_sigs[-MAX_COMPLETED_TEST_IDS:]
         if "last_folded_disabled_marker_id" in previous:
             st_dict["last_folded_disabled_marker_id"] = previous[
                 "last_folded_disabled_marker_id"
@@ -7215,13 +7248,19 @@ def collect_agy_commands(
                 gov_meta is not None
                 and onboard_resp_info is None
                 and target_client_session_id
-                and not foreign_tainted
+                and not (
+                    foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)
+                )
                 and entry.get("status") not in {"RUNNING", "ERROR"}
                 and not entry.get("error")
             ):
-                dead_agy_objs = _filter_dead_binding_candidate_objs(
-                    _extract_top_level_json_dicts(entry.get("content"))
+                dead_agy_objs, agy_spill_bad = _extract_agy_generic_dead_binding_objs(
+                    entry, transcript_path
                 )
+                if agy_spill_bad and not foreign_tainted:
+                    foreign_tainted = True
+                    target_bind_batch_id = 0
+                    pending_tasks.clear()
                 if dead_agy_objs:
                     try:
                         from stale_binding import (
@@ -7239,7 +7278,7 @@ def collect_agy_commands(
                             in_match = (
                                 (exp_c == target_client_session_id)
                                 if exp_c
-                                else bool(auto_c and not same_batch_as_target_bind)
+                                else bool(auto_c and not foreign_tainted and not same_batch_as_target_bind)
                             )
                             for d_obj in dead_agy_objs:
                                 if (
@@ -7334,17 +7373,6 @@ def collect_agy_commands(
                 meta_sig = json.dumps(cmd_meta, sort_keys=True, separators=(",", ":"))
                 meta_hash = hashlib.sha256(meta_sig.encode("utf-8")).hexdigest()[:16]
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-            dis_cmd_sig = hashlib.sha256(
-                f"dis:{generic_idx}:{meta_hash}:{content_hash}".encode("utf-8")
-            ).hexdigest()[:24]
-            is_in_disabled_span = bool(
-                skip_watermark_only
-                or batch_planner_start < disabled_skip_until
-                or abs_start < disabled_skip_until
-            )
-            if is_in_disabled_span and dis_cmd_sig not in disabled_agy_sig_set:
-                disabled_agy_sig_set.add(dis_cmd_sig)
-                disabled_agy_sigs.append(dis_cmd_sig)
             if curr_step is not None:
                 call_sig = f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
             else:
@@ -7352,7 +7380,7 @@ def collect_agy_commands(
                     f"g:span:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}"
                 )
             key = hashlib.sha256(call_sig.encode("utf-8")).hexdigest()
-            if key in seen or dis_cmd_sig in disabled_agy_sig_set:
+            if key in seen:
                 if (
                     not pending_batch
                     and not pending_onboard_batch
@@ -7624,7 +7652,6 @@ def _collect_and_classify_unlocked(
                 "disabled_pending_eof",
                 "disabled_file_size",
                 "disabled_tail_sha256",
-                "disabled_agy_sigs",
                 "last_folded_disabled_marker_id",
                 "disabled_turn_ids",
                 "excluded_turn_ids",
@@ -7686,11 +7713,6 @@ def _collect_and_classify_unlocked(
             "disabled_pending_eof": bool(state.get("disabled_pending_eof") is True),
             "disabled_file_size": state.get("disabled_file_size", 0),
             "disabled_tail_sha256": state.get("disabled_tail_sha256", ""),
-            "disabled_agy_sigs": (
-                [str(x) for x in state.get("disabled_agy_sigs", [])][-MAX_COMPLETED_TEST_IDS:]
-                if isinstance(state.get("disabled_agy_sigs"), list)
-                else []
-            ),
             "cold_gap_scan": bool(state.get("cold_gap_scan") is True),
             "cold_last_turn_id": state.get("cold_last_turn_id", ""),
             "cold_last_turn_start": state.get("cold_last_turn_start", 0),

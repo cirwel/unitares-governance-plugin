@@ -67,7 +67,13 @@ _AGY_AUTO_INJECT_TOOLS = frozenset({
     "consult",
 })
 _AGY_PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
-_SPILLED_FILE_RE = re.compile(r"file://(/[^\s\"'<>]+)")
+_AGY_SPILL_META_PREFIX_RE = re.compile(
+    r"^(?:[ \t]*(?:Created At|Completed At):[ \t]*[^\r\n]*\r?\n)+"
+)
+_SPILLED_FILE_RE = re.compile(
+    r"^[ \t]*The tool's output was truncated(?: due to being too long)?\."
+    r"(?:[ \t]+|\r?\n[ \t]*)You can find the full output in a file at file://(/[^\s\"'<>]+)"
+)
 _GIT_OVERRIDE_ENV_VARS = frozenset({
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -1715,6 +1721,32 @@ def _filter_dead_binding_candidate_objs(
     return kept
 
 
+def _extract_agy_generic_dead_binding_objs(
+    entry: Mapping[str, Any], transcript_path: str = ""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return ``(dead_binding_objs, unreadable_spill)`` from an agy GENERIC step."""
+    raw_c = entry.get("content")
+    if not isinstance(raw_c, str) or not raw_c.strip():
+        return [], False
+    is_spilled, spilled_text = _read_agy_full_spilled_text(raw_c, transcript_path)
+    if is_spilled:
+        if spilled_text is not None:
+            return (
+                _filter_dead_binding_candidate_objs(
+                    _extract_top_level_json_dicts(spilled_text)
+                ),
+                False,
+            )
+        return (
+            _filter_dead_binding_candidate_objs(_extract_top_level_json_dicts(raw_c)),
+            True,
+        )
+    return (
+        _filter_dead_binding_candidate_objs(_extract_top_level_json_dicts(raw_c)),
+        False,
+    )
+
+
 def _evicted_candidate_csids_from_generic(
     entry: Mapping[str, Any],
     candidates: list[tuple[dict[str, Any], dict[str, str]]],
@@ -1724,14 +1756,13 @@ def _evicted_candidate_csids_from_generic(
     auto_injects_csid: bool = False,
     current_batch_id: int = 0,
     preparsed_objs: Sequence[dict[str, Any]] | None = None,
+    transcript_path: str = "",
 ) -> set[str]:
     """Identify prior candidates permanently evicted by a server stale-binding refusal."""
     objs = (
         list(preparsed_objs)
         if preparsed_objs is not None
-        else _filter_dead_binding_candidate_objs(
-            _extract_json_dict_lines(entry.get("content"))
-        )
+        else _extract_agy_generic_dead_binding_objs(entry, transcript_path)[0]
     )
     if not objs:
         return set()
@@ -1855,6 +1886,46 @@ def _is_non_workspace_verified_transcript(
             break
         cur_parent = cur_parent.parent
     return True
+
+
+def _agy_extract_planner_gov_tool_suffix(call: Mapping[str, Any]) -> str:
+    """Return normalized lowercase governance tool suffix (unwrapping call_mcp_tool & use_tool)."""
+    name = str(call.get("name") or "").strip()
+    args = call.get("args") if isinstance(call.get("args"), Mapping) else {}
+    matched_tool = ""
+    tool_args: Any = args
+    if name == "call_mcp_tool":
+        server = str(_unwrap_agy_arg_string(args.get("ServerName")) or "").strip().casefold()
+        tool = str(_unwrap_agy_arg_string(args.get("ToolName")) or "").strip().casefold()
+        if server in _AGY_GOVERNANCE_SERVERS and tool:
+            matched_tool = tool
+            tool_args = _unwrap_agy_arg_string(args.get("Arguments"))
+    else:
+        lowered = name.casefold()
+        for prefix in ("mcp__", "mcp_"):
+            if lowered.startswith(prefix):
+                rest = lowered[len(prefix) :]
+                for server in sorted(_AGY_GOVERNANCE_SERVERS, key=len, reverse=True):
+                    for sep in ("__", "_"):
+                        tag = f"{server}{sep}"
+                        if rest.startswith(tag):
+                            matched_tool = rest[len(tag) :]
+                            break
+                    if matched_tool:
+                        break
+            if matched_tool:
+                break
+    if matched_tool == "use_tool":
+        flat = (
+            _flatten_onboard_tool_args(dict(tool_args))
+            if isinstance(tool_args, Mapping)
+            else None
+        )
+        if isinstance(flat, Mapping):
+            inner = str(flat.get("tool_name") or flat.get("name") or "").strip().casefold()
+            if inner:
+                return inner
+    return matched_tool
 
 
 def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[str, str]]:
@@ -2322,12 +2393,49 @@ def _parse_onboard_json_lines(
     for other in parsed_candidates[1:]:
         if other["uuid"] != first["uuid"] or other["client_session_id"] != first["client_session_id"]:
             return None
-        if other.get("_lineage_rejected"):
-            first["_lineage_rejected"] = True
-        if other.get("_non_binding"):
-            first["_non_binding"] = True
-        if other.get("_explicitly_unproven"):
-            first["_explicitly_unproven"] = True
+        first["_lineage_rejected"] = bool(
+            first.get("_lineage_rejected") or other.get("_lineage_rejected")
+        )
+        first["_non_binding"] = bool(
+            first.get("_non_binding") or other.get("_non_binding")
+        )
+        first["_explicitly_unproven"] = bool(
+            first.get("_explicitly_unproven") or other.get("_explicitly_unproven")
+        )
+        first["_used_fallback_csid"] = bool(
+            first.get("_used_fallback_csid") or other.get("_used_fallback_csid")
+        )
+        first["_positive_mint"] = bool(
+            not first["_non_binding"]
+            and first.get("_positive_mint")
+            and other.get("_positive_mint")
+        )
+        first["_server_proven_identity"] = bool(
+            not first["_non_binding"]
+            and not first["_explicitly_unproven"]
+            and first.get("_server_proven_identity")
+            and other.get("_server_proven_identity")
+        )
+        first["_bound_ok"] = bool(
+            not first["_non_binding"]
+            and not first["_explicitly_unproven"]
+            and first.get("_bound_ok")
+            and other.get("_bound_ok")
+        )
+        if first.get("_is_new") != other.get("_is_new"):
+            first["_is_new"] = (
+                False
+                if (first.get("_is_new") is False or other.get("_is_new") is False)
+                else None
+            )
+        if first.get("_identity_status") != other.get("_identity_status"):
+            if first["_non_binding"] and "archived" in (
+                first.get("_identity_status"),
+                other.get("_identity_status"),
+            ):
+                first["_identity_status"] = "archived"
+            elif not first["_positive_mint"] and first.get("_identity_status") == "created":
+                first["_identity_status"] = str(other.get("_identity_status") or "")
     return first
     return None
 
@@ -2353,7 +2461,8 @@ def _read_agy_full_spilled_text(
     """Return ``(is_spilled, full_spilled_text_or_None)`` for an Antigravity step."""
     if "file://" not in content:
         return False, None
-    match = _SPILLED_FILE_RE.search(content)
+    stripped_meta = _AGY_SPILL_META_PREFIX_RE.sub("", content, count=1)
+    match = _SPILLED_FILE_RE.match(stripped_meta)
     if not match:
         return False, None
     if not transcript_path:
@@ -2588,6 +2697,7 @@ def _inspect_current_turn_agy_onboards_internal(
     pending_meta: dict[int, dict[str, str]] = {}
     pending_gov_calls: dict[int, tuple[str, bool]] = {}
     last_batch_call_ids: dict[int, str] = {}
+    last_batch_tool_suffixes: dict[int, str] = {}
     prev_batch_step: int | None = None
     allow_stepless_single = False
     generic_idx = 0
@@ -2617,12 +2727,16 @@ def _inspect_current_turn_agy_onboards_internal(
             raw_calls = entry.get("tool_calls")
             pending_gov_calls = {}
             last_batch_call_ids = {}
+            last_batch_tool_suffixes = {}
             if isinstance(raw_calls, list):
                 for c_i, c_obj in enumerate(raw_calls):
                     if isinstance(c_obj, Mapping):
                         cid_v = _strict_str_id(c_obj.get("id") or c_obj.get("toolUseId"))
                         if cid_v:
                             last_batch_call_ids[c_i] = cid_v
+                        suf_v = _agy_extract_planner_gov_tool_suffix(c_obj)
+                        if suf_v:
+                            last_batch_tool_suffixes[c_i] = suf_v
                         is_gov, sent_csid, auto_inj = _agy_governance_call_sent_csid(c_obj)
                         if is_gov:
                             pending_gov_calls[c_i] = (sent_csid, auto_inj)
@@ -2639,6 +2753,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     pending_meta.clear()
                     pending_gov_calls.clear()
                     last_batch_call_ids.clear()
+                    last_batch_tool_suffixes.clear()
             continue
 
         if pending_meta or pending_gov_calls:
@@ -2651,6 +2766,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     pending_meta.clear()
                     pending_gov_calls.clear()
                     last_batch_call_ids.clear()
+                    last_batch_tool_suffixes.clear()
             elif (
                 step_type not in ("GENERIC", "SYSTEM_MESSAGE")
                 or prev_batch_step is None
@@ -2663,6 +2779,7 @@ def _inspect_current_turn_agy_onboards_internal(
                 pending_meta.clear()
                 pending_gov_calls.clear()
                 last_batch_call_ids.clear()
+                last_batch_tool_suffixes.clear()
                 prev_batch_step = None
             else:
                 prev_batch_step = curr_step
@@ -2681,8 +2798,8 @@ def _inspect_current_turn_agy_onboards_internal(
                 and entry.get("status") not in ("RUNNING", "ERROR")
                 and not entry.get("error")
             ):
-                dead_objs = _filter_dead_binding_candidate_objs(
-                    _extract_json_dict_lines(entry.get("content"))
+                dead_objs, _dead_spill_bad = _extract_agy_generic_dead_binding_objs(
+                    entry, transcript_path_used
                 )
             if (
                 dead_objs
@@ -2811,14 +2928,16 @@ def _inspect_current_turn_agy_onboards_internal(
                     if c_idx >= generic_idx and cid_val == clean_if_id:
                         trailing_self_idx = c_idx
                         break
-            if trailing_self_idx is None and clean_if_suf and (
-                not clean_if_id or not last_batch_call_ids
-            ):
-                m_cur = pending_meta.get(generic_idx)
-                if m_cur is not None and m_cur.get("tool") == clean_if_suf:
-                    trailing_self_idx = generic_idx
-                elif clean_if_suf not in _AGY_ONBOARD_TOOLS:
-                    trailing_self_idx = generic_idx
+            if trailing_self_idx is None and clean_if_suf:
+                matching_indices = [
+                    c_idx
+                    for c_idx, suf_v in last_batch_tool_suffixes.items()
+                    if c_idx >= generic_idx
+                    and suf_v == clean_if_suf
+                    and (not clean_if_id or c_idx not in last_batch_call_ids)
+                ]
+                if matching_indices:
+                    trailing_self_idx = max(matching_indices)
         if trailing_self_idx is not None:
             prior_pending = {
                 k: v for k, v in pending_meta.items() if k < trailing_self_idx
@@ -3293,6 +3412,23 @@ def resolve_agy_turn_candidates(
                     )
                 )
             ):
+                continue
+            if (
+                not has_server_rejected_reason
+                and initial_cache_was_usable
+                and cand_csid == state_csid
+            ):
+                if initial_bound_ts is not None and cand_step_ts is not None:
+                    eff_init_bts = (
+                        initial_bound_ts
+                        if cand_has_subsecond
+                        else float(math.floor(initial_bound_ts))
+                    )
+                    if cand_step_ts < eff_init_bts:
+                        continue
+                state_inherited = False
+                matched_existing = True
+                state_batch_id = cand_batch_int
                 continue
             if slot_is_server_rejected and truncated_without_start:
                 return _abort_on_truncation()
