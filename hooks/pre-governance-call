@@ -170,15 +170,26 @@ def _inline_unwrap_use_tool(outer_flat):
     inner_flat = _inline_flatten(inner_dict)
     if inner_flat is None:
         return "", None
-    for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+    skip_aid = target in {
+        "bind_session", "search_knowledge_graph", "search_shared_memory", "dialectic",
+        "request_review", "request_dialectic_review", "submit_thesis", "submit_antithesis",
+        "submit_synthesis", "get_dialectic_session", "list_dialectic_sessions", "agent",
+        "archive_agent", "delete_agent", "list_agents", "detect_stuck_agents",
+        "archive_old_test_agents", "operator_resume_agent", "dashboard",
+    } or (target == "knowledge" and str(inner_flat.get("action") or "").strip().casefold() in {"search", "list", "stats", "details", "get"})
+    chk_keys = ("client_session_id", "continuity_token", "agent_uuid") if skip_aid else ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+    for pk in chk_keys:
         ha, va = _non_empty(outer_flat, pk)
         hb, vb = _non_empty(inner_flat, pk)
         if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
             return "", None
     merged = dict(inner_flat)
-    has_outer_csid, outer_csid = _non_empty(outer_flat, "client_session_id")
-    if "client_session_id" not in merged and has_outer_csid:
-        merged["client_session_id"] = outer_csid
+    for fk in ("client_session_id", "continuity_token", "agent_id"):
+        if fk == "agent_id" and skip_aid:
+            continue
+        has_ov, ov_v = _non_empty(outer_flat, fk)
+        if fk not in merged and has_ov:
+            merged[fk] = ov_v
     return target, merged
 
 def _truthy(val):
@@ -253,6 +264,15 @@ is_subagent = (
     bool(str(payload.get("agent_id") or "").strip())
     or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
 )
+raw_sid_pre = payload.get("session_id")
+raw_cid_pre = payload.get("conversationId")
+has_conflicting_sids = (
+    isinstance(raw_sid_pre, str)
+    and bool(raw_sid_pre.strip())
+    and isinstance(raw_cid_pre, str)
+    and bool(raw_cid_pre.strip())
+    and raw_sid_pre.strip() != raw_cid_pre.strip()
+)
 
 raw_input = payload.get("tool_input")
 raw_dict = raw_input if isinstance(raw_input, dict) else ({} if raw_input is None else None)
@@ -275,27 +295,80 @@ spawn_reason_pre = (
     else ""
 )
 
+if has_conflicting_sids and not is_subagent:
+    has_conf_proof = any(
+        _non_empty(d, f)[0]
+        for d in (raw_dict, flat_input, effective_args)
+        if isinstance(d, dict)
+        for f in ("client_session_id", "continuity_token")
+    )
+    if (
+        effective_suffix in ("onboard", "start_session", "identity", "bind_session")
+        or has_conf_proof
+        or (suffix == "use_tool" and effective_args is None)
+    ):
+        _emit_deny(
+            "Refusing governance identity or proof call because hook payload "
+            "carries conflicting conversationId and session_id."
+        )
+
 kind = ""
 if suffix in ("process_agent_update", "sync_state"):
     kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
-    if not is_subagent and spawn_reason_pre != "subagent":
-        kind = "identity"
+    if not is_subagent:
+        kind = (
+            "subagent_identity"
+            if (
+                effective_suffix in ("onboard", "start_session")
+                and spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
+            )
+            else "identity"
+        )
 
 # Single authoritative read of the protected HOME slot binding.
 existing = {}
 proof_path = None
+colliding_owner = ""
 if suffix is not None and slot:
     try:
         from _session_lookup import (
+            colliding_slot_owner_for_hook,
             load_authoritative_session_for_hook,
             resolve_proof_session_file,
         )
+        colliding_owner = str(colliding_slot_owner_for_hook(raw_stdin) or "").strip()
         existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
         proof_path = resolve_proof_session_file(slot)
     except Exception:
+        colliding_owner = ""
         existing = {}
         proof_path = None
+
+if colliding_owner:
+    kind = ""
+    has_slot_proof = any(
+        _non_empty(d, f)[0]
+        for d in (raw_dict, flat_input, effective_args)
+        if isinstance(d, dict)
+        for f in ("client_session_id", "continuity_token")
+    )
+    if not (
+        is_subagent
+        or (
+            spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
+            and not has_slot_proof
+        )
+    ):
+        if (
+            effective_suffix in ("onboard", "start_session", "identity", "bind_session")
+            or has_slot_proof
+            or (suffix == "use_tool" and effective_args is None)
+        ):
+            _emit_deny(
+                f"Refusing driver slot identity or proof call because sanitized slot "
+                f"cache is currently owned by active conversation '{colliding_owner}'."
+            )
 
 cached_uuid = str(existing.get("uuid") or "").strip() if isinstance(existing.get("uuid"), str) else ""
 cached_csid = str(existing.get("client_session_id") or "").strip() if isinstance(existing.get("client_session_id"), str) else ""
@@ -305,6 +378,13 @@ existing_usable = (
     and bool(cached_uuid)
     and bool(cached_csid)
 )
+slot_idle = False
+if existing_usable and proof_path is not None and slot:
+    try:
+        from binding_activity import is_idle
+        slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
+    except Exception:
+        slot_idle = False
 
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
@@ -327,6 +407,20 @@ if (
 ):
     parent_id = str(effective_args.get("parent_agent_id") or "").strip()
     is_force_new = _truthy(effective_args.get("force_new"))
+    if (
+        kind == "identity"
+        and bool(cached_uuid)
+        and (
+            spawn_reason_pre in ("dispatch", "dialectic_reviewer")
+            or (
+                existing.get("prior_process") is not True
+                and not slot_idle
+                and is_force_new
+                and (spawn_reason_pre in ("explicit", "compaction") or bool(parent_id))
+            )
+        )
+    ):
+        kind = "subagent_identity"
 
     # 1. Live-slot progressive `use_tool` -> `onboard|start_session` duplicate-mint
     # guard (`governance_call_inject.py` skips `use_tool`, so enforce the exact
@@ -340,13 +434,6 @@ if (
         and not _has_proof_field(effective_args)
         and not _env_anchor()
     ):
-        slot_idle = False
-        if proof_path is not None:
-            try:
-                from binding_activity import is_idle
-                slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
-            except Exception:
-                slot_idle = False
         if not slot_idle:
             origin = str(existing.get("onboard_origin") or "").strip() or "unknown"
             if host == "codex":
@@ -406,15 +493,19 @@ if (
 def _args_match_slot(mapping):
     if not isinstance(mapping, dict):
         return False, False
+    if is_subagent:
+        for pf in PROOF_FIELDS:
+            if pf in mapping and mapping.get(pf) is not None:
+                pv = mapping.get(pf)
+                if isinstance(pv, str) and not pv.strip():
+                    return False, False
     hu, uv = _non_empty(mapping, "agent_uuid")
     if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
         return False, False
     ht, tv = _non_empty(mapping, "continuity_token")
-    if ht and (not isinstance(tv, str) or tv.strip() != cached_token):
+    if ht and (not cached_token or not isinstance(tv, str) or tv.strip() != cached_token):
         return False, False
     hc, cv = _non_empty(mapping, "client_session_id")
-    if "client_session_id" in mapping and not hc:
-        return False, False
     if hc:
         if not isinstance(cv, str) or cv.strip() != cached_csid:
             return False, False
@@ -424,30 +515,58 @@ def _args_match_slot(mapping):
         return False, False
     return True, False
 
+def _nested_kwargs_has_proof_key(mapping):
+    if not isinstance(mapping, dict) or "kwargs" not in mapping:
+        return False
+    layer = mapping
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return False
+        w = layer["kwargs"]
+        if w is None or (isinstance(w, str) and not w.strip()):
+            return False
+        if isinstance(w, str):
+            try:
+                w = json.loads(w)
+            except Exception:
+                return True
+        if not isinstance(w, dict):
+            return True
+        if any(pk in w for pk in PROOF_FIELDS):
+            return True
+        layer = w
+    return "kwargs" in layer
+
 def _will_auto_inject():
-    if raw_dict is None:
+    if raw_dict is None or flat_input is None:
         return False
     if suffix not in INJECT_SUFFIXES:
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
-    if _has_proof_field(raw_dict):
+    if is_subagent and any(
+        isinstance(d_m, dict) and any(pf in d_m and d_m.get(pf) is not None for pf in PROOF_FIELDS)
+        for d_m in (raw_dict, flat_input, effective_args)
+    ):
+        return False
+    if (
+        _has_proof_field(raw_dict)
+        or _has_proof_field(flat_input)
+        or _nested_kwargs_has_proof_key(raw_dict)
+    ):
         return False
     if suffix == "use_tool":
-        t = raw_dict.get("tool_name")
-        if not isinstance(t, str):
-            return False
-        tn = t.strip().casefold()
-        if tn not in INJECT_SUFFIXES or tn == "use_tool":
-            return False
-        nested = raw_dict.get("arguments")
-        if nested is not None and not isinstance(nested, dict):
-            return False
-        if isinstance(nested, dict) and _has_proof_field(nested):
+        try:
+            from governance_call_inject import _gateway_target_injectable
+
+            return bool(_gateway_target_injectable(raw_dict))
+        except Exception:
             return False
     return True
 
 used_cached_csid = False
+matched_cached_token = False
+matched_cached_uuid = False
 if existing_usable and isinstance(effective_args, dict):
     outer_ok = True
     if suffix == "use_tool":
@@ -455,6 +574,26 @@ if existing_usable and isinstance(effective_args, dict):
     eff_ok, eff_has_csid = _args_match_slot(effective_args)
     if outer_ok and eff_ok:
         used_cached_csid = eff_has_csid or _will_auto_inject()
+        ht_ck, tv_ck = _non_empty(effective_args, "continuity_token")
+        matched_cached_token = bool(
+            not is_subagent
+            and cached_token
+            and ht_ck
+            and isinstance(tv_ck, str)
+            and tv_ck.strip() == cached_token
+        )
+        hu_ck, uv_ck = _non_empty(effective_args, "agent_uuid")
+        matched_cached_uuid = bool(
+            not is_subagent
+            and cached_uuid
+            and hu_ck
+            and isinstance(uv_ck, str)
+            and uv_ck.strip() == cached_uuid
+        )
+
+if kind == "checkin" and existing_usable:
+    if not (used_cached_csid or matched_cached_token or matched_cached_uuid):
+        kind = ""
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
@@ -502,6 +641,15 @@ elif [[ "${PRE_KIND}" == "identity" \
         && -n "${HOOK_SLOT}" \
         && -f "${SESSION_CACHE_HELPER}" ]]; then
   python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
+    --workspace "${PWD}" \
+    --event-id "${PRE_EVENT_ID}" \
+    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+elif [[ "${PRE_KIND}" == "subagent_identity" \
+        && -n "${PRE_EVENT_ID}" \
+        && -n "${HOOK_SLOT}" \
+        && -f "${SESSION_CACHE_HELPER}" ]]; then
+  python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
+    --read-only \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
     --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true

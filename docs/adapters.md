@@ -31,7 +31,7 @@ to be present.
 | Edit matcher | `Edit\|Write\|MultiEdit` | canonical `^apply_patch$` |
 | Edit input | scalar `tool_input.file_path` (or legacy `path`) | patch envelope in `tool_input.command` |
 | Edit identity | required `tool_use_id`; uncorrelatable legacy events do not lease | required `tool_use_id`; subagents can share the parent `session_id` |
-| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics |
+| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision; slot-authority foreign-proof denial across `INJECT_SUFFIXES` (exempting host-marked subagent events: `agent_id` / `UNITARES_ORCHESTRATED_SUBAGENT=1`, and deliberate live-slot child/co-resident `client_session_id` proofs recorded by `post-identity`) | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics, with the same slot-authority foreign-proof denial across `INJECT_SUFFIXES` (shared-`session_id` children or live-slot deliberate mints without `agent_id` / `UNITARES_ORCHESTRATED_SUBAGENT=1` first mint via `spawn_reason` in `subagent`/`dispatch`/`dialectic_reviewer`/`explicit`/`compaction` or `parent_agent_id` so `post-identity` records their `client_session_id`; unrecorded foreign `client_session_id` or `continuity_token` values are denied) |
 | Configuration precedence | explicit environment, then `defaults.env` fallback | explicit environment, then `defaults.env` fallback |
 | Post-edit policy | synchronous lease release alongside asynchronous local milestone plus optional watcher/auto-checkin | synchronous and bounded; lease cleanup plus local milestone only |
 | Long-turn liveness | Stop and edit-threshold lifecycle signals | every completed PostToolUse receipt updates a local, identity-free slot ledger |
@@ -39,7 +39,7 @@ to be present.
 | Workspace briefing | dirty sibling worktrees, opt-out available | skipped to preserve the synchronous SessionStart budget |
 | Session end | sub-second best-effort lease cleanup; Stop owns governance delivery | bounded lease cleanup only; Stop owns governance delivery |
 | Stop response | `last_assistant_message`; tool count is unavailable | `last_assistant_message`; tool count is unavailable |
-| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 15s inside the 30s hook |
+| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 13s inside the 30s hook |
 | Lazy identity defaults | `claude-<workspace>`, model type `claude-code` | `codex-<workspace>`, model type `codex` |
 
 `scripts/edit_hook_event.py` owns edit normalization. A Codex patch may name
@@ -51,7 +51,12 @@ leases are configured as required) and never release session-wide lease state.
 `scripts/stop_hook_event.py` owns Stop summary
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
-older installations.
+older installations. Antigravity Stop identity recovery and `test_outcomes.py`
+require owner-only non-group/world-writable (`mode & 0o022 == 0`) app-data
+transcript files; when a host runs under `umask 002` with a shared primary
+group, recovery fails closed as inconclusive (suppressing auto-onboarding to
+avoid minting a duplicate identity over an unreadable transcript) and records a
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`).
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a

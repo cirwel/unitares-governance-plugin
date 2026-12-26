@@ -314,9 +314,14 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         r'^CODEX_CHECKIN_TIMEOUT_CAP="(\d+)"$', hook_text, re.MULTILINE
     )
     assert onboard_match and checkin_match
-    assert int(onboard_match.group(1)) + int(checkin_match.group(1)) <= (
-        stop_handler["timeout"] - 5
+    assert 'TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"' in hook_text
+    assert 'python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py"' in hook_text
+    probe = subprocess.run(
+        ["bash", "-c", 'source config/defaults.env; UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S=4.0; eval "$(sed -n \'/_timeout_at_most()/,/^}/p\' hooks/post-stop)"; _timeout_at_most "${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S}" "0.5"'],
+        cwd=str(ROOT), text=True, capture_output=True, check=True,
     )
+    eff_lock = float(probe.stdout.strip())
+    assert eff_lock <= 0.5 and int(onboard_match.group(1)) + int(checkin_match.group(1)) + 3.0 + (2.0 + eff_lock) + 2.0 <= (stop_handler["timeout"] - 4)
 
 
 def test_windows_hook_wrapper_propagates_exit_codes_and_fails_required_edits_closed():

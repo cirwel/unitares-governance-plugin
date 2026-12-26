@@ -24,6 +24,47 @@ def cache_generation_path(path: Path) -> Path:
     return path.with_suffix(".generation")
 
 
+def clear_generation_path(path: Path) -> Path:
+    """Return the persistent clear-only counter path for one cache slot."""
+    return path.with_suffix(".clear-generation")
+
+
+def read_clear_generation_unlocked(path: Path) -> int:
+    """Read a slot clear counter while the caller holds ``session_cache_lock``."""
+    c_path = clear_generation_path(path)
+    if c_path.is_symlink():
+        return 0
+    try:
+        gen = int(c_path.read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return 0
+    return max(0, gen)
+
+
+def advance_clear_generation_unlocked(path: Path) -> int:
+    """Advance ``path``'s clear-only counter while holding ``session_cache_lock``."""
+    nxt = read_clear_generation_unlocked(path) + 1
+    c_path = clear_generation_path(path)
+    c_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_cache_dir_ignored(c_path.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(c_path.parent), suffix=".tmp")
+    try:
+        try:
+            os.write(fd, f"{nxt}\n".encode("ascii"))
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        os.replace(tmp, str(c_path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return nxt
+
+
 def read_cache_generation_unlocked(path: Path) -> int:
     """Read a generation while the caller holds ``session_cache_lock``."""
     generation_path = cache_generation_path(path)
@@ -904,6 +945,97 @@ def _session_cache_locks(
             authority_lock.__exit__(None, None, None)
 
 
+def peek_session_cache_snapshot(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+) -> tuple[dict[str, Any], int, int | None, int, int]:
+    """Read current cache, generations, and clear counters without advancing."""
+    path, home_path, authority_path, home_is_primary = _transaction_paths(
+        path,
+        home_path,
+    )
+    home_cache_path = path if home_is_primary else home_path
+    with _session_cache_locks(
+        path,
+        home_path,
+        authority_path=authority_path,
+        lock_mirror=False,
+    ):
+        current = _read_transaction_current_unlocked(
+            path,
+            authority_path=authority_path,
+            home_is_primary=home_is_primary,
+        )
+        authority_generation = None
+        if authority_path is not None and home_cache_path is not None:
+            authority_generation = int(
+                _read_authority_unlocked(authority_path, home_cache_path).get("generation") or 0
+            )
+        generation = read_cache_generation_unlocked(path)
+        clear_gen = read_clear_generation_unlocked(path)
+        mirror_clear_gen = (
+            read_clear_generation_unlocked(home_path) if home_path is not None else clear_gen
+        )
+        return current, generation, authority_generation, clear_gen, mirror_clear_gen
+
+
+def run_under_owner_clear_guard(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+    expected_clear_generation: int,
+    expected_mirror_clear_generation: int,
+    expected_owner_uuid: str | None,
+    action: Callable[[dict[str, Any]], bool],
+) -> bool:
+    """Execute ``action(current)`` under cache locks iff no clear or owner switch occurred."""
+    path, home_path, authority_path, home_is_primary = _transaction_paths(
+        path,
+        home_path,
+    )
+    with _session_cache_locks(
+        path,
+        home_path,
+        authority_path=authority_path,
+        lock_mirror=False,
+    ):
+        if read_clear_generation_unlocked(path) != expected_clear_generation:
+            return False
+        cur_mirror_clear = (
+            read_clear_generation_unlocked(home_path)
+            if home_path is not None
+            else read_clear_generation_unlocked(path)
+        )
+        if cur_mirror_clear != expected_mirror_clear_generation:
+            return False
+        current = _read_transaction_current_unlocked(
+            path,
+            authority_path=authority_path,
+            home_is_primary=home_is_primary,
+        )
+        cur_active_uuid = (
+            str(current.get("uuid") or "").strip()
+            if current.get("prior_process") is not True
+            else ""
+        )
+        if expected_owner_uuid is not None and cur_active_uuid != expected_owner_uuid:
+            return False
+        return bool(action(current))
+
+
+def read_session_clear_counters(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+) -> tuple[int, int]:
+    """Return ``(primary_clear_gen, mirror_clear_gen)``."""
+    p_tx, h_tx, _auth, _hip = _transaction_paths(path, home_path)
+    c1 = read_clear_generation_unlocked(p_tx)
+    c2 = read_clear_generation_unlocked(h_tx) if h_tx is not None else c1
+    return c1, c2
+
+
 def reserve_session_cache_snapshot(
     path: Path,
     *,
@@ -1084,8 +1216,19 @@ def update_session_cache(
         return replacement, True
 
 
-def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
-    """Clear a cache while retaining a generation tombstone."""
+def clear_session_cache(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+    owner_guard: Callable[[Path | None, Path], str | None] | None = None,
+    on_cleared_locked: Callable[[], None] | None = None,
+) -> str | None:
+    """Clear a cache while retaining a generation tombstone.
+
+    When ``owner_guard`` is provided, it runs inside the cache transaction locks
+    before any authority advance or file unlink and may return a conflicting
+    owner identifier to abort the clear atomically.
+    """
     path, home_path, authority_path, home_is_primary = _transaction_paths(
         path,
         home_path,
@@ -1096,6 +1239,12 @@ def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
         home_path,
         authority_path=authority_path,
     ) as (locked_home, _home_error):
+        if owner_guard is not None:
+            auth_primary = path if home_is_primary else locked_home
+            secondary_mirror = (locked_home if locked_home is not None else path) if home_is_primary else path
+            conflict_owner = owner_guard(auth_primary, secondary_mirror)
+            if conflict_owner:
+                return conflict_owner
         if authority_path is not None and home_cache_path is not None:
             _advance_authority_unlocked(
                 authority_path,
@@ -1103,16 +1252,15 @@ def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
                 mirror_valid=False,
             )
         if locked_home is not None:
-            try:
-                advance_cache_generation_unlocked(locked_home)
-            except OSError:
-                pass
-            try:
-                locked_home.unlink(missing_ok=True)
-            except OSError:
-                pass
+            advance_cache_generation_unlocked(locked_home)
+            advance_clear_generation_unlocked(locked_home)
+            locked_home.unlink(missing_ok=True)
         advance_cache_generation_unlocked(path)
+        advance_clear_generation_unlocked(path)
         path.unlink(missing_ok=True)
+        if on_cleared_locked is not None:
+            on_cleared_locked()
+    return None
 
 
 if __name__ == "__main__":

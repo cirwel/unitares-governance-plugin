@@ -380,6 +380,7 @@ def test_agy_post_stop_recovers_transcript_onboard_without_duplicate_mint(tmp_pa
         env = {
             "PATH": "/usr/bin:/bin:/usr/local/bin",
             "HOME": str(tmp_path),
+            "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path),
             "UNITARES_SERVER_URL": f"http://127.0.0.1:{port}",
             "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
             "UNITARES_AUTO_ONBOARD": "on",
@@ -470,6 +471,7 @@ def test_agy_post_stop_skips_unbound_invoke_subagent_child(tmp_path):
         env = {
             "PATH": "/usr/bin:/bin:/usr/local/bin",
             "HOME": str(tmp_path),
+            "ANTIGRAVITY_APP_DATA_DIR": str(tmp_path),
             "UNITARES_SERVER_URL": f"http://127.0.0.1:{port}",
             "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
             "UNITARES_AUTO_ONBOARD": "on",

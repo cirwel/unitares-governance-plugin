@@ -49,17 +49,18 @@ HOST_MODEL_TYPE="codex"
 [[ "${HOOK_HOST}" == "claude" ]] && HOST_MODEL_TYPE="claude-code"
 [[ "${HOOK_HOST}" == "agy" ]] && HOST_MODEL_TYPE="antigravity"
 
-# Codex and agy Stop have a 30-second outer timeout. Keep network work at or
-# below 20 seconds so payload normalization, cache I/O, and process startup
-# retain a meaningful margin. A pending continuity answer (only after an
-# opted-in compaction) adds at most 3 seconds, capped by its own wall clock.
+# Codex and agy Stop have a 30-second outer timeout. Keep primary network work
+# at or below 18 seconds (5s onboard + 13s check-in) so a pending continuity
+# answer (<=3s), tool-outcome counts (<=2.5s: 0.5s lock + 2.0s HTTP), and
+# verified test outcomes (<=2.0s ITIMER_REAL) together stay within 25.5s
+# (4.5s below the 30s manifest ceiling).
 # Operator overrides may lower these caps, never raise them for Codex/agy.
 # Claude's hook is asynchronous and keeps the configured defaults. Its onboard
 # wait outlasts the server's own 15-second onboard limit: giving up first leaves
 # an identity on the server that this session never learns about, and the next
 # Stop then creates another.
 CODEX_ONBOARD_TIMEOUT_CAP="5"
-CODEX_CHECKIN_TIMEOUT_CAP="15"
+CODEX_CHECKIN_TIMEOUT_CAP="13"
 
 _timeout_at_most() {
   if command -v awk >/dev/null 2>&1; then
@@ -94,6 +95,8 @@ done
 
 SERVER_URL_OVERRIDE="${UNITARES_SERVER_URL-}"
 CHECKINS_OVERRIDE="${UNITARES_CHECKINS-}"
+TEST_OUTCOMES_OVERRIDE="${UNITARES_TEST_OUTCOMES-}"
+ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE="${UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN-}"
 CHECKIN_LOG_OVERRIDE="${UNITARES_CHECKIN_LOG-}"
 AUTO_ONBOARD_OVERRIDE="${UNITARES_AUTO_ONBOARD-}"
 DISABLE_AUTO_ONBOARD_OVERRIDE="${UNITARES_DISABLE_AUTO_ONBOARD-}"
@@ -110,6 +113,12 @@ if [[ -n "${SERVER_URL_OVERRIDE}" ]]; then
 fi
 if [[ -n "${CHECKINS_OVERRIDE}" ]]; then
   UNITARES_CHECKINS="${CHECKINS_OVERRIDE}"
+fi
+if [[ -n "${TEST_OUTCOMES_OVERRIDE}" ]]; then
+  UNITARES_TEST_OUTCOMES="${TEST_OUTCOMES_OVERRIDE}"
+fi
+if [[ -n "${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}" ]]; then
+  UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN="${ALLOW_REMOTE_OPERATOR_TOKEN_OVERRIDE}"
 fi
 if [[ -n "${CHECKIN_LOG_OVERRIDE}" ]]; then
   UNITARES_CHECKIN_LOG="${CHECKIN_LOG_OVERRIDE}"
@@ -195,6 +204,7 @@ elif [[ "${HOOK_HOST}" == "codex" ]]; then
   HOOK_STOP_WORKSPACE="${PWD}"
 fi
 unset STOP_FORMAT_OK STOP_WORKSPACE_DIR STOP_IS_SUBAGENT STOP_HOST_SESSION_ID \
+  STOP_RAW_HOST_SESSION_ID \
   STOP_FLOOR_TOOLS STOP_FLOOR_SUMMARY STOP_SUMMARY STOP_COMPLEXITY \
   STOP_MODEL STOP_MODEL_PROVIDER STOP_MODEL_SOURCE \
   STOP_HARNESS_TYPE STOP_HARNESS_VERSION STOP_HARNESS_SOURCE
@@ -266,7 +276,7 @@ if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_
       --recover-agy-identity \
       --workspace "${LOOKUP_WORKSPACE}" \
       --slot="${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
-  if [[ "${AGY_RECOVER_RC}" -eq 0 ]]; then
+  if [[ "${AGY_RECOVER_RC}" -eq 0 || "${AGY_RECOVER_RC}" -eq 3 ]]; then
     eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
   fi
 fi
@@ -380,6 +390,7 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
       --client-session-id="${UNITARES_CLIENT_SESSION_ID:-}" \
       --host-harness "${HOST_MODEL_TYPE}" \
       --host-session-id="${STOP_HOST_SESSION_ID:-}" \
+      --raw-host-session-id="${STOP_RAW_HOST_SESSION_ID:-}" \
       --host-session-dir "${WORKSPACE_DIR}" \
       --timeout "${ONBOARD_TIMEOUT}" \
       2>/dev/null) || true
@@ -544,7 +555,27 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
 # only, sent as identity-bound host evidence; nothing in it is scored and it
 # does not alter the check-in above. Disable with UNITARES_TOOL_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGIN_ROOT}/scripts/tool_outcomes.py" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
+  TOOL_OUTCOMES_LOCK_TIMEOUT="${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S:-1.0}"
+  if [[ "${HOOK_HOST}" == "codex" ]]; then
+    TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"
+  fi
+  printf '%s' "${PAYLOAD}" | UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S="${TOOL_OUTCOMES_LOCK_TIMEOUT}" \
+    python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
+    --host "${HOOK_HOST}" \
+    --uuid "${UUID}" \
+    --client-session-id="${CSID}" \
+    --slot="${RAW_SLOT:-${SLOT:-}}" \
+    --server-url "${SERVER_URL}" \
+    >/dev/null 2>&1 || true
+fi
+
+# Verified external test outcomes (pytest / test-cache.sh) for synchronous
+# Stop hosts (Codex and Antigravity). Requires an operator credential; when
+# unconfigured or disabled via UNITARES_TEST_OUTCOMES=off (or
+# UNITARES_CHECKINS=off), performs zero network I/O while recording a local
+# skip watermark on bound slots so disabled runs are not backfilled later.
+if [[ ( "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ) && -f "${PLUGIN_ROOT}/scripts/test_outcomes.py" ]]; then
+  printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
     --client-session-id="${CSID}" \

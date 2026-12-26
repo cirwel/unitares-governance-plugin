@@ -55,9 +55,13 @@ from _session_cache_io import (  # noqa: E402
     _CACHE_IGNORE,
     clear_session_cache,
     ensure_cache_dir_ignored as _ensure_cache_dir_ignored,
+    peek_session_cache_snapshot,
+    read_session_clear_counters,
     reserve_session_cache_snapshot,
+    run_under_owner_clear_guard,
     update_session_cache,
 )
+from _session_lookup import _slot_filename  # noqa: E402
 
 CACHE_DIR = ".unitares"
 CACHE_FILES = {
@@ -361,7 +365,114 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal payload, result_code
+        prev_uuid=str(existing.get("uuid")or "").strip()
+        prev_csid=str(existing.get("client_session_id")or "").strip()
+        prev_bound_at=existing.get("bound_at")
+        prev_inactive=bool(existing.get("prior_process")is True)
+        prev_hsid=str(existing.get("host_session_id")or "").strip()
+        prev_slot=str(existing.get("slot")or "").strip()
+        req_slot=(slot or "").strip()
+        incoming_has_bound_at="bound_at" in payload
+        incoming_has_hsid="host_session_id" in payload
+        incoming_hsid=str(payload.get("host_session_id") or "").strip()
+        new_u_probe=str(payload.get("uuid") or "").strip()
+        new_c_probe=str(payload.get("client_session_id") or "").strip()
+        changes_identity = bool(
+            ("uuid" in payload and new_u_probe!=prev_uuid)
+            or ("client_session_id" in payload and new_c_probe != prev_csid)
+            or (prev_inactive and payload.get("prior_process") is not True)
+        )
+        same_owner_sanitized_stamp = bool(
+            args.merge
+            and not incoming_has_hsid
+            and prev_hsid
+            and req_slot
+            and req_slot == _slot_suffix(prev_hsid)
+            and not changes_identity
+        )
+        eff_incoming_owner = (
+            prev_hsid if same_owner_sanitized_stamp else (incoming_hsid or req_slot)
+        )
+        same_identity_pre_sanitized_upgrade = bool(
+            not changes_identity
+            and prev_uuid
+            and prev_csid
+            and new_u_probe == prev_uuid
+            and new_c_probe == prev_csid
+            and prev_slot == _slot_suffix(incoming_hsid)
+        )
+        legacy_hsid_mismatch = False
+        if (
+            not prev_hsid
+            and prev_slot
+            and incoming_hsid
+            and incoming_hsid != prev_slot
+            and not same_identity_pre_sanitized_upgrade
+        ):
+            legacy_hsid_mismatch = True
+            if prev_uuid:
+                try:
+                    from _session_lookup import _has_matching_agy_pending_notice
+
+                    if _has_matching_agy_pending_notice(incoming_hsid, prev_slot, prev_uuid):
+                        legacy_hsid_mismatch = False
+                except Exception:
+                    pass
+        has_legacy_slot_collision = bool(
+            not prev_hsid
+            and prev_slot
+            and (
+                legacy_hsid_mismatch
+                or (
+                    not incoming_hsid
+                    and req_slot
+                    and prev_slot != req_slot
+                    and _slot_filename(prev_slot) == _slot_filename(req_slot)
+                    and (changes_identity or (args.merge and req_slot != _slot_suffix(prev_slot)))
+                )
+            )
+        )
+        has_owner_collision = bool(
+            (prev_hsid and eff_incoming_owner and eff_incoming_owner!=prev_hsid)
+            or has_legacy_slot_collision
+        )
+        if has_owner_collision and not prev_inactive and prev_uuid and prev_csid:
+            slot_is_idle=False
+            check_slot=prev_slot or req_slot
+            if check_slot:
+                try:
+                    from _session_lookup import resolve_proof_session_file
+                    from binding_activity import is_idle
+                    proof_p=resolve_proof_session_file(check_slot)
+                    if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):
+                        slot_is_idle=True
+                except Exception:
+                    slot_is_idle=False
+            if not slot_is_idle:
+                owner_label=prev_hsid or prev_slot
+                op_label="merge" if args.merge else "write"
+                print(f"session_cache.py: refusing {op_label} onto slot {slot!r} owned by " f"active conversation {owner_label!r}",file=sys.stderr,)
+                result_code=4
+                return None
         if args.merge:
+            if has_owner_collision:
+                existing={}
+                prev_uuid=""
+                prev_csid=""
+                prev_bound_at=None
+                prev_inactive=False
+                prev_hsid=""
+                prev_slot=""
+            if (
+                not incoming_has_hsid
+                and prev_hsid
+                and not eff_incoming_owner
+                and (
+                    (new_u_probe and new_u_probe!=prev_uuid)
+                    or (new_c_probe and new_c_probe != prev_csid)
+                )
+            ):
+                existing.pop("host_session_id",None)
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
             # slot file from before S11/S20 may carry a real continuity_token
             # at rest. Without this strip, the token-rejection check below
@@ -412,7 +523,17 @@ def cmd_set(args: argparse.Namespace) -> int:
             return None
 
         if args.stamp:
-            payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+            now_iso=datetime.now(timezone.utc).isoformat()
+            payload["updated_at"]=now_iso
+            new_uuid=str(payload.get("uuid")or "").strip()
+            new_csid=str(payload.get("client_session_id")or "").strip()
+            identity_changed=bool((new_uuid and new_uuid!=prev_uuid)or(new_csid and new_csid!=prev_csid))
+            restored_from_inactive=bool(prev_inactive and payload.get("prior_process")is not True)
+            if not incoming_has_bound_at:
+                if identity_changed or restored_from_inactive:
+                    payload["bound_at"]=now_iso
+                elif isinstance(prev_bound_at,str)and prev_bound_at.strip():
+                    payload["bound_at"]=prev_bound_at
         return payload
 
     def mirror_error(home_path: Path, exc: Exception) -> None:
@@ -466,8 +587,142 @@ def cmd_clear(args: argparse.Namespace) -> int:
             path.unlink(missing_ok=True)
         return 0
 
-    home_path = _cache_path("session", Path.home(), slot) if slot else None
-    clear_session_cache(path, home_path=home_path)
+    home_dir=Path.home()
+    home_path=_cache_path("session",home_dir,slot) if slot else None
+    raw_slot=slot.strip() if isinstance(slot,str) else ""
+    safe_slot=_slot_suffix(raw_slot) if raw_slot else ""
+
+    def _locked_owner_guard(locked_home:Path|None,locked_ws:Path)->str|None:
+        if not raw_slot or not safe_slot:
+            return None
+        auth_cand = (
+            locked_home
+            if (locked_home is not None and locked_home.exists())
+            else (locked_ws if locked_ws.exists() else None)
+        )
+        if auth_cand is None:
+            return None
+        rec=_read_json(auth_cand)
+        rec_hsid=str(rec.get("host_session_id") or "").strip()
+        rec_slot=str(rec.get("slot") or "").strip()
+        if rec_hsid and _slot_suffix(rec_hsid)==safe_slot:
+            if rec_hsid!=raw_slot:
+                return rec_hsid
+            return None
+        if rec_slot and _slot_suffix(rec_slot)==safe_slot and rec_slot!=raw_slot:
+            return rec_slot
+        return None
+
+    sub_proofs_cleared = True
+
+    def _clear_sub_proofs_locked() -> None:
+        nonlocal sub_proofs_cleared
+        if not (raw_slot and safe_slot):
+            return
+        try:
+            from _session_lookup import clear_subagent_session_proofs
+
+            sub_proofs_cleared = bool(
+                clear_subagent_session_proofs(raw_slot, home=home_dir)
+            )
+        except Exception:
+            sub_proofs_cleared = False
+
+    conflict_owner = clear_session_cache(
+        path,
+        home_path=home_path,
+        owner_guard=_locked_owner_guard if (raw_slot and safe_slot) else None,
+        on_cleared_locked=_clear_sub_proofs_locked if (raw_slot and safe_slot) else None,
+    )
+    outcomes_cleared = True
+    if raw_slot and safe_slot:
+        cfg_outcomes=os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
+        outcomes_root = (
+            Path(cfg_outcomes).expanduser().resolve()
+            if cfg_outcomes
+            else home_dir / CACHE_DIR / "test-outcomes"
+        )
+        if not conflict_owner:
+            try:
+                (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+        inj_digest=hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
+        try:
+            (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}-{inj_digest}.json").unlink(
+                missing_ok=True
+            )
+        except OSError:
+            pass
+        inj_path = (
+            home_dir
+            / CACHE_DIR
+            / "agy-pretool-inject"
+            / f"inj-{safe_slot}-{inj_digest}.json"
+        )
+        if os.path.lexists(inj_path):
+            try:
+                from stop_hook_event import (
+                    _close_agy_pretool_lock_fd,
+                    _open_agy_pretool_lock_fd,
+                )
+
+                inj_lfd = _open_agy_pretool_lock_fd(inj_path, timeout_s=0.5)
+                if inj_lfd is not None:
+                    try:
+                        inj_path.unlink(missing_ok=True)
+                    finally:
+                        _close_agy_pretool_lock_fd(inj_lfd)
+                else:
+                    outcomes_cleared = False
+            except Exception:
+                try:
+                    inj_path.unlink(missing_ok=True)
+                except OSError:
+                    outcomes_cleared = False
+        if os.path.lexists(outcomes_root):
+            if os.path.islink(outcomes_root) or not os.path.isdir(outcomes_root):
+                outcomes_cleared = False
+            else:
+                try:
+                    from test_outcomes import _disabled_sidecar_lock, _state_lock
+
+                    for host_tag in ("codex", "agy"):
+                        c_digest = hashlib.sha256(
+                            f"{host_tag}:{raw_slot}".encode("utf-8")
+                        ).hexdigest()[:32]
+                        c_path = outcomes_root / f"cursor-{c_digest}.json"
+                        m_path = outcomes_root / f"cursor-{c_digest}.json.disabled"
+                        with _state_lock(c_path, timeout_s=2.0):
+                            c_path.unlink(missing_ok=True)
+                            with _disabled_sidecar_lock(m_path, timeout_s=2.0):
+                                m_path.unlink(missing_ok=True)
+                        if os.path.lexists(c_path) or os.path.lexists(m_path):
+                            outcomes_cleared = False
+                except Exception:
+                    outcomes_cleared = False
+    if conflict_owner:
+        safe_owner = "".join(
+            ch if 32 <= ord(ch) < 127 else "?" for ch in str(conflict_owner)[:128]
+        )
+        print(
+            f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': "
+            f"sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",
+            file=sys.stderr,
+        )
+        return 1
+    if not sub_proofs_cleared:
+        print(
+            f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",
+            file=sys.stderr,
+        )
+        return 1
+    if not outcomes_cleared:
+        print(
+            f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -679,6 +934,71 @@ def _discard_session_snapshot_file(
     return True
 
 
+def consume_snapshot_and_record_subagent_proof(
+    workspace: Path | str | None,
+    raw_slot: str | None,
+    snapshot_id: str | None,
+    client_session_id: str,
+    agent_uuid: str,
+    *,
+    kind: str = "child",
+) -> bool:
+    """Atomically validate clear/owner snapshot under cache locks and persist subagent proof."""
+    snap_id = str(snapshot_id or "").strip()
+    clean_raw_slot = str(raw_slot or "").strip()
+    safe_slot = _slot_suffix(clean_raw_slot)
+    csid_clean = str(client_session_id or "").strip()
+    uuid_clean = str(agent_uuid or "").strip()
+    if not snap_id or not clean_raw_slot or not safe_slot:
+        return False
+    ws_path = _workspace_path(os.fspath(workspace) if workspace is not None else None)
+    snapshot_path = _session_snapshot_path(ws_path, snap_id)
+    snapshot = _read_json(snapshot_path)
+    try:
+        if (
+            snapshot.get("schema_version") != 1
+            or snapshot.get("event_id") != snap_id
+            or _slot_suffix(str(snapshot.get("slot") or "")) != safe_slot
+            or not isinstance(snapshot.get("clear_generation"), int)
+            or isinstance(snapshot.get("clear_generation"), bool)
+            or not isinstance(snapshot.get("mirror_clear_generation"), int)
+            or isinstance(snapshot.get("mirror_clear_generation"), bool)
+            or not csid_clean
+            or not uuid_clean
+        ):
+            return False
+        exp_owner = str(snapshot.get("owner_uuid") or "").strip()
+        path = _cache_path("session", ws_path, safe_slot)
+        home_path = _cache_path("session", Path.home(), safe_slot)
+
+        def _commit_proof(current: dict[str, Any]) -> bool:
+            drv_c = str(current.get("client_session_id") or "").strip()
+            drv_u = str(current.get("uuid") or "").strip()
+            if csid_clean == drv_c or uuid_clean == drv_u:
+                return False
+            from _session_lookup import record_subagent_session_proof
+
+            return bool(
+                record_subagent_session_proof(
+                    clean_raw_slot,
+                    csid_clean,
+                    uuid_clean,
+                    kind=kind,
+                )
+            )
+
+        return run_under_owner_clear_guard(
+            path,
+            home_path=home_path,
+            expected_clear_generation=snapshot["clear_generation"],
+            expected_mirror_clear_generation=snapshot["mirror_clear_generation"],
+            expected_owner_uuid=exp_owner,
+            action=_commit_proof,
+        )
+    finally:
+        snapshot_path.unlink(missing_ok=True)
+
+
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
     slot = _slot_suffix(args.slot.strip())
@@ -687,9 +1007,23 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
-    _, generation, authority_generation = reserve_session_cache_snapshot(
-        path,
-        home_path=home_path,
+    if getattr(args, "read_only", False):
+        current, generation, authority_generation, clear_gen, mirror_clear_gen = (
+            peek_session_cache_snapshot(path, home_path=home_path)
+        )
+    else:
+        current, generation, authority_generation = reserve_session_cache_snapshot(
+            path,
+            home_path=home_path,
+        )
+        clear_gen, mirror_clear_gen = read_session_clear_counters(
+            path,
+            home_path=home_path,
+        )
+    owner_uuid = (
+        str(current.get("uuid") or "").strip()
+        if current.get("prior_process") is not True
+        else ""
     )
     _prune_session_snapshots(workspace)
     snapshot = {
@@ -698,6 +1032,9 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "slot": slot,
         "generation": generation,
         "authority_generation": authority_generation,
+        "clear_generation": clear_gen,
+        "mirror_clear_generation": mirror_clear_gen,
+        "owner_uuid": owner_uuid,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(_session_snapshot_path(workspace, args.event_id), snapshot)
@@ -1018,6 +1355,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snapshot_session.add_argument("--workspace")
     p_snapshot_session.add_argument("--event-id", required=True)
     p_snapshot_session.add_argument("--slot", required=True)
+    p_snapshot_session.add_argument("--read-only", action="store_true")
     p_snapshot_session.add_argument("--echo", action="store_true")
     p_snapshot_session.set_defaults(func=cmd_snapshot_session)
 

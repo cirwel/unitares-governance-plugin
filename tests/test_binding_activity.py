@@ -331,3 +331,35 @@ def test_the_cli_exits_non_zero_when_the_mark_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(binding_activity, "mark", broken)
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(_payload()))
     assert binding_activity.main(["mark", "--workspace", str(tmp_path)]) != 0
+
+
+@pytest.mark.parametrize(
+    "mint_input",
+    [
+        {"force_new": True},
+        {"force_new": True, "spawn_reason": "explicit"},
+        {"force_new": True, "parent_agent_id": "99999999-9999-4999-8999-999999999999", "spawn_reason": "explicit"},
+    ],
+)
+def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mint_input):
+    path, env = _cache(tmp_path, age_s=2 * DAY), _env(tmp_path)
+    new_u, new_c = "22222222-3333-4444-8555-666666666666", "agent-22222222-333-idle-rebound"
+    inner = json.dumps({"success": True, "agent_uuid": new_u, "client_session_id": new_c, "is_new": True})
+    ev = json.dumps({
+        "session_id": SLOT, "tool_use_id": "toolu_idle_mint_1",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": mint_input,
+        "tool_response": {"content": [{"type": "text", "text": inner}]},
+    })
+    for hook in ("pre-governance-call", "post-identity"):
+        res = subprocess.run(
+            [str(PLUGIN_ROOT / "hooks" / hook), "--host", "codex"],
+            input=ev, text=True, capture_output=True, timeout=10, cwd=str(tmp_path), env=env,
+        )
+        assert res.returncode == 0 and (hook != "pre-governance-call" or not _denied(res))
+    cached = json.loads(path.read_text())
+    assert cached["uuid"] == new_u and cached["client_session_id"] == new_c and cached["prior_process"] is False
+    sync_res = _mint(tmp_path, env, "codex", tool="sync_state", tool_input={"response_text": "ok"})
+    assert not _denied(sync_res)
+    assert json.loads(sync_res.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == new_c
+    assert not _denied(_mint(tmp_path, env, "codex", tool="store_finding", tool_input={"client_session_id": new_c, "summary": "ok"}))

@@ -235,6 +235,16 @@ def _transcript(tmp_path, entries, name="session.jsonl"):
     return str(path)
 
 
+def _agy_slot_dir(h, s: str):
+    d = h / ".gemini" / "antigravity" / "brain" / s / ".system_generated" / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _agy_slot_transcript(home, slot: str, entries):
+    return _transcript(_agy_slot_dir(home, slot), entries, name="transcript.jsonl")
+
+
 def _assistant(model):
     return {"type": "assistant", "message": {"model": model, "content": []}}
 
@@ -593,8 +603,9 @@ def test_agy_transcript_identity_recovery_binds_driver_start_session(
     ws = tmp_path / "ws"
     ws.mkdir()
     conv_id = "6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"
-    transcript = _transcript(
-        tmp_path,
+    transcript = _agy_slot_transcript(
+        fake_home,
+        conv_id,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
             {
@@ -713,7 +724,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             ),
         },
     ]
-    transcript = _transcript(tmp_path, turn1_steps)
+    transcript = _agy_slot_transcript(fake_home, conv_id, turn1_steps)
     payload = {"conversationId": conv_id, "transcriptPath": transcript}
     assert stop_hook_event.recover_agy_identity_from_transcript(
         payload, workspace=ws, slot=conv_id
@@ -738,7 +749,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             "content": "No new start_session in turn 2.",
         },
     ]
-    _transcript(tmp_path, turn2_steps)
+    _agy_slot_transcript(fake_home, conv_id, turn2_steps)
     _update_cache_transaction(
         ws, lambda cur: {**cur, "prior_process": True}, conv_id
     )
@@ -769,7 +780,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             "content": "Wakeup response without new onboard.",
         },
     ]
-    _transcript(tmp_path, wakeup_steps)
+    _agy_slot_transcript(fake_home, conv_id, wakeup_steps)
     assert not stop_hook_event.recover_agy_identity_from_transcript(
         payload, workspace=ws, slot=conv_id
     )
@@ -843,7 +854,7 @@ def test_agy_subagent_with_large_prompt_and_current_turn_upgrade(
             ),
         },
     ]
-    long_transcript = _transcript(long_dir, entries)
+    long_transcript = _agy_slot_transcript(fake_home, conv_id, entries)
     from scripts._session_lookup import load_usable_session_for_hook
     from scripts.binding_activity import mark as mark_binding_activity, touch as touch_binding_activity
     from scripts.onboard_helper import _update_cache_transaction
@@ -1331,8 +1342,9 @@ def test_agy_mid_turn_system_messages_do_not_split_turn_or_drop_earlier_onboard(
     uuid = "77777777-7777-4777-8777-777777777777"
     csid = "agent-77777777-midturn"
 
-    transcript = _transcript(
-        tmp_path,
+    transcript = _agy_slot_transcript(
+        fake_home,
+        conv_id,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "implement feature"},
             {
@@ -1417,8 +1429,9 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     uuid_pre = "88888888-8888-4888-8888-888888888888"
     csid_pre = "agent-88888888-preamble"
 
-    unflushed_preamble = _transcript(
-        preamble_dir,
+    unflushed_preamble = _agy_slot_transcript(
+        fake_home,
+        conv_preamble,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
             {
@@ -1444,8 +1457,9 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     assert ev_empty.tool_count == 0
     assert ev_empty.tool_names == ()
 
-    _transcript(
-        preamble_dir,
+    _agy_slot_transcript(
+        fake_home,
+        conv_preamble,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
             {
@@ -1489,8 +1503,9 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     conv_ckpt = "conv-checkpoint"
     uuid_ckpt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     csid_ckpt = "agent-aaaaaaaa-ckpt"
-    ckpt_transcript = _transcript(
-        ckpt_dir,
+    ckpt_transcript = _agy_slot_transcript(
+        fake_home,
+        conv_ckpt,
         [
             {"step_index": 10, "type": "USER_INPUT", "content": "long refactored turn"},
             {
@@ -1588,8 +1603,9 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
     swarm_blocked_dir = tmp_path / "swarm_blocked"
     swarm_blocked_dir.mkdir()
     conv_blocked = "conv-swarm-blocked"
-    swarm_blocked_tx = _transcript(
-        swarm_blocked_dir,
+    swarm_blocked_tx = _agy_slot_transcript(
+        fake_home,
+        conv_blocked,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "/swarm run"},
             {
@@ -1796,8 +1812,9 @@ def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(
     conv_block = "conv-planner-stop-block"
     uuid_blk = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
     csid_blk = "agent-cccccccc-blk"
-    block_tx = _transcript(
-        block_dir,
+    block_tx = _agy_slot_transcript(
+        fake_home,
+        conv_block,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "finish task"},
             {
@@ -2201,8 +2218,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     after_gen_dir = tmp_path / "after_generic"
     after_gen_dir.mkdir()
     conv_ag = "conv-after-generic"
-    after_gen_tx = _transcript(
-        after_gen_dir,
+    after_gen_tx = _agy_slot_transcript(
+        fake_home,
+        conv_ag,
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "start"},
             {
@@ -3497,10 +3515,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     #         candidates when corruption hid an earlier step;
     #     (e) existing unreadable transcript (os.lstat succeeds) or cache-commit error
     #         returns rc=3, whereas ENOENT / malformed hint / missing path returns rc=4.
-    trailing_ok_dir = tmp_path / "trailing_missing_non_onboard"
-    trailing_ok_dir.mkdir()
-    trailing_ok_tx = _transcript(
-        trailing_ok_dir,
+    trailing_ok_tx = _agy_slot_transcript(
+        fake_home,
+        "conv-trailing-ok",
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "go"},
             {
@@ -3589,7 +3606,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     #   seeing from turn start;
     # - already-bound live slot commits an explicit lineage-authorized switch (rc=0).
     monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024)
-    trunc_recover_tx = tmp_path / "trunc_recover_valid.jsonl"
+    trunc_recover_tx = _agy_slot_dir(fake_home, "conv-trunc-recover") / "transcript.jsonl"
     tr_tail = (
         json.dumps(
             {
@@ -3645,7 +3662,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         },
         bound_trunc_slot,
     )
-    trunc_switch_tx = tmp_path / "trunc_lineage_switch.jsonl"
+    trunc_switch_tx = _agy_slot_dir(fake_home, bound_trunc_slot) / "transcript.jsonl"
     tr_switch_tail = (
         json.dumps(
             {
@@ -3780,10 +3797,14 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             == 4
         )
 
-    clean_cand_dir = tmp_path / "clean_cand_err_commit"
-    clean_cand_dir.mkdir()
-    clean_cand_tx = _transcript(
-        clean_cand_dir,
+    # Blocking $HOME/.unitares as a regular file triggers OSError on the authority
+    # cache path inside _update_cache_transaction -> returns rc=3 (inconclusive).
+    blocked_home = tmp_path / "blocked_home"
+    blocked_home.mkdir()
+    (blocked_home / ".unitares").write_text("not a directory")
+    clean_cand_tx = _agy_slot_transcript(
+        blocked_home,
+        "conv-commit-err",
         [
             {"step_index": 0, "type": "USER_INPUT", "content": "go"},
             {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
@@ -3791,11 +3812,6 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
         ],
     )
-    # Blocking $HOME/.unitares as a regular file triggers OSError on the authority
-    # cache path inside _update_cache_transaction -> returns rc=3 (inconclusive).
-    blocked_home = tmp_path / "blocked_home"
-    blocked_home.mkdir()
-    (blocked_home / ".unitares").write_text("not a directory")
     monkeypatch.setenv("HOME", str(blocked_home))
     assert (
         stop_hook_event.main(

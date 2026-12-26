@@ -32,6 +32,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -413,6 +414,7 @@ def run_onboard(
     bootstrap: bool = False,
     host_harness: str | None = None,
     host_session_id: str | None = None,
+    raw_host_session_id:str|None=None,
     host_session_dir: Path | None = None,
     post_json: Callable[[str, dict, float, str | None], dict] = _post_json,
     read_cache: Callable[..., dict] = _read_cache,
@@ -445,11 +447,97 @@ def run_onboard(
     """
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
+    raw_req_candidate=(raw_host_session_id or host_session_id or "").strip()
+    if len(raw_req_candidate) > 256 or any(ord(ch) < 32 or ord(ch)==127 for ch in raw_req_candidate):
+        clean_req_hsid=""
+    else:
+        clean_req_hsid=raw_req_candidate
+    has_hook_harness=bool((host_harness or "").strip())
+
+    def _is_active_slot_collision(cur_cache:Any)->str:
+        if not isinstance(cur_cache,dict):
+            return ""
+        if (cur_cache.get("prior_process") is True or not str(cur_cache.get("uuid") or "").strip()
+            or not str(cur_cache.get("client_session_id") or "").strip()):
+            return ""
+        cur_hsid=str(cur_cache.get("host_session_id") or "").strip()
+        cur_slot=str(cur_cache.get("slot") or "").strip()
+        req_slot=(slot or "").strip()
+        is_agy_harness=(host_harness or "").strip().casefold() in ("antigravity","agy")
+        is_codex_fallback_slot = bool(
+            re.fullmatch(
+                r"codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}",
+                cur_slot,
+            )
+        )
+        agy_pending_notice_ok = False
+        if is_agy_harness and clean_req_hsid and cur_slot:
+            try:
+                from _session_lookup import _has_matching_agy_pending_notice
+
+                agy_pending_notice_ok = bool(
+                    _has_matching_agy_pending_notice(
+                        clean_req_hsid,
+                        cur_slot,
+                        str(cur_cache.get("uuid") or "").strip(),
+                    )
+                )
+            except Exception:
+                agy_pending_notice_ok = False
+        if cur_hsid:
+            if clean_req_hsid:
+                if cur_hsid==clean_req_hsid:
+                    return ""
+            elif not (has_hook_harness and not force_new) and req_slot == cur_hsid:
+                return ""
+            owner_id=cur_hsid
+        elif (
+            cur_slot
+            and not agy_pending_notice_ok
+            and (not req_slot or _slot_filename(cur_slot) == _slot_filename(req_slot))
+            and (
+                (clean_req_hsid and cur_slot != clean_req_hsid)
+                or (
+                    (has_hook_harness or bool(clean_req_hsid))
+                    and not is_codex_fallback_slot
+                    and ("_" in cur_slot or len(cur_slot) >= 64)
+                )
+                or (not clean_req_hsid and not is_codex_fallback_slot and has_hook_harness and not force_new)
+                or (req_slot and cur_slot != req_slot)
+            )
+        ):
+            owner_id=cur_slot
+        else:
+            return ""
+        check_slot=cur_slot or req_slot
+        if check_slot:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle
+
+                proof_p=resolve_proof_session_file(check_slot)
+                if proof_p is not None and is_idle(proof_p, check_slot, str(cur_cache.get("uuid") or "").strip(),
+                    str(cur_cache.get("client_session_id") or "").strip(),):
+                    return ""
+            except Exception:
+                pass
+        return owner_id
+
+    if native_cache_io and (clean_req_hsid or (has_hook_harness and not force_new)):
+        peek_cache,_=_update_cache_transaction(workspace,lambda _cur:None,slot)
+        colliding_hsid=_is_active_slot_collision(peek_cache)
+        if colliding_hsid:
+            return {"status":"slot_collision","error":f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",}
+
     initial_generation: CacheGenerationToken | None = None
     if native_cache_io:
         cache, initial_generation = _read_cache_snapshot(workspace, slot)
     else:
         cache = read_cache(workspace, slot)
+
+    colliding_hsid=_is_active_slot_collision(cache)
+    if colliding_hsid:
+        return {"status":"slot_collision","error":f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",}
 
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT
@@ -517,6 +605,9 @@ def run_onboard(
     # cached token. The fields stay in the in-process return value so a
     # caller can use them transiently within the same process if needed.
     # S20.3 — mirrors the v2 cache schema enforced by session_cache.py.
+    reported_origin=parsed.get("onboard_origin")
+    origin_str=reported_origin.strip() if isinstance(reported_origin,str) else ""
+    effective_origin=origin_str or str(arguments.get("onboard_origin") or "").strip()
     new_cache = {
         "server_url": server_url,
         "agent_name": agent_name,
@@ -529,11 +620,16 @@ def run_onboard(
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
     }
-    reported_origin = parsed.get("onboard_origin")
-    if isinstance(reported_origin, str) and reported_origin.strip():
+    now_iso=datetime.now(timezone.utc).isoformat()
+    new_cache["cache_bound_at"]=now_iso
+    if clean_req_hsid:
+        new_cache["host_session_id"]=clean_req_hsid
+    if parsed.get("is_new") is not False and effective_origin not in {HARNESS_BACKSTOP_ORIGIN,ORCHESTRATED_RESUME_ORIGIN,}:
+        new_cache["bound_at"]=now_iso
+    if origin_str:
         # Cache only what the server reports, not what this helper requested.
         # The marker is descriptive observability, never an identity proof.
-        new_cache["onboard_origin"] = reported_origin.strip()
+        new_cache["onboard_origin"]=origin_str
         reported_origin_basis = parsed.get("onboard_origin_basis")
         if isinstance(reported_origin_basis, str) and reported_origin_basis.strip():
             new_cache["onboard_origin_basis"] = reported_origin_basis.strip()
@@ -565,6 +661,13 @@ def run_onboard(
             "status": "onboard_superseded",
             "error": "session cache changed while onboarding; newer local state preserved",
         }
+    if not committed_fresh_identity:
+        post_tx_collision=_is_active_slot_collision(new_cache)
+        if post_tx_collision:
+            return {
+                "status": "slot_collision",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
+            }
 
     result = {
         "status": "ok",
@@ -658,6 +761,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory the host session resumes from (the vendor's project "
              "directory). Declared with --host-harness.",
     )
+    parser.add_argument("--raw-host-session-id",default="",help="Unsanitized raw vendor session ID for local slot-collision isolation.",)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
 
@@ -688,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap=args.bootstrap,
         host_harness=(args.host_harness or "").strip() or None,
         host_session_id=(args.host_session_id or "").strip() or None,
+        raw_host_session_id=(args.raw_host_session_id or "").strip() or None,
         host_session_dir=_optional_dir(args.host_session_dir),
     )
     print(json.dumps(result))

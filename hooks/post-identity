@@ -86,7 +86,7 @@ PY
 
 _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
-  [[ -d "${HOME}/.unitares/session-snapshots" ]] || return 0
+  [[ -d "${PWD}/.unitares/session-snapshots" || -d "${HOME}/.unitares/session-snapshots" ]] || return 0
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
@@ -137,6 +137,7 @@ if not isinstance(data, dict):
     _skip("hook_input_not_dict")
 
 tool_name = str(data.get("tool_name") or "")
+_tool_event_id = str(data.get("tool_use_id") or data.get("tool_call_id") or "").strip()
 
 # Primary import block matches origin/master so identity caching never breaks
 # even if optional stale_binding helpers are unavailable.
@@ -199,7 +200,15 @@ def _inline_unwrap_use_tool(outer_flat):
     else:
         raise ValueError("invalid arguments")
     inner_flat = _inline_flatten(inner_dict)
-    for pk in ("client_session_id", "agent_uuid", "continuity_token"):
+    skip_aid = target in {
+        "bind_session", "search_knowledge_graph", "search_shared_memory", "dialectic",
+        "request_review", "request_dialectic_review", "submit_thesis", "submit_antithesis",
+        "submit_synthesis", "get_dialectic_session", "list_dialectic_sessions", "agent",
+        "archive_agent", "delete_agent", "list_agents", "detect_stuck_agents",
+        "archive_old_test_agents", "operator_resume_agent", "dashboard",
+    } or (target == "knowledge" and str(inner_flat.get("action") or "").strip().casefold() in {"search", "list", "stats", "details", "get"})
+    chk_keys = ("client_session_id", "agent_uuid", "continuity_token") if skip_aid else ("client_session_id", "agent_uuid", "continuity_token", "agent_id")
+    for pk in chk_keys:
         ov = outer_flat.get(pk)
         iv = inner_flat.get(pk)
         has_ov = ov is not None and not (isinstance(ov, str) and not ov.strip())
@@ -207,10 +216,13 @@ def _inline_unwrap_use_tool(outer_flat):
         if has_ov and has_iv and (not isinstance(ov, str) or not isinstance(iv, str) or ov.strip() != iv.strip()):
             raise ValueError("conflicting proof")
     merged = dict(inner_flat)
-    ov_csid = outer_flat.get("client_session_id")
-    has_ov_csid = ov_csid is not None and not (isinstance(ov_csid, str) and not ov_csid.strip())
-    if "client_session_id" not in merged and has_ov_csid:
-        merged["client_session_id"] = ov_csid
+    for fk in ("client_session_id", "continuity_token", "agent_id"):
+        if fk == "agent_id" and skip_aid:
+            continue
+        ov_f = outer_flat.get(fk)
+        has_ov_f = ov_f is not None and not (isinstance(ov_f, str) and not ov_f.strip())
+        if fk not in merged and has_ov_f:
+            merged[fk] = ov_f
     return target, merged
 
 _flatten_fn = _inline_flatten
@@ -290,8 +302,49 @@ else:
     suffix = raw_suffix
     _effective_input = _outer_input
 
-if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
-    print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+_early_spawn_reason = str(_effective_input.get("spawn_reason") or "").strip().lower()
+if _early_spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}:
+    if suffix in ("onboard", "start_session"):
+        try:
+            from _session_lookup import (
+                _raw_nonconflicting_hook_slot,
+                colliding_slot_owner_for_hook,
+                extract_subagent_mint_proof,
+            )
+            from session_cache import consume_snapshot_and_record_subagent_proof
+
+            _sub_slot = _raw_nonconflicting_hook_slot(raw_stdin)
+            if _sub_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
+                _sub_proof = extract_subagent_mint_proof(data.get("tool_response"))
+                _p_c, _p_u = _sub_proof if _sub_proof is not None else ("", "")
+                consume_snapshot_and_record_subagent_proof(
+                    os.getcwd(),
+                    _sub_slot,
+                    _tool_event_id,
+                    _p_c,
+                    _p_u,
+                    kind="child",
+                )
+        except Exception:
+            pass
+        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+        sys.exit(0)
+    if _early_spawn_reason == "subagent":
+        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+    else:
+        print("__SKIP__:child_spawn_reason_not_cached")
+    sys.exit(0)
+
+_raw_sid_top = data.get("session_id")
+_raw_cid_top = data.get("conversationId")
+if (
+    isinstance(_raw_sid_top, str)
+    and _raw_sid_top.strip()
+    and isinstance(_raw_cid_top, str)
+    and _raw_cid_top.strip()
+    and _raw_sid_top.strip() != _raw_cid_top.strip()
+):
+    print("__SKIP_NO_SNAPSHOT__:conflicting_vendor_session_ids")
     sys.exit(0)
 
 try:
@@ -301,28 +354,204 @@ except Exception:
     session_id = ""
 
 resp = data.get("tool_response")
-if isinstance(resp, dict) and "result" in resp and "success" not in resp and isinstance(resp.get("result"), (dict, list)):
-    resp = resp.get("result")
-# Claude Code delivers MCP tool responses in two observed shapes:
-#   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
-#   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
-# Accept either (plus `tool_response.result` wrappers). Empirically (2026-04-19)
-# Claude Code sends shape 2 for MCP tools; the previous dict-only check bailed
-# silently on every onboard and never wrote the session cache.
+_outer_uuids = set()
+_outer_csids = set()
+_outer_created = False
+_outer_not_new = False
+_outer_weak_assurance = False
+_outer_resumed_false = False
+
+
+def _scan_outer_env(d_env):
+    global _outer_created, _outer_not_new, _outer_weak_assurance, _outer_resumed_false
+    if not isinstance(d_env, dict):
+        return set(), set()
+    c_env = d_env.get("raw_governance") if isinstance(d_env.get("raw_governance"), dict) else {}
+    if ("bound_identity" in d_env and d_env["bound_identity"] is not None and not isinstance(d_env["bound_identity"], dict)) or (
+        "bound_identity" in c_env and c_env["bound_identity"] is not None and not isinstance(c_env["bound_identity"], dict)
+    ):
+        _skip("malformed_outer_identity_type")
+    bi_e = d_env.get("bound_identity") if isinstance(d_env.get("bound_identity"), dict) else {}
+    cbi_e = c_env.get("bound_identity") if isinstance(c_env.get("bound_identity"), dict) else {}
+    surf_e = d_env.get("surface_context") if isinstance(d_env.get("surface_context"), dict) else {}
+    csurf_e = c_env.get("surface_context") if isinstance(c_env.get("surface_context"), dict) else {}
+    st_eo = str(d_env.get("identity_status") or "").strip().lower()
+    st_ec = str(c_env.get("identity_status") or "").strip().lower()
+    if st_eo and st_ec and st_eo != st_ec:
+        _skip("conflicting_identity_status")
+    st_o = st_eo or st_ec
+    if (
+        d_env.get("isError") is True
+        or d_env.get("is_error") is True
+        or c_env.get("isError") is True
+        or c_env.get("is_error") is True
+        or d_env.get("refused") is True
+        or c_env.get("refused") is True
+        or d_env.get("success") is False
+        or c_env.get("success") is False
+        or d_env.get("resume_failed") is True
+        or c_env.get("resume_failed") is True
+        or "Err" in d_env
+        or "Err" in c_env
+        or bool(d_env.get("credentials_withheld") or c_env.get("credentials_withheld"))
+        or bool(d_env.get("archived") or c_env.get("archived"))
+        or d_env.get("bound") is False
+        or c_env.get("bound") is False
+        or d_env.get("rebound") is False
+        or c_env.get("rebound") is False
+        or bool(d_env.get("rebind_refused") or c_env.get("rebind_refused"))
+        or isinstance(d_env.get("unbound_reason"), dict)
+        or isinstance(c_env.get("unbound_reason"), dict)
+        or bool(str(surf_e.get("resume_rejected_reason") or "").strip())
+        or bool(str(csurf_e.get("resume_rejected_reason") or "").strip())
+        or st_eo in ("unbound", "archived")
+        or st_ec in ("unbound", "archived")
+        or str(d_env.get("status") or "").strip().lower() in ("rebind_refused", "duplicate_mint_refused", "refused", "error")
+        or str(c_env.get("status") or "").strip().lower() in ("rebind_refused", "duplicate_mint_refused", "refused", "error")
+        or any(bool(str(v or "").strip()) for v in (d_env.get("error"), c_env.get("error"), d_env.get("error_code"), c_env.get("error_code")))
+    ):
+        _skip("outer_envelope_failed")
+    for s_e, k_e in (
+        (d_env, "agent_uuid"),
+        (d_env, "uuid"),
+        (c_env, "agent_uuid"),
+        (c_env, "uuid"),
+        (bi_e, "agent_uuid"),
+        (bi_e, "uuid"),
+        (cbi_e, "agent_uuid"),
+        (cbi_e, "uuid"),
+        (d_env, "client_session_id"),
+        (c_env, "client_session_id"),
+        (bi_e, "client_session_id"),
+        (cbi_e, "client_session_id"),
+    ):
+        if k_e in s_e and s_e[k_e] is not None and not isinstance(s_e[k_e], str):
+            _skip("malformed_outer_identity_type")
+    loc_u = set()
+    loc_c = set()
+    for u_e in (
+        d_env.get("agent_uuid"),
+        d_env.get("uuid"),
+        c_env.get("agent_uuid"),
+        c_env.get("uuid"),
+        bi_e.get("agent_uuid"),
+        bi_e.get("uuid"),
+        cbi_e.get("agent_uuid"),
+        cbi_e.get("uuid"),
+    ):
+        if isinstance(u_e, str) and u_e.strip():
+            _outer_uuids.add(u_e.strip())
+            loc_u.add(u_e.strip())
+    for c_e in (
+        d_env.get("client_session_id"),
+        c_env.get("client_session_id"),
+        bi_e.get("client_session_id"),
+        cbi_e.get("client_session_id"),
+    ):
+        if isinstance(c_e, str) and c_e.strip():
+            _outer_csids.add(c_e.strip())
+            loc_c.add(c_e.strip())
+    if d_env.get("is_new") is True or c_env.get("is_new") is True or st_o == "created":
+        _outer_created = True
+    if d_env.get("is_new") is False or c_env.get("is_new") is False or d_env.get("resumed") is True or c_env.get("resumed") is True or st_o == "resumed":
+        _outer_not_new = True
+    if d_env.get("resumed") is False or c_env.get("resumed") is False:
+        _outer_resumed_false = True
+    id_ctx_e = d_env.get("identity_context") if isinstance(d_env.get("identity_context"), dict) else {}
+    cid_ctx_e = c_env.get("identity_context") if isinstance(c_env.get("identity_context"), dict) else {}
+    for a_e in (
+        d_env.get("identity_assurance"),
+        c_env.get("identity_assurance"),
+        id_ctx_e.get("identity_assurance"),
+        cid_ctx_e.get("identity_assurance"),
+    ):
+        if isinstance(a_e, dict) and (
+            a_e.get("caller_proven") is False
+            or str(a_e.get("proof_origin") or "").strip().lower() == "server_inferred"
+            or str(a_e.get("tier") or "").strip().lower() == "weak"
+        ):
+            _outer_weak_assurance = True
+    return loc_u, loc_c
+
+
+for _ in range(3):
+    if not isinstance(resp, dict):
+        break
+    _scan_outer_env(resp)
+    if "result" in resp and "success" not in resp and isinstance(resp.get("result"), (dict, list)):
+        resp = resp.get("result")
+        continue
+    if "Ok" in resp and "success" not in resp and isinstance(resp.get("Ok"), (dict, list)):
+        resp = resp.get("Ok")
+        continue
+    break
+if isinstance(resp, dict):
+    _scan_outer_env(resp)
+
+_cand_dicts = []
+if isinstance(resp, dict) and isinstance(resp.get("structuredContent"), dict):
+    _cand_dicts.append(resp["structuredContent"])
 parts = None
 if isinstance(resp, list):
     parts = resp
-elif isinstance(resp, dict) and "content" in resp and "success" not in resp:
-    parts = resp.get("content") or []
-if parts and isinstance(parts[0], dict):
-    text = parts[0].get("text") or ""
-    try:
-        resp = json.loads(text)
-    except Exception:
-        resp = {}
-
-if not isinstance(resp, dict):
+elif isinstance(resp, dict) and "content" in resp:
+    _raw_content = resp.get("content")
+    if isinstance(_raw_content, list):
+        parts = _raw_content
+    elif _raw_content is not None and "success" not in resp:
+        _skip("malformed_content_list")
+if isinstance(parts, list):
+    for _part in parts:
+        if not isinstance(_part, dict):
+            if isinstance(resp, dict) and "success" in resp and any(
+                k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
+            ):
+                parts = None
+                break
+            _skip("malformed_content_part")
+        if _part.get("isError") is True or _part.get("is_error") is True:
+            _skip("content_part_error")
+        _raw_ptxt = _part.get("text")
+        if isinstance(_raw_ptxt, str) and _raw_ptxt.strip():
+            _ptxt = _raw_ptxt.strip()
+            if not (_ptxt.startswith("{") and _ptxt.endswith("}")):
+                if isinstance(resp, dict) and "success" in resp and any(
+                    k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
+                ):
+                    continue
+                if "{" in _ptxt or not _cand_dicts:
+                    _skip("response_not_dict")
+                continue
+            try:
+                _pdec = json.loads(_ptxt)
+            except Exception:
+                _skip("response_not_dict")
+            if not isinstance(_pdec, dict):
+                _skip("response_not_dict")
+            _cand_dicts.append(_pdec)
+if isinstance(resp, dict) and (
+    (not _cand_dicts and ("content" not in resp and "structuredContent" not in resp))
+    or ("success" in resp and any(k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")))
+):
+    _cand_dicts.append({k: v for k, v in resp.items() if k not in ("content", "structuredContent")})
+if not _cand_dicts:
     _skip("response_not_dict")
+
+_rep_uuid_sets = set()
+_rep_csid_sets = set()
+for _cd in _cand_dicts:
+    _cu, _cc = _scan_outer_env(_cd)
+    if len(_cu) > 1:
+        _skip("conflicting_outer_uuid")
+    if len(_cc) > 1:
+        _skip("conflicting_outer_csid")
+    _rep_uuid_sets.add(tuple(sorted(_cu)))
+    _rep_csid_sets.add(tuple(sorted(_cc)))
+if len(_rep_uuid_sets) > 1:
+    _skip("conflicting_outer_uuid")
+if len(_rep_csid_sets) > 1:
+    _skip("conflicting_outer_csid")
+resp = _cand_dicts[0]
 
 # Friendly workflow tools wrap the canonical response under raw_governance and
 # lift only the fields intended for the common agent path. Keep accepting the
@@ -330,6 +559,13 @@ if not isinstance(resp, dict):
 canonical = resp.get("raw_governance")
 if not isinstance(canonical, dict):
     canonical = {}
+if (
+    resp.get("isError") is True
+    or resp.get("is_error") is True
+    or canonical.get("isError") is True
+    or canonical.get("is_error") is True
+):
+    _skip("outer_envelope_failed")
 
 response_success = resp.get("success")
 if response_success is None:
@@ -360,7 +596,9 @@ uuid_val = (
     or resp.get("uuid")
     or canonical.get("agent_uuid")
     or canonical.get("uuid")
+    or bound_identity.get("agent_uuid")
     or bound_identity.get("uuid")
+    or canonical_bound_identity.get("agent_uuid")
     or canonical_bound_identity.get("uuid")
 )
 if not uuid_val:
@@ -376,13 +614,43 @@ if not uuid_val:
 # Missing caller role evidence therefore cannot turn a subagent result into the
 # driver's identity.
 _existing = {}
+_colliding_owner = ""
+_raw_vendor_sid = ""
 try:
-    from _session_lookup import load_authoritative_session_for_hook
+    from _session_lookup import (
+        colliding_slot_owner_for_hook,
+        load_authoritative_session_for_hook,
+    )
+    from _slot_from_stdin import raw_vendor_session_id_from_payload
+    _colliding_owner = str(colliding_slot_owner_for_hook(raw_stdin) or "").strip()
+    _raw_vendor_sid = str(raw_vendor_session_id_from_payload(raw_stdin) or "").strip()
     _existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
 except Exception:
+    _colliding_owner = ""
+    _raw_vendor_sid = ""
     _existing = {}
+if _colliding_owner:
+    _skip("slot_collision_active_owner")
 _cached_uuid = str(_existing.get("uuid") or "").strip()
 _cached_csid = str(_existing.get("client_session_id") or "").strip()
+_slot_idle_post = False
+if (
+    _existing.get("prior_process") is not True
+    and bool(_cached_uuid)
+    and bool(_cached_csid)
+):
+    try:
+        from _session_lookup import _extract_slot, resolve_proof_session_file
+        from binding_activity import is_idle as _post_is_idle
+
+        _idle_slot = _extract_slot(raw_stdin) or session_id
+        _idle_proof_p = resolve_proof_session_file(_idle_slot) if _idle_slot else None
+        if _idle_proof_p is not None:
+            _slot_idle_post = bool(
+                _post_is_idle(_idle_proof_p, _idle_slot, _cached_uuid, _cached_csid)
+            )
+    except Exception:
+        _slot_idle_post = False
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
 _current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
 _slot_is_server_rejected = (
@@ -402,12 +670,22 @@ _positive_mint = (
     or _identity_status == "created"
 )
 _resumed = (
-    resp.get("is_new") is False
+    _outer_not_new
+    or resp.get("is_new") is False
     or canonical.get("is_new") is False
     or resp.get("resumed") is True
     or canonical.get("resumed") is True
     or _identity_status == "resumed"
 )
+if (_positive_mint or _outer_created) and _resumed:
+    _skip("contradictory_mint_resume_flags")
+if _outer_resumed_false and not _positive_mint:
+    _skip("response_not_resumed")
+if not isinstance(uuid_val, str) or not uuid_val.strip():
+    _skip("malformed_uuid_in_response")
+uuid_val = uuid_val.strip()
+if any(u != uuid_val for u in _outer_uuids):
+    _skip("conflicting_outer_uuid")
 
 if suffix == "bind_session" and (
     resp.get("bound") is False
@@ -428,6 +706,7 @@ if suffix == "bind_session" and (
 # stay on the spawn_reason guard: a fresh mint by this session IS the
 # session's identity.
 _declared_successor = False
+_resume_uuid_mismatch = False
 if suffix in ("identity", "bind_session"):
     # A new process may inherit the predecessor's lineage anchor and make one
     # proofless identity() call to establish its own identity. The server marks
@@ -443,15 +722,22 @@ if suffix in ("identity", "bind_session"):
         and _cached_uuid != str(uuid_val)
         and not _inherited_identity_creation
     ):
-        _skip("resume_uuid_mismatch_not_cached")
+        _resume_uuid_mismatch = True
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
     _declared_successor = (
-        _existing.get("prior_process") is True
+        (_existing.get("prior_process") is True or _slot_idle_post)
         and not _resumed
         and _parent == _cached_uuid
         and _spawn_reason in {"explicit", "compaction"}
+        and not _host_subagent_event
+    )
+    _idle_unmarked_replacement = (
+        _slot_idle_post
+        and _positive_mint
+        and _spawn_reason not in {"subagent", "dispatch", "dialectic_reviewer"}
+        and not _host_subagent_event
     )
     _evicted_owner_fresh_mint = (
         _slot_is_server_rejected
@@ -460,22 +746,41 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and _spawn_reason in {"", "new_session"}
         and not _host_subagent_event
     )
-    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint):
+    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint or _idle_unmarked_replacement):
+        _is_child_reason = _spawn_reason in {"dispatch", "dialectic_reviewer"}
+        _is_live_deliberate = (
+            _existing.get("prior_process") is not True
+            and not _slot_idle_post
+            and (_spawn_reason in {"explicit", "compaction"} or _is_child_reason or bool(_parent))
+        )
+        if not _colliding_owner and (
+            _is_live_deliberate
+            or ((_existing.get("prior_process") is True or _slot_idle_post) and _is_child_reason)
+        ):
+            try:
+                from _session_lookup import (
+                    _raw_nonconflicting_hook_slot,
+                    extract_subagent_mint_proof,
+                )
+                from session_cache import consume_snapshot_and_record_subagent_proof
+
+                _live_sub_slot = _raw_nonconflicting_hook_slot(raw_stdin)
+                if _live_sub_slot:
+                    _live_proof = extract_subagent_mint_proof(data.get("tool_response"))
+                    _lp_c, _lp_u = _live_proof if _live_proof is not None else ("", "")
+                    consume_snapshot_and_record_subagent_proof(
+                        os.getcwd(),
+                        _live_sub_slot,
+                        _tool_event_id,
+                        _lp_c,
+                        _lp_u,
+                        kind="child" if _is_child_reason else "co_resident",
+                    )
+                    print("__SKIP_NO_SNAPSHOT__:mint_uuid_mismatch_without_authoritative_lineage")
+                    sys.exit(0)
+            except Exception:
+                pass
         _skip("mint_uuid_mismatch_without_authoritative_lineage")
-
-_resolved_csid = str(_response_field("client_session_id") or "").strip()
-if (
-    not _resolved_csid
-    and suffix == "bind_session"
-    and (resp.get("bound") is True or canonical.get("bound") is True)
-    and bool(_cached_uuid)
-    and str(uuid_val) == _cached_uuid
-    and (_slot_is_server_rejected or not _cached_csid)
-):
-    _resolved_csid = str(_effective_input.get("client_session_id") or "").strip()
-
-if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
-    _skip("bind_session_empty_slot_unverified")
 
 # Server-reported ownership proof for restoring a `server_rejected` slot on a
 # same-UUID rebind. Explicit weak / server-inferred / unproven assurance ALWAYS
@@ -493,7 +798,7 @@ _assurance_dicts = [
     if isinstance(d, dict)
 ]
 _primary_assurance = _assurance_dicts[0] if _assurance_dicts else {}
-_assurance_explicitly_weak = any(
+_assurance_explicitly_weak = _outer_weak_assurance or any(
     d.get("caller_proven") is False
     or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
     or str(d.get("tier") or "").strip().lower() == "weak"
@@ -531,6 +836,199 @@ else:
         )
     )
 
+_creates_new_identity = (
+    (suffix in ("onboard", "start_session") and _positive_mint)
+    or (suffix == "identity" and _identity_status == "created")
+)
+
+def _truthy_id_flag(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+if suffix == "identity":
+    _id_fn = _truthy_id_flag((_effective_input or {}).get("force_new"))
+    _id_res_arg = (
+        _truthy_id_flag((_effective_input or {}).get("resume"))
+        or bool(str((_effective_input or {}).get("continuity_token") or "").strip())
+        or bool(str((_effective_input or {}).get("client_session_id") or "").strip())
+    )
+    _id_name_arg = bool(str((_effective_input or {}).get("name") or "").strip())
+    _id_uuid_arg = (
+        bool(str((_effective_input or {}).get("agent_uuid") or "").strip())
+        or bool(str((_effective_input or {}).get("uuid") or "").strip())
+    )
+    if not _id_fn and not _id_res_arg:
+        if _id_name_arg and not _id_uuid_arg:
+            if not (_positive_mint or _identity_status == "created"):
+                _skip("readonly_identity_name_lookup_not_cached")
+        elif _id_uuid_arg:
+            if not (
+                _positive_mint
+                or _identity_status in ("created", "resumed")
+                or resp.get("resumed") is True
+                or canonical.get("resumed") is True
+                or _server_proven_identity
+            ):
+                _skip("readonly_identity_lookup_not_cached")
+
+_raw_req_csid = (_effective_input or {}).get("client_session_id")
+if _raw_req_csid not in ("", None) and not isinstance(_raw_req_csid, str):
+    _skip("malformed_requested_csid")
+_req_csid = str(_raw_req_csid or "").strip()
+
+_raw_resp_csid = (
+    _response_field("client_session_id")
+    or bound_identity.get("client_session_id")
+    or canonical_bound_identity.get("client_session_id")
+    or ""
+)
+if _raw_resp_csid not in ("", None) and not isinstance(_raw_resp_csid, str):
+    _skip("malformed_csid_in_response")
+_resolved_csid = str(_raw_resp_csid or "").strip()
+if _outer_csids and (not _resolved_csid or any(c != _resolved_csid for c in _outer_csids)):
+    _skip("conflicting_outer_csid")
+
+if _req_csid and _resolved_csid and _resolved_csid != _req_csid:
+    if suffix == "bind_session":
+        _skip("rebind_requested_csid_mismatch")
+    elif suffix == "identity" and not _creates_new_identity:
+        _u_low = uuid_val.lower()
+        _c_low = _resolved_csid.lower()
+        _p12 = f"agent-{_u_low[:12]}" if len(_u_low) >= 12 else ""
+        _canon_ok = bool(
+            _server_proven_identity
+            and (not _p12 or _c_low == _p12 or (_c_low.startswith(_p12 + "-") and len(_c_low) > len(_p12) + 1))
+        )
+        if not _canon_ok:
+            _skip("rebind_requested_csid_mismatch")
+
+
+def _maybe_record_subagent_rebind(sub_kind):
+    if (
+        suffix not in ("identity", "bind_session")
+        or _creates_new_identity
+        or _assurance_explicitly_weak
+        or _colliding_owner
+        or (_cached_uuid and str(uuid_val) == _cached_uuid)
+    ):
+        return False
+    sub_csid = _resolved_csid or (
+        _req_csid
+        if (
+            suffix == "bind_session"
+            and (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
+        else ""
+    )
+    if not sub_csid or (_cached_csid and sub_csid == _cached_csid):
+        return False
+    if suffix == "bind_session":
+        proven_sub_bind = (
+            (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
+    else:
+        proven_sub_bind = bool(
+            _server_proven_identity
+            or (_req_csid and sub_csid == _req_csid and _resumed)
+        )
+    if not proven_sub_bind:
+        return False
+    from _session_lookup import _raw_nonconflicting_hook_slot
+    from session_cache import consume_snapshot_and_record_subagent_proof
+
+    rot_slot = _raw_nonconflicting_hook_slot(raw_stdin)
+    if not rot_slot:
+        return False
+    return bool(
+        consume_snapshot_and_record_subagent_proof(
+            os.getcwd(),
+            rot_slot,
+            _tool_event_id,
+            sub_csid,
+            str(uuid_val),
+            kind=sub_kind or "child",
+        )
+    )
+
+
+if _resume_uuid_mismatch:
+    try:
+        from _session_lookup import check_subagent_session_proof_entry
+
+        _mm_st, _, _mm_kind = check_subagent_session_proof_entry(
+            raw_stdin, "", agent_uuid=str(uuid_val)
+        )
+        if _mm_st == "present" and _maybe_record_subagent_rebind(_mm_kind):
+            print("__SKIP_NO_SNAPSHOT__:resume_uuid_mismatch_not_cached")
+            sys.exit(0)
+    except Exception:
+        pass
+    _skip("resume_uuid_mismatch_not_cached")
+
+if _assurance_explicitly_weak and not _creates_new_identity:
+    if (
+        not _cached_uuid
+        or not _cached_csid
+        or not _resolved_csid
+        or _resolved_csid != _cached_csid
+        or _existing.get("prior_process") is True
+    ):
+        _skip("weak_identity_assurance_not_cached")
+
+if (
+    not _resolved_csid
+    and suffix == "bind_session"
+    and not _assurance_explicitly_weak
+    and (resp.get("bound") is True or canonical.get("bound") is True)
+    and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+    and bool(_cached_uuid)
+    and str(uuid_val) == _cached_uuid
+    and (
+        _slot_is_server_rejected
+        or not _cached_csid
+        or bool(_req_csid)
+    )
+):
+    _resolved_csid = _req_csid
+
+try:
+    from _session_lookup import check_subagent_session_proof_entry
+
+    _check_sub_uuid = (
+        ""
+        if _creates_new_identity or (_cached_uuid and str(uuid_val) == _cached_uuid)
+        else str(uuid_val)
+    )
+    for _cand_sub_csid, _cand_sub_u in (
+        (_req_csid, ""),
+        (_resolved_csid, _check_sub_uuid),
+    ):
+        if _cand_sub_csid or _cand_sub_u:
+            _sub_st, _, _sub_kind_e = check_subagent_session_proof_entry(
+                raw_stdin, _cand_sub_csid, agent_uuid=_cand_sub_u
+            )
+            if _sub_st == "present":
+                if _maybe_record_subagent_rebind(_sub_kind_e):
+                    print("__SKIP_NO_SNAPSHOT__:subagent_proof_not_cached_as_driver")
+                    sys.exit(0)
+                _skip("subagent_proof_not_cached_as_driver")
+            if _sub_st == "unavailable":
+                _skip("subagent_proof_ledger_unavailable")
+except Exception:
+    _skip("subagent_proof_check_failed")
+
+if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
+    _skip("bind_session_empty_slot_unverified")
+if _cached_uuid and str(uuid_val) != _cached_uuid and not _resolved_csid:
+    _skip("replacement_mint_missing_csid")
+
 _was_server_rejected = (
     _slot_is_server_rejected
     and str(uuid_val) == _cached_uuid
@@ -540,16 +1038,12 @@ _proven_rebind_after_rejection = False
 if _was_server_rejected:
     if suffix == "bind_session":
         _proven_rebind_after_rejection = (
-            (resp.get("bound") is True or canonical.get("bound") is True)
+            not _assurance_explicitly_weak
+            and (resp.get("bound") is True or canonical.get("bound") is True)
             and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
         )
     elif suffix in ("identity", "onboard", "start_session"):
         _proven_rebind_after_rejection = _server_proven_identity
-
-_creates_new_identity = (
-    (suffix in ("onboard", "start_session") and _positive_mint)
-    or (suffix == "identity" and _identity_status == "created")
-)
 
 # Guard BEFORE suffix branches so unproven same-UUID responses on ANY tool
 # (including `onboard`/`start_session` omitting `is_new` or returning `is_new=False`)
@@ -593,8 +1087,10 @@ payload = {
     "slot": session_id,
     "schema_version": 2,
 }
+if _raw_vendor_sid:
+    payload["host_session_id"] = _raw_vendor_sid
 if _resolved_csid or not (
-    suffix == "bind_session"
+    not _creates_new_identity
     and _cached_uuid
     and str(uuid_val) == _cached_uuid
     and _cached_csid
@@ -629,6 +1125,8 @@ if suffix in ("onboard", "start_session"):
             _summary.get("onboard_origin_basis") or _canon_summary.get("onboard_origin_basis")
             or _response_field("onboard_origin_basis") or ""
         )
+        if _slot_idle_post and _resolved_csid:
+            _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
     elif _proven_rebind_after_rejection:
         payload["prior_process"] = False
         _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
@@ -647,6 +1145,7 @@ if payload.get("prior_process") is False:
     payload["prior_process_reason"] = ""
     payload["rejected_binding"] = ""
     payload["rejected_host_proc"] = ""
+    payload["rejected_at"] = ""
 
 print(session_id)
 print(_refresh_binding)
