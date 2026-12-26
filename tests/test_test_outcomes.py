@@ -4270,3 +4270,97 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  os.utime(stale_lk,(old_ct,old_ct))
  to._prune_stale_cursor_files(cdir)
  assert not stale_cur.exists() and stale_lk.exists()
+def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import subprocess
+ import time as _time
+ import governance_call_inject as gci
+ import onboard_helper as oh
+ import stop_hook_event as she
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t3_iso=(now_dt-timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t4_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-9999-4999-8999-999999999999"
+ csid_b="agent-b999"
+ repo_root=Path(__file__).resolve().parents[1]
+ # 1. Codex #1: Antigravity denies direct bind_session on colliding slot while allowing owning conversation
+ bs_slot="session_123"
+ _seed_home_slot_cache(tmp_path,bs_slot,uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session.123"})
+ bsb,bst=_trusted_agy_paths(tmp_path,monkeypatch,"session+123")
+ _append(bst,{"step_index":1,"type":"USER_INPUT","user_input":"bs"})
+ bs_coll={"conversationId":"session+123","artifactDirectoryPath":str(bsb),"toolCall":{"name":"mcp_unitares-governance_bind_session","args":{"client_session_id":CSID}}}
+ assert gci._decide_agy(bs_coll,json.dumps(bs_coll))["decision"]=="deny"
+ own_b,own_t=_trusted_agy_paths(tmp_path,monkeypatch,"session.123")
+ _append(own_t,{"step_index":1,"type":"USER_INPUT","user_input":"bs-own"})
+ bs_own={"conversationId":"session.123","artifactDirectoryPath":str(own_b),"toolCall":{"name":"mcp_unitares-governance_bind_session","args":{"client_session_id":"agent-new-csid"}}}
+ assert gci._decide_agy(bs_own,json.dumps(bs_own))["decision"]=="allow"
+ # 2. Codex #2: Same-batch identity reconfirmation does NOT mask genuine server rejection with PreToolUse receipt
+ sb_slot=f"{SLOT}-r49-samebatch"
+ sb_ws=tmp_path/"sb_ws"
+ sb_ws.mkdir()
+ _seed_home_slot_cache(tmp_path,sb_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ sbb,sbt=_trusted_agy_paths(tmp_path,monkeypatch,sb_slot)
+ _append(sbt,{"step_index":1,"type":"USER_INPUT","user_input":"sb"})
+ tfp_sb=she._compute_agy_turn_fp_from_lines(sbt.read_bytes().splitlines(),truncated_at_start=False,transcript_path=str(sbt))
+ she.record_agy_pretool_injection(sb_slot,call_id="sy-rej",tool="sync_state",csid=CSID,turn_fp=tfp_sb)
+ _append(sbt,{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"id-reconf","name":"mcp_unitares-governance_identity","args":{"client_session_id":CSID,"resume":True}},{"id":"sy-rej","name":"mcp_unitares-governance_sync_state","args":{}}]},{"step_index":3,"type":"GENERIC","status":"DONE","completed_at":t1_iso,"content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"identity_assurance":{"tier":"strong","caller_proven":True}})},{"step_index":4,"type":"GENERIC","status":"DONE","completed_at":t2_iso,"content":json.dumps({"success":False,"resume_failed":True,"error":"session_resolve_miss"})})
+ assert she._recover_agy_identity_with_status({"conversationId":sb_slot,"artifactDirectoryPath":str(sbb)},workspace=sb_ws,slot=sb_slot)==she._RECOVER_COMMITTED
+ nxt_sy={"conversationId":sb_slot,"artifactDirectoryPath":str(sbb),"toolCall":{"id":"sy-next","name":"mcp_unitares-governance_sync_state","args":{}}}
+ assert "overwrite" not in gci._decide_agy(nxt_sy,json.dumps(nxt_sy))
+ # 3. Codex #3: Concurrent onboarding winner from colliding conversation returns slot_collision instead of winner UUID
+ conc_slot="session_conc"
+ def _racier_post(_u,_p,*_a):
+  w_res=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="a",model_type="antigravity",workspace=tmp_path,slot=conc_slot,host_harness="antigravity",host_session_id="session.conc",post_json=lambda *_x:{"result":{"success":True,"uuid":UUID,"agent_id":"a","client_session_id":CSID,"is_new":True}})
+  assert w_res["status"]=="ok"
+  return {"result":{"success":True,"uuid":uuid_b,"agent_id":"b","client_session_id":csid_b,"is_new":True}}
+ conc_res=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="b",model_type="antigravity",workspace=tmp_path,slot=conc_slot,host_harness="antigravity",host_session_id="session_conc",post_json=_racier_post)
+ assert conc_res["status"]=="slot_collision" and "uuid" not in conc_res
+ # 4. Codex #4: Intervening unchanged Stop preserves cursor_prefix_sha256 so same-size rewrite is detected
+ rw_slot=f"{SLOT}-r49-rw"
+ _seed_home_slot_cache(tmp_path,rw_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ rwb,rwt=_trusted_agy_paths(tmp_path,monkeypatch,rw_slot)
+ row_a=[{"step_index":1,"type":"USER_INPUT","user_input":"rw"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_rw_a.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}]
+ _append(rwt,*row_a)
+ rw_payload=json.dumps({"conversationId":rw_slot,"artifactDirectoryPath":str(rwb),"workspacePaths":["/workspace"]})
+ rw_posts:list[dict]=[]
+ assert to.run(rw_payload,agent_uuid=UUID,client_session_id=CSID,slot=rw_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rw_posts.append(b),"ok")[1])=="sent"
+ assert to.run(rw_payload,agent_uuid=UUID,client_session_id=CSID,slot=rw_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rw_posts.append(b),"ok")[1])=="skip_nothing_new"
+ row_b=[{"step_index":1,"type":"USER_INPUT","user_input":"rw"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_rw_b.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}]
+ assert len("\n".join(json.dumps(x) for x in row_b)+"\n")==len("\n".join(json.dumps(x) for x in row_a)+"\n")
+ rwt.write_text("\n".join(json.dumps(x) for x in row_b)+"\n",encoding="utf-8")
+ assert to.run(rw_payload,agent_uuid=UUID,client_session_id=CSID,slot=rw_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rw_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in rw_posts]==[["tests/test_rw_a.py"],["tests/test_rw_b.py"]]
+ # 5. Codex #5: Historical target bind followed by historical foreign bind before orchestrated resume
+ ht_slot=f"{SLOT}-r49-hist-tf"
+ _seed_home_slot_cache(tmp_path,ht_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"orchestrated_resume"})
+ ht_tr=_codex_rollout_path(tmp_path,"rollout-r49-ht.jsonl")
+ _append(ht_tr,{"type":"session_meta","payload":{"id":ht_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ht1"}},{"type":"event_msg","timestamp":t0_iso,"payload":{"type":"item_completed","thread_id":ht_slot,"turn_id":"t-ht1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"bound":True})}}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":ht_slot,"turn_id":"t-ht1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"is_new":True})}}})
+ ht_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":ht_slot,"transcript_path":str(ht_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=ht_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(ht_posts.append(b),"ok")[1])=="skip_nothing_new"
+ ht_c2=_codex_cmd("ht-c2","pytest tests/test_post_resume_ok.py -q",code=0,output="1 passed in 0.1s\n",thread_id=ht_slot,timestamp=t4_iso)
+ ht_c2["payload"]["turn_id"]="t-ht2"
+ _append(ht_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ht2"}},ht_c2)
+ assert to.run(json.dumps({"session_id":ht_slot,"transcript_path":str(ht_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=ht_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(ht_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in ht_posts]==[["tests/test_post_resume_ok.py"]]
+ # 6. Codex #6: Delayed failure before an already-resolved pass does not generate phantom second resolution
+ ph_scope="codex:r49:phantom"
+ assert to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=ph_scope,home=tmp_path,cwd="/workspace",now=100.0)["emit"]=="test_failed"
+ v_ph110=to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=ph_scope,home=tmp_path,cwd="/workspace",now=110.0)
+ assert v_ph110["resolved_after_s"]==10.0
+ assert to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=ph_scope,home=tmp_path,cwd="/workspace",now=90.0)["emit"]=="test_failed"
+ v_ph120=to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=ph_scope,home=tmp_path,cwd="/workspace",now=120.0)
+ assert v_ph120["resolved_after_s"] is None
+ # 7. Claude #1-4: _slot_from_stdin --raw-host-session-id, tag norm on colliding slot, and sharded cursor locks
+ raw_cli=subprocess.run([sys.executable,str(repo_root/"scripts"/"_slot_from_stdin.py"),"--raw-host-session-id"],input=json.dumps({"session_id":"session+123"}),text=True,capture_output=True,check=True)
+ assert raw_cli.stdout.strip()=="session+123"
+ tag_coll={"session_id":bs_slot,"tool_name":"mcp__unitares-governance__store_finding","tool_input":{"summary":"s","tags":["Upper_Tag"]}}
+ tag_dec=gci._decide("claude",tag_coll,json.dumps(tag_coll))
+ assert tag_dec is not None and tag_dec["hookSpecificOutput"]["updatedInput"]["tags"]==["upper-tag"] and "client_session_id" not in tag_dec["hookSpecificOutput"]["updatedInput"]
+ c_root=tmp_path/".unitares"/to.CURSOR_DIRNAME
+ assert all(not p.name.endswith(".json.lock") for p in c_root.iterdir())

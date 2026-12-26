@@ -4707,7 +4707,6 @@ def resolve_agy_turn_candidates(
                 ):
                     continue
                 matched_existing = True
-                state_batch_id = cand_batch_int
                 continue
             if tool_name == "identity" and not (
                 candidate.get("_positive_mint") is True

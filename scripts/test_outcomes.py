@@ -79,7 +79,6 @@ from _session_lookup import _slot_filename  # noqa: E402
 from activity_observer import (  # noqa: E402
  _lock_timeout_s,
  _read_state,
- _state_lock,
  _truthy,
  _write_state,
 )
@@ -2915,6 +2914,7 @@ def _save_resolution_ledger(path: Path, ledger: dict[str, float]) -> None:
  except Exception:
   pass
  _prune_stale_resolution_ledgers(path.parent)
+_RESOLVED_LEDGER_PREFIX = "__resolved__:"
 def _apply_ledger_transition(
  ledger: Mapping[str, float],
  *,
@@ -2932,15 +2932,20 @@ def _apply_ledger_transition(
    updated.pop(skey, None)
  if emit_type == "test_failed":
   for skey in scope_keys:
+   res_wm = updated.get(f"{_RESOLVED_LEDGER_PREFIX}{skey}")
+   if res_wm is not None and now_f <= res_wm:
+    continue
    prev_f = updated.get(skey)
    updated[skey] = max(prev_f, now_f) if prev_f is not None else now_f
   return updated, None
  if emit_type == "test_passed":
-  ages = [
-   now_f - updated.pop(skey)
-   for skey in list(scope_keys)
-   if skey in updated and now_f >= updated[skey]
-  ]
+  ages: list[float] = []
+  for skey in list(scope_keys):
+   if skey in updated and now_f >= updated[skey]:
+    ages.append(now_f - updated.pop(skey))
+   res_k = f"{_RESOLVED_LEDGER_PREFIX}{skey}"
+   prev_res = updated.get(res_k)
+   updated[res_k] = max(prev_res, now_f) if prev_res is not None else now_f
   resolved = round(max(ages), 1) if ages else None
   return updated, resolved
  return updated, None
@@ -4250,7 +4255,7 @@ def _predates_auto_origin_cutoff(
  if (
   not is_auto_origin
   or refusal_cutoff_ts is None
-  or last_target_bind_ts is not None
+  or (last_target_bind_ts is not None and last_target_bind_ts >= refusal_cutoff_ts)
   or evt_ts is None
  ):
   return False
@@ -7035,7 +7040,7 @@ def collect_agy_commands(
    awaiting_in_delta_bind = False
    if max_corrupt_offset is None or ent_start > max_corrupt_offset:
     scan_incomplete = False
-  return resp_info, confirmed
+  return resp_info, establishes_sl_bind
  def _has_binding_ob(ob_dict: Mapping[str, Mapping[str, str]]) -> bool:
   live_slot_active = bool(
    target_agent_uuid
@@ -7359,6 +7364,13 @@ def collect_agy_commands(
    st_dict["last_folded_disabled_marker_id"] = previous[
     "last_folded_disabled_marker_id"
    ]
+  if "cursor_prefix_sha256" not in st_dict:
+   if same and isinstance(cur_off, int) and cur_off == prev_offset and prev_cursor_sha:
+    st_dict["cursor_prefix_sha256"] = prev_cursor_sha
+   elif isinstance(cur_off, int) and cur_off > 0:
+    st_dict["cursor_prefix_sha256"] = _file_prefix_tail_sha256(transcript_path, cur_off)
+   else:
+    st_dict["cursor_prefix_sha256"] = ""
   return st_dict
  if tail_has_unterminated_only:
   return [], _with_agy_disabled_meta({
@@ -8136,7 +8148,7 @@ def collect_agy_commands(
         ever_active_under_target = True
         if establishes_main_bind:
          batch_established_target_bind = True
-        target_bind_batch_id = planner_batch_id
+         target_bind_batch_id = planner_batch_id
         awaiting_in_delta_bind = False
         if max_corrupt_offset is None or abs_start > max_corrupt_offset:
          scan_incomplete = False
@@ -9140,6 +9152,39 @@ def _probe_disabled_transcript_fingerprint(
    except OSError:
     pass
 @contextmanager
+def _state_lock(c_path: Path, *, timeout_s: float = 0.25):
+ if fcntl is None:  # pragma: no cover
+  yield
+  return
+ shard_c = hashlib.sha256(c_path.name.encode("utf-8")).hexdigest()[0]
+ lock_file = c_path.parent / f".cursor-shard-{shard_c}.lock"
+ c_path.parent.mkdir(parents=True, exist_ok=True)
+ flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+ fd = os.open(str(lock_file), flags, 0o600)
+ locked = False
+ try:
+  end_t = time.monotonic() + max(0.02, timeout_s)
+  while True:
+   try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    locked = True
+    break
+   except BlockingIOError:
+    if time.monotonic() >= end_t:
+     raise TimeoutError("cursor state lock timeout")
+    time.sleep(0.002)
+  yield
+ finally:
+  if locked:
+   try:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+   except OSError:
+    pass
+  try:
+   os.close(fd)
+  except OSError:
+   pass
+@contextmanager
 def _disabled_sidecar_lock(m_path: Path, *, timeout_s: float = 0.25):
  """Acquire a short-lived lock for single-record `<cursor>.disabled` mutations.
 
@@ -9375,12 +9420,13 @@ def _prune_stale_cursor_files(cursor_dir: Path, *, now: float | None = None) -> 
   return
  cur_now = time.time() if now is None else float(now)
  uid = os.getuid()
- scanned = 0
+ total_dentries = 0
+ matched_count = 0
  try:
   with os.scandir(str(cursor_dir)) as it:
    for dent in it:
-    scanned += 1
-    if scanned > 256:
+    total_dentries += 1
+    if total_dentries > 4096 or matched_count >= 256:
      break
     name = dent.name
     if not (
@@ -9388,6 +9434,7 @@ def _prune_stale_cursor_files(cursor_dir: Path, *, now: float | None = None) -> 
      and (name.endswith(".json") or name.endswith(".json.disabled"))
     ):
      continue
+    matched_count += 1
     try:
      if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
       continue
@@ -9532,6 +9579,7 @@ def run(
      base_next_state,
      expected_marker_id=consumed_marker_id,
     )
+    _prune_stale_cursor_files(path.parent)
     return "skip_nothing_new"
    if not emittable:
     _disarm_itimer()
@@ -9541,6 +9589,7 @@ def run(
      base_next_state,
      expected_marker_id=consumed_marker_id,
     )
+    _prune_stale_cursor_files(path.parent)
     if budget_hit:
      return "budget_exhausted"
     return "withheld" if withheld > 0 else "skip_nothing_new"

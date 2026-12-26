@@ -287,6 +287,7 @@ GATEWAY_SUFFIXES = frozenset({"use_tool"})
 
 ANCHORED_MINT_SUFFIXES = frozenset({"onboard", "start_session"})
 IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
+PROOF_GUARD_SUFFIXES = frozenset({"bind_session"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
 # Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
@@ -615,7 +616,12 @@ def agy_pre_tool_use_matcher() -> str:
     # Plain characters only: the host's regex dialect is not documented, and
     # an escaped `\-` is a syntax error in some (JavaScript with /u).
     names = set(governance_server_aliases("agy"))
-    handled = INJECT_SUFFIXES | ANCHORED_MINT_SUFFIXES | IDENTITY_ASSERT_SUFFIXES
+    handled = (
+        INJECT_SUFFIXES
+        | ANCHORED_MINT_SUFFIXES
+        | IDENTITY_ASSERT_SUFFIXES
+        | PROOF_GUARD_SUFFIXES
+    )
     for part in names | handled:
         if not re.fullmatch(r"[a-z0-9_-]+", part):
             raise ValueError(f"matcher part needs escaping: {part!r}")
@@ -1673,6 +1679,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         suffix not in INJECT_SUFFIXES
         and suffix not in ANCHORED_MINT_SUFFIXES
         and suffix not in IDENTITY_ASSERT_SUFFIXES
+        and suffix not in PROOF_GUARD_SUFFIXES
     ):
         return allow
 
@@ -1722,6 +1729,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if (
                 inner_tool in ANCHORED_MINT_SUFFIXES
                 or inner_tool in IDENTITY_ASSERT_SUFFIXES
+                or inner_tool in PROOF_GUARD_SUFFIXES
                 or inner_args is None
                 or merged_coll is None
                 or _has_slot_bound_proof(tool_input)
@@ -1738,6 +1746,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if (
             suffix in ANCHORED_MINT_SUFFIXES
             or suffix in IDENTITY_ASSERT_SUFFIXES
+            or suffix in PROOF_GUARD_SUFFIXES
             or _has_slot_bound_proof(tool_input)
         ):
             return _deny_output(collide_msg, host="agy")
@@ -1747,7 +1756,11 @@ def _decide_agy(data: dict, raw: str) -> dict:
             "Refusing governance identity or proof call because hook payload "
             "carries conflicting conversationId and session_id."
         )
-        if suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES:
+        if (
+            suffix in ANCHORED_MINT_SUFFIXES
+            or suffix in IDENTITY_ASSERT_SUFFIXES
+            or suffix in PROOF_GUARD_SUFFIXES
+        ):
             return _deny_output(ambiguous_msg, host="agy")
         if _has_slot_bound_proof(tool_input):
             return _deny_output(ambiguous_msg, host="agy")
@@ -1757,10 +1770,13 @@ def _decide_agy(data: dict, raw: str) -> dict:
             if (
                 inner_tool in ANCHORED_MINT_SUFFIXES
                 or inner_tool in IDENTITY_ASSERT_SUFFIXES
+                or inner_tool in PROOF_GUARD_SUFFIXES
                 or inner_args is None
                 or _has_slot_bound_proof(inner_args)
             ):
                 return _deny_output(ambiguous_msg, host="agy")
+    if suffix in PROOF_GUARD_SUFFIXES:
+        return allow
     binding_idle = binding_state in ("idle", "truncated_idle")
     binding_unresolved = binding_state in ("truncated", "truncated_idle")
     can_inject = binding_state in ("live", "turn_transcript")
@@ -2336,6 +2352,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         suffix not in INJECT_SUFFIXES
         and suffix not in ANCHORED_MINT_SUFFIXES
         and suffix not in IDENTITY_ASSERT_SUFFIXES
+        and suffix not in PROOF_GUARD_SUFFIXES
     ):
         return None
     if (
@@ -2343,6 +2360,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in CODEX_REWRITE_SUFFIXES
         and suffix not in ANCHORED_MINT_SUFFIXES
         and suffix not in IDENTITY_ASSERT_SUFFIXES
+        and suffix not in PROOF_GUARD_SUFFIXES
     ):
         return None
 
@@ -2409,11 +2427,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 if (
                     suffix in ANCHORED_MINT_SUFFIXES
                     or suffix in IDENTITY_ASSERT_SUFFIXES
-                    or suffix == "bind_session"
+                    or suffix in PROOF_GUARD_SUFFIXES
                     or _has_slot_bound_proof(tool_input)
                 ):
                     return _deny_output(collide_c_msg)
-            return None
+    if suffix in PROOF_GUARD_SUFFIXES:
+        return None
 
     if suffix in GATEWAY_SUFFIXES:
         gw_inner_c, _, _ = _parse_agy_gateway_args(tool_input)

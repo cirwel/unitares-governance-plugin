@@ -122,6 +122,8 @@ def main() -> int:
     payload = sys.stdin.read()
     if sys.argv[1:] == ["--host-session-id"]:
         print(host_session_id_from_payload(payload))
+    elif sys.argv[1:] == ["--raw-host-session-id"]:
+        print(raw_vendor_session_id_from_payload(payload))
     else:
         print(slot_from_payload(payload))
     return 0

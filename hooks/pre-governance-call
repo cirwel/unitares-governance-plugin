@@ -457,10 +457,22 @@ def _will_auto_inject():
     if _has_proof_field(raw_dict):
         return False
     if suffix == "use_tool":
+        if "kwargs" in raw_dict:
+            return False
         t = raw_dict.get("tool_name")
         if not isinstance(t, str):
             return False
-        tn = t.strip().casefold()
+        p_t = parse_mcp_tool_name(t.strip())
+        tn = (p_t[1] if p_t else t.strip()).casefold()
+        for pfx in ("mcp__", "mcp_"):
+            if tn.startswith(pfx):
+                rest_t = tn[len(pfx):]
+                for srv_t in ("unitares-governance", "unitares_governance", "governance", "unitares"):
+                    for sep_t in ("__", "_"):
+                        tag_t = f"{srv_t}{sep_t}"
+                        if rest_t.startswith(tag_t) and rest_t[len(tag_t):]:
+                            tn = rest_t[len(tag_t):]
+                            break
         if tn not in INJECT_SUFFIXES or tn == "use_tool":
             return False
         nested = raw_dict.get("arguments")

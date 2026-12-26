@@ -638,6 +638,12 @@ def run_onboard(
             "status": "onboard_superseded",
             "error": "session cache changed while onboarding; newer local state preserved",
         }
+    post_tx_collision = _is_active_slot_collision(new_cache)
+    if post_tx_collision:
+        return {
+            "status": "slot_collision",
+            "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
+        }
 
     result = {
         "status": "ok",
