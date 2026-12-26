@@ -697,46 +697,6 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
                 pass
         _skip("mint_uuid_mismatch_without_authoritative_lineage")
 
-_raw_req_csid = (_effective_input or {}).get("client_session_id")
-if _raw_req_csid not in ("", None) and not isinstance(_raw_req_csid, str):
-    _skip("malformed_requested_csid")
-_req_csid = str(_raw_req_csid or "").strip()
-
-_raw_resp_csid = _response_field("client_session_id")
-if _raw_resp_csid not in ("", None) and not isinstance(_raw_resp_csid, str):
-    _skip("malformed_csid_in_response")
-_resolved_csid = str(_raw_resp_csid or "").strip()
-if _outer_csids and ((_resolved_csid and any(c != _resolved_csid for c in _outer_csids)) or (not _resolved_csid and len(_outer_csids) > 1)):
-    _skip("conflicting_outer_csid")
-if not _resolved_csid and len(_outer_csids) == 1:
-    _resolved_csid = next(iter(_outer_csids))
-if suffix in ("bind_session", "identity") and _req_csid and _resolved_csid and _resolved_csid != _req_csid:
-    _skip("rebind_requested_csid_mismatch")
-if (
-    not _resolved_csid
-    and suffix == "bind_session"
-    and (resp.get("bound") is True or canonical.get("bound") is True)
-    and bool(_cached_uuid)
-    and str(uuid_val) == _cached_uuid
-    and (_slot_is_server_rejected or not _cached_csid or bool(_req_csid))
-):
-    _resolved_csid = _req_csid
-
-if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
-    _skip("bind_session_empty_slot_unverified")
-
-try:
-    from _session_lookup import lookup_subagent_session_proof
-
-    for _cand_sub_csid in (
-        str((_effective_input or {}).get("client_session_id") or "").strip(),
-        _resolved_csid,
-    ):
-        if _cand_sub_csid and lookup_subagent_session_proof(raw_stdin, _cand_sub_csid):
-            _skip("subagent_proof_not_cached_as_driver")
-except Exception:
-    pass
-
 # Server-reported ownership proof for restoring a `server_rejected` slot on a
 # same-UUID rebind. Explicit weak / server-inferred / unproven assurance ALWAYS
 # overrides `session_resolution_source`.
@@ -791,6 +751,79 @@ else:
         )
     )
 
+_creates_new_identity = (
+    (suffix in ("onboard", "start_session") and _positive_mint)
+    or (suffix == "identity" and _identity_status == "created")
+)
+
+_raw_req_csid = (_effective_input or {}).get("client_session_id")
+if _raw_req_csid not in ("", None) and not isinstance(_raw_req_csid, str):
+    _skip("malformed_requested_csid")
+_req_csid = str(_raw_req_csid or "").strip()
+
+_raw_resp_csid = _response_field("client_session_id")
+if _raw_resp_csid not in ("", None) and not isinstance(_raw_resp_csid, str):
+    _skip("malformed_csid_in_response")
+_resolved_csid = str(_raw_resp_csid or "").strip()
+if _outer_csids and ((_resolved_csid and any(c != _resolved_csid for c in _outer_csids)) or (not _resolved_csid and len(_outer_csids) > 1)):
+    _skip("conflicting_outer_csid")
+if not _resolved_csid and len(_outer_csids) == 1:
+    _resolved_csid = next(iter(_outer_csids))
+
+if _req_csid and _resolved_csid and _resolved_csid != _req_csid:
+    if suffix == "bind_session":
+        _skip("rebind_requested_csid_mismatch")
+    elif suffix == "identity" and not _creates_new_identity:
+        _u_low = uuid_val.lower()
+        _c_low = _resolved_csid.lower()
+        _p12 = f"agent-{_u_low[:12]}" if len(_u_low) >= 12 else ""
+        _canon_ok = bool(
+            _server_proven_identity
+            and (not _p12 or _c_low == _p12 or (_c_low.startswith(_p12 + "-") and len(_c_low) > len(_p12) + 1))
+        )
+        if not _canon_ok:
+            _skip("rebind_requested_csid_mismatch")
+
+if _assurance_explicitly_weak and not _creates_new_identity:
+    if not _cached_uuid or not _resolved_csid or (_cached_csid and _resolved_csid != _cached_csid):
+        _skip("weak_identity_assurance_not_cached")
+
+if (
+    not _resolved_csid
+    and suffix == "bind_session"
+    and not _assurance_explicitly_weak
+    and (resp.get("bound") is True or canonical.get("bound") is True)
+    and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+    and bool(_cached_uuid)
+    and str(uuid_val) == _cached_uuid
+    and (
+        _slot_is_server_rejected
+        or not _cached_csid
+        or (_req_csid == _cached_csid)
+        or (bool(_req_csid) and _server_proven_identity)
+    )
+):
+    _resolved_csid = _req_csid
+
+if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
+    _skip("bind_session_empty_slot_unverified")
+
+try:
+    from _session_lookup import check_subagent_session_proof_status
+
+    for _cand_sub_csid in (
+        _req_csid,
+        _resolved_csid,
+    ):
+        if _cand_sub_csid:
+            _sub_st, _ = check_subagent_session_proof_status(raw_stdin, _cand_sub_csid)
+            if _sub_st == "present":
+                _skip("subagent_proof_not_cached_as_driver")
+            if _sub_st == "unavailable":
+                _skip("subagent_proof_ledger_unavailable")
+except Exception:
+    _skip("subagent_proof_check_failed")
+
 _was_server_rejected = (
     _slot_is_server_rejected
     and str(uuid_val) == _cached_uuid
@@ -800,16 +833,12 @@ _proven_rebind_after_rejection = False
 if _was_server_rejected:
     if suffix == "bind_session":
         _proven_rebind_after_rejection = (
-            (resp.get("bound") is True or canonical.get("bound") is True)
+            not _assurance_explicitly_weak
+            and (resp.get("bound") is True or canonical.get("bound") is True)
             and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
         )
     elif suffix in ("identity", "onboard", "start_session"):
         _proven_rebind_after_rejection = _server_proven_identity
-
-_creates_new_identity = (
-    (suffix in ("onboard", "start_session") and _positive_mint)
-    or (suffix == "identity" and _identity_status == "created")
-)
 
 # Guard BEFORE suffix branches so unproven same-UUID responses on ANY tool
 # (including `onboard`/`start_session` omitting `is_new` or returning `is_new=False`)

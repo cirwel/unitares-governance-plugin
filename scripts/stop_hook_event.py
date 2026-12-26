@@ -1927,17 +1927,32 @@ def _agy_extract_planner_gov_tool_suffix(call:Mapping[str,Any])->str:
                 return inner
     return matched_tool
 
+def _is_proven_identity_csid_canonicalization(cand_uuid:str,cand_csid:str,*,server_proven:bool,positive_mint:bool=False)->bool:
+    if positive_mint:
+        return True
+    if not server_proven or not cand_uuid or not cand_csid:
+        return False
+    u_low=cand_uuid.strip().lower()
+    c_low=cand_csid.strip().lower()
+    if len(u_low)>=12:
+        p12=f"agent-{u_low[:12]}"
+        return c_low==p12 or(c_low.startswith(p12+"-")and len(c_low)>len(p12)+1)
+    return True
+
 def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[str, str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
     raw_calls = entry.get("tool_calls")
     if not isinstance(raw_calls, list):
         return {}
     matched: dict[int, dict[str, str]] = {}
-    def _merge_gw_onboard_args(outer_f:dict[str,Any],inner_d:dict[str,Any])->tuple[dict[str,Any]|None,bool]:
+    def _merge_gw_onboard_args(outer_f:dict[str,Any],inner_d:dict[str,Any],inner_t:str="")->tuple[dict[str,Any]|None,bool]:
         t_args=_flatten_onboard_tool_args(inner_d)
         if t_args is None:
             return None,False
+        skip_aid=inner_t=="bind_session"
         for pf_k in("client_session_id","continuity_token","agent_uuid","agent_id"):
+            if pf_k=="agent_id" and skip_aid:
+                continue
             ov=outer_f.get(pf_k)
             iv=t_args.get(pf_k)
             has_o=ov is not None and not(isinstance(ov,str)and not ov.strip())
@@ -1945,6 +1960,8 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             if has_o and has_i and(not isinstance(ov,str)or not isinstance(iv,str)or ov.strip()!=iv.strip()):
                 return None,False
         for fwd_k in("client_session_id","continuity_token","agent_id"):
+            if fwd_k=="agent_id" and skip_aid:
+                continue
             if fwd_k not in t_args:
                 ov_f=outer_f.get(fwd_k)
                 if isinstance(ov_f,str)and ov_f.strip():
@@ -1984,7 +2001,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                             if inner_raw is None or (isinstance(inner_raw,str) and not inner_raw.strip()):
                                 inner_raw = {}
                             if isinstance(inner_raw, dict):
-                                tool_args,gw_outer_lookup_hint=_merge_gw_onboard_args(outer_flat,inner_raw)
+                                tool_args,gw_outer_lookup_hint=_merge_gw_onboard_args(outer_flat,inner_raw,matched_tool)
         else:
             lowered = name.casefold()
             for prefix in ("mcp__", "mcp_"):
@@ -2017,7 +2034,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
                                         if inner_raw is None or (isinstance(inner_raw,str) and not inner_raw.strip()):
                                             inner_raw = {}
                                         if isinstance(inner_raw, dict):
-                                            tool_args,gw_outer_lookup_hint=_merge_gw_onboard_args(outer_flat,inner_raw)
+                                            tool_args,gw_outer_lookup_hint=_merge_gw_onboard_args(outer_flat,inner_raw,matched_tool)
                                 break
                         if matched_tool:
                             break
@@ -3332,7 +3349,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         )
                         if req_csid_ob and candidate is not None:
                             cand_c_ob=_strict_str_id(candidate.get("client_session_id"))
-                            if cand_c_ob and cand_c_ob!=req_csid_ob:
+                            if cand_c_ob and cand_c_ob!=req_csid_ob and not(tool_kind=="identity" and _is_proven_identity_csid_canonicalization(_strict_str_id(candidate.get("uuid")),cand_c_ob,server_proven=bool(candidate.get("_server_proven_identity")),positive_mint=bool(candidate.get("_positive_mint")))):
                                 ob_contradictory=True
                                 candidate=None
                         if ob_contradictory and not is_uuid_ro:
@@ -3665,7 +3682,7 @@ def resolve_agy_turn_candidates(
                     proven_mint_after_eviction=True
         tool_name=_strict_str_id(meta.get("tool"))
         req_meta_csid=_strict_str_id(meta.get("requested_csid")) if tool_name in("bind_session","identity") else ""
-        if req_meta_csid and cand_csid!=req_meta_csid:
+        if req_meta_csid and cand_csid!=req_meta_csid and not(tool_name=="identity" and _is_proven_identity_csid_canonicalization(cand_uuid,cand_csid,server_proven=bool(candidate.get("_server_proven_identity")),positive_mint=bool(candidate.get("_positive_mint")))):
             continue
         if tool_name=="bind_session" and not is_slot_bound_cand:
             continue

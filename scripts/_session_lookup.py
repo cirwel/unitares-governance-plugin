@@ -466,7 +466,12 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         c_env=d_env.get('raw_governance') if isinstance(d_env.get('raw_governance'),dict) else {}
         if _envelope_dict_failed(d_env) or _envelope_dict_failed(c_env):
             return False
-        for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id')):
+        for b_src in(d_env,c_env):
+            if 'bound_identity' in b_src and b_src['bound_identity'] is not None and(not isinstance(b_src['bound_identity'],dict)):
+                return False
+        bi_e=d_env.get('bound_identity') if isinstance(d_env.get('bound_identity'),dict) else {}
+        cbi_e=c_env.get('bound_identity') if isinstance(c_env.get('bound_identity'),dict) else {}
+        for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(bi_e,'agent_uuid'),(bi_e,'uuid'),(cbi_e,'agent_uuid'),(cbi_e,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id'),(bi_e,'client_session_id'),(cbi_e,'client_session_id')):
             if k_e in s_e and s_e[k_e] is not None and(not isinstance(s_e[k_e],str)):
                 return False
         st_eo=str(d_env.get('identity_status') or '').strip().lower()
@@ -475,10 +480,10 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
             return False
         if d_env.get('is_new') is False or c_env.get('is_new') is False or(d_env.get('resumed') is True) or(c_env.get('resumed') is True) or((st_eo or st_ec)=='resumed'):
             return False
-        for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid')):
+        for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid'),bi_e.get('agent_uuid'),bi_e.get('uuid'),cbi_e.get('agent_uuid'),cbi_e.get('uuid')):
             if isinstance(u_e,str) and u_e.strip():
                 env_uuids.add(u_e.strip())
-        for cs_e in(d_env.get('client_session_id'),c_env.get('client_session_id')):
+        for cs_e in(d_env.get('client_session_id'),c_env.get('client_session_id'),bi_e.get('client_session_id'),cbi_e.get('client_session_id')):
             if isinstance(cs_e,str) and cs_e.strip():
                 env_csids.add(cs_e.strip())
         return True
@@ -529,7 +534,12 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         canon=obj.get('raw_governance') if isinstance(obj.get('raw_governance'),dict) else {}
         if _envelope_dict_failed(obj) or _envelope_dict_failed(canon):
             return None
-        for src_m,k_m in((obj,'agent_uuid'),(obj,'uuid'),(canon,'agent_uuid'),(canon,'uuid'),(obj,'client_session_id'),(canon,'client_session_id')):
+        for b_m in(obj,canon):
+            if 'bound_identity' in b_m and b_m['bound_identity'] is not None and(not isinstance(b_m['bound_identity'],dict)):
+                return None
+        bi_m=obj.get('bound_identity') if isinstance(obj.get('bound_identity'),dict) else {}
+        cbi_m=canon.get('bound_identity') if isinstance(canon.get('bound_identity'),dict) else {}
+        for src_m,k_m in((obj,'agent_uuid'),(obj,'uuid'),(canon,'agent_uuid'),(canon,'uuid'),(bi_m,'agent_uuid'),(bi_m,'uuid'),(cbi_m,'agent_uuid'),(cbi_m,'uuid'),(obj,'client_session_id'),(canon,'client_session_id'),(bi_m,'client_session_id'),(cbi_m,'client_session_id')):
             if k_m in src_m and src_m[k_m] is not None and(not isinstance(src_m[k_m],str)):
                 return None
         ok=obj.get('success')
@@ -546,8 +556,8 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         created=bool(raw_created and obj.get('resumed') is not True and(canon.get('resumed') is not True))
         if not created:
             return None
-        u_vals={v.strip() for v in(obj.get('agent_uuid'),obj.get('uuid'),canon.get('agent_uuid'),canon.get('uuid')) if isinstance(v,str) and v.strip()}
-        c_vals={v.strip() for v in(obj.get('client_session_id'),canon.get('client_session_id')) if isinstance(v,str) and v.strip()}
+        u_vals={v.strip() for v in(obj.get('agent_uuid'),obj.get('uuid'),canon.get('agent_uuid'),canon.get('uuid'),bi_m.get('agent_uuid'),bi_m.get('uuid'),cbi_m.get('agent_uuid'),cbi_m.get('uuid')) if isinstance(v,str) and v.strip()}
+        c_vals={v.strip() for v in(obj.get('client_session_id'),canon.get('client_session_id'),bi_m.get('client_session_id'),cbi_m.get('client_session_id')) if isinstance(v,str) and v.strip()}
         if len(u_vals)!=1 or len(c_vals)!=1:
             return None
         cur_pair=(next(iter(c_vals)),next(iter(u_vals)))
@@ -732,33 +742,64 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         _prune_stale_subagent_proof_files(parent,now)
     return ok
 
-def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
-    """Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot."""
+def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str)->tuple[str,Optional[str]]:
+    """Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``."""
     csid_clean=(client_session_id or '').strip()
+    if not csid_clean:
+        return('absent',None)
     path=_subagent_proof_ledger_path(_raw_nonconflicting_hook_slot(stdin_payload))
-    if path is None or not csid_clean or(not path.parent.exists()) or path.parent.is_symlink():
-        return None
+    if path is None:
+        return('absent',None)
+    parent=path.parent
+    try:
+        pst=os.lstat(parent)
+    except(FileNotFoundError,NotADirectoryError):
+        return('absent',None)
+    except OSError:
+        return('unavailable',None)
+    if stat.S_ISLNK(pst.st_mode) or(not stat.S_ISDIR(pst.st_mode)):
+        return('unavailable',None)
     digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
     lock_fd:Optional[int]=None
     try:
         lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=0.5)
         if lock_fd is None:
-            return None
+            return('unavailable',None)
+        try:
+            fst=os.lstat(path)
+        except FileNotFoundError:
+            return('absent',None)
+        except OSError:
+            return('unavailable',None)
+        getuid=getattr(os,'getuid',None)
+        if not stat.S_ISREG(fst.st_mode) or(callable(getuid) and fst.st_uid!=getuid()) or(os.name!='nt' and fst.st_mode&0o077!=0):
+            return('unavailable',None)
+        try:
+            loaded_chk=json.loads(path.read_text(encoding='utf-8'))
+        except(OSError,ValueError):
+            return('unavailable',None)
+        if not isinstance(loaded_chk,dict) or(not isinstance(loaded_chk.get('entries'),dict)):
+            return('unavailable',None)
         now=time.time()
         cur=_load_subagent_proof_entries(path,now)
         rec=cur.get(digest)
         if not rec:
-            return None
+            return('absent',None)
         found_uuid=str(rec.get('uuid') or '').strip()
         if not found_uuid:
-            return None
+            return('absent',None)
         cur[digest]={'ts':now,'uuid':found_uuid,'kind':'co_resident' if rec.get('kind')=='co_resident' else 'child'}
         _write_subagent_proof_entries_unlocked(path,cur)
-        return found_uuid
+        return('present',found_uuid)
     except OSError:
-        return None
+        return('unavailable',None)
     finally:
         _release_subagent_lock(lock_fd)
+
+def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
+    """Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot."""
+    st_p,found_u=check_subagent_session_proof_status(stdin_payload,client_session_id)
+    return found_u if st_p=='present' else None
 
 def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:
     """Return active ``{csid_sha32: recorded_uuid}`` child proofs minted on ``raw_slot``."""
