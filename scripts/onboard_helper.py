@@ -464,9 +464,26 @@ def run_onboard(
         cur_slot=str(cur_cache.get("slot") or "").strip()
         req_slot=(slot or "").strip()
         is_agy_harness=(host_harness or "").strip().casefold() in ("antigravity","agy")
-        is_codex_fallback_slot = cur_slot.startswith(
-            ("codex-thread_id-","codex-conversation_id-","codex-transcript_path-")
+        is_codex_fallback_slot = bool(
+            re.fullmatch(
+                r"codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}",
+                cur_slot,
+            )
         )
+        agy_pending_notice_ok = False
+        if is_agy_harness and clean_req_hsid and cur_slot:
+            try:
+                from _session_lookup import _has_matching_agy_pending_notice
+
+                agy_pending_notice_ok = bool(
+                    _has_matching_agy_pending_notice(
+                        clean_req_hsid,
+                        cur_slot,
+                        str(cur_cache.get("uuid") or "").strip(),
+                    )
+                )
+            except Exception:
+                agy_pending_notice_ok = False
         if cur_hsid:
             if clean_req_hsid:
                 if cur_hsid==clean_req_hsid:
@@ -474,9 +491,9 @@ def run_onboard(
             elif not (has_hook_harness and not force_new) and req_slot == cur_hsid:
                 return ""
             owner_id=cur_hsid
-        elif cur_slot and (
+        elif cur_slot and not agy_pending_notice_ok and (
             (clean_req_hsid and cur_slot!=clean_req_hsid)
-            or (is_agy_harness and ("_" in cur_slot or len(cur_slot) >= 64))
+            or ((has_hook_harness or bool(clean_req_hsid)) and not is_codex_fallback_slot and ("_" in cur_slot or len(cur_slot) >= 64))
             or (not clean_req_hsid and not is_codex_fallback_slot and has_hook_harness and not force_new)
             or (req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot))
         ):

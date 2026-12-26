@@ -110,6 +110,9 @@ _INDUCED=re.compile('(?:^|[\\s#;])(?:simulate\\s+(?:a\\s+)?(?:fail(?:ure)?|regre
 _TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OPERATOR_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$')
 _OUTCOME_TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OUTCOME_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$')
 _APPLY_PATCH_FILE_RE=re.compile('^\\*\\*\\*[ \\t]+(?:Add File|Update File|Move to):[ \\t]*(.+?)[ \\t]*\\r?$',re.MULTILINE)
+_PATCH_PATH_TOKEN_RE=re.compile('[a-z0-9_./\\\\-]*(?:/|\\\\|\\.py\\b)[a-z0-9_./\\\\-]*')
+_CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$')
+_PYTEST_FAILED_NODE_RE=re.compile('^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?(?:FAILED|ERROR)(?:[ \\t]+\\[gw\\d+\\])?(?:[ \\t]+collecting)?[ \\t]+([^\\s:]+\\.py)(?:::\\S+|[ \\t]*$|[ \\t]+-)|^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?([^\\s:]+\\.py)::\\S+[ \\t]+(?:FAILED|ERROR)\\b|^[ \\t]*([^\\s:]+\\.py)[ \\t]+([.sFxXEw]+)(?:[ \\t]+\\[\\s*\\d+%\\])?[ \\t]*\\r?$',re.MULTILINE)
 _ENV_KV_LINE_RE=re.compile('^(?:export[ \\t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \\t]*=[ \\t]*(.*)$')
 _AGY_HEADER_EXIT_CODE_RE=re.compile('^Command exited with code (-?\\d+)\\.[ \\t]*\\r?$',re.MULTILINE)
 _AGY_STEP_META_PREFIX_RE=re.compile('^(?:[ \\t\\r\\n]*(?:Created At|Completed At):[ \\t]*[^\\r\\n]*(?:\\r?\\n|$))+[ \\t\\r\\n]*')
@@ -412,7 +415,7 @@ def _slot_home_binding_metadata(*,home:Path,slot:str,agent_uuid:str,client_sessi
     if expected_raw_session_id and cached_hsid!=expected_raw_session_id:
       return(False,None,'',cache_gen)
   elif expected_raw_session_id:
-    if data_slot!=expected_raw_session_id or '_' in data_slot or len(data_slot)>=64:
+    if data_slot!=expected_raw_session_id or(('_' in data_slot or len(data_slot)>=64) and not _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot)):
       return(False,None,'',cache_gen)
   if str(data.get('uuid') or '')!=agent_uuid or str(data.get('client_session_id') or '')!=client_session_id:
     return(False,None,'',cache_gen)
@@ -967,11 +970,18 @@ def _parse_maxfail_arg(raw_val:str)->tuple[bool,bool]:
   return(n_val>0,False)
 
 def _codex_apply_patch_text_succeeded(txt:str)->bool:
-  low=txt.strip().lower()
-  if not low:
+  lines=[line.strip() for line in txt.strip().splitlines() if line.strip()]
+  if not lines:
     return False
+  first_line_lower=lines[0].lower()
+  if first_line_lower=='success' or first_line_lower.startswith(('success.','success:','updated the following files')):
+    return True
+  lowered='\n'.join(lines).lower()
+  if first_line_lower.startswith(('error','fail','fatal','denied','refused','declined','aborted','rejected','cancelled','canceled')):
+    return False
+  scrubbed=_PATCH_PATH_TOKEN_RE.sub(' ',lowered)
   bad_markers=('verification failed','patch failed','failed to','error:','rejected','permission denied','no such file','invalid patch','corrupt patch','cannot ','traceback (most recent call last)','aborted','declined')
-  if low.startswith(('error','fail','fatal','denied','refused')) or any((bm in low for bm in bad_markers)):
+  if any((marker in scrubbed for marker in bad_markers)):
     return False
   return True
 
@@ -1091,17 +1101,62 @@ def _build_test_match_shas(raw_files:list[str],raw_dirs:list[str],has_extra_pos:
       d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
   return(sorted(f_shas)[:32],sorted(b_shas)[:32],sorted(d_shas)[:32],has_pos)
 
-def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,Any],cmd_cwd:str|None,*,outcome_emit:str|None=None)->bool:
+def _extract_failed_test_shas_from_output(output:str|None,effective_cwd:str|None)->tuple[set[str],set[str]]:
+  if not isinstance(output,str) or not output.strip():
+    return(set(),set())
+  clean_text=_ANSI_ESCAPE_RE.sub('',output[:65536])
+  observed_file_shas:set[str]=set()
+  observed_base_shas:set[str]=set()
+  for match in _PYTEST_FAILED_NODE_RE.finditer(clean_text):
+    progress_chars=match.group(4)
+    if progress_chars is not None and('F' not in progress_chars and 'E' not in progress_chars):
+      continue
+    raw_test_path=(match.group(1) or match.group(2) or match.group(3) or '').strip().replace('\\','/')
+    while raw_test_path.startswith('./'):
+      raw_test_path=raw_test_path[2:]
+    if not raw_test_path or not _looks_like_test_path(raw_test_path):
+      continue
+    normalized_path=os.path.normpath(raw_test_path) if raw_test_path.startswith('/') else(os.path.normpath(f'{effective_cwd}/{raw_test_path}') if effective_cwd else os.path.normpath(raw_test_path))
+    observed_file_shas.add(hashlib.sha256(normalized_path.encode('utf-8')).hexdigest()[:24])
+    if not effective_cwd and not raw_test_path.startswith('/'):
+      observed_base_shas.add(hashlib.sha256(os.path.basename(normalized_path).encode('utf-8')).hexdigest()[:12])
+  return(observed_file_shas,observed_base_shas)
+
+def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,Any],cmd_cwd:str|None,*,outcome_emit:str|None=None,output:str|None=None)->bool:
   if not dirty_tokens or not cmd_meta.get('has_test_cmd') or cmd_meta.get('ambiguous_shell') or cmd_meta.get('non_executing_flag'):
     return False
   if outcome_emit=='test_passed' and cmd_meta.get('file_subset_filtered'):
     return False
+  effective_cwd=str(cmd_meta.get('effective_cwd') or '').strip() or cmd_cwd
+  if outcome_emit=='test_failed':
+    (observed_file_shas,observed_base_shas)=_extract_failed_test_shas_from_output(output,effective_cwd)
+    if observed_file_shas or observed_base_shas:
+      dirty_file_shas:set[str]=set()
+      dirty_base_shas:set[str]=set()
+      remaining_tokens:list[str]=[]
+      matched_observed=False
+      for tok in dirty_tokens:
+        if not isinstance(tok,str) or ':' not in tok:
+          continue
+        (file_sha,ancestor_part)=tok.split(':',1)
+        ancestor_shas=ancestor_part.split(',') if ancestor_part else[]
+        dirty_file_shas.add(file_sha)
+        if ancestor_shas:
+          dirty_base_shas.add(ancestor_shas[0])
+        if(observed_file_shas and file_sha in observed_file_shas) or(observed_base_shas and ancestor_shas and ancestor_shas[0] in observed_base_shas):
+          matched_observed=True
+        else:
+          remaining_tokens.append(tok)
+      if matched_observed:
+        dirty_tokens[:]=remaining_tokens
+      all_failures_dirty=bool(matched_observed and(observed_file_shas<=dirty_file_shas if not observed_base_shas else(observed_file_shas<=dirty_file_shas or observed_base_shas<=dirty_base_shas)))
+      return all_failures_dirty
   if 'has_pos_filter' in cmd_meta:
     cand_f_shas={str(x) for x in(cmd_meta.get('match_file_shas') or[]) if isinstance(x,str) and x}
     cand_b_shas={str(x) for x in(cmd_meta.get('match_base_shas') or[]) if isinstance(x,str) and x}
     cand_d_shas={str(x) for x in(cmd_meta.get('match_dir_shas') or[]) if isinstance(x,str) and x}
   else:
-    (f_l,b_l,d_l,_)=_build_test_match_shas([str(t).split('::',1)[0] for t in(cmd_meta.get('targets') or[]) if isinstance(t,str)],[],False,cmd_cwd)
+    (f_l,b_l,d_l,_)=_build_test_match_shas([str(t).split('::',1)[0] for t in(cmd_meta.get('targets') or[]) if isinstance(t,str)],[],False,effective_cwd)
     (cand_f_shas,cand_b_shas,cand_d_shas)=(set(f_l),set(b_l),set(d_l))
   if outcome_emit=='test_failed' and cmd_meta.get('early_abort') and not(cand_f_shas or cand_b_shas):
     cand_d_shas=set()
@@ -2018,8 +2073,9 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   written={path for path in raw_redirects if _is_real_tree_write_target(path)}
   wrote_test=any((_looks_like_test_path(path) for path in written))
   s_cwds=m_shell.get('cwds') or[]
-  (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),s_cwds[0] if len(s_cwds)==1 else norm_cwd,ignores=m_shell.get('ignores'),ignore_globs=m_shell.get('ignore_globs'),collection_filtered=bool(m_shell.get('collection_filtered'))) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
-  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort'))}
+  resolved_test_cwd=s_cwds[0] if len(s_cwds)==1 else norm_cwd
+  (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),resolved_test_cwd,ignores=m_shell.get('ignores'),ignore_globs=m_shell.get('ignore_globs'),collection_filtered=bool(m_shell.get('collection_filtered'))) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
+  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort')),'effective_cwd':resolved_test_cwd}
 
 def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[str]:
   if isinstance(raw_command,list):
@@ -4669,7 +4725,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
           s_meta=extract_command_metadata(seen_raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
           s_pr=classify_test_command(command=s_meta,output=s_out,exit_code=exit_code,slot='',home=home,cache_hit=s_hit,cache_miss=s_miss,apply_ledger=False)
           if s_pr.get('emit') in('test_passed','test_failed'):
-            _consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd,outcome_emit=str(s_pr.get('emit')))
+            _consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd,outcome_emit=str(s_pr.get('emit')),output=s_out)
       processed_end=max(processed_end,entry_end)
       continue
     raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
@@ -4702,7 +4758,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         _append_bounded_unique(dirty_test_shas,sh_tok2,64)
     elif dirty_test_shas:
       cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-      if cdx_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit'))):
+      if cdx_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit')),output=output):
         cdx_cmd_meta['prior_test_edit']=True
     invocations.append({'command':cdx_cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,'cursor_start':entry_start,'cursor_end':entry_end,'call_key':key,'pre_binding_state':pre_binding_snapshot})
   broke_on_deadline=bool(loop_hit_deadline or partial_gap)
@@ -6111,7 +6167,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           if s_ag_p is not None:
             s_ag_pr=classify_test_command(command=cmd_meta,output=s_ag_p[0],exit_code=s_ag_p[1],slot='',home=None,cache_hit=s_ag_p[2],cache_miss=s_ag_p[3],apply_ledger=False)
             if s_ag_pr.get('emit') in('test_passed','test_failed'):
-              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(s_ag_pr.get('emit')))
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(s_ag_pr.get('emit')),output=s_ag_p[0])
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
@@ -6139,7 +6195,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       agy_pre_snap={**dict(batch_pre_state),'dirty_test_shas':list(agy_dirty_test_shas[-64:])}
       if agy_dirty_test_shas:
         agy_probe=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-        if agy_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(agy_probe.get('emit'))):
+        if agy_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(agy_probe.get('emit')),output=output):
           cmd_meta={**cmd_meta,'prior_test_edit':True}
       invocations.append({'command':cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':step_ts,'start_ts':step_start_ts,'cursor_start':batch_planner_start,'cursor_end':abs_end,'call_key':key,'extra_call_key':extra_key,'pre_binding_state':agy_pre_snap})
       continue
@@ -6165,7 +6221,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           if s_bg_p is not None:
             s_bg_pr=classify_test_command(command=cmd_meta,output=s_bg_p[0],exit_code=s_bg_p[1],slot='',home=None,cache_hit=s_bg_p[2],cache_miss=s_bg_p[3],apply_ledger=False)
             if s_bg_pr.get('emit') in('test_passed','test_failed'):
-              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(s_bg_pr.get('emit')))
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(s_bg_pr.get('emit')),output=s_bg_p[0])
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
@@ -6201,7 +6257,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       bg_raw_meta=cmd_meta
       if agy_dirty_test_shas:
         bg_probe=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-        if bg_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(bg_probe.get('emit'))):
+        if bg_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(bg_probe.get('emit')),output=output):
           cmd_meta={**cmd_meta,'prior_test_edit':True}
       invocations.append({'command':cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':msg_ts,'start_ts':bg_launch_ts,'cursor_start':bg_cursor_start,'cursor_end':abs_end,'call_key':key,'bg_task_id':task_id,'bg_cmd_meta':bg_raw_meta,'pre_binding_state':bg_pre_state})
       continue

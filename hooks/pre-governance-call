@@ -369,6 +369,13 @@ existing_usable = (
     and bool(cached_uuid)
     and bool(cached_csid)
 )
+slot_idle = False
+if existing_usable and proof_path is not None and slot:
+    try:
+        from binding_activity import is_idle
+        slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
+    except Exception:
+        slot_idle = False
 
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
@@ -398,6 +405,7 @@ if (
             spawn_reason_pre in ("dispatch", "dialectic_reviewer")
             or (
                 existing.get("prior_process") is not True
+                and not slot_idle
                 and is_force_new
                 and (spawn_reason_pre in ("explicit", "compaction") or bool(parent_id))
             )
@@ -417,13 +425,6 @@ if (
         and not _has_proof_field(effective_args)
         and not _env_anchor()
     ):
-        slot_idle = False
-        if proof_path is not None:
-            try:
-                from binding_activity import is_idle
-                slot_idle = bool(is_idle(proof_path, slot, cached_uuid, cached_csid))
-            except Exception:
-                slot_idle = False
         if not slot_idle:
             origin = str(existing.get("onboard_origin") or "").strip() or "unknown"
             if host == "codex":

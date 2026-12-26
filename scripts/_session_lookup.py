@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import time
@@ -279,6 +280,11 @@ def _has_matching_agy_pending_notice(raw_cid:str,data_slot:str,uuid_str:str)->bo
     return True
 
 
+_CODEX_HASHED_FALLBACK_SLOT_RE = re.compile(
+    r"^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$"
+)
+
+
 def _legacy_owner_ambiguous(data:dict[str,Any],stdin_payload:str)->bool:
     cached_hsid=str(data.get('host_session_id') or '').strip()
     if cached_hsid:
@@ -287,7 +293,7 @@ def _legacy_owner_ambiguous(data:dict[str,Any],stdin_payload:str)->bool:
     data_slot=str(data.get('slot') or '').strip()
     if not raw_in_sid or not data_slot:
         return False
-    if '_' not in data_slot and len(data_slot)<64 and(raw_in_sid==data_slot):
+    if raw_in_sid==data_slot and(('_' not in data_slot and len(data_slot)<64) or bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot))):
         return False
     uses_agy_cid=False
     try:

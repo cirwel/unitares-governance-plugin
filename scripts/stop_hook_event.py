@@ -1871,6 +1871,51 @@ def _is_non_workspace_verified_transcript(transcript_path:str,payload:Mapping[st
     cand_real=os.path.realpath(transcript_path)
     if cand_real.startswith('/workspace/') or cand_real=='/workspace':
         return False
+    home_real=os.path.realpath(str(Path.home())).rstrip('/')
+    session_id=str(payload.get('conversationId') or payload.get('session_id') or '').strip()
+    cand_parts=Path(cand_real).parts
+    is_home_slot_brain_layout=bool(
+        session_id
+        and '/' not in session_id
+        and session_id not in('.','..')
+        and cand_real==f'{home_real}/brain/{session_id}/.system_generated/logs/transcript.jsonl'
+        and all(
+            _dir_is_safe_owned(d)
+            for d in(
+                Path(home_real)/'brain',
+                Path(home_real)/'brain'/session_id,
+                Path(home_real)/'brain'/session_id/'.system_generated',
+                Path(home_real)/'brain'/session_id/'.system_generated'/'logs',
+            )
+        )
+    )
+    if not is_home_slot_brain_layout:
+        if cand_real==home_real or cand_real.startswith(home_real+'/'):
+            return False
+        home_parent=str(Path(home_real).parent).rstrip('/')
+        sys_tmp_roots={
+            '/tmp','/private/tmp','/var/tmp','/private/var/tmp','/var/folders','/private/var/folders',
+            os.path.realpath(tempfile.gettempdir()).rstrip('/'),
+        }
+        if (
+            not home_parent
+            or len(Path(home_parent).parts)<4
+            or not any(home_parent==tr or home_parent.startswith(tr+'/') for tr in sys_tmp_roots if tr)
+            or not cand_real.startswith(home_parent+'/')
+        ):
+            return False
+        raw_app_dir=(os.environ.get('ANTIGRAVITY_APP_DATA_DIR') or '').strip()
+        if raw_app_dir.startswith('/'):
+            app_real=os.path.realpath(raw_app_dir).rstrip('/')
+            if app_real==home_parent or app_real.startswith(home_parent+'/'):
+                return False
+        for home_brain in(
+            Path(home_real)/'.gemini'/'antigravity'/'brain',
+            Path(home_real)/'.gemini'/'antigravity-cli'/'brain',
+            Path(home_real)/'.antigravity'/'brain',
+        ):
+            if _candidate_exists_or_inaccessible(str(home_brain)):
+                return False
     ws_roots:list[str]=[]
     if workspace is not None and str(workspace).strip():
         ws_roots.append(str(workspace).strip())
@@ -1883,9 +1928,6 @@ def _is_non_workspace_verified_transcript(transcript_path:str,payload:Mapping[st
         for item in raw_ws_list:
             if isinstance(item,str) and item.strip():
                 ws_roots.append(item.strip())
-    home_real=os.path.realpath(str(Path.home())).rstrip('/')
-    cand_parts=Path(cand_real).parts
-    is_slot_brain_layout=bool(len(cand_parts)>=5 and cand_parts[-4:]==(str(payload.get('conversationId') or payload.get('session_id') or '').strip(),'.system_generated','logs','transcript.jsonl') and(cand_parts[-5]=='brain'))
     for raw_root in ws_roots:
         norm_root=_normalize_ws_root_path(raw_root)
         if not norm_root:
@@ -1893,7 +1935,7 @@ def _is_non_workspace_verified_transcript(transcript_path:str,payload:Mapping[st
         root_real=os.path.realpath(norm_root).rstrip('/')
         if not root_real:
             continue
-        if root_real==home_real and is_slot_brain_layout:
+        if root_real==home_real and is_home_slot_brain_layout:
             continue
         if cand_real==root_real or cand_real.startswith(root_real+'/'):
             return False
@@ -3108,6 +3150,7 @@ class _AgyTurnOnboardInspection(NamedTuple):
     has_contradictory_onboard:bool=False
     has_untrusted_onboard:bool=False
     subagent_proofs:tuple[tuple[str,str],...]=()
+    is_slot_bound_transcript:bool=False
 
 
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
@@ -3612,6 +3655,7 @@ def _inspect_current_turn_agy_onboards_internal(
         has_contradictory_onboard=saw_contradictory_onboard,
         has_untrusted_onboard=saw_untrusted_onboard,
         subagent_proofs=tuple(in_turn_sub_out),
+        is_slot_bound_transcript=is_slot_bound_tx,
     )
 
 
@@ -4147,6 +4191,8 @@ def _recover_agy_identity_with_status(
             _persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs)
         clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_NONE
+    if rec_clear_guard is None:
+        return _RECOVER_INCONCLUSIVE
 
     try:
         from onboard_helper import _update_cache_transaction
@@ -4161,6 +4207,7 @@ def _recover_agy_identity_with_status(
     chosen: dict[str, Any] | None = None
     matched_existing = False
     blocked_by_truncation = False
+    blocked_by_clear_guard = False
 
     def _is_live_binding_idle(cur_uuid:str,cur_csid:str,check_slot:str="")->bool:
         try:
@@ -4179,17 +4226,18 @@ def _recover_agy_identity_with_status(
         return False
 
     def _commit_if_eligible(current: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal chosen, matched_existing, blocked_by_truncation
-        if rec_clear_guard is not None:
+        nonlocal chosen, matched_existing, blocked_by_truncation, blocked_by_clear_guard
+        try:
             try:
-                try:
-                    from _session_cache_io import read_session_clear_counters
-                except ModuleNotFoundError:
-                    from scripts._session_cache_io import read_session_clear_counters
-                if read_session_clear_counters(rec_clear_guard[0],home_path=rec_clear_guard[1])!=(rec_clear_guard[2],rec_clear_guard[3]):
-                    return None
-            except Exception:
+                from _session_cache_io import read_session_clear_counters
+            except ModuleNotFoundError:
+                from scripts._session_cache_io import read_session_clear_counters
+            if read_session_clear_counters(rec_clear_guard[0],home_path=rec_clear_guard[1])!=(rec_clear_guard[2],rec_clear_guard[3]):
+                blocked_by_clear_guard = True
                 return None
+        except Exception:
+            blocked_by_clear_guard = True
+            return None
         state_uuid = str(current.get("uuid") or "").strip()
         state_csid = str(current.get("client_session_id") or "").strip()
         state_inherited = bool(current.get("prior_process"))
@@ -4244,7 +4292,7 @@ def _recover_agy_identity_with_status(
         if matched:
             matched_existing = True
         if resolved is not None:
-            if raw_conv_id:
+            if raw_conv_id and info.is_slot_bound_transcript:
                 resolved={** resolved,"host_session_id":raw_conv_id}
             chosen = resolved
             return resolved
@@ -4258,7 +4306,7 @@ def _recover_agy_identity_with_status(
         )
     except Exception:
         return _RECOVER_INCONCLUSIVE
-    if blocked_by_truncation:
+    if blocked_by_truncation or blocked_by_clear_guard:
         return _RECOVER_INCONCLUSIVE
     if info.subagent_proofs:
         _post_owner_u=(

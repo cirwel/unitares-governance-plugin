@@ -801,6 +801,7 @@ class IdentitySidecar:
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
         clean.setdefault("schema_version", 2)
         clean["slot"] = slot
+        clean.setdefault("host_session_id", slot)
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
@@ -877,6 +878,7 @@ class IdentitySidecar:
                 model_type=self.model_type,
                 workspace=self.workspace,
                 slot=slot,
+                raw_host_session_id=slot,
                 force_new=False,
                 auth_token=self.auth_token,
                 timeout=self.timeout,
@@ -894,6 +896,7 @@ class IdentitySidecar:
                     return None
                 session.setdefault("schema_version", 2)
                 session["slot"] = slot
+                session.setdefault("host_session_id", slot)
                 session["updated_at"] = _now_iso()
                 return session
 
@@ -1018,6 +1021,7 @@ class IdentitySidecar:
             for key in ("onboard_origin", "onboard_origin_basis", "prior_process", "host_session_id"):
                 if key in existing:
                     payload[key] = existing[key]
+            payload.setdefault("host_session_id", slot)
             if new_csid and prev_csid and new_csid != prev_csid:
                 payload["bound_at"] = now_ts
                 payload["cache_bound_at"] = now_ts

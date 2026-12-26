@@ -618,6 +618,24 @@ if _colliding_owner:
     _skip("slot_collision_active_owner")
 _cached_uuid = str(_existing.get("uuid") or "").strip()
 _cached_csid = str(_existing.get("client_session_id") or "").strip()
+_slot_idle_post = False
+if (
+    _existing.get("prior_process") is not True
+    and bool(_cached_uuid)
+    and bool(_cached_csid)
+):
+    try:
+        from _session_lookup import _extract_slot, resolve_proof_session_file
+        from binding_activity import is_idle as _post_is_idle
+
+        _idle_slot = _extract_slot(raw_stdin) or session_id
+        _idle_proof_p = resolve_proof_session_file(_idle_slot) if _idle_slot else None
+        if _idle_proof_p is not None:
+            _slot_idle_post = bool(
+                _post_is_idle(_idle_proof_p, _idle_slot, _cached_uuid, _cached_csid)
+            )
+    except Exception:
+        _slot_idle_post = False
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
 _current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
 _slot_is_server_rejected = (
@@ -632,8 +650,7 @@ _slot_is_server_rejected = (
 
 _identity_status = str(_response_field("identity_status") or "").strip().lower()
 _positive_mint = (
-    _outer_created
-    or resp.get("is_new") is True
+    resp.get("is_new") is True
     or canonical.get("is_new") is True
     or _identity_status == "created"
 )
@@ -645,7 +662,7 @@ _resumed = (
     or canonical.get("resumed") is True
     or _identity_status == "resumed"
 )
-if _positive_mint and _resumed:
+if (_positive_mint or _outer_created) and _resumed:
     _skip("contradictory_mint_resume_flags")
 if _outer_resumed_false and not _positive_mint:
     _skip("response_not_resumed")
@@ -695,10 +712,11 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
     _declared_successor = (
-        _existing.get("prior_process") is True
+        (_existing.get("prior_process") is True or _slot_idle_post)
         and not _resumed
         and _parent == _cached_uuid
         and _spawn_reason in {"explicit", "compaction"}
+        and not _host_subagent_event
     )
     _evicted_owner_fresh_mint = (
         _slot_is_server_rejected
@@ -711,9 +729,13 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         _is_child_reason = _spawn_reason in {"dispatch", "dialectic_reviewer"}
         _is_live_deliberate = (
             _existing.get("prior_process") is not True
+            and not _slot_idle_post
             and (_spawn_reason in {"explicit", "compaction"} or _is_child_reason or bool(_parent))
         )
-        if not _colliding_owner and (_is_live_deliberate or (_existing.get("prior_process") is True and _is_child_reason)):
+        if not _colliding_owner and (
+            _is_live_deliberate
+            or ((_existing.get("prior_process") is True or _slot_idle_post) and _is_child_reason)
+        ):
             try:
                 from _session_lookup import (
                     _raw_nonconflicting_hook_slot,
@@ -838,14 +860,17 @@ if _raw_req_csid not in ("", None) and not isinstance(_raw_req_csid, str):
     _skip("malformed_requested_csid")
 _req_csid = str(_raw_req_csid or "").strip()
 
-_raw_resp_csid = _response_field("client_session_id")
+_raw_resp_csid = (
+    _response_field("client_session_id")
+    or bound_identity.get("client_session_id")
+    or canonical_bound_identity.get("client_session_id")
+    or ""
+)
 if _raw_resp_csid not in ("", None) and not isinstance(_raw_resp_csid, str):
     _skip("malformed_csid_in_response")
 _resolved_csid = str(_raw_resp_csid or "").strip()
-if _outer_csids and ((_resolved_csid and any(c != _resolved_csid for c in _outer_csids)) or (not _resolved_csid and len(_outer_csids) > 1)):
+if _outer_csids and (not _resolved_csid or any(c != _resolved_csid for c in _outer_csids)):
     _skip("conflicting_outer_csid")
-if not _resolved_csid and len(_outer_csids) == 1:
-    _resolved_csid = next(iter(_outer_csids))
 
 if _req_csid and _resolved_csid and _resolved_csid != _req_csid:
     if suffix == "bind_session":
@@ -1077,6 +1102,8 @@ if suffix in ("onboard", "start_session"):
             _summary.get("onboard_origin_basis") or _canon_summary.get("onboard_origin_basis")
             or _response_field("onboard_origin_basis") or ""
         )
+        if _slot_idle_post and _resolved_csid:
+            _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
     elif _proven_rebind_after_rejection:
         payload["prior_process"] = False
         _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
