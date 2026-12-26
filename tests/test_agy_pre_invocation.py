@@ -279,7 +279,7 @@ def test_session_start_clears_pending_notice_preventing_duplicate(tmp_path):
 
 
 def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
-    """Subagents (parent/rootConversationId or step-0 SYSTEM_MESSAGE transcript) leave notice intact."""
+    """Subagents (parentConversationId, artifactDirectoryPath, or step-0 SYSTEM_MESSAGE) leave notice intact; forked top-level sessions receive theirs."""
     home_dir = tmp_path / "home"
     ws = tmp_path / "ws"
     home_dir.mkdir()
@@ -299,15 +299,13 @@ def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
     for payload in (
         {"conversationId": conv_id, "parentConversationId": "conv-grandparent"},
         {"conversationId": conv_id, "parent_conversation_id": "conv-grandparent"},
-        {"conversationId": conv_id, "rootConversationId": "conv-other-root"},
-        {"conversationId": conv_id, "root_conversation_id": "conv-other-root"},
     ):
         res_sub = _run_pre_invocation(payload, home_dir=home_dir, ws=ws)
         assert res_sub.returncode == 0
         assert res_sub.stdout == "{}\n"
         assert notice_file.is_file()
 
-    # 2) Subagent whose transcript step 0 is SYSTEM_MESSAGE
+    # 2) Subagent whose transcript step 0 is SYSTEM_MESSAGE via transcriptPath
     sub_transcript = home_dir / "sub-transcript.jsonl"
     sub_transcript.write_text(
         json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "text": "subagent"}) + "\n",
@@ -322,14 +320,51 @@ def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
     assert res_sub2.stdout == "{}\n"
     assert notice_file.is_file()
 
-    # 3) Root invocation (even with matching rootConversationId == conversationId) receives notice.
-    res_root = _run_pre_invocation(
-        {"conversationId": conv_id, "rootConversationId": conv_id},
+    # 3) Subagent carrying ONLY artifactDirectoryPath (including under brain/<child-id>)
+    sub_art_dir = tmp_path / "brain" / "child-subagent-conv"
+    sub_art_logs = sub_art_dir / ".system_generated" / "logs"
+    sub_art_logs.mkdir(parents=True)
+    (sub_art_logs / "transcript.jsonl").write_text(
+        json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE", "text": "subagent"}) + "\n",
+        encoding="utf-8",
+    )
+    for art_key in ("artifactDirectoryPath", "artifact_directory_path"):
+        res_sub3 = _run_pre_invocation(
+            {"conversationId": conv_id, art_key: str(sub_art_dir)},
+            home_dir=home_dir,
+            ws=ws,
+        )
+        assert res_sub3.returncode == 0
+        assert res_sub3.stdout == "{}\n"
+        assert notice_file.is_file()
+
+    # 4) Trusted app-data brain/<child-id> mismatch even before transcript.jsonl exists on disk
+    trusted_child_art = home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-no-transcript-yet"
+    trusted_child_art.mkdir(parents=True)
+    res_sub4 = _run_pre_invocation(
+        {"conversationId": conv_id, "artifactDirectoryPath": str(trusted_child_art)},
         home_dir=home_dir,
         ws=ws,
     )
-    assert res_root.returncode == 0
-    assert UUID_A in json.loads(res_root.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert res_sub4.returncode == 0
+    assert res_sub4.stdout == "{}\n"
+    assert notice_file.is_file()
+
+    # 5) Forked/resumed top-level invocation (differing rootConversationId, no parentConversationId,
+    # and matching trusted brain/<conv_id>) IS top-level and receives its notice.
+    trusted_parent_art = home_dir / ".gemini" / "antigravity-cli" / "brain" / conv_id
+    trusted_parent_art.mkdir(parents=True)
+    res_forked_top = _run_pre_invocation(
+        {
+            "conversationId": conv_id,
+            "rootConversationId": "conv-earlier-root",
+            "artifactDirectoryPath": str(trusted_parent_art),
+        },
+        home_dir=home_dir,
+        ws=ws,
+    )
+    assert res_forked_top.returncode == 0
+    assert UUID_A in json.loads(res_forked_top.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert not notice_file.exists()
 
 
@@ -607,3 +642,283 @@ def test_non_agy_host_and_malformed_stdin_fail_open(tmp_path):
         assert res.returncode == 0
         assert res.stdout == "{}\n"
         assert res.stderr == ""
+
+
+def test_raw_conversation_ids_rejected_by_stop_host_session_id_stay_isolated_e2e(tmp_path):
+    """IDs with '/', '@', leading '-', or >128 chars (STOP_HOST_SESSION_ID=='') key on raw conversationId, never slot."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    home_dir.mkdir()
+    ws.mkdir()
+
+    class MockHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if body.get("name") == "onboard":
+                resp = {
+                    "success": True,
+                    "result": {
+                        "uuid": UUID_A,
+                        "client_session_id": CSID_A,
+                        "agent_id": "Antigravity_raw_cid",
+                        "onboard_origin": "harness_backstop",
+                        "onboard_origin_basis": "explicit_argument",
+                    },
+                }
+            else:
+                resp = {"success": True, "result": {"ok": True}}
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = HTTPServer(("127.0.0.1", 0), MockHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    stop_env = _base_env(
+        home_dir,
+        ws,
+        {
+            "UNITARES_SERVER_URL": f"http://127.0.0.1:{port}",
+            "UNITARES_AUTO_ONBOARD": "on",
+            "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
+        },
+    )
+
+    try:
+        for idx, conv_id in enumerate(
+            (
+                "team/1",
+                "user@example.org",
+                "-leading-dash-conv",
+                "x" * 150,
+            )
+        ):
+            # Ensure fresh unbound slot for each ID.
+            slot = _extract_slot(json.dumps({"conversationId": conv_id}))
+            assert slot
+            proof_file = home_dir / ".unitares" / _slot_filename(slot)
+            if proof_file.exists():
+                proof_file.unlink()
+
+            res_stop = subprocess.run(
+                [str(POST_STOP_HOOK), "--host", "agy"],
+                input=json.dumps(
+                    {
+                        "conversationId": conv_id,
+                        "rootConversationId": f"fork-origin-{idx}",
+                        "workspacePaths": [str(ws)],
+                        "last_assistant_message": "Turn 1 complete.",
+                    }
+                ),
+                capture_output=True,
+                text=True,
+                cwd=str(ws),
+                env=stop_env,
+                timeout=15,
+                check=False,
+            )
+            assert res_stop.returncode == 0
+            assert res_stop.stdout == "{}\n"
+
+            raw_notice = _pending_path(home_dir, conv_id)
+            assert raw_notice.is_file(), f"expected raw notice for {conv_id!r}"
+            if slot != conv_id:
+                assert not _pending_path(home_dir, slot).exists()
+                # A sibling conversation named after the sanitized slot (e.g. "team_1") must NOT consume it.
+                res_lookalike = _run_pre_invocation(
+                    {"conversationId": slot, "workspacePaths": [str(ws)]},
+                    home_dir=home_dir,
+                    ws=ws,
+                )
+                assert res_lookalike.stdout == "{}\n"
+                assert raw_notice.is_file()
+
+            # The true owner (including forked rootConversationId) receives its notice once.
+            res_owner = _run_pre_invocation(
+                {
+                    "conversationId": conv_id,
+                    "rootConversationId": f"fork-origin-{idx}",
+                    "workspacePaths": [str(ws)],
+                },
+                home_dir=home_dir,
+                ws=ws,
+            )
+            out = json.loads(res_owner.stdout)
+            assert "injectSteps" in out
+            assert UUID_A in out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            assert not raw_notice.exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Without a raw conversationId, --write-pending skips staging rather than falling back to slot.
+    _write_proof_cache(home_dir, "team_1", uuid_str=UUID_B, csid=CSID_B)
+    subprocess.run(
+        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", "team_1"],
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    assert not _pending_path(home_dir, "team_1").exists()
+    subprocess.run(
+        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", "team_1", "--stdin"],
+        input=json.dumps({"session_id": "team_1"}),
+        text=True,
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    assert not _pending_path(home_dir, "team_1").exists()
+
+
+def test_matching_session_id_and_conversation_id_with_special_chars_delivers_notice(tmp_path):
+    """When session_id and conversationId are both 'team:1', _extract_slot returns 'team:1' and PreInvocation matches."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    home_dir.mkdir()
+    ws.mkdir()
+
+    both_payload = {"conversationId": "team:1", "session_id": "team:1", "workspacePaths": [str(ws)]}
+    derived_slot = _extract_slot(json.dumps(both_payload))
+    assert derived_slot == "team:1"
+
+    _write_proof_cache(home_dir, derived_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+    subprocess.run(
+        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", derived_slot, "--stdin"],
+        input=json.dumps(both_payload),
+        text=True,
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    notice_file = _pending_path(home_dir, "team:1")
+    assert notice_file.is_file()
+
+    res = _run_pre_invocation(both_payload, home_dir=home_dir, ws=ws)
+    assert res.returncode == 0
+    out = json.loads(res.stdout)
+    assert "injectSteps" in out
+    assert UUID_A in out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert not notice_file.exists()
+
+
+def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_sibling(tmp_path):
+    """SessionStart for 'team:1' or 'team/1' clears only its own notice and leaves 'team_1' intact; subagents never clear."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    home_dir.mkdir()
+    ws.mkdir()
+
+    shared_slot = "team_1"
+    _write_proof_cache(home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+
+    for cid in ("team:1", "team/1", "team_1"):
+        subprocess.run(
+            [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", shared_slot, "--conversation-id", cid],
+            env=_base_env(home_dir, ws),
+            check=True,
+        )
+        assert _pending_path(home_dir, cid).is_file()
+
+    # Subagent SessionStart carrying team:1 + parentConversationId must NOT clear team:1's notice.
+    res_sub_ss = subprocess.run(
+        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+        input=json.dumps(
+            {
+                "conversationId": "team:1",
+                "parentConversationId": "parent-conv",
+                "workspacePaths": [str(ws)],
+            }
+        ),
+        env=_base_env(home_dir, ws),
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert res_sub_ss.returncode == 0
+    assert _pending_path(home_dir, "team:1").is_file()
+
+    # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
+    res_colon_ss = subprocess.run(
+        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+        input=json.dumps({"conversationId": "team:1", "workspacePaths": [str(ws)]}),
+        env=_base_env(home_dir, ws),
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert res_colon_ss.returncode == 0
+    assert "injectSteps" in json.loads(res_colon_ss.stdout)
+    assert not _pending_path(home_dir, "team:1").exists()
+    assert _pending_path(home_dir, "team/1").is_file()
+    assert _pending_path(home_dir, "team_1").is_file()
+
+    # Top-level SessionStart for team/1 (STOP_HOST_SESSION_ID=='') removes ONLY team/1's notice; team_1 remains.
+    res_slash_ss = subprocess.run(
+        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+        input=json.dumps({"conversationId": "team/1", "workspacePaths": [str(ws)]}),
+        env=_base_env(home_dir, ws),
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert res_slash_ss.returncode == 0
+    assert "injectSteps" in json.loads(res_slash_ss.stdout)
+    assert not _pending_path(home_dir, "team/1").exists()
+    assert _pending_path(home_dir, "team_1").is_file()
+
+
+def test_sweep_removes_stale_claim_and_tmp_sidecars_while_preserving_fresh_ones(tmp_path):
+    """Interrupted .json.claim.* and .json.tmp.* files older than idle_hours are swept alongside .json."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    unitares_dir = home_dir / ".unitares"
+    unitares_dir.mkdir(parents=True)
+    ws.mkdir()
+
+    base_notice = _pending_path(home_dir, "conv-interrupted")
+    stale_claim = unitares_dir / f"{base_notice.name}.claim.99999.deadbeef"
+    stale_tmp = unitares_dir / f"{base_notice.name}.tmp.abc123"
+    fresh_claim = unitares_dir / f"{base_notice.name}.claim.99999.cafebabe"
+    unrelated = unitares_dir / "other-artifact.tmp"
+
+    for f in (stale_claim, stale_tmp, fresh_claim, unrelated):
+        f.write_text("{}", encoding="utf-8")
+        f.chmod(0o600)
+
+    old_ts = time.time() - 7200
+    for f in (stale_claim, stale_tmp, unrelated):
+        os.utime(f, (old_ts, old_ts))
+
+    _write_proof_cache(home_dir, "conv-trigger-sweep")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            "conv-trigger-sweep",
+            "--conversation-id",
+            "conv-trigger-sweep",
+        ],
+        env=_base_env(home_dir, ws, {"UNITARES_BINDING_IDLE_HOURS": "1"}),
+        check=True,
+    )
+
+    assert not stale_claim.exists()
+    assert not stale_tmp.exists()
+    assert fresh_claim.is_file()
+    assert unrelated.is_file()

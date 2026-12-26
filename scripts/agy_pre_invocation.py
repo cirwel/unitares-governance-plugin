@@ -9,14 +9,18 @@ is unaware and may call ``start_session(force_new=true)`` only to be denied by
 ``pre-governance-call``.
 
 Flow (pending-notice pattern):
-1. ``hooks/post-stop --host agy`` calls ``--write-pending --slot <slot>
-   --conversation-id <cid>`` after a fresh ``harness_backstop`` mint on a
-   non-SessionStart turn. That verifies the authoritative HOME proof cache
-   (matching ``load_authoritative_session_for_hook``'s ``slot`` and
-   ``schema_version == 2`` checks plus liveness), sweeps stale notices, and
-   atomically writes a per-conversation pending-notice file
+1. ``hooks/post-stop --host agy`` pipes the raw Stop JSON payload to
+   ``--write-pending --slot <slot> --stdin`` after a fresh ``harness_backstop``
+   mint on a non-SessionStart turn. That extracts the unsanitized
+   ``conversationId`` directly (never falling back to a sanitized slot when
+   ``conversationId`` is absent or dropped by ``STOP_HOST_SESSION_ID``),
+   verifies the authoritative HOME proof cache (matching
+   ``load_authoritative_session_for_hook``'s ``slot`` and
+   ``schema_version == 2`` checks plus liveness), sweeps stale notice and
+   ``.claim.*``/``.tmp.*`` files, and atomically writes a per-conversation
+   pending-notice file
    (``~/.unitares/.agy-pending-notice-<safe48>-<sha256_12>.json``) storing only
-   the canonical UUID, origin, slot, and conversation ID (never
+   the canonical UUID, origin, slot, and raw conversation ID (never
    ``client_session_id``).
 2. ``hooks/pre-invocation --host agy`` checks in pure bash whether a notice
    matching the incoming ``conversationId`` prefix exists; on ordinary model
@@ -25,15 +29,19 @@ Flow (pending-notice pattern):
 3. When a matching notice exists, this script refuses conflicting
    ``conversationId``/``session_id`` payloads, checks notice existence before
    opening any transcript, guards against subagents (``parentConversationId``,
-   ``parent_conversation_id``, differing ``rootConversationId`` /
-   ``root_conversation_id``, or step-0 ``SYSTEM_MESSAGE`` transcript),
-   atomically claims and deletes the notice file via rename, re-verifies the
-   authoritative HOME proof binding against the same predicate used by
-   ``pre-governance-call``, and emits a one-time Antigravity ``injectSteps``
+   ``parent_conversation_id``, trusted ``brain/<id>`` session mismatch, or
+   step-0 ``SYSTEM_MESSAGE`` transcript via ``transcriptPath``,
+   ``transcript_path``, ``artifactDirectoryPath``, or
+   ``artifact_directory_path`` — while allowing forked/resumed top-level
+   sessions whose ``rootConversationId`` differs), derives ``slot`` from the
+   original payload via ``_extract_slot`` for exact gate parity, atomically
+   claims and deletes the notice file via rename, re-verifies the authoritative
+   HOME proof binding, and emits a one-time Antigravity ``injectSteps``
    ``systemMessage`` naming the bound UUID and provenance.
-4. ``hooks/post-stop --host agy --session-start`` calls ``--clear-pending``
-   before emitting its own ``SessionStart`` ``injectSteps`` notice so a resumed
-   conversation never receives duplicate notices.
+4. ``hooks/post-stop --host agy --session-start`` pipes the SessionStart JSON
+   payload to ``--clear-pending --slot <slot> --stdin`` before emitting its own
+   ``SessionStart`` ``injectSteps`` notice, removing only that raw
+   ``conversationId``'s pending notice (never clearing by sanitized ``slot``).
 """
 
 from __future__ import annotations
@@ -167,8 +175,19 @@ def pending_notice_path(identifier: str) -> Path:
     return _unitares_home_dir() / f"{PENDING_PREFIX}{safe_prefix}-{digest}.json"
 
 
+def _is_pending_notice_artifact_name(name: str) -> bool:
+    """Match pending notice ``.json`` files and interrupted ``.claim.*``/``.tmp.*`` sidecars."""
+    if not name.startswith(PENDING_PREFIX):
+        return False
+    return (
+        name.endswith(".json")
+        or ".json.claim." in name
+        or ".json.tmp." in name
+    )
+
+
 def sweep_stale_pending_notices(*, now: float | None = None) -> int:
-    """Remove abandoned regular pending-notice files older than ``idle_hours()``."""
+    """Remove abandoned regular pending-notice files (and claim/tmp sidecars) older than ``idle_hours()``."""
     base = _unitares_home_dir()
     if not _safe_dir_ok(base):
         return 0
@@ -179,7 +198,7 @@ def sweep_stale_pending_notices(*, now: float | None = None) -> int:
     except OSError:
         return 0
     for entry in entries:
-        if not (entry.name.startswith(PENDING_PREFIX) and entry.name.endswith(".json")):
+        if not _is_pending_notice_artifact_name(entry.name):
             continue
         try:
             info = os.lstat(entry)
@@ -228,12 +247,60 @@ def _load_active_backstop_binding(slot: str) -> tuple[str, str] | None:
     return uuid_str, csid
 
 
-def write_pending_notice(slot: str, *, conversation_id: str = "") -> bool:
+def _resolve_raw_conversation_id(
+    *,
+    conversation_id: str = "",
+    raw_stdin: str | None = None,
+    expected_slot: str = "",
+) -> str:
+    """Resolve raw Antigravity ``conversationId`` without ever falling back to a sanitized slot."""
+    if isinstance(conversation_id, str) and conversation_id.strip():
+        return conversation_id.strip()
+    if raw_stdin is None or not raw_stdin.strip():
+        return ""
+    try:
+        payload = json.loads(raw_stdin)
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    conv_raw = payload.get("conversationId")
+    if not isinstance(conv_raw, str) or not conv_raw.strip():
+        return ""
+    conv_clean = conv_raw.strip()
+    try:
+        from stop_hook_event import _has_conflicting_agy_slot_ids
+
+        if _has_conflicting_agy_slot_ids(payload):
+            return ""
+    except Exception:
+        return ""
+    if _payload_is_subagent(payload, conv_clean):
+        return ""
+    if expected_slot:
+        derived_slot = _extract_slot(raw_stdin)
+        if not derived_slot or derived_slot != expected_slot:
+            return ""
+    return conv_clean
+
+
+def write_pending_notice(
+    slot: str,
+    *,
+    conversation_id: str = "",
+    raw_stdin: str | None = None,
+) -> bool:
     """Atomically stage a pending notice for a live ``harness_backstop`` slot."""
     if not isinstance(slot, str) or not slot.strip():
         return False
     slot_clean = slot.strip()
-    conv_clean = conversation_id.strip() if isinstance(conversation_id, str) and conversation_id.strip() else slot_clean
+    conv_clean = _resolve_raw_conversation_id(
+        conversation_id=conversation_id,
+        raw_stdin=raw_stdin,
+        expected_slot=slot_clean,
+    )
+    if not conv_clean:
+        return False
     binding = _load_active_backstop_binding(slot_clean)
     if binding is None:
         return False
@@ -275,7 +342,11 @@ def write_pending_notice(slot: str, *, conversation_id: str = "") -> bool:
             dir=str(parent),
             prefix=target.name + ".tmp.",
         )
-        os.fchmod(fd, 0o600)
+        fchmod = getattr(os, "fchmod", None)
+        if callable(fchmod):
+            fchmod(fd, 0o600)
+        elif tmp_path is not None:
+            os.chmod(tmp_path, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
         os.replace(tmp_path, target)
@@ -291,31 +362,111 @@ def write_pending_notice(slot: str, *, conversation_id: str = "") -> bool:
                 pass
 
 
-def clear_pending_notice(slot: str, *, conversation_id: str = "") -> bool:
-    """Remove any pending notice for ``conversation_id`` / ``slot``."""
+def clear_pending_notice(
+    slot: str = "",
+    *,
+    conversation_id: str = "",
+    raw_stdin: str | None = None,
+) -> bool:
+    """Remove any pending notice for the exact raw ``conversation_id`` (never by sanitized ``slot``)."""
+    slot_clean = slot.strip() if isinstance(slot, str) else ""
+    conv_clean = _resolve_raw_conversation_id(
+        conversation_id=conversation_id,
+        raw_stdin=raw_stdin,
+        expected_slot=slot_clean,
+    )
+    if not conv_clean:
+        return False
+    try:
+        target = pending_notice_path(conv_clean)
+    except ValueError:
+        return False
+    try:
+        info = os.lstat(target)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
+        return False
+    try:
+        os.unlink(target)
+        return True
+    except OSError:
+        return False
+
+
+def _candidate_transcript_paths(payload: dict[str, Any]) -> list[str]:
+    """Collect validated transcript candidates from transcriptPath and artifactDirectoryPath."""
     candidates: list[str] = []
-    if isinstance(conversation_id, str) and conversation_id.strip():
-        candidates.append(conversation_id.strip())
-    if isinstance(slot, str) and slot.strip() and slot.strip() not in candidates:
-        candidates.append(slot.strip())
-    removed = False
-    for ident in candidates:
-        try:
-            target = pending_notice_path(ident)
-        except ValueError:
+    for key in ("transcriptPath", "transcript_path"):
+        raw = payload.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(raw.strip())
+    for art_key in ("artifactDirectoryPath", "artifact_directory_path"):
+        artifact_dir = payload.get(art_key)
+        if isinstance(artifact_dir, str) and artifact_dir.strip():
+            art_clean = artifact_dir.strip().rstrip("/")
+            if art_clean.startswith("/") and ".." not in Path(art_clean).parts:
+                candidates.append(
+                    f"{art_clean}/.system_generated/logs/transcript.jsonl"
+                )
+    validated: list[str] = []
+    for cand in candidates:
+        if not cand.startswith("/") or not cand.endswith(".jsonl"):
             continue
-        try:
-            info = os.lstat(target)
-        except OSError:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cand):
             continue
-        if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
+        if ".." in Path(cand).parts:
             continue
-        try:
-            os.unlink(target)
-            removed = True
-        except OSError:
-            continue
-    return removed
+        if cand not in validated:
+            validated.append(cand)
+    return validated
+
+
+def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -> bool:
+    """Return True if a transcript/artifact path sits under a trusted Antigravity brain root for a different conversation."""
+    if not conv_id:
+        return False
+    try:
+        from stop_hook_event import _trusted_agy_brain_roots
+
+        roots = _trusted_agy_brain_roots()
+    except Exception:
+        return False
+    raw_paths: list[str] = []
+    for key in (
+        "transcriptPath",
+        "transcript_path",
+        "artifactDirectoryPath",
+        "artifact_directory_path",
+    ):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            cleaned = val.strip().rstrip("/")
+            if (
+                cleaned.startswith("/")
+                and ".." not in Path(cleaned).parts
+                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+            ):
+                raw_paths.append(cleaned)
+    if not raw_paths:
+        return False
+    root_prefixes: list[str] = []
+    for brain_root in roots:
+        for variant in (os.path.normpath(str(brain_root)), os.path.realpath(str(brain_root))):
+            prefix = variant.rstrip("/") + "/"
+            if prefix not in root_prefixes:
+                root_prefixes.append(prefix)
+    for raw_path in raw_paths:
+        for cand in (os.path.normpath(raw_path), os.path.realpath(raw_path)):
+            for prefix in root_prefixes:
+                if not cand.startswith(prefix):
+                    continue
+                rel = cand[len(prefix) :]
+                if not rel:
+                    continue
+                if rel != conv_id and not rel.startswith(f"{conv_id}/"):
+                    return True
+    return False
 
 
 def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
@@ -323,32 +474,33 @@ def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
         parent_cid = payload.get(parent_key)
         if isinstance(parent_cid, str) and parent_cid.strip():
             return True
-    for root_key in ("rootConversationId", "root_conversation_id"):
-        root_cid = payload.get(root_key)
-        if isinstance(root_cid, str) and root_cid.strip() and root_cid.strip() != conv_id:
-            return True
-    transcript = payload.get("transcriptPath") or payload.get("transcript_path")
-    if isinstance(transcript, str) and transcript.strip():
+    if _has_trusted_brain_session_mismatch(payload, conv_id):
+        return True
+    candidates = _candidate_transcript_paths(payload)
+    if candidates:
         try:
             from stop_hook_event import _is_subagent_first_line
 
-            tpath = Path(transcript)
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(str(tpath), flags)
-            try:
-                info = os.fstat(fd)
-                if stat.S_ISREG(info.st_mode) and _is_owned_by_current_uid(info):
-                    with os.fdopen(fd, "rb") as handle:
-                        fd = -1
-                        first_line = handle.readline(65536)
-                    if first_line and _is_subagent_first_line(first_line):
-                        return True
-            finally:
-                if fd >= 0:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            for cand in candidates:
+                fd = -1
+                try:
+                    fd = os.open(cand, flags)
+                    info = os.fstat(fd)
+                    if stat.S_ISREG(info.st_mode) and _is_owned_by_current_uid(info):
+                        with os.fdopen(fd, "rb") as handle:
+                            fd = -1
+                            first_line = handle.readline(65536)
+                        if first_line and _is_subagent_first_line(first_line):
+                            return True
+                except OSError:
+                    continue
+                finally:
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
         except Exception:
             pass
     return False
@@ -430,7 +582,7 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
     if _payload_is_subagent(payload, conv_id):
         return {}
 
-    slot = _extract_slot(json.dumps({"conversationId": conv_id}))
+    slot = _extract_slot(raw_stdin)
     if not slot:
         return {}
 
@@ -479,13 +631,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--slot", default="", help="Sanitized slot identifier.")
     parser.add_argument("--conversation-id", default="", help="Raw Antigravity conversationId.")
+    parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read the hook JSON payload from stdin to extract the raw conversationId.",
+    )
     args = parser.parse_args(argv)
 
     if args.write_pending:
-        write_pending_notice(args.slot, conversation_id=args.conversation_id)
+        stdin_text = sys.stdin.read() if args.stdin else None
+        write_pending_notice(
+            args.slot,
+            conversation_id=args.conversation_id,
+            raw_stdin=stdin_text,
+        )
         return 0
     if args.clear_pending:
-        clear_pending_notice(args.slot, conversation_id=args.conversation_id)
+        stdin_text = sys.stdin.read() if args.stdin else None
+        clear_pending_notice(
+            args.slot,
+            conversation_id=args.conversation_id,
+            raw_stdin=stdin_text,
+        )
         return 0
 
     raw = sys.stdin.read()

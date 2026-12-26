@@ -41,8 +41,13 @@ PAYLOAD="$(cat 2>/dev/null || echo '{}')"
 [[ -z "${PAYLOAD}" ]] && PAYLOAD='{}'
 
 # Pure-bash fast path 2: when "conversationId" appears exactly once with an
-# unescaped identifier, check only that conversation's notice prefix so an
-# orphan notice from another conversation never triggers Python startup here.
+# unescaped ASCII identifier, check only that conversation's notice prefix so
+# an orphan notice from another conversation never triggers Python startup here.
+# Force LC_ALL=C around the character classes so [A-Za-z0-9_-] matches Python's
+# ASCII _SAFE_PREFIX_RE under every locale.
+_SAVED_LC_ALL="${LC_ALL-}"
+_HAD_LC_ALL="${LC_ALL+1}"
+LC_ALL=C
 _CID_REST="${PAYLOAD#*\"conversationId\"}"
 if [[ "${_CID_REST}" != "${PAYLOAD}" && "${_CID_REST}" != *'"conversationId"'* ]]; then
   _CID_RE='"conversationId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._:@/-]{1,200})"'
@@ -54,6 +59,11 @@ if [[ "${_CID_REST}" != "${PAYLOAD}" && "${_CID_REST}" != *'"conversationId"'* ]
       exit 0
     fi
   fi
+fi
+if [[ -n "${_HAD_LC_ALL}" ]]; then
+  LC_ALL="${_SAVED_LC_ALL}"
+else
+  unset LC_ALL
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

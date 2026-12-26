@@ -244,7 +244,7 @@ if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_
       --host agy \
       --recover-agy-identity \
       --workspace "${LOOKUP_WORKSPACE}" \
-      --slot "${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
+      --slot="${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
   if [[ "${AGY_RECOVER_RC}" -eq 0 ]]; then
     eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
   fi
@@ -272,7 +272,7 @@ if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" != "session_start" && -n "${SN
   if [[ -f "${SESSION_CACHE_HELPER}" ]]; then
     python3 "${SESSION_CACHE_HELPER}" discard-milestone-snapshots \
       --workspace "${PWD}" \
-      --slot "${SNAPSHOT_SLOT}" >/dev/null 2>&1 || true
+      --slot="${SNAPSHOT_SLOT}" >/dev/null 2>&1 || true
   fi
 fi
 
@@ -355,10 +355,10 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
       --name "${AGENT_NAME}" \
       --model-type "${MODEL_TYPE}" \
       --workspace "${LOOKUP_WORKSPACE}" \
-      --slot "${RAW_SLOT}" \
-      --client-session-id "${UNITARES_CLIENT_SESSION_ID:-}" \
+      --slot="${RAW_SLOT}" \
+      --client-session-id="${UNITARES_CLIENT_SESSION_ID:-}" \
       --host-harness "${HOST_MODEL_TYPE}" \
-      --host-session-id "${STOP_HOST_SESSION_ID:-}" \
+      --host-session-id="${STOP_HOST_SESSION_ID:-}" \
       --host-session-dir "${WORKSPACE_DIR}" \
       --timeout "${ONBOARD_TIMEOUT}" \
       2>/dev/null) || true
@@ -430,11 +430,15 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
   if [[ "${HOOK_HOST}" == "agy" \
         && "${UUID:-}" =~ $_AGY_UUID_RE \
         && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
-    if [[ -n "${RAW_SLOT:-}" && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
-      python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+    if [[ -n "${RAW_SLOT:-}" \
+          && "${AGY_IS_SUBAGENT:-false}" != "True" \
+          && "${AGY_IS_SUBAGENT:-false}" != "true" \
+          && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
+          && compgen -G "${HOME}/.unitares/.agy-pending-notice-*.json" >/dev/null; then
+      printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
         --clear-pending \
-        --slot "${RAW_SLOT}" \
-        --conversation-id "${STOP_HOST_SESSION_ID:-}" >/dev/null 2>&1 || true
+        --slot="${RAW_SLOT}" \
+        --stdin >/dev/null 2>&1 || true
     fi
     trap - EXIT
     printf '{"injectSteps":[{"systemMessage":{"systemMessage":"UNITARES governance session is already bound for this slot (uuid=%s, client_session_id=%s). Reuse client_session_id=%s on governance calls and do NOT call start_session(force_new=true) unless explicitly switching lineage with parent_agent_id and spawn_reason."}}]}\n' \
@@ -453,10 +457,10 @@ if [[ "${HOOK_HOST}" == "agy" \
       && -n "${CSID:-}" \
       && -n "${RAW_SLOT:-}" \
       && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
-  python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+  printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
     --write-pending \
-    --slot "${RAW_SLOT}" \
-    --conversation-id "${STOP_HOST_SESSION_ID:-}" >/dev/null 2>&1 || true
+    --slot="${RAW_SLOT}" \
+    --stdin >/dev/null 2>&1 || true
 fi
 
 # The opt-in continuity question asked at a compaction is answered at the end
@@ -479,7 +483,7 @@ fi
 if [[ -z "${CSID:-}" ]]; then
   if [[ -n "${RAW_SLOT:-}" ]]; then
     python3 "${PLUGIN_ROOT}/scripts/substrate_floor.py" \
-      --slot "${RAW_SLOT}" \
+      --slot="${RAW_SLOT}" \
       --event turn_stop \
       --tool-count "${STOP_FLOOR_TOOLS}" \
       --summary "${STOP_FLOOR_SUMMARY}" \
@@ -496,9 +500,9 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
   --response-text "${STOP_SUMMARY}" \
   --complexity "${STOP_COMPLEXITY}" \
   --epistemic-class substrate_interpretation \
-  --client-session-id "${CSID}" \
+  --client-session-id="${CSID}" \
   --uuid "${UUID}" \
-  --slot "${SLOT:-${RAW_SLOT:-}}" \
+  --slot="${SLOT:-${RAW_SLOT:-}}" \
   --timeout "${CHECKIN_TIMEOUT}" \
   --model "${STOP_MODEL}" \
   --model-provider "${STOP_MODEL_PROVIDER}" \
@@ -516,8 +520,8 @@ if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGI
   printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
-    --client-session-id "${CSID}" \
-    --slot "${RAW_SLOT:-${SLOT:-}}" \
+    --client-session-id="${CSID}" \
+    --slot="${RAW_SLOT:-${SLOT:-}}" \
     --server-url "${SERVER_URL}" \
     >/dev/null 2>&1 || true
 fi
