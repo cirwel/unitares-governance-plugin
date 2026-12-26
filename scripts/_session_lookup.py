@@ -671,7 +671,7 @@ def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
                 if seen_n>256:
                     break
                 nm=dent.name
-                is_js=nm.endswith('.json') and len(nm)==37 and all(c in '0123456789abcdef' for c in nm[:32])
+                is_js=nm.startswith('sub-') and nm.endswith('.json') and len(nm)>=26 and all(c in '0123456789abcdef' for c in nm[-21:-5])
                 is_tm=nm.endswith('.tmp')
                 if not(is_js or is_tm):
                     continue

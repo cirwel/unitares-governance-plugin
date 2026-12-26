@@ -5334,7 +5334,7 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
     _rec_inj(rb_s,'sy-rb1')
     _agy_app(rbt,0,'rb',_agy_plan(1,_agy_tc(AGY_BIND,_cs()),_agy_tc(AGY_SYNC,{'response_text':'x'},cid='sy-rb1')),_agy_gen(2,_jd({'success':True,'uuid':UUID,'bound':True}),t23),_agy_gen(3,_jd(_dead_bind()),t24))
     _agy_rec_eq(rb_s,rbb,tmp_path,'committed')
-    assert _hsess(tmp_path,rb_s).get('prior_process') is True and _hsess(tmp_path,rb_s).get('prior_process_reason')==SRV_REJ
+    assert _usess(tmp_path,rb_s).get('prior_process') is True and _usess(tmp_path,rb_s).get('prior_process_reason')==SRV_REJ
     for h_ut in('agy','claude','codex'):
         t_ut=AGY_USE if h_ut=='agy' else CDX_USE
         u_ag=_dec_host(h_ut,cs,tmp_path,t_ut,{'tool_name':'agent','agent_id':'self-ag','arguments':{'action':'get','agent_id':'other-ag'}})
