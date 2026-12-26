@@ -1174,6 +1174,24 @@ class TestCompactMode:
         assert "bbbb1111-2222-3333-4444-666666666666" in ctx
         assert "parent_agent_id" in ctx
 
+    def test_prior_process_workspace_cache_does_not_trigger_compact_prose(self, tmp_path):
+        """An inherited prior_process cache is unbound for this process, so it must
+        never emit 'Slot-scoped governance state is present ... Continue normally' (#453)."""
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        slot = "claude-prior-proc-slot"
+        cache = self._make_fresh_cache(workspace, slot)
+        data = json.loads(cache.read_text())
+        data["prior_process"] = True
+        cache.write_text(json.dumps(data))
+
+        stdout, _ = _serve_and_run(tmp_path, cwd=workspace, claude_session_id=slot)
+        ctx = _context(stdout)
+
+        assert "Slot-scoped governance state is present" not in ctx
+        assert "Continue normally" not in ctx
+        assert "SessionStart has not created an identity yet" in ctx
+
     def test_stale_cache_falls_back_to_full_prose(self, tmp_path):
         """When the cache mtime is beyond the TTL, the agent has likely
         rotated context out — re-inject the full Fundamentals and prose."""
