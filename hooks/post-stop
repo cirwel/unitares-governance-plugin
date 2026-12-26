@@ -55,7 +55,10 @@ HOST_MODEL_TYPE="codex"
 # verified test outcomes (<=2.0s ITIMER_REAL) together stay within 25.5s
 # (4.5s below the 30s manifest ceiling).
 # Operator overrides may lower these caps, never raise them for Codex/agy.
-# Claude's asynchronous hook keeps the configured defaults.
+# Claude's hook is asynchronous and keeps the configured defaults. Its onboard
+# wait outlasts the server's own 15-second onboard limit: giving up first leaves
+# an identity on the server that this session never learns about, and the next
+# Stop then creates another.
 CODEX_ONBOARD_TIMEOUT_CAP="5"
 CODEX_CHECKIN_TIMEOUT_CAP="13"
 
@@ -147,7 +150,7 @@ if [[ -n "${AUTO_ONBOARD_TIMEOUT_OVERRIDE}" ]]; then
   UNITARES_AUTO_ONBOARD_TIMEOUT="${AUTO_ONBOARD_TIMEOUT_OVERRIDE}"
 fi
 SERVER_URL="${UNITARES_SERVER_URL:-http://localhost:8767}"
-ONBOARD_TIMEOUT="${UNITARES_AUTO_ONBOARD_TIMEOUT:-10}"
+ONBOARD_TIMEOUT="${UNITARES_AUTO_ONBOARD_TIMEOUT:-20}"
 CHECKIN_TIMEOUT="${UNITARES_CHECKIN_TIMEOUT:-20}"
 if [[ "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ]]; then
   ONBOARD_TIMEOUT="$(_timeout_at_most "${ONBOARD_TIMEOUT}" "${CODEX_ONBOARD_TIMEOUT_CAP}")"
