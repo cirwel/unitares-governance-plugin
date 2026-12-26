@@ -365,8 +365,52 @@ def cmd_set(args: argparse.Namespace) -> int:
         prev_csid = str(existing.get("client_session_id") or "").strip()
         prev_bound_at = existing.get("bound_at")
         prev_inactive = bool(existing.get("prior_process") is True)
+        prev_hsid = str(existing.get("host_session_id") or "").strip()
         incoming_has_bound_at = "bound_at" in payload
+        incoming_has_hsid = "host_session_id" in payload
+        incoming_hsid = str(payload.get("host_session_id") or "").strip()
+        if (
+            args.merge
+            and prev_hsid
+            and not prev_inactive
+            and prev_uuid
+            and prev_csid
+            and incoming_hsid
+            and incoming_hsid != prev_hsid
+        ):
+            slot_is_idle = False
+            if slot:
+                try:
+                    from _session_lookup import resolve_proof_session_file
+                    from binding_activity import is_idle
+
+                    proof_p = resolve_proof_session_file(slot)
+                    if proof_p is not None and is_idle(
+                        proof_p, slot, prev_uuid, prev_csid
+                    ):
+                        slot_is_idle = True
+                except Exception:
+                    slot_is_idle = False
+            if not slot_is_idle:
+                print(
+                    f"session_cache.py: refusing merge onto slot {slot!r} owned by "
+                    f"active conversation {prev_hsid!r}",
+                    file=sys.stderr,
+                )
+                result_code = 4
+                return None
         if args.merge:
+            new_u_probe = str(payload.get("uuid") or "").strip()
+            new_c_probe = str(payload.get("client_session_id") or "").strip()
+            if (
+                not incoming_has_hsid
+                and prev_hsid
+                and (
+                    (new_u_probe and new_u_probe != prev_uuid)
+                    or (new_c_probe and new_c_probe != prev_csid)
+                )
+            ):
+                existing.pop("host_session_id", None)
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
             # slot file from before S11/S20 may carry a real continuity_token
             # at rest. Without this strip, the token-rejection check below

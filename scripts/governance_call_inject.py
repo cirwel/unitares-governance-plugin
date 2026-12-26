@@ -391,15 +391,12 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
 
 
 def _identity_call_mints_without_proof(tool_input: dict) -> bool:
-    """Return True when an ``identity`` call would mint (``force_new`` or bare ``identity()``)."""
+    """Return True when an ``identity`` call would mint (``force_new``, bare, or name-only without proof)."""
     if str(tool_input.get("spawn_reason") or "").strip().lower() == "subagent":
         return False
     if _truthy(tool_input.get("force_new")):
         return True
     if _has_proof_field(tool_input):
-        return False
-    name = tool_input.get("name")
-    if isinstance(name, str) and name.strip():
         return False
     if _truthy(tool_input.get("resume")):
         return False
@@ -1216,9 +1213,23 @@ def _peel_kwargs_only(tool_input: dict) -> dict | None:
 
 def _extract_agy_gateway_inner_tool(tool_input: dict) -> str:
     """Normalize ``use_tool``'s target tool name consistently with ``stop_hook_event``."""
+    outer_flat: dict | None = None
+    try:
+        try:
+            from stop_hook_event import _flatten_onboard_tool_args
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import _flatten_onboard_tool_args
+        outer_flat = _flatten_onboard_tool_args(tool_input)
+    except Exception:
+        outer_flat = None
     peeled = _peel_kwargs_only(tool_input)
-    source = peeled if isinstance(peeled, dict) else tool_input
-    raw_gw_name = source.get("tool_name") or source.get("name")
+    raw_gw_name: object = None
+    for cand_map in (outer_flat, tool_input, peeled):
+        if isinstance(cand_map, dict):
+            val = cand_map.get("tool_name") or cand_map.get("name")
+            if isinstance(val, str) and val.strip():
+                raw_gw_name = val
+                break
     if not (isinstance(raw_gw_name, str) and raw_gw_name.strip()):
         return ""
     raw_clean = raw_gw_name.strip()
@@ -2340,6 +2351,69 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         tool_input = {}
     if not isinstance(tool_input, dict):
         return None
+
+    try:
+        from _session_lookup import colliding_slot_owner_for_hook
+
+        colliding_owner_c = str(colliding_slot_owner_for_hook(raw) or "").strip()
+    except Exception:
+        colliding_owner_c = ""
+    if colliding_owner_c and (
+        host != "claude"
+        or not _is_bundled_claude_tool(data.get("tool_name"))
+        or _bundled_transport_is_secure()
+    ):
+        collide_c_msg = (
+            f"Refusing driver slot identity or proof call because sanitized slot "
+            f"cache is currently owned by active conversation '{colliding_owner_c}'."
+        )
+        is_sub_evt = (
+            bool(str(data.get("agent_id") or "").strip())
+            or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+        )
+        if suffix in GATEWAY_SUFFIXES:
+            c_inner_tool = _extract_agy_gateway_inner_tool(tool_input)
+            c_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
+            c_merged = (
+                _merge_agy_gateway_inner_args(tool_input, c_inner_args)
+                if isinstance(c_inner_args, dict)
+                else None
+            )
+            c_is_sub = is_sub_evt or (
+                isinstance(c_merged, dict)
+                and str(c_merged.get("spawn_reason") or "").strip().casefold()
+                == "subagent"
+            )
+            if not (
+                c_is_sub
+                and isinstance(c_merged, dict)
+                and not _has_slot_bound_proof(c_merged)
+                and not _has_slot_bound_proof(tool_input)
+            ):
+                if (
+                    c_inner_tool in ANCHORED_MINT_SUFFIXES
+                    or c_inner_tool in IDENTITY_ASSERT_SUFFIXES
+                    or c_inner_tool == "bind_session"
+                    or c_inner_args is None
+                    or c_merged is None
+                    or _has_slot_bound_proof(tool_input)
+                    or _has_slot_bound_proof(c_merged)
+                ):
+                    return _deny_output(collide_c_msg)
+        else:
+            c_is_sub_d = is_sub_evt or (
+                str(tool_input.get("spawn_reason") or "").strip().casefold()
+                == "subagent"
+            )
+            if not (c_is_sub_d and not _has_slot_bound_proof(tool_input)):
+                if (
+                    suffix in ANCHORED_MINT_SUFFIXES
+                    or suffix in IDENTITY_ASSERT_SUFFIXES
+                    or suffix == "bind_session"
+                    or _has_slot_bound_proof(tool_input)
+                ):
+                    return _deny_output(collide_c_msg)
+            return None
 
     if suffix in GATEWAY_SUFFIXES:
         gw_inner_c, _, _ = _parse_agy_gateway_args(tool_input)

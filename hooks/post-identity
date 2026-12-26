@@ -376,11 +376,23 @@ if not uuid_val:
 # Missing caller role evidence therefore cannot turn a subagent result into the
 # driver's identity.
 _existing = {}
+_colliding_owner = ""
+_raw_vendor_sid = ""
 try:
-    from _session_lookup import load_authoritative_session_for_hook
+    from _session_lookup import (
+        colliding_slot_owner_for_hook,
+        load_authoritative_session_for_hook,
+    )
+    from _slot_from_stdin import raw_vendor_session_id_from_payload
+    _colliding_owner = str(colliding_slot_owner_for_hook(raw_stdin) or "").strip()
+    _raw_vendor_sid = str(raw_vendor_session_id_from_payload(raw_stdin) or "").strip()
     _existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
 except Exception:
+    _colliding_owner = ""
+    _raw_vendor_sid = ""
     _existing = {}
+if _colliding_owner:
+    _skip("slot_collision_active_owner")
 _cached_uuid = str(_existing.get("uuid") or "").strip()
 _cached_csid = str(_existing.get("client_session_id") or "").strip()
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
@@ -593,6 +605,8 @@ payload = {
     "slot": session_id,
     "schema_version": 2,
 }
+if _raw_vendor_sid:
+    payload["host_session_id"] = _raw_vendor_sid
 if _resolved_csid or not (
     suffix == "bind_session"
     and _cached_uuid

@@ -1445,6 +1445,17 @@ def _normalize_agy_gateway_tool_name(raw_name: Any) -> str:
     return s
 
 
+def _coerce_bool_arg(val: Any) -> bool:
+    """Coerce tool boolean arguments identically to PreToolUse and server ``coerce_bool``."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        return val == 1
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, bool]:
     """Return ``(is_governance_call, explicit_sent_csid, auto_injects_csid)``."""
     name = _strict_str_id(call.get("name"))
@@ -2174,21 +2185,25 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
         if spawn_reason == "subagent":
             continue
+        is_force_new_arg = _coerce_bool_arg(tool_args.get("force_new"))
         has_legacy_resume_arg = bool(
             matched_tool == "identity"
             and (
-                tool_args.get("resume") is True
+                _coerce_bool_arg(tool_args.get("resume"))
                 or bool(_strict_str_id(tool_args.get("continuity_token")))
                 or bool(_strict_str_id(tool_args.get("client_session_id")))
             )
         )
+        has_uuid_lookup_arg = bool(
+            _strict_str_id(tool_args.get("agent_uuid"))
+            or _strict_str_id(tool_args.get("uuid"))
+        )
         is_bare_identity = bool(
             matched_tool == "identity"
-            and tool_args.get("force_new") is not True
+            and not is_force_new_arg
             and not (
                 has_legacy_resume_arg
-                or bool(_strict_str_id(tool_args.get("agent_uuid")))
-                or bool(_strict_str_id(tool_args.get("uuid")))
+                or has_uuid_lookup_arg
                 or bool(_strict_str_id(tool_args.get("name")))
             )
         )
@@ -2196,7 +2211,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             matched_tool == "identity"
             and not has_legacy_resume_arg
             and not is_bare_identity
-            and tool_args.get("force_new") is not True
+            and not is_force_new_arg
         )
         raw_parent = tool_args.get("parent_agent_id")
         if raw_parent is not None and not isinstance(raw_parent, str):
@@ -2216,6 +2231,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             "bare_identity": "1" if is_bare_identity else "",
             "legacy_identity_resume": "1" if has_legacy_resume_arg else "",
             "readonly_lookup": "1" if is_readonly_lookup else "",
+            "uuid_only_lookup": "1" if (is_readonly_lookup and has_uuid_lookup_arg) else "",
         }
     return matched
 
@@ -3881,14 +3897,14 @@ def _inspect_current_turn_agy_onboards_internal(
                 )
             if call_meta is not None:
                 tool_kind = call_meta.get("tool")
+                is_ro_cand = call_meta.get("readonly_lookup") == "1"
+                is_uuid_ro = call_meta.get("uuid_only_lookup") == "1"
                 needs_slot_bound = tool_kind == "bind_session" or (
                     tool_kind == "identity"
                     and call_meta.get("legacy_identity_resume") != "1"
                 )
-                if call_meta.get("readonly_lookup") == "1":
-                    pass
-                elif entry.get("status") == "RUNNING":
-                    if call_meta.get("readonly_lookup") != "1":
+                if entry.get("status") == "RUNNING":
+                    if not is_ro_cand:
                         batch_discontinuity = True
                 elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
                     pass
@@ -3898,7 +3914,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         raw_ob_content, transcript_path_used
                     )
                     if ob_is_spilled and ob_spilled_text is None:
-                        if call_meta.get("readonly_lookup") != "1":
+                        if not is_ro_cand:
                             batch_discontinuity = True
                         candidate = None
                     else:
@@ -3914,6 +3930,18 @@ def _inspect_current_turn_agy_onboards_internal(
                             fallback_csid=fb_csid,
                             allow_bound_identity=is_trusted_bind,
                         )
+                    if is_ro_cand and not (
+                        candidate is not None
+                        and (
+                            candidate.get("_positive_mint") is True
+                            or candidate.get("_is_new") is True
+                            or str(candidate.get("_identity_status") or "")
+                            .strip()
+                            .lower()
+                            == "created"
+                        )
+                    ):
+                        candidate = None
                     if candidate is not None:
                         candidate["_trusted_transcript"] = is_trusted_tx
                         candidate["_slot_bound_transcript"] = is_slot_bound_tx
@@ -3929,7 +3957,7 @@ def _inspect_current_turn_agy_onboards_internal(
                             has_live_slot_so_far = True
                     elif (
                         not (ob_is_spilled and ob_spilled_text is None)
-                        and call_meta.get("readonly_lookup") != "1"
+                        and not is_ro_cand
                     ):
                         failed_attempts.append(
                             {
@@ -4324,7 +4352,11 @@ def resolve_agy_turn_candidates(
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        if meta.get("readonly_lookup") == "1":
+        if meta.get("readonly_lookup") == "1" and not (
+            candidate.get("_positive_mint") is True
+            or candidate.get("_is_new") is True
+            or str(candidate.get("_identity_status") or "").strip().lower() == "created"
+        ):
             continue
         raw_cseq = candidate.get("_turn_seq")
         cand_seq_int = (

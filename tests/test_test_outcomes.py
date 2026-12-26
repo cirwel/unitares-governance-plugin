@@ -4176,3 +4176,97 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  assert v_d90["emit"]=="test_passed" and v_d90["resolved_after_s"] is None
  v_p110=to.classify_test_command(command="pytest tests/test_x.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=led_scope,home=tmp_path,cwd="/workspace",now=110.0)
  assert v_p110["emit"]=="test_passed" and v_p110["resolved_after_s"]==10.0
+def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import subprocess
+ import time as _time
+ import governance_call_inject as gci
+ import stop_hook_event as she
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t3_iso=(now_dt-timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t4_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-8888-4888-8888-888888888888"
+ csid_b="agent-b888"
+ uuid_c="cccccccc-8888-4888-8888-888888888888"
+ csid_c="agent-c888"
+ # 1. Codex #1: PreToolUse, post-identity, and session_cache --merge all reject active colliding slot owner
+ col_slot="session_123"
+ _seed_home_slot_cache(tmp_path,col_slot,uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session.123"})
+ repo_root=Path(__file__).resolve().parents[1]
+ pre_in={"session_id":col_slot,"tool_name":"mcp__unitares-governance__start_session","tool_use_id":"tu-col-1","tool_input":{"force_new":True}}
+ pre_res=subprocess.run(["/bin/bash",str(repo_root/"hooks"/"pre-governance-call"),"--host","codex"],input=json.dumps(pre_in),text=True,capture_output=True,cwd=str(tmp_path),env={**os.environ,"HOME":str(tmp_path)})
+ assert pre_res.returncode==0 and "session.123" in pre_res.stdout
+ post_in={"session_id":col_slot,"tool_name":"mcp__unitares-governance__start_session","tool_use_id":"tu-col-1","tool_input":{"force_new":True},"tool_response":{"content":[{"type":"text","text":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"is_new":True})}]}}
+ subprocess.run(["/bin/bash",str(repo_root/"hooks"/"post-identity"),"--host","codex"],input=json.dumps(post_in),text=True,capture_output=True,cwd=str(tmp_path),env={**os.environ,"HOME":str(tmp_path)},check=True)
+ saved_col=json.loads((tmp_path/".unitares"/to._slot_filename(col_slot)).read_text(encoding="utf-8"))
+ assert saved_col["uuid"]==UUID and saved_col["host_session_id"]=="session.123"
+ # 2. Codex #2: Mixed kwargs gateway call (tool_name outside kwargs, arguments inside kwargs) hits duplicate-mint guard
+ mx_slot=f"{SLOT}-r48-mixed"
+ _seed_home_slot_cache(tmp_path,mx_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ mxb,mxt=_trusted_agy_paths(tmp_path,monkeypatch,mx_slot)
+ _append(mxt,{"step_index":1,"type":"USER_INPUT","user_input":"mx"})
+ mx_in={"conversationId":mx_slot,"artifactDirectoryPath":str(mxb),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"tool_name":"start_session","kwargs":{"arguments":{"force_new":True}}}}}
+ assert gci._decide_agy(mx_in,json.dumps(mx_in))["decision"]=="deny"
+ # 3. Codex #3 & Claude #3: Multiple historical bindings AND failed bind before auto-onboard cutoff
+ mh_slot=f"{SLOT}-r48-multi-hist"
+ _seed_home_slot_cache(tmp_path,mh_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
+ mh_tr=_codex_rollout_path(tmp_path,"rollout-r48-mh.jsonl")
+ _append(mh_tr,{"type":"session_meta","payload":{"id":mh_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-mh1"}},{"type":"event_msg","timestamp":t0_iso,"payload":{"type":"item_completed","thread_id":mh_slot,"turn_id":"t-mh1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})}}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":mh_slot,"turn_id":"t-mh1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":csid_c},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_c,"client_session_id":csid_c,"bound":True})}}})
+ mh_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":mh_slot,"transcript_path":str(mh_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=mh_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(mh_posts.append(b),"ok")[1])=="skip_nothing_new"
+ mh_c2=_codex_cmd("mh-c2","pytest tests/test_after_multi_hist.py -q",code=0,output="1 passed in 0.1s\n",thread_id=mh_slot,timestamp=t4_iso)
+ mh_c2["payload"]["turn_id"]="t-mh2"
+ _append(mh_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-mh2"}},mh_c2)
+ assert to.run(json.dumps({"session_id":mh_slot,"transcript_path":str(mh_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=mh_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(mh_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in mh_posts]==[["tests/test_after_multi_hist.py"]]
+ fb_slot=f"{SLOT}-r48-failed-bind"
+ _seed_home_slot_cache(tmp_path,fb_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
+ fb_tr=_codex_rollout_path(tmp_path,"rollout-r48-fb.jsonl")
+ fb_c1=_codex_cmd("fb-c1","pytest tests/test_before_failed_bind.py -q",code=0,output="1 passed in 0.1s\n",thread_id=fb_slot,timestamp=t0_iso)
+ fb_c1["payload"]["turn_id"]="t-fb1"
+ _append(fb_tr,{"type":"session_meta","payload":{"id":fb_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-fb1"}},fb_c1,{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":fb_slot,"turn_id":"t-fb1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":False,"error":"transient"})}}})
+ fb_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":fb_slot,"transcript_path":str(fb_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=fb_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(fb_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in fb_posts]==[["tests/test_before_failed_bind.py"]]
+ # 4. Codex #4: Delayed failure does not overwrite newer failure timestamp for same scope
+ df_scope="codex:r48:delayed-fail"
+ assert to.classify_test_command(command="pytest tests/test_df.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=df_scope,home=tmp_path,cwd="/workspace",now=100.0)["emit"]=="test_failed"
+ assert to.classify_test_command(command="pytest tests/test_df.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=df_scope,home=tmp_path,cwd="/workspace",now=90.0)["emit"]=="test_failed"
+ v_df95=to.classify_test_command(command="pytest tests/test_df.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=df_scope,home=tmp_path,cwd="/workspace",now=95.0)
+ assert v_df95["emit"]=="test_passed" and v_df95["resolved_after_s"] is None
+ v_df110=to.classify_test_command(command="pytest tests/test_df.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=df_scope,home=tmp_path,cwd="/workspace",now=110.0)
+ assert v_df110["emit"]=="test_passed" and v_df110["resolved_after_s"]==10.0
+ # 5. Claude #1 & #2: identity(name="X") returning identity_status="created" mints/taints + string force_new="true"
+ assert gci._identity_call_mints_without_proof({"name":"X"}) is True
+ nm_slot=f"{SLOT}-r48-name-mint"
+ nm_ws=tmp_path/"nm_ws"
+ nm_ws.mkdir()
+ nmb,nmt=_trusted_agy_paths(tmp_path,monkeypatch,nm_slot)
+ _append(nmt,{"step_index":1,"type":"USER_INPUT","user_input":"nm"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"nm-1","name":"mcp_unitares-governance_identity","args":{"name":"X"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","completed_at":t1_iso,"content":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"identity_status":"created","is_new":True})})
+ assert she._recover_agy_identity_with_status({"conversationId":nm_slot,"artifactDirectoryPath":str(nmb)},workspace=nm_ws,slot=nm_slot)==she._RECOVER_COMMITTED
+ cnm_slot=f"{SLOT}-r48-cdx-nm"
+ _seed_home_slot_cache(tmp_path,cnm_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ cnm_tr=_codex_rollout_path(tmp_path,"rollout-r48-cnm.jsonl")
+ cnm_c1=_codex_cmd("cnm-1","pytest tests/test_after_name_mint.py -q",code=0,output="1 passed in 0.1s\n",thread_id=cnm_slot,timestamp=t3_iso)
+ cnm_c1["payload"]["turn_id"]="t-cnm"
+ _append(cnm_tr,{"type":"session_meta","payload":{"id":cnm_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-cnm"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":cnm_slot,"turn_id":"t-cnm","item":{"type":"McpToolCall","server":"unitares-governance","tool":"identity","arguments":{"name":"X","force_new":"true"},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"identity_status":"created"})}}},cnm_c1)
+ cnm_invs,cnm_st=to.collect_codex_commands(str(cnm_tr),{},slot=cnm_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,bind_ts=to._parse_entry_timestamp(t0_iso))
+ assert cnm_invs==[] and cnm_st["foreign_tainted"] is True
+ # 6. Claude #4: Stale cursor files swept after retention window while preserving locks
+ cdir=tmp_path/".unitares"/to.CURSOR_DIRNAME
+ cdir.mkdir(parents=True,exist_ok=True)
+ stale_cur=cdir/"cursor-stale123.json"
+ stale_cur.write_text("{}",encoding="utf-8")
+ stale_lk=cdir/".disabled-shard-a.lock"
+ stale_lk.write_text("",encoding="utf-8")
+ old_ct=_time.time()-(to.CURSOR_RETENTION_S+600.0)
+ os.utime(stale_cur,(old_ct,old_ct))
+ os.utime(stale_lk,(old_ct,old_ct))
+ to._prune_stale_cursor_files(cdir)
+ assert not stale_cur.exists() and stale_lk.exists()
