@@ -216,6 +216,24 @@ if [[ "${STOP_FORMAT_OK:-}" != "1" ]]; then
   exit 0
 fi
 
+# Reject Antigravity Stop payloads carrying a brain/<other_id> directory that
+# disagrees with conversationId (e.g. an invoke_subagent child sharing its
+# parent's conversationId without parentConversationId) before transcript
+# recovery, lazy auto-onboarding, or check-ins can bind or write to the parent
+# slot. Self-bound children with their own conversationId pass unaffected.
+if [[ "${HOOK_HOST}" == "agy" \
+      && "${HOOK_MODE}" != "session_start" \
+      && ( "${PAYLOAD}" == *'DirectoryPath"'* \
+           || "${PAYLOAD}" == *'directory_path"'* \
+           || "${PAYLOAD}" == *'transcriptPath"'* \
+           || "${PAYLOAD}" == *'transcript_path"'* ) \
+      && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
+      && printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+        --has-brain-mismatch \
+        --stdin >/dev/null 2>&1; then
+  exit 0
+fi
+
 # Resolve slot-aware session cache via shared helper.
 SESSION_LOOKUP="${PLUGIN_ROOT}/scripts/_session_lookup.py"
 if [[ ! -f "${SESSION_LOOKUP}" ]]; then
@@ -244,7 +262,7 @@ if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_
       --host agy \
       --recover-agy-identity \
       --workspace "${LOOKUP_WORKSPACE}" \
-      --slot "${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
+      --slot="${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
   if [[ "${AGY_RECOVER_RC}" -eq 0 ]]; then
     eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
   fi
@@ -272,7 +290,7 @@ if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" != "session_start" && -n "${SN
   if [[ -f "${SESSION_CACHE_HELPER}" ]]; then
     python3 "${SESSION_CACHE_HELPER}" discard-milestone-snapshots \
       --workspace "${PWD}" \
-      --slot "${SNAPSHOT_SLOT}" >/dev/null 2>&1 || true
+      --slot="${SNAPSHOT_SLOT}" >/dev/null 2>&1 || true
   fi
 fi
 
@@ -355,10 +373,10 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
       --name "${AGENT_NAME}" \
       --model-type "${MODEL_TYPE}" \
       --workspace "${LOOKUP_WORKSPACE}" \
-      --slot "${RAW_SLOT}" \
-      --client-session-id "${UNITARES_CLIENT_SESSION_ID:-}" \
+      --slot="${RAW_SLOT}" \
+      --client-session-id="${UNITARES_CLIENT_SESSION_ID:-}" \
       --host-harness "${HOST_MODEL_TYPE}" \
-      --host-session-id "${STOP_HOST_SESSION_ID:-}" \
+      --host-session-id="${STOP_HOST_SESSION_ID:-}" \
       --host-session-dir "${WORKSPACE_DIR}" \
       --timeout "${ONBOARD_TIMEOUT}" \
       2>/dev/null) || true
@@ -427,14 +445,46 @@ fi
 if [[ "${HOOK_MODE}" == "session_start" ]]; then
   _AGY_UUID_RE='^[0-9a-fA-F-]{36}$'
   _AGY_CSID_RE='^[A-Za-z0-9:/._-]{1,200}$'
+  # Deliberately suppress SessionStart injectSteps (which carries
+  # client_session_id) for subagents and mismatched brain directories—including
+  # self-bound children—so a child sharing its parent's conversationId can
+  # never receive the parent's proof token. pre-governance-call still names the
+  # bound UUID if a self-bound child attempts an unparented duplicate mint.
   if [[ "${HOOK_HOST}" == "agy" \
+        && "${AGY_IS_SUBAGENT:-false}" != "True" \
+        && "${AGY_IS_SUBAGENT:-false}" != "true" \
         && "${UUID:-}" =~ $_AGY_UUID_RE \
         && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
+    if [[ -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
+          && ! printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+            --session-start-guard \
+            --slot="${RAW_SLOT:-}" \
+            --stdin >/dev/null 2>&1; then
+      exit 0
+    fi
     trap - EXIT
     printf '{"injectSteps":[{"systemMessage":{"systemMessage":"UNITARES governance session is already bound for this slot (uuid=%s, client_session_id=%s). Reuse client_session_id=%s on governance calls and do NOT call start_session(force_new=true) unless explicitly switching lineage with parent_agent_id and spawn_reason."}}]}\n' \
       "${UUID}" "${CSID}" "${CSID}"
   fi
   exit 0
+fi
+
+# When Stop lazily auto-onboarded an interactive Antigravity slot behind the
+# scenes (onboard_origin=harness_backstop), stage a one-time pending notice for
+# PreInvocation so the next model turn learns the bound UUID instead of calling
+# start_session(force_new=true) blindly and hitting pre-governance-call's deny.
+if [[ "${HOOK_HOST}" == "agy" \
+      && "${ANCHOR_BIND_TRIED:-0}" == "1" \
+      && "${ANCHOR_RESUME_ENABLED:-0}" != "1" \
+      && -n "${CSID:-}" \
+      && -n "${UUID:-}" \
+      && -n "${RAW_SLOT:-}" \
+      && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
+  printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+    --write-pending \
+    --slot="${RAW_SLOT}" \
+    --expected-uuid="${UUID}" \
+    --stdin >/dev/null 2>&1 || true
 fi
 
 # The opt-in continuity question asked at a compaction is answered at the end
@@ -457,7 +507,7 @@ fi
 if [[ -z "${CSID:-}" ]]; then
   if [[ -n "${RAW_SLOT:-}" ]]; then
     python3 "${PLUGIN_ROOT}/scripts/substrate_floor.py" \
-      --slot "${RAW_SLOT}" \
+      --slot="${RAW_SLOT}" \
       --event turn_stop \
       --tool-count "${STOP_FLOOR_TOOLS}" \
       --summary "${STOP_FLOOR_SUMMARY}" \
@@ -474,9 +524,9 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
   --response-text "${STOP_SUMMARY}" \
   --complexity "${STOP_COMPLEXITY}" \
   --epistemic-class substrate_interpretation \
-  --client-session-id "${CSID}" \
+  --client-session-id="${CSID}" \
   --uuid "${UUID}" \
-  --slot "${SLOT:-${RAW_SLOT:-}}" \
+  --slot="${SLOT:-${RAW_SLOT:-}}" \
   --timeout "${CHECKIN_TIMEOUT}" \
   --model "${STOP_MODEL}" \
   --model-provider "${STOP_MODEL_PROVIDER}" \
@@ -494,8 +544,8 @@ if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGI
   printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
-    --client-session-id "${CSID}" \
-    --slot "${RAW_SLOT:-${SLOT:-}}" \
+    --client-session-id="${CSID}" \
+    --slot="${RAW_SLOT:-${SLOT:-}}" \
     --server-url "${SERVER_URL}" \
     >/dev/null 2>&1 || true
 fi

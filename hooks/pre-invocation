@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# UNITARES Governance Plugin — Antigravity PreInvocation hook
+#
+# Surfaces a one-time systemMessage when a prior Turn-1 Stop hook lazily
+# auto-onboarded this slot (onboard_origin=harness_backstop), eliminating the
+# Turn-2+ blind spot where the agent calls start_session(force_new=true) only
+# to be denied by pre-governance-call.
+#
+# Fast path: when no pending notice exists for this conversationId under
+# ~/.unitares/, drains stdin and emits {} in pure bash without spawning Python.
+set -uo pipefail
+
+HOOK_HOST="agy"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host)
+      [[ $# -ge 2 ]] || exit 0
+      HOOK_HOST="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+[[ "${HOOK_HOST}" == "agy" ]] || exit 0
+
+_agy_pre_inv_emit_neutral() {
+  printf '{}\n'
+}
+trap _agy_pre_inv_emit_neutral EXIT
+
+# Pure-bash fast path 1: no pending notices at all -> no Python spawn.
+if ! compgen -G "${HOME}/.unitares/.agy-pending-notice-*.json" >/dev/null; then
+  cat >/dev/null 2>&1 || true
+  exit 0
+fi
+
+PAYLOAD="$(cat 2>/dev/null || echo '{}')"
+[[ -z "${PAYLOAD}" ]] && PAYLOAD='{}'
+
+# Pure-bash fast path 2: when "conversationId" appears exactly once with an
+# unescaped ASCII identifier, check only that conversation's notice prefix so
+# an orphan notice from another conversation never triggers Python startup here.
+# Force LC_ALL=C around the character classes so [A-Za-z0-9_-] matches Python's
+# ASCII _SAFE_PREFIX_RE under every locale.
+_SAVED_LC_ALL="${LC_ALL-}"
+_HAD_LC_ALL="${LC_ALL+1}"
+LC_ALL=C
+_CID_REST="${PAYLOAD#*\"conversationId\"}"
+if [[ "${_CID_REST}" != "${PAYLOAD}" && "${_CID_REST}" != *'"conversationId"'* ]]; then
+  _CID_RE='"conversationId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._:@/-]{1,200})"'
+  if [[ "${PAYLOAD}" =~ $_CID_RE ]]; then
+    _CID_RAW="${BASH_REMATCH[1]}"
+    _CID_SAFE="${_CID_RAW//[^A-Za-z0-9_-]/_}"
+    _CID_SAFE="${_CID_SAFE:0:48}"
+    if ! compgen -G "${HOME}/.unitares/.agy-pending-notice-${_CID_SAFE}-*.json" >/dev/null; then
+      exit 0
+    fi
+  fi
+fi
+if [[ -n "${_HAD_LC_ALL}" ]]; then
+  LC_ALL="${_SAVED_LC_ALL}"
+else
+  unset LC_ALL
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+HELPER="${PLUGIN_ROOT}/scripts/agy_pre_invocation.py"
+if [[ ! -f "${HELPER}" ]]; then
+  exit 0
+fi
+
+OUT="$(printf '%s' "${PAYLOAD}" | python3 -I "${HELPER}" 2>/dev/null || true)"
+if [[ -n "${OUT}" && "${OUT}" == \{* ]]; then
+  trap - EXIT
+  printf '%s\n' "${OUT}"
+fi
+exit 0
