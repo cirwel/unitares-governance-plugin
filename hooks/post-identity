@@ -297,6 +297,7 @@ if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent"
                 _raw_nonconflicting_hook_slot,
                 colliding_slot_owner_for_hook,
                 extract_subagent_mint_proof,
+                load_authoritative_session_for_hook,
                 record_subagent_session_proof,
             )
 
@@ -304,7 +305,11 @@ if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent"
             if _sub_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
                 _sub_proof = extract_subagent_mint_proof(data.get("tool_response"))
                 if _sub_proof is not None:
-                    record_subagent_session_proof(_sub_slot, _sub_proof[0], _sub_proof[1])
+                    _drv = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
+                    _drv_c = str(_drv.get("client_session_id") or "").strip()
+                    _drv_u = str(_drv.get("uuid") or "").strip()
+                    if _sub_proof[0] != _drv_c and _sub_proof[1] != _drv_u:
+                        record_subagent_session_proof(_sub_slot, _sub_proof[0], _sub_proof[1])
         except Exception:
             pass
     print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
@@ -516,6 +521,18 @@ if (
 
 if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
     _skip("bind_session_empty_slot_unverified")
+
+try:
+    from _session_lookup import lookup_subagent_session_proof
+
+    for _cand_sub_csid in (
+        str((_effective_input or {}).get("client_session_id") or "").strip(),
+        _resolved_csid,
+    ):
+        if _cand_sub_csid and lookup_subagent_session_proof(raw_stdin, _cand_sub_csid):
+            _skip("subagent_proof_not_cached_as_driver")
+except Exception:
+    pass
 
 # Server-reported ownership proof for restoring a `server_rejected` slot on a
 # same-UUID rebind. Explicit weak / server-inferred / unproven assurance ALWAYS

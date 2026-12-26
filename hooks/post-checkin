@@ -207,6 +207,7 @@ import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
 from _session_lookup import load_usable_session_for_hook
+from stale_binding import InvalidCallArgumentsError, flatten_kwargs
 
 raw_stdin = sys.stdin.read()
 try:
@@ -214,12 +215,23 @@ try:
 except Exception:
     hook = {}
 session = load_usable_session_for_hook(os.getcwd(), raw_stdin)
-tool_input = hook.get("tool_input") if isinstance(hook, dict) else None
-supplied = tool_input.get("client_session_id") if isinstance(tool_input, dict) else None
+raw_input = hook.get("tool_input") if isinstance(hook, dict) else None
+flat_ok = True
+flat_input = {}
+if raw_input is not None:
+    if not isinstance(raw_input, dict):
+        flat_ok = False
+    else:
+        try:
+            flat_input = flatten_kwargs(raw_input, "tool_input")
+        except InvalidCallArgumentsError:
+            flat_ok = False
+has_supplied_key = flat_ok and ("client_session_id" in flat_input)
+supplied = flat_input.get("client_session_id") if flat_ok else None
 expected = session.get("client_session_id") if isinstance(session, dict) else None
-if not isinstance(expected, str) or not expected.strip():
+if not flat_ok or not isinstance(expected, str) or not expected.strip():
     print("{}")
-elif supplied is not None and (
+elif has_supplied_key and (
     not isinstance(supplied, str) or supplied.strip() != expected.strip()
 ):
     print("{}")

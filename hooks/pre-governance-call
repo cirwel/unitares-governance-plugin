@@ -329,6 +329,14 @@ existing_usable = (
     and bool(cached_csid)
 )
 
+if kind == "checkin" and existing_usable:
+    if not isinstance(effective_args, dict):
+        kind = ""
+    elif "client_session_id" in effective_args:
+        _pre_csid = effective_args.get("client_session_id")
+        if not isinstance(_pre_csid, str) or _pre_csid.strip() != cached_csid:
+            kind = ""
+
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
 # so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
