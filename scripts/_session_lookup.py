@@ -220,18 +220,24 @@ def _has_matching_agy_pending_notice(
     data_slot: str,
     uuid_str: str,
 ) -> bool:
-    """Return True iff a UID-owned 0600 exact-``conversationId`` pending notice matches ``(raw_cid, data_slot, uuid_str)``."""
+    """Return True iff a unique UID-owned 0600 exact-``conversationId`` pending notice matches ``(raw_cid, data_slot, uuid_str)``."""
     if not raw_cid or not data_slot or not uuid_str:
         return False
     safe_prefix = "".join(
         ch if ("a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9" or ch in ("-", "_")) else "_"
         for ch in raw_cid
     )[:48]
+    slot_safe_prefix = "".join(
+        ch if ("a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9" or ch in ("-", "_")) else "_"
+        for ch in data_slot
+    )[:48]
     digest = hashlib.sha256(raw_cid.encode("utf-8")).hexdigest()[:12]
-    notice_path = Path.home() / ".unitares" / f".agy-pending-notice-{safe_prefix}-{digest}.json"
+    unitares_dir = Path.home() / ".unitares"
+    notice_path = unitares_dir / f".agy-pending-notice-{safe_prefix}-{digest}.json"
+    uid = os.getuid()
     try:
         st = os.lstat(notice_path)
-        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) or st.st_uid != os.getuid():
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) or st.st_uid != uid:
             return False
         if st.st_size <= 0 or st.st_size > 16384:
             return False
@@ -240,11 +246,61 @@ def _has_matching_agy_pending_notice(
         return False
     if not isinstance(rec, dict):
         return False
-    return (
+    if not (
         str(rec.get("conversation_id") or "").strip() == raw_cid
         and str(rec.get("slot") or "").strip() == data_slot
         and str(rec.get("uuid") or "").strip().lower() == uuid_str.strip().lower()
-    )
+    ):
+        return False
+    target_slot_file = _slot_filename(data_slot)
+    sibling_prefix = f".agy-pending-notice-{slot_safe_prefix}-"
+    scanned = 0
+    try:
+        with os.scandir(str(unitares_dir)) as it:
+            for dent in it:
+                scanned += 1
+                if scanned > 1024:
+                    return False
+                name = dent.name
+                if (
+                    name == notice_path.name
+                    or not name.startswith(".agy-pending-notice-")
+                    or not name.endswith(".json")
+                ):
+                    continue
+                same_slot_prefix = name.startswith(sibling_prefix)
+                try:
+                    ost = os.lstat(dent.path)
+                    if (
+                        not stat.S_ISREG(ost.st_mode)
+                        or (ost.st_mode & 0o077)
+                        or ost.st_uid != uid
+                        or ost.st_size <= 0
+                        or ost.st_size > 16384
+                    ):
+                        if same_slot_prefix:
+                            return False
+                        continue
+                    other = json.loads(Path(dent.path).read_text(encoding="utf-8"))
+                except Exception:
+                    if same_slot_prefix:
+                        return False
+                    continue
+                if not isinstance(other, dict):
+                    if same_slot_prefix:
+                        return False
+                    continue
+                other_slot = str(other.get("slot") or "").strip()
+                other_cid = str(other.get("conversation_id") or "").strip()
+                if (
+                    other_slot
+                    and (other_slot == data_slot or _slot_filename(other_slot) == target_slot_file)
+                    and other_cid != raw_cid
+                ):
+                    return False
+    except OSError:
+        return False
+    return True
 
 
 def _legacy_owner_ambiguous(data: dict[str, Any], stdin_payload: str) -> bool:

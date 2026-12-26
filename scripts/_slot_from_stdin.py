@@ -53,8 +53,6 @@ def slot_from_payload(payload: str) -> str:
     raw_cid = data.get("conversationId")
     sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
     cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
-    if sid and cid and sid != cid:
-        return ""
     if sid:
         return _safe_slot(sid)
     if cid:

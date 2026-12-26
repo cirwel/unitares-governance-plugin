@@ -733,6 +733,15 @@ def _agy_claim_turn_mint_guard(
                     'calls, or pass spawn_reason="subagent" only when spawning a '
                     "separate subagent."
                 )
+        if getattr(inspection, "has_contradictory_onboard", False):
+            return (
+                "This Antigravity turn already contains a start_session/onboard "
+                "response with contradictory or ambiguous identity fields, so the "
+                "hook cannot verify whether an identity was already minted. Finish "
+                "this turn or reuse the returned client_session_id instead of "
+                f"issuing a second {kind} mint (or pass spawn_reason=\"subagent\" "
+                "only when spawning a separate subagent)."
+            )
     except Exception:
         _agy_turn_mint_marker_path = None  # type: ignore[assignment]
 
@@ -750,8 +759,11 @@ def _agy_claim_turn_mint_guard(
         marker_path = _agy_turn_mint_marker_path(raw_marker_id)
     else:
         safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_marker_id)[:64]
-        digest = hashlib.sha256(raw_marker_id.encode("utf-8")).hexdigest()[:16]
-        marker_path = Path.home() / ".unitares" / f".agy-turn-mint-{safe}-{digest}.json"
+        if "_" not in raw_marker_id and len(raw_marker_id) < 64 and safe == raw_marker_id:
+            marker_path = Path.home() / ".unitares" / f".agy-turn-mint-{raw_marker_id}.json"
+        else:
+            digest = hashlib.sha256(raw_marker_id.encode("utf-8")).hexdigest()[:16]
+            marker_path = Path.home() / ".unitares" / f".agy-turn-mint-{safe}-{digest}.json"
 
     tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
     call_id = str(tool_call.get("id") or "").strip()
@@ -1738,13 +1750,39 @@ def _has_proof_field(tool_input: dict) -> bool:
         return True
     return False
 
-def _has_flattened_proof_field(tool_input:dict)->bool:
+def _nested_kwargs_declares_proof_key(tool_input: dict) -> bool:
+    """True if any nested ``kwargs`` dict names a ``PROOF_FIELDS`` key (even blank or null)."""
+    layer: Any = tool_input
+    for _ in range(10):
+        if not isinstance(layer, dict) or "kwargs" not in layer:
+            return False
+        raw_kw = layer.get("kwargs")
+        if raw_kw is None or (isinstance(raw_kw, str) and not raw_kw.strip()):
+            return False
+        if isinstance(raw_kw, str):
+            try:
+                parsed_kw = json.loads(raw_kw)
+            except ValueError:
+                return True
+        else:
+            parsed_kw = raw_kw
+        if not isinstance(parsed_kw, dict):
+            return True
+        if any(field in parsed_kw for field in PROOF_FIELDS):
+            return True
+        layer = parsed_kw
+    return True
+
+
+def _has_flattened_proof_field(tool_input: dict) -> bool:
     """True if ``tool_input`` or any nested ``kwargs`` layer declares an identity proof field."""
     if _has_proof_field(tool_input):
         return True
     if "kwargs" not in tool_input:
         return False
-    flat=_flatten_proof_input(tool_input)
+    if _nested_kwargs_declares_proof_key(tool_input):
+        return True
+    flat = _flatten_proof_input(tool_input)
     if flat is None:
         return True
     return _has_proof_field(flat)
@@ -1911,7 +1949,11 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     nested_flat = _flatten_proof_input(nested)
     if nested_flat is None:
         return False
-    if "client_session_id" in nested or "client_session_id" in nested_flat:
+    if (
+        "client_session_id" in nested
+        or "client_session_id" in nested_flat
+        or _nested_kwargs_declares_proof_key(nested)
+    ):
         return False
     return not _has_proof_field(nested) and not _has_proof_field(nested_flat)
 

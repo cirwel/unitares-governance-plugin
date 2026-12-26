@@ -75,7 +75,7 @@ from _session_lookup import _slot_filename  # noqa: E402
 from activity_observer import(_lock_timeout_s,_read_state,_truthy,)  # noqa: E402
 from governance_call_inject import(CODEX_REWRITE_SUFFIXES,PROOF_FIELDS,)  # noqa: E402
 from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES  # noqa: E402
-from stop_hook_event import(_AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_coerce_bool_arg,_compute_agy_turn_fp_from_lines,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_match_agy_pretool_injected_csid,_open_regular_transcript_fd,_parse_onboard_json_lines,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections,)  # noqa: E402
+from stop_hook_event import(_AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_coerce_bool_arg,_compute_agy_turn_fp_from_lines,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic,_extract_onboard_response_from_generic_detailed,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_match_agy_pretool_injected_csid,_open_regular_transcript_fd,_parse_onboard_json_lines,_parse_onboard_json_lines_detailed,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections,)  # noqa: E402
 from tool_outcomes import(READ_BOUND_BYTES,_read_range,_slot_hash,)  # noqa: E402
 SCHEMA_VERSION=20
 
@@ -1738,32 +1738,46 @@ def _parse_counts(clean_output:str)->tuple[dict[str,int|None],int]:
         counts[key]=totals[key]
     return counts,len(matches)
 
-def _resolution_ledger_path(analysis_dir:Path,ledger_scope:str)->Path:
-    return analysis_dir/f"test-ledger-{_slot_hash(ledger_scope)}.json"
+_LEDGER_FILE_RE = re.compile(r"^test-ledger-[0-9a-f]{32}\.json$")
+_LEDGER_TMP_RE = re.compile(r"^\.test-ledger-[0-9a-f]{32}\.json\.\d+\.\d+\.tmp$")
+_CURSOR_FILE_RE = re.compile(
+    r"^(?:cursor-[0-9a-f]{32}\.json(?:\.disabled)?|\.cursor-[0-9a-f]{32}\.lck)$"
+)
+_CURSOR_TMP_RE = re.compile(
+    r"^\.cursor-[0-9a-f]{32}\.json(?:\.disabled)?\.\d+\.\d+\.tmp$"
+)
 
-def _prune_stale_resolution_ledgers(analysis_dir:Path,*,now:float|None=None)->None:
-    """Best-effort sweep of expired ``test-ledger-*.json`` files older than ``RESOLUTION_WINDOW_S``."""
-    cur_now=float(now)if now is not None else time.time()
-    uid=os.getuid()
-    total_dentries=0
-    matched_count=0
+
+def _resolution_ledger_path(analysis_dir: Path, ledger_scope: str) -> Path:
+    return analysis_dir / f"test-ledger-{_slot_hash(ledger_scope)}.json"
+
+
+def _prune_stale_resolution_ledgers(analysis_dir: Path, *, now: float | None = None) -> None:
+    """Best-effort sweep of expired ``test-ledger-<32hex>.json`` files older than ``RESOLUTION_WINDOW_S``."""
+    cur_now = float(now) if now is not None else time.time()
+    uid = os.getuid()
+    total_dentries = 0
+    matched_count = 0
     try:
-        with os.scandir(str(analysis_dir))as it:
+        with os.scandir(str(analysis_dir)) as it:
             for dent in it:
-                total_dentries+=1
-                if total_dentries>4096 or matched_count>=256:
+                total_dentries += 1
+                if total_dentries > 4096 or matched_count >= 256:
                     break
-                name=dent.name
-                if not(name.startswith("test-ledger-")and name.endswith(".json")):
+                name = dent.name
+                is_ledger_tmp = _LEDGER_TMP_RE.match(name) is not None
+                is_ledger = _LEDGER_FILE_RE.match(name) is not None
+                if not (is_ledger or is_ledger_tmp):
                     continue
-                matched_count+=1
+                matched_count += 1
                 try:
-                    if dent.is_symlink()or not dent.is_file(follow_symlinks=False):
+                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
                         continue
-                    st=dent.stat(follow_symlinks=False)
-                    if st.st_uid!=uid:
+                    st = dent.stat(follow_symlinks=False)
+                    if st.st_uid != uid:
                         continue
-                    if(cur_now-float(st.st_mtime))>=RESOLUTION_WINDOW_S:
+                    ttl_s = 3600.0 if is_ledger_tmp else float(RESOLUTION_WINDOW_S)
+                    if (cur_now - float(st.st_mtime)) >= ttl_s:
                         os.unlink(dent.path)
                 except OSError:
                     continue
@@ -2310,8 +2324,34 @@ def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:An
             isinstance(inner_raw, Mapping) and "client_session_id" in inner_raw
         ) or ("client_session_id" in inner_flat)
         return True, (inner_csid if inner_has_csid_key else outer_csid), False
-    auto_inj=bool(matched_tool in _CODEX_AUTO_INJECT_TOOLS and not _has_proof(args_obj)and not _has_proof(flat))
-    return True,outer_csid,auto_inj
+
+    def _nested_kw_has_proof(m: Mapping[str, Any]) -> bool:
+        cur_layer: Any = m
+        for _ in range(10):
+            if not isinstance(cur_layer, Mapping) or "kwargs" not in cur_layer:
+                return False
+            kw_v = cur_layer.get("kwargs")
+            if kw_v is None or (isinstance(kw_v, str) and not kw_v.strip()):
+                return False
+            if isinstance(kw_v, str):
+                try:
+                    kw_v = json.loads(kw_v)
+                except ValueError:
+                    return True
+            if not isinstance(kw_v, Mapping):
+                return True
+            if any(pk in kw_v for pk in PROOF_FIELDS):
+                return True
+            cur_layer = kw_v
+        return True
+
+    auto_inj = bool(
+        matched_tool in _CODEX_AUTO_INJECT_TOOLS
+        and not _has_proof(args_obj)
+        and not _has_proof(flat)
+        and not _nested_kw_has_proof(args_obj)
+    )
+    return True, outer_csid, auto_inj
 
 def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
     if _depth>4:
@@ -3087,10 +3127,15 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         offset=previous.get("offset",0)if same else 0
         if not isinstance(offset,int)or offset<0 or offset>info.st_size:
             offset,same=0,False
-        prev_codex_cursor_sha=(str(previous.get("cursor_prefix_sha256")or "")if isinstance(previous.get("cursor_prefix_sha256"),str)else "")
-        if same and offset>0 and prev_codex_cursor_sha:
-            if _fd_prefix_sha256(fd,offset)!=prev_codex_cursor_sha:
-                offset,same=0,False
+        prev_codex_cursor_sha = (
+            str(previous.get("cursor_prefix_sha256") or "")
+            if isinstance(previous.get("cursor_prefix_sha256"), str)
+            else ""
+        )
+        has_prev_codex_sha_key = "cursor_prefix_sha256" in previous
+        if same and offset > 0 and (has_prev_codex_sha_key or prev_codex_cursor_sha):
+            if not prev_codex_cursor_sha or _fd_prefix_sha256(fd, offset) != prev_codex_cursor_sha:
+                offset, same = 0, False
         prev_dis_incomplete=bool(previous.get("disabled_scan_incomplete")is True)
         prev_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
         raw_prev_dis_fsize=previous.get("disabled_file_size",0)
@@ -4075,10 +4120,15 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         prev_offset=previous.get("offset",0)if same else 0
         if not isinstance(prev_offset,int)or prev_offset<0 or prev_offset>info.st_size:
             prev_offset,same=0,False
-        prev_cursor_sha=(str(previous.get("cursor_prefix_sha256")or "")if isinstance(previous.get("cursor_prefix_sha256"),str)else "")
-        if same and prev_offset>0 and prev_cursor_sha:
-            if _fd_prefix_sha256(fd,prev_offset)!=prev_cursor_sha:
-                prev_offset,same=0,False
+        prev_cursor_sha = (
+            str(previous.get("cursor_prefix_sha256") or "")
+            if isinstance(previous.get("cursor_prefix_sha256"), str)
+            else ""
+        )
+        has_prev_sha_key = "cursor_prefix_sha256" in previous
+        if same and prev_offset > 0 and (has_prev_sha_key or prev_cursor_sha):
+            if not prev_cursor_sha or _fd_prefix_sha256(fd, prev_offset) != prev_cursor_sha:
+                prev_offset, same = 0, False
         prev_agy_dis_inc=bool(previous.get("disabled_scan_incomplete")is True)
         prev_agy_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
         raw_prev_agy_fsize=previous.get("disabled_file_size",0)
@@ -4205,6 +4255,17 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         is_rebind=tool_n in{"bind_session","identity"}
         fb_csid=str(ob_meta.get("requested_csid")or "").strip()if is_rebind else ""
         resp_info=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid=fb_csid,allow_empty_csid=is_rebind,tool_hint=tool_n,)
+        if resp_info is None and not is_uuid_ro_ob and ent.get("status") not in {"RUNNING", "ERROR"} and not ent.get("error"):
+            if _extract_onboard_response_from_generic_detailed(
+                ent,
+                transcript_path,
+                fallback_csid=fb_csid,
+                allow_bound_identity=(tool_n == "bind_session"),
+            )[1]:
+                foreign_tainted = True
+                scan_incomplete = True
+                pending_tasks.clear()
+                return None, False
         if is_ro_ob and not _response_created_new_identity(resp_info):
             return None,False
         _ob_st,ob_end_ts=_extract_agy_step_start_and_end_ts(ent,str(ent.get("content")or ""))
@@ -5434,6 +5495,9 @@ def _recompute_prefix_shas_for_rewinds(
     out: dict[int, str] = {0: ""} if 0 in offsets else {}
     if not positive:
         return out
+    eff_deadline = (
+        max(deadline, time.monotonic() + 0.2) if deadline is not None else None
+    )
     fd: int | None = None
     try:
         if host == "codex":
@@ -5465,7 +5529,7 @@ def _recompute_prefix_shas_for_rewinds(
             idx = 0
             saw = False
             while pos < max_small and idx < len(small):
-                if deadline is not None and time.monotonic() >= deadline:
+                if eff_deadline is not None and time.monotonic() >= eff_deadline:
                     return out
                 next_target = small[idx]
                 step = min(65536, next_target - pos)
@@ -5481,7 +5545,7 @@ def _recompute_prefix_shas_for_rewinds(
                 if len(chunk) < step:
                     break
         for big_off in large:
-            if deadline is not None and time.monotonic() >= deadline:
+            if eff_deadline is not None and time.monotonic() >= eff_deadline:
                 return out
             out[big_off] = _fd_prefix_sha256(fd, big_off)
         return out
@@ -5778,33 +5842,33 @@ def _fold_disabled_sidecar_into_state(c_path:Path,state:Mapping[str,Any]|None,*,
     return merged,marker_id,False
 CURSOR_RETENTION_S=30.0*86400.0
 
-def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None)->None:
+def _prune_stale_cursor_files(cursor_dir: Path, *, now: float | None = None) -> None:
     if not _dir_is_safe_owned(cursor_dir):
         return
-    cur_now=time.time()if now is None else float(now)
-    uid=os.getuid()
-    total_dentries=0
-    matched_count=0
+    cur_now = time.time() if now is None else float(now)
+    uid = os.getuid()
+    total_dentries = 0
+    matched_count = 0
     try:
-        with os.scandir(str(cursor_dir))as it:
+        with os.scandir(str(cursor_dir)) as it:
             for dent in it:
-                total_dentries+=1
-                if total_dentries>4096 or matched_count>=256:
+                total_dentries += 1
+                if total_dentries > 4096 or matched_count >= 256:
                     break
-                name=dent.name
-                is_tmp=name.startswith(".cursor-")and name.endswith(".tmp")
-                is_cur=(name.startswith("cursor-")and(name.endswith(".json")or name.endswith(".json.disabled")))or(name.startswith(".cursor-")and name.endswith(".lck"))
-                if not(is_cur or is_tmp):
+                name = dent.name
+                is_tmp = _CURSOR_TMP_RE.match(name) is not None
+                is_cur = _CURSOR_FILE_RE.match(name) is not None
+                if not (is_cur or is_tmp):
                     continue
-                matched_count+=1
+                matched_count += 1
                 try:
-                    if dent.is_symlink()or not dent.is_file(follow_symlinks=False):
+                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
                         continue
-                    st=dent.stat(follow_symlinks=False)
-                    if st.st_uid!=uid:
+                    st = dent.stat(follow_symlinks=False)
+                    if st.st_uid != uid:
                         continue
-                    ttl_s=3600.0 if is_tmp else CURSOR_RETENTION_S
-                    if(cur_now-float(st.st_mtime))>=ttl_s:
+                    ttl_s = 3600.0 if is_tmp else CURSOR_RETENTION_S
+                    if (cur_now - float(st.st_mtime)) >= ttl_s:
                         os.unlink(dent.path)
                 except OSError:
                     continue

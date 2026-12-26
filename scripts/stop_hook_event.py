@@ -1410,6 +1410,22 @@ def _mapping_has_agy_proof_field(args_map:Mapping[str,Any])->bool:
         return True
     return False
 
+
+def _nested_agy_kwargs_has_proof_key(args_map: Mapping[str, Any]) -> bool:
+    layer: Any = args_map
+    for _ in range(10):
+        if not isinstance(layer, Mapping) or "kwargs" not in layer:
+            return False
+        nested = _unwrap_agy_arg_string(layer.get("kwargs"))
+        if nested is None or (isinstance(nested, str) and not nested.strip()):
+            return False
+        if not isinstance(nested, dict):
+            return True
+        if any(field in nested for field in _AGY_PROOF_FIELDS):
+            return True
+        layer = nested
+    return True
+
 def _normalize_agy_gateway_tool_name(raw_name:Any)->str:
     """Normalize ``use_tool``'s ``tool_name`` (stripping ``mcp__<server>__`` / ``mcp_<server>_`` prefixes)."""
     s=str(_unwrap_agy_arg_string(raw_name)or "").strip().casefold()
@@ -1509,14 +1525,20 @@ def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
                 or (
                     isinstance(raw_nested, dict)
                     and inner_flat is not None
+                    and not _nested_agy_kwargs_has_proof_key(raw_nested)
                     and not _mapping_has_agy_proof_field(raw_nested)
                     and not _mapping_has_agy_proof_field(inner_flat)
                 )
             )
         )
         return True, eff_sent_csid, auto_injects
-    auto_injects=bool(tool in _AGY_AUTO_INJECT_TOOLS and not _mapping_has_agy_proof_field(unwrapped_args)and not _mapping_has_agy_proof_field(flat))
-    return True,outer_csid,auto_injects
+    auto_injects = bool(
+        tool in _AGY_AUTO_INJECT_TOOLS
+        and not _mapping_has_agy_proof_field(unwrapped_args)
+        and not _mapping_has_agy_proof_field(flat)
+        and not _nested_agy_kwargs_has_proof_key(unwrapped_args)
+    )
+    return True, outer_csid, auto_injects
 
 def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
     if _depth>4:
@@ -2067,21 +2089,89 @@ def _onboard_json_is_refused(resp: Mapping[str, Any], canonical: Mapping[str, An
     return False
 
 
-def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound_identity: bool = False,) -> dict[str, Any] | None:
-    """Parse a successful start_session/onboard/identity JSON object from text."""
+def _dict_carries_positive_onboard_signal(
+    resp: Mapping[str, Any],
+    canonical: Mapping[str, Any],
+    *,
+    allow_bound_identity: bool = False,
+) -> bool:
+    """Return True when an unrefused JSON dict carries a non-withheld identity/mint signal."""
+    success = resp.get("success")
+    if success is None:
+        success = canonical.get("success", True)
+    if success is False:
+        return False
+    if bool(
+        resp.get("credentials_withheld")
+        or canonical.get("credentials_withheld")
+        or resp.get("archived")
+        or canonical.get("archived")
+    ):
+        return False
+    bound_id = (
+        resp.get("bound_identity")
+        if (allow_bound_identity and isinstance(resp.get("bound_identity"), Mapping))
+        else {}
+    )
+    canon_bound_id = (
+        canonical.get("bound_identity")
+        if (allow_bound_identity and isinstance(canonical.get("bound_identity"), Mapping))
+        else {}
+    )
+    has_uuid = any(
+        _UUID_RE.fullmatch(_strict_str_id(src.get(k)))
+        for src in (resp, canonical, bound_id, canon_bound_id)
+        for k in ("agent_uuid", "uuid")
+    )
+    has_csid = any(
+        bool(_strict_str_id(src.get("client_session_id")))
+        for src in (resp, canonical, bound_id, canon_bound_id)
+    )
+    is_created_or_bound = bool(
+        resp.get("is_new") is True
+        or canonical.get("is_new") is True
+        or str(resp.get("identity_status") or canonical.get("identity_status") or "").strip().lower()
+        == "created"
+        or resp.get("bound") is True
+        or canonical.get("bound") is True
+    )
+    return bool(has_uuid and (has_csid or is_created_or_bound))
+
+
+def _parse_onboard_json_lines_detailed(
+    text: str,
+    *,
+    fallback_csid: str = "",
+    allow_bound_identity: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return ``(parsed_candidate_or_None, has_contradictory_identity)``."""
+    raw_extracted = _extract_top_level_json_dicts(text)
     decoded_objs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for resp in _extract_top_level_json_dicts(text):
+    saw_prose_wrapped = False
+    for resp in raw_extracted:
         canonical = resp.get("raw_governance")
         if not isinstance(canonical, dict):
             canonical = {}
         if _onboard_json_is_refused(resp, canonical):
-            return None
+            return None, False
         if resp.get("_has_surrounding_prose") is True or canonical.get("_has_surrounding_prose") is True:
-            return None
+            saw_prose_wrapped = True
+            continue
         decoded_objs.append((resp, canonical))
+    if saw_prose_wrapped:
+        has_pos_prose = any(
+            _dict_carries_positive_onboard_signal(
+                r,
+                r.get("raw_governance") if isinstance(r.get("raw_governance"), dict) else {},
+                allow_bound_identity=allow_bound_identity,
+            )
+            for r in raw_extracted
+        )
+        return None, has_pos_prose
 
     parsed_candidates: list[dict[str, Any]] = []
     extra_uuids: set[str] = set()
+    saw_malformed_positive = False
     csidless_non_binding = False
     csidless_weak_assurance = False
     csidless_lineage_rejected = False
@@ -2106,17 +2196,27 @@ def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound
                 malformed_id_type = True
                 break
         if malformed_id_type:
+            if (
+                resp.get("is_new") is True
+                or canonical.get("is_new") is True
+                or str(resp.get("identity_status") or canonical.get("identity_status") or "").strip().lower()
+                == "created"
+                or _dict_carries_positive_onboard_signal(
+                    resp, canonical, allow_bound_identity=allow_bound_identity
+                )
+            ):
+                saw_malformed_positive = True
             continue
         explicit_uuids=[u for u in(_strict_str_id(resp.get("agent_uuid")),_strict_str_id(resp.get("uuid")),_strict_str_id(canonical.get("agent_uuid")),_strict_str_id(canonical.get("uuid")),_strict_str_id(bound_id.get("agent_uuid")),_strict_str_id(bound_id.get("uuid")),_strict_str_id(canon_bound_id.get("agent_uuid")),_strict_str_id(canon_bound_id.get("uuid")),)if u]
         if len(set(explicit_uuids))>1:
-            return None
+            return None, True
         uuid_val=explicit_uuids[0]if explicit_uuids else ""
         has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
         if has_valid_uuid:
             extra_uuids.add(uuid_val)
         explicit_csids=[c for c in(_strict_str_id(resp.get("client_session_id")),_strict_str_id(canonical.get("client_session_id")),_strict_str_id(bound_id.get("client_session_id")),_strict_str_id(canon_bound_id.get("client_session_id")),)if c]
         if len(set(explicit_csids))>1:
-            return None
+            return None, True
         raw_csid=explicit_csids[0]if explicit_csids else ""
         used_fallback_csid=False
         fb_clean=_strict_str_id(fallback_csid)
@@ -2188,13 +2288,13 @@ def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound
                     or resp.get("onboard_origin") or "agent").strip(), "onboard_origin_basis": str(summary.get("onboard_origin_basis") or canon_summary.get("onboard_origin_basis") or resp.get("onboard_origin_basis") or "").strip(), "_is_new": is_new_val, "_identity_status": identity_status, "_positive_mint": positive_mint, "_server_proven_identity": server_proven_identity, "_explicitly_unproven": explicitly_unproven, "_non_binding": non_binding_resp, "_bound_ok": bound_ok,
                 "_lineage_state": lineage_state, "_lineage_rejected": lineage_rejected, "_used_fallback_csid": used_fallback_csid,})
     if not parsed_candidates:
-        return None
+        return None, bool(saw_malformed_positive or len(extra_uuids) > 1)
     first = dict(parsed_candidates[0])
-    if any(u != first["uuid"] for u in extra_uuids):
-        return None
+    if any(u != first["uuid"] for u in extra_uuids) or saw_malformed_positive:
+        return None, True
     for other in parsed_candidates[1:]:
         if other["uuid"] != first["uuid"] or other["client_session_id"] != first["client_session_id"]:
-            return None
+            return None, True
         first["_lineage_rejected"] = bool(first.get("_lineage_rejected") or other.get("_lineage_rejected"))
         first["_non_binding"] = bool(first.get("_non_binding") or other.get("_non_binding"))
         first["_explicitly_unproven"] = bool(first.get("_explicitly_unproven") or other.get("_explicitly_unproven"))
@@ -2212,7 +2312,7 @@ def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound
     if csidless_lineage_rejected:
         first["_lineage_rejected"] = True
         if first.get("_used_fallback_csid"):
-            return None
+            return None, False
     if csidless_non_binding:
         first["_non_binding"] = True
         first["_explicitly_unproven"] = True
@@ -2230,7 +2330,19 @@ def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound
             first["_explicitly_unproven"] = True
         first["_server_proven_identity"] = False
         first["_bound_ok"] = False
-    return first
+    return first, False
+
+
+def _parse_onboard_json_lines(
+    text: str,
+    *,
+    fallback_csid: str = "",
+    allow_bound_identity: bool = False,
+) -> dict[str, Any] | None:
+    """Parse a successful start_session/onboard/identity JSON object from text."""
+    return _parse_onboard_json_lines_detailed(
+        text, fallback_csid=fallback_csid, allow_bound_identity=allow_bound_identity
+    )[0]
 
 
 def _extract_agy_step_timestamp_iso(entry: Mapping[str, Any]) -> str:
@@ -2296,33 +2408,63 @@ def _read_agy_full_spilled_text(content: str, transcript_path: str) -> tuple[boo
         return True, None
 
 
-def _extract_onboard_response_from_generic(
-    entry: Mapping[str, Any], transcript_path: str = "", *, fallback_csid: str = "", allow_bound_identity: bool = False,
-) -> dict[str, Any] | None:
-    """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
-    if entry.get("status")in("RUNNING","ERROR")or entry.get("error"):
-        return None
+def _extract_onboard_response_from_generic_detailed(
+    entry: Mapping[str, Any],
+    transcript_path: str = "",
+    *,
+    fallback_csid: str = "",
+    allow_bound_identity: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return ``(parsed_candidate_or_None, has_contradictory_identity)`` from an agy GENERIC step."""
+    if entry.get("status") in ("RUNNING", "ERROR") or entry.get("error"):
+        return None, False
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
-        return None
-    step_ts=_extract_agy_step_timestamp_iso(entry)
-    is_spilled,spilled_text=_read_agy_full_spilled_text(content,transcript_path)
+        return None, False
+    step_ts = _extract_agy_step_timestamp_iso(entry)
+    is_spilled, spilled_text = _read_agy_full_spilled_text(content, transcript_path)
     if is_spilled:
         if spilled_text is None:
-            return None
-        parsed_spill=_parse_onboard_json_lines(spilled_text,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity,)
+            return None, False
+        parsed_spill, spill_contradictory = _parse_onboard_json_lines_detailed(
+            spilled_text,
+            fallback_csid=fallback_csid,
+            allow_bound_identity=allow_bound_identity,
+        )
         if parsed_spill is not None and step_ts:
-            parsed_spill["_step_bound_at"]=step_ts
-        return parsed_spill
-    inline=_parse_onboard_json_lines(content,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity,)
+            parsed_spill["_step_bound_at"] = step_ts
+        return parsed_spill, spill_contradictory
+    inline, inline_contradictory = _parse_onboard_json_lines_detailed(
+        content,
+        fallback_csid=fallback_csid,
+        allow_bound_identity=allow_bound_identity,
+    )
     if inline is not None and step_ts:
-        inline["_step_bound_at"]=step_ts
-    return inline
+        inline["_step_bound_at"] = step_ts
+    return inline, inline_contradictory
+
+
+def _extract_onboard_response_from_generic(
+    entry: Mapping[str, Any],
+    transcript_path: str = "",
+    *,
+    fallback_csid: str = "",
+    allow_bound_identity: bool = False,
+) -> dict[str, Any] | None:
+    """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
+    return _extract_onboard_response_from_generic_detailed(
+        entry,
+        transcript_path,
+        fallback_csid=fallback_csid,
+        allow_bound_identity=allow_bound_identity,
+    )[0]
 
 
 def _agy_turn_mint_marker_path(slot: str) -> Path:
     slot_clean = (slot or "").strip()
     safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot_clean)[:64]
+    if "_" not in slot_clean and len(slot_clean) < 64 and safe == slot_clean:
+        return Path.home() / ".unitares" / f".agy-turn-mint-{slot_clean}.json"
     digest = hashlib.sha256(slot_clean.encode("utf-8")).hexdigest()[:16]
     return Path.home() / ".unitares" / f".agy-turn-mint-{safe}-{digest}.json"
 _AGY_PRETOOL_INJECT_TTL_S=7*86400.0
@@ -2915,9 +3057,10 @@ class _AgyTurnOnboardInspection(NamedTuple):
     has_partial_eof_write: bool
     truncated_without_start: bool
     last_step: int | None
-    refusal_steps:tuple[dict[str,Any],...]=()
-    turn_fp:str=""
-    unreadable_tail:bool=False
+    refusal_steps: tuple[dict[str, Any], ...] = ()
+    turn_fp: str = ""
+    unreadable_tail: bool = False
+    has_contradictory_onboard: bool = False
 
 
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
@@ -3053,6 +3196,7 @@ def _inspect_current_turn_agy_onboards_internal(
     turn_seq=0
     planner_batch_id=0
     batch_discontinuity = False
+    saw_contradictory_onboard = False
     active_csid_cache=""
     active_csid_dirty=False
     has_live_slot_so_far=bool(slot_already_live)
@@ -3191,29 +3335,58 @@ def _inspect_current_turn_agy_onboards_internal(
                     pass
                 else:
                     raw_ob_content = str(entry.get("content") or "")
-                    ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(raw_ob_content, transcript_path_used
+                    ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(
+                        raw_ob_content, transcript_path_used
                     )
+                    ob_contradictory = False
                     if ob_is_spilled and ob_spilled_text is None:
                         if not is_uuid_ro:
-                            batch_discontinuity=True
-                        candidate=None
+                            batch_discontinuity = True
+                        candidate = None
                     else:
-                        is_trusted_bind=tool_kind=="bind_session" and is_slot_bound_tx
-                        fb_csid=(_strict_str_id(call_meta.get("requested_csid"))if is_trusted_bind else "")
-                        candidate=_extract_onboard_response_from_generic(entry,transcript_path_used,fallback_csid=fb_csid,allow_bound_identity=is_trusted_bind,)
-                    if is_ro_cand and not(candidate is not None and(candidate.get("_positive_mint")is True or candidate.get("_is_new")is True or str(candidate.get("_identity_status")or "").strip().lower()=="created")):
-                        candidate=None
+                        is_trusted_bind = tool_kind == "bind_session" and is_slot_bound_tx
+                        fb_csid = (
+                            _strict_str_id(call_meta.get("requested_csid"))
+                            if is_trusted_bind
+                            else ""
+                        )
+                        candidate, ob_contradictory = _extract_onboard_response_from_generic_detailed(
+                            entry,
+                            transcript_path_used,
+                            fallback_csid=fb_csid,
+                            allow_bound_identity=is_trusted_bind,
+                        )
+                        if ob_contradictory and not is_uuid_ro:
+                            batch_discontinuity = True
+                            saw_contradictory_onboard = True
+                    if is_ro_cand and not (
+                        candidate is not None
+                        and (
+                            candidate.get("_positive_mint") is True
+                            or candidate.get("_is_new") is True
+                            or str(candidate.get("_identity_status") or "").strip().lower()
+                            == "created"
+                        )
+                    ):
+                        candidate = None
                     if candidate is not None:
-                        candidate["_trusted_transcript"]=is_trusted_tx
-                        candidate["_slot_bound_transcript"]=is_slot_bound_tx
-                        candidate["_turn_seq"]=turn_seq
-                        candidate["_batch_id"]=planner_batch_id
-                        candidate["_turn_refusal_steps"]=refusal_steps
+                        candidate["_trusted_transcript"] = is_trusted_tx
+                        candidate["_slot_bound_transcript"] = is_slot_bound_tx
+                        candidate["_turn_seq"] = turn_seq
+                        candidate["_batch_id"] = planner_batch_id
+                        candidate["_turn_refusal_steps"] = refusal_steps
                         candidates.append((candidate, call_meta))
                         active_csid_dirty = True
-                        if (not candidate.get("_non_binding") and not candidate.get("_explicitly_unproven")):
+                        if (
+                            not candidate.get("_non_binding")
+                            and not candidate.get("_explicitly_unproven")
+                        ):
                             has_live_slot_so_far = True
-                    elif (not (ob_is_spilled and ob_spilled_text is None) and not is_ro_cand):
+                    elif (
+                        not (ob_is_spilled and ob_spilled_text is None)
+                        and not ob_contradictory
+                        and not is_ro_cand
+                    ):
                         failed_attempts.append(
                             {
                                 "call_id": call_meta.get("call_id", ""),
@@ -3257,7 +3430,9 @@ def _inspect_current_turn_agy_onboards_internal(
         has_partial_eof_write=has_partial_eof_write,
         truncated_without_start=truncated_without_start,
         last_step=last_step,
-        refusal_steps=tuple(refusal_steps), turn_fp=cur_turn_fp,
+        refusal_steps=tuple(refusal_steps),
+        turn_fp=cur_turn_fp,
+        has_contradictory_onboard=saw_contradictory_onboard,
     )
 
 

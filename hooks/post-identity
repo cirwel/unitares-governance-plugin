@@ -294,6 +294,18 @@ if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent"
     print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
     sys.exit(0)
 
+_raw_sid_top = data.get("session_id")
+_raw_cid_top = data.get("conversationId")
+if (
+    isinstance(_raw_sid_top, str)
+    and _raw_sid_top.strip()
+    and isinstance(_raw_cid_top, str)
+    and _raw_cid_top.strip()
+    and _raw_sid_top.strip() != _raw_cid_top.strip()
+):
+    print("__SKIP_NO_SNAPSHOT__:conflicting_vendor_session_ids")
+    sys.exit(0)
+
 try:
     from _slot_from_stdin import slot_from_payload
     session_id = slot_from_payload(raw_stdin)

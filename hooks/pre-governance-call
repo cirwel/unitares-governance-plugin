@@ -447,6 +447,28 @@ def _args_match_slot(mapping):
         return False, False
     return True, False
 
+def _nested_kwargs_has_proof_key(mapping):
+    if not isinstance(mapping, dict) or "kwargs" not in mapping:
+        return False
+    layer = mapping
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return False
+        w = layer["kwargs"]
+        if w is None or (isinstance(w, str) and not w.strip()):
+            return False
+        if isinstance(w, str):
+            try:
+                w = json.loads(w)
+            except Exception:
+                return True
+        if not isinstance(w, dict):
+            return True
+        if any(pk in w for pk in PROOF_FIELDS):
+            return True
+        layer = w
+    return "kwargs" in layer
+
 def _will_auto_inject():
     if raw_dict is None or flat_input is None:
         return False
@@ -454,7 +476,11 @@ def _will_auto_inject():
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
-    if _has_proof_field(raw_dict) or _has_proof_field(flat_input):
+    if (
+        _has_proof_field(raw_dict)
+        or _has_proof_field(flat_input)
+        or _nested_kwargs_has_proof_key(raw_dict)
+    ):
         return False
     if suffix == "use_tool":
         if "kwargs" in raw_dict or "args" in raw_dict:
@@ -492,6 +518,7 @@ def _will_auto_inject():
                 nested_flat is None
                 or "client_session_id" in nested
                 or "client_session_id" in nested_flat
+                or _nested_kwargs_has_proof_key(nested)
                 or _has_proof_field(nested)
                 or _has_proof_field(nested_flat)
             ):

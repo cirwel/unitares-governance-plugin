@@ -372,13 +372,31 @@ def cmd_set(args: argparse.Namespace) -> int:
         incoming_has_bound_at = "bound_at" in payload
         incoming_has_hsid = "host_session_id" in payload
         incoming_hsid = str(payload.get("host_session_id") or "").strip()
-        eff_incoming_owner = incoming_hsid or req_slot
+        new_u_probe = str(payload.get("uuid") or "").strip()
+        new_c_probe = str(payload.get("client_session_id") or "").strip()
+        changes_identity = bool(
+            ("uuid" in payload and new_u_probe != prev_uuid)
+            or ("client_session_id" in payload and new_c_probe != prev_csid)
+            or (prev_inactive and payload.get("prior_process") is not True)
+        )
+        same_owner_sanitized_stamp = bool(
+            args.merge
+            and not incoming_has_hsid
+            and prev_hsid
+            and req_slot
+            and req_slot == _slot_suffix(prev_hsid)
+            and not changes_identity
+        )
+        eff_incoming_owner = (
+            prev_hsid if same_owner_sanitized_stamp else (incoming_hsid or req_slot)
+        )
         has_legacy_slot_collision = bool(
             not prev_hsid
             and prev_slot
             and req_slot
             and prev_slot != req_slot
             and _slot_filename(prev_slot) == _slot_filename(req_slot)
+            and (changes_identity or req_slot != _slot_suffix(prev_slot))
         )
         has_owner_collision = bool(
             (prev_hsid and eff_incoming_owner and eff_incoming_owner != prev_hsid)
@@ -410,8 +428,6 @@ def cmd_set(args: argparse.Namespace) -> int:
                 prev_inactive=False
                 prev_hsid=""
                 prev_slot=""
-            new_u_probe = str(payload.get("uuid") or "").strip()
-            new_c_probe = str(payload.get("client_session_id") or "").strip()
             if (
                 not incoming_has_hsid
                 and prev_hsid

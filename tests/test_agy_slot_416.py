@@ -64,6 +64,7 @@ def _write_slot_cache(
             {
                 "uuid": uuid,
                 "client_session_id": csid,
+                "host_session_id": slot,
                 "onboard_origin": onboard_origin,
                 "prior_process": prior_process,
                 "schema_version": 2,
