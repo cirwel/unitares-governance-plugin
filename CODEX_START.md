@@ -183,7 +183,7 @@ The raw tool flow is:
 5. Same live owner / proof-owned rebind only: `identity(agent_uuid=..., continuity_token=..., resume=true)`
 6. `check_working_state()` for read-only state checks (`get_governance_metrics(...)` is the canonical equivalent)
 7. `identity(client_session_id=...)` if continuity looks wrong (never with no arguments)
-8. `health_check()` if the system itself may be part of the problem
+8. `health_check(client_session_id=...)` if the system itself may be part of the problem. The bundled hooks add the ID once the session is bound; without it the reply is only a status summary
 
 The automatic onboarding helper never promotes a cached UUID to a parent.
 For a known handoff or dispatch, declare `parent_agent_id` and the actual
