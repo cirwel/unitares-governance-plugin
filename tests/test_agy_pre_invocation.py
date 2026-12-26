@@ -849,30 +849,54 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
     assert CSID_A not in res_sub_ss.stdout
     assert _pending_path(home_dir, "team:1").is_file()
 
-    # Subagent SessionStart carrying team:1 + mismatched trusted brain/<child-id> (without
-    # parentConversationId or transcript on disk yet) also emits {}\n and keeps notice intact.
-    trusted_child_dir = home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-only-hint"
-    trusted_child_dir.mkdir(parents=True)
-    res_sub_brain_ss = subprocess.run(
-        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
-        input=json.dumps(
-            {
-                "conversationId": "team:1",
-                "artifactDirectoryPath": str(trusted_child_dir),
-                "workspacePaths": [str(ws)],
-            }
-        ),
-        env=_base_env(home_dir, ws),
-        cwd=str(ws),
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+    # Subagent SessionStart carrying team:1 + mismatched trusted brain/<child-id> (including
+    # antigravity-ide/brain, and even alongside a matching parent transcriptPath) emits {}\n
+    # and keeps notice intact.
+    parent_trusted_tx = (
+        home_dir
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "team:1"
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
     )
-    assert res_sub_brain_ss.returncode == 0
-    assert res_sub_brain_ss.stdout == "{}\n"
-    assert CSID_A not in res_sub_brain_ss.stdout
-    assert _pending_path(home_dir, "team:1").is_file()
+    parent_trusted_tx.parent.mkdir(parents=True)
+    parent_trusted_tx.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "text": "parent"}) + "\n",
+        encoding="utf-8",
+    )
+    for child_brain_dir in (
+        home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-only-hint",
+        home_dir / ".gemini" / "antigravity-ide" / "brain" / "ide-child-no-tx",
+    ):
+        child_brain_dir.mkdir(parents=True, exist_ok=True)
+        for extra_fields in ({}, {"transcriptPath": str(parent_trusted_tx)}):
+            bad_payload = {
+                "conversationId": "team:1",
+                "artifactDirectoryPath": str(child_brain_dir),
+                "workspacePaths": [str(ws)],
+                **extra_fields,
+            }
+            res_sub_brain_ss = subprocess.run(
+                [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+                input=json.dumps(bad_payload),
+                env=_base_env(home_dir, ws),
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            assert res_sub_brain_ss.returncode == 0
+            assert res_sub_brain_ss.stdout == "{}\n"
+            assert CSID_A not in res_sub_brain_ss.stdout
+            assert _pending_path(home_dir, "team:1").is_file()
+
+            res_sub_brain_pre = _run_pre_invocation(bad_payload, home_dir=home_dir, ws=ws)
+            assert res_sub_brain_pre.stdout == "{}\n"
+            assert _pending_path(home_dir, "team:1").is_file()
 
     # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
     res_colon_ss = subprocess.run(

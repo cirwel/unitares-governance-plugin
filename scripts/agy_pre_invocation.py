@@ -517,8 +517,13 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
     try:
         from stop_hook_event import _trusted_agy_brain_roots
 
-        roots = _trusted_agy_brain_roots()
+        roots = list(_trusted_agy_brain_roots())
     except Exception:
+        roots = []
+    ide_root = Path.home() / ".gemini" / "antigravity-ide" / "brain"
+    if ide_root not in roots:
+        roots.append(ide_root)
+    if not roots:
         return False
     raw_paths: list[str] = []
     for key in (
@@ -544,8 +549,6 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
             prefix = variant.rstrip("/") + "/"
             if prefix not in root_prefixes:
                 root_prefixes.append(prefix)
-    saw_trusted_match = False
-    saw_trusted_mismatch = False
     for raw_path in raw_paths:
         for cand in (os.path.normpath(raw_path), os.path.realpath(raw_path)):
             for prefix in root_prefixes:
@@ -554,11 +557,9 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
                 rel = cand[len(prefix) :]
                 if not rel:
                     continue
-                if rel == conv_id or rel.startswith(f"{conv_id}/"):
-                    saw_trusted_match = True
-                else:
-                    saw_trusted_mismatch = True
-    return saw_trusted_mismatch and not saw_trusted_match
+                if rel != conv_id and not rel.startswith(f"{conv_id}/"):
+                    return True
+    return False
 
 
 def _read_transcript_first_line(path: str) -> bytes | None:
