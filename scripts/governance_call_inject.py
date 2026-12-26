@@ -399,57 +399,55 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
 
 
 def _identity_call_mints_without_proof(tool_input:dict)->bool:
-    """Return True when an ``identity`` call would mint (``force_new``, bare, or name-only without proof)."""
     eff=_flatten_proof_input(tool_input)
     if eff is None:
         return True
-    if str(eff.get("spawn_reason")or "").strip().lower()=="subagent":
+    if str(eff.get('spawn_reason') or '').strip().lower()=='subagent':
         return False
-    if _truthy(eff.get("force_new")):
+    if _truthy(eff.get('force_new')):
         return True
     if _has_flattened_proof_field(tool_input):
         return False
-    if _truthy(eff.get("resume")):
+    if _truthy(eff.get('resume')):
         return False
     return True
 
-def _agy_rejected_slot_identity_mint_reason(tool_input:dict,raw:str,*,binding:dict|None=None,evicted_binding:dict|None=None,)->str:
-    """Block unparented ``identity()`` / ``identity(force_new=True)`` on cross-host ``server_rejected`` slots."""
+def _agy_rejected_slot_identity_mint_reason(tool_input:dict,raw:str,*,binding:dict|None=None,evicted_binding:dict|None=None)->str:
     if binding or not _identity_call_mints_without_proof(tool_input):
-        return ""
+        return ''
     in_turn_evicted=evicted_binding is not None
     if in_turn_evicted:
-        auth_rec=dict(evicted_binding or{})
+        auth_rec=dict(evicted_binding or {})
     else:
         try:
             from _session_lookup import load_authoritative_session_for_hook
-            auth_rec=load_authoritative_session_for_hook(Path.cwd(),raw)or{}
+            auth_rec=load_authoritative_session_for_hook(Path.cwd(),raw) or {}
         except Exception:
             auth_rec={}
-    rej_uuid=str(auth_rec.get("uuid")or "").strip()
-    rej_csid=str(auth_rec.get("client_session_id")or "").strip()
-    if not(auth_rec.get("prior_process")is True and str(auth_rec.get("prior_process_reason")or "").strip()=="server_rejected" and rej_uuid and rej_csid):
-        return ""
+    rej_uuid=str(auth_rec.get('uuid') or '').strip()
+    rej_csid=str(auth_rec.get('client_session_id') or '').strip()
+    if not(auth_rec.get('prior_process') is True and str(auth_rec.get('prior_process_reason') or '').strip()=='server_rejected' and rej_uuid and rej_csid):
+        return ''
     eff_rej=_flatten_proof_input(tool_input)
     if eff_rej is None:
-        return "Refusing identity call with unparseable or conflicting kwargs."
-    parent_raw=eff_rej.get("parent_agent_id")
-    parent=parent_raw.strip()if isinstance(parent_raw,str)else ""
+        return 'Refusing identity call with unparseable or conflicting kwargs.'
+    parent_raw=eff_rej.get('parent_agent_id')
+    parent=parent_raw.strip() if isinstance(parent_raw,str) else ''
     if parent:
-        return(f"Slot binding {rej_uuid} is marked server_rejected; recover lineage " f'with start_session(force_new=true, parent_agent_id="{rej_uuid}", ' 'spawn_reason="explicit") rather than identity().')
+        return f'Slot binding {rej_uuid} is marked server_rejected; recover lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit") rather than identity().'
     if not in_turn_evicted:
         try:
             try:
-                from stale_binding import(current_host_process_anchor as _id_rej_anchor_fn,)
+                from stale_binding import current_host_process_anchor as _id_rej_anchor_fn
             except ModuleNotFoundError:
-                from scripts.stale_binding import(current_host_process_anchor as _id_rej_anchor_fn,)
+                from scripts.stale_binding import current_host_process_anchor as _id_rej_anchor_fn
             cur_host_anchor=_id_rej_anchor_fn()
         except Exception:
-            cur_host_anchor=""
-        slot_matches_live_rejection=(str(auth_rec.get("rejected_binding")or "").strip()==f"{rej_uuid}:{rej_csid}" and bool(cur_host_anchor)and str(auth_rec.get("rejected_host_proc")or "").strip()==cur_host_anchor)
+            cur_host_anchor=''
+        slot_matches_live_rejection=str(auth_rec.get('rejected_binding') or '').strip()==f'{rej_uuid}:{rej_csid}' and bool(cur_host_anchor) and(str(auth_rec.get('rejected_host_proc') or '').strip()==cur_host_anchor)
         if not slot_matches_live_rejection:
-            return(f"Slot binding {rej_uuid} was marked server_rejected under a prior " "or unverified host process, so an unparented identity() mint cannot " "silently replace the slot owner. Recover explicitly with " f'start_session(force_new=true, parent_agent_id="{rej_uuid}", ' 'spawn_reason="explicit"), or pass spawn_reason="subagent" only ' "when spawning a separate subagent.")
-    return ""
+            return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented identity() mint cannot silently replace the slot owner. Recover explicitly with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit"), or pass spawn_reason="subagent" only when spawning a separate subagent.'
+    return ''
 
 def _proofless_identity_reason(
     tool_input: dict, raw: str, *, binding: dict | None = None
@@ -612,8 +610,7 @@ _AGY_TURN_MINT_TTL_S = 1800.0
 
 
 def _flatten_proof_input(tool_input:dict)->dict|None:
-    """Flatten ``kwargs`` containers for identity-proof inspection; None on malformed ``kwargs``."""
-    if "kwargs" not in tool_input:
+    if 'kwargs' not in tool_input:
         return tool_input
     try:
         try:
@@ -1099,19 +1096,18 @@ def _merge_agy_gateway_inner_args(
 
 
 def _peel_kwargs_only(tool_input:dict)->dict|None:
-    """Unwrap ``kwargs`` containers without decoding ``arguments`` / ``args``."""
     cur:object=tool_input
     for _ in range(10):
         if not isinstance(cur,dict):
             return None
-        if "arguments" in cur or "args" in cur or "kwargs" not in cur:
+        if 'arguments' in cur or 'args' in cur or 'kwargs' not in cur:
             return cur
-        raw_kw=cur.get("kwargs")
+        raw_kw=cur.get('kwargs')
         if isinstance(raw_kw,dict):
             cur=raw_kw
         elif isinstance(raw_kw,str):
             if not raw_kw.strip():
-                return{}
+                return {}
             try:
                 parsed_kw=json.loads(raw_kw)
             except ValueError:
@@ -1121,10 +1117,9 @@ def _peel_kwargs_only(tool_input:dict)->dict|None:
             cur=parsed_kw
         else:
             return None
-    return cur if isinstance(cur,dict)else None
+    return cur if isinstance(cur,dict) else None
 
 def _extract_agy_gateway_inner_tool(tool_input:dict)->str:
-    """Normalize ``use_tool``'s target tool name consistently with ``stop_hook_event``."""
     outer_flat:dict|None=None
     try:
         try:
@@ -1138,12 +1133,12 @@ def _extract_agy_gateway_inner_tool(tool_input:dict)->str:
     raw_gw_name:object=None
     for cand_map in(outer_flat,tool_input,peeled):
         if isinstance(cand_map,dict):
-            val=cand_map.get("tool_name")or cand_map.get("name")
-            if isinstance(val,str)and val.strip():
+            val=cand_map.get('tool_name') or cand_map.get('name')
+            if isinstance(val,str) and val.strip():
                 raw_gw_name=val
                 break
-    if not(isinstance(raw_gw_name,str)and raw_gw_name.strip()):
-        return ""
+    if not(isinstance(raw_gw_name,str) and raw_gw_name.strip()):
+        return ''
     raw_clean=raw_gw_name.strip()
     try:
         try:
@@ -1153,13 +1148,13 @@ def _extract_agy_gateway_inner_tool(tool_input:dict)->str:
         norm=_normalize_agy_gateway_tool_name(raw_clean)
     except Exception:
         norm=raw_clean.casefold()
-    for h in("agy","claude","codex"):
+    for h in('agy','claude','codex'):
         suf=governance_tool_suffix(norm,host=h)
         if suf:
             norm=suf.casefold()
             break
-    if norm.startswith("mcp_unitares_"):
-        norm=norm[len("mcp_unitares_"):]
+    if norm.startswith('mcp_unitares_'):
+        norm=norm[len('mcp_unitares_'):]
     return norm
 
 def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
@@ -1232,10 +1227,9 @@ def _set_in_kwargs_chain(container:dict,field_key:str,encoded_inner:object,*,_de
         return updated
     return None
 
-def _rewrite_agy_gateway_outer_with_inner(tool_input:dict,updated_inner:dict,*,field_key:str,inner_was_str:bool,)->dict:
-    """Place ``updated_inner`` back into top-level or ``kwargs``-wrapped ``use_tool`` input."""
-    encoded_inner:object=(json.dumps(updated_inner)if inner_was_str else updated_inner)
-    if field_key not in tool_input and "kwargs" in tool_input:
+def _rewrite_agy_gateway_outer_with_inner(tool_input:dict,updated_inner:dict,*,field_key:str,inner_was_str:bool)->dict:
+    encoded_inner:object=json.dumps(updated_inner) if inner_was_str else updated_inner
+    if field_key not in tool_input and 'kwargs' in tool_input:
         rewritten=_set_in_kwargs_chain(tool_input,field_key,encoded_inner)
         if rewritten is not None:
             return rewritten
@@ -1281,10 +1275,9 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     return binding,state
 
 
-def _agy_effective_binding_with_eviction(data:dict,raw:str,*,in_flight_tool_suffix:str="")->tuple[dict,str,dict|None]:
-    """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
-    binding,state,evicted,_slot,_cid,_lstep,_tfp=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=in_flight_tool_suffix)
-    return binding,state,evicted
+def _agy_effective_binding_with_eviction(data:dict,raw:str,*,in_flight_tool_suffix:str='')->tuple[dict,str,dict|None]:
+    (binding,state,evicted,_slot,_cid,_lstep,_tfp)=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=in_flight_tool_suffix)
+    return(binding,state,evicted)
 
 
 def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:str="")->tuple[dict,str,dict|None,str,str,int|None,str]:
@@ -1758,13 +1751,12 @@ def _has_proof_field(tool_input: dict) -> bool:
     return False
 
 def _nested_kwargs_declares_proof_key(tool_input:dict)->bool:
-    """True if any nested ``kwargs`` dict names a ``PROOF_FIELDS`` key (even blank or null)."""
     layer:Any=tool_input
     for _ in range(10):
-        if not isinstance(layer,dict) or "kwargs" not in layer:
+        if not isinstance(layer,dict) or 'kwargs' not in layer:
             return False
-        raw_kw=layer.get("kwargs")
-        if raw_kw is None or (isinstance(raw_kw,str) and not raw_kw.strip()):
+        raw_kw=layer.get('kwargs')
+        if raw_kw is None or(isinstance(raw_kw,str) and(not raw_kw.strip())):
             return False
         if isinstance(raw_kw,str):
             try:
@@ -1775,17 +1767,16 @@ def _nested_kwargs_declares_proof_key(tool_input:dict)->bool:
             parsed_kw=raw_kw
         if not isinstance(parsed_kw,dict):
             return True
-        if any(field in parsed_kw for field in PROOF_FIELDS):
+        if any((field in parsed_kw for field in PROOF_FIELDS)):
             return True
         layer=parsed_kw
     return True
 
 
 def _has_flattened_proof_field(tool_input:dict)->bool:
-    """True if ``tool_input`` or any nested ``kwargs`` layer supplies a non-empty identity proof field."""
     if _has_proof_field(tool_input):
         return True
-    if "kwargs" not in tool_input:
+    if 'kwargs' not in tool_input:
         return False
     flat=_flatten_proof_input(tool_input)
     if flat is None:
@@ -1794,7 +1785,6 @@ def _has_flattened_proof_field(tool_input:dict)->bool:
 
 
 def _blocks_auto_injection(tool_input:dict)->bool:
-    """True if ``tool_input`` supplies proof or declares any nested ``kwargs`` proof key (even blank/null)."""
     return _has_flattened_proof_field(tool_input) or _nested_kwargs_declares_proof_key(tool_input)
 
 

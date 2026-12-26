@@ -209,6 +209,60 @@ sys.path.insert(0, os.path.realpath(sys.argv[1]))
 from _session_lookup import load_usable_session_for_hook
 from stale_binding import InvalidCallArgumentsError, flatten_kwargs
 
+PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+
+
+def _nested_kwargs_has_proof_key(mapping):
+    if not isinstance(mapping, dict) or "kwargs" not in mapping:
+        return False
+    layer = mapping
+    for _ in range(2):
+        if "kwargs" not in layer:
+            return False
+        w = layer["kwargs"]
+        if w is None or (isinstance(w, str) and not w.strip()):
+            return False
+        if isinstance(w, str):
+            try:
+                w = json.loads(w)
+            except Exception:
+                return True
+        if not isinstance(w, dict):
+            return True
+        if any(pk in w for pk in PROOF_FIELDS):
+            return True
+        layer = w
+    return "kwargs" in layer
+
+
+def _response_conflicts_slot(val, exp_uuid, exp_csid, depth=0):
+    if depth > 4:
+        return False
+    if isinstance(val, list):
+        return any(_response_conflicts_slot(item, exp_uuid, exp_csid, depth + 1) for item in val)
+    if isinstance(val, str):
+        s = val.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                return _response_conflicts_slot(json.loads(s), exp_uuid, exp_csid, depth + 1)
+            except Exception:
+                return False
+        return False
+    if not isinstance(val, dict):
+        return False
+    bi = val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
+    for u_cand in (val.get("agent_uuid"), val.get("uuid"), bi.get("agent_uuid"), bi.get("uuid")):
+        if isinstance(u_cand, str) and u_cand.strip() and u_cand.strip() != exp_uuid:
+            return True
+    for c_cand in (val.get("client_session_id"), bi.get("client_session_id")):
+        if isinstance(c_cand, str) and c_cand.strip() and c_cand.strip() != exp_csid:
+            return True
+    for key in ("structuredContent", "result", "content", "text", "raw_governance"):
+        if key in val and _response_conflicts_slot(val[key], exp_uuid, exp_csid, depth + 1):
+            return True
+    return False
+
+
 raw_stdin = sys.stdin.read()
 try:
     hook = json.loads(raw_stdin or "{}")
@@ -226,14 +280,57 @@ if raw_input is not None:
             flat_input = flatten_kwargs(raw_input, "tool_input")
         except InvalidCallArgumentsError:
             flat_ok = False
-has_supplied_key = flat_ok and ("client_session_id" in flat_input)
-supplied = flat_input.get("client_session_id") if flat_ok else None
 expected = session.get("client_session_id") if isinstance(session, dict) else None
-if not flat_ok or not isinstance(expected, str) or not expected.strip():
-    print("{}")
-elif has_supplied_key and (
-    not isinstance(supplied, str) or supplied.strip() != expected.strip()
-):
+expected_uuid = session.get("uuid") if isinstance(session, dict) else None
+expected_tok = str(session.get("continuity_token") or "").strip() if isinstance(session, dict) else ""
+expected_aid = str(session.get("agent_id") or "").strip() if isinstance(session, dict) else ""
+is_subagent = bool(
+    (isinstance(hook, dict) and str(hook.get("agent_id") or "").strip())
+    or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+)
+proof_ok = bool(
+    flat_ok
+    and isinstance(expected, str)
+    and expected.strip()
+    and isinstance(expected_uuid, str)
+    and expected_uuid.strip()
+)
+if proof_ok:
+    exp_c = expected.strip()
+    exp_u = expected_uuid.strip()
+    if "client_session_id" in flat_input:
+        sup_c = flat_input.get("client_session_id")
+        if not isinstance(sup_c, str) or sup_c.strip() != exp_c:
+            proof_ok = False
+    if "agent_uuid" in flat_input:
+        sup_u = flat_input.get("agent_uuid")
+        if not isinstance(sup_u, str) or sup_u.strip() != exp_u:
+            proof_ok = False
+    if "continuity_token" in flat_input:
+        sup_t = flat_input.get("continuity_token")
+        if not expected_tok or is_subagent or not isinstance(sup_t, str) or sup_t.strip() != expected_tok:
+            proof_ok = False
+    if "agent_id" in flat_input:
+        sup_a = flat_input.get("agent_id")
+        if not expected_aid or is_subagent or not isinstance(sup_a, str) or sup_a.strip() != expected_aid:
+            proof_ok = False
+    if proof_ok and "client_session_id" not in flat_input:
+        matched_tok_only = bool(
+            not is_subagent
+            and expected_tok
+            and isinstance(flat_input.get("continuity_token"), str)
+            and flat_input["continuity_token"].strip() == expected_tok
+        )
+        if not matched_tok_only and (
+            any(k in flat_input for k in PROOF_FIELDS)
+            or (isinstance(raw_input, dict) and _nested_kwargs_has_proof_key(raw_input))
+        ):
+            proof_ok = False
+    if proof_ok and isinstance(hook, dict) and _response_conflicts_slot(
+        hook.get("tool_response"), exp_u, exp_c
+    ):
+        proof_ok = False
+if not proof_ok:
     print("{}")
 else:
     print(json.dumps(session))

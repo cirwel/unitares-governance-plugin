@@ -329,14 +329,6 @@ existing_usable = (
     and bool(cached_csid)
 )
 
-if kind == "checkin" and existing_usable:
-    if not isinstance(effective_args, dict):
-        kind = ""
-    elif "client_session_id" in effective_args:
-        _pre_csid = effective_args.get("client_session_id")
-        if not isinstance(_pre_csid, str) or _pre_csid.strip() != cached_csid:
-            kind = ""
-
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
 # so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
@@ -438,10 +430,14 @@ def _args_match_slot(mapping):
     if not isinstance(mapping, dict):
         return False, False
     hu, uv = _non_empty(mapping, "agent_uuid")
+    if "agent_uuid" in mapping and not hu:
+        return False, False
     if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
         return False, False
     ht, tv = _non_empty(mapping, "continuity_token")
-    if ht and (not isinstance(tv, str) or tv.strip() != cached_token):
+    if "continuity_token" in mapping and not ht:
+        return False, False
+    if ht and (not cached_token or not isinstance(tv, str) or tv.strip() != cached_token):
         return False, False
     hc, cv = _non_empty(mapping, "client_session_id")
     if "client_session_id" in mapping and not hc:
@@ -451,7 +447,7 @@ def _args_match_slot(mapping):
             return False, False
         return True, True
     ha, _ = _non_empty(mapping, "agent_id")
-    if ha:
+    if "agent_id" in mapping or ha:
         return False, False
     return True, False
 
@@ -500,6 +496,7 @@ def _will_auto_inject():
     return True
 
 used_cached_csid = False
+matched_cached_token = False
 if existing_usable and isinstance(effective_args, dict):
     outer_ok = True
     if suffix == "use_tool":
@@ -507,6 +504,18 @@ if existing_usable and isinstance(effective_args, dict):
     eff_ok, eff_has_csid = _args_match_slot(effective_args)
     if outer_ok and eff_ok:
         used_cached_csid = eff_has_csid or _will_auto_inject()
+        ht_ck, tv_ck = _non_empty(effective_args, "continuity_token")
+        matched_cached_token = bool(
+            not is_subagent
+            and cached_token
+            and ht_ck
+            and isinstance(tv_ck, str)
+            and tv_ck.strip() == cached_token
+        )
+
+if kind == "checkin" and existing_usable:
+    if not (used_cached_csid or matched_cached_token):
+        kind = ""
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
