@@ -39,9 +39,17 @@ Flow (pending-notice pattern):
    HOME proof binding, and emits a one-time Antigravity ``injectSteps``
    ``systemMessage`` naming the bound UUID and provenance.
 4. ``hooks/post-stop --host agy --session-start`` pipes the SessionStart JSON
-   payload to ``--clear-pending --slot <slot> --stdin`` before emitting its own
-   ``SessionStart`` ``injectSteps`` notice, removing only that raw
-   ``conversationId``'s pending notice (never clearing by sanitized ``slot``).
+   payload to ``--session-start-guard --slot=<slot> --stdin`` before emitting
+   its ``SessionStart`` ``injectSteps`` notice (which carries
+   ``client_session_id``). That refuses subagents and mismatched brain
+   directories so a child sharing a parent's ``conversationId`` never receives
+   the parent's proof token, and atomically clears only that raw
+   ``conversationId``'s pending notice when allowed (``--clear-pending`` remains
+   available for direct CLI/test callers).
+5. ``hooks/post-stop --host agy`` (Stop mode) checks ``--has-brain-mismatch
+   --stdin`` when artifact/transcript paths are present so a child carrying its
+   parent's ``conversationId`` alongside another conversation's ``brain/<id>``
+   directory exits neutrally before recovery, lazy onboarding, or check-ins.
 """
 
 from __future__ import annotations
@@ -635,6 +643,62 @@ def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
     return False
 
 
+def has_brain_session_mismatch(raw_stdin: str) -> bool:
+    """Return True when an Antigravity payload's brain/<id> paths belong to a different conversation.
+
+    Used by ``hooks/post-stop --host agy`` in Stop mode so a child carrying its
+    parent's ``conversationId`` alongside another conversation's ``brain/<id>``
+    directory neither lazily auto-onboards the parent's slot without a notice
+    nor checks in under the parent's bound identity. Self-bound children with
+    their own ``conversationId`` and matching ``brain/<child_id>`` return False.
+    """
+    if not raw_stdin or not raw_stdin.strip():
+        return False
+    try:
+        payload = json.loads(raw_stdin)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    conv_id = str(
+        payload.get("conversationId") or payload.get("session_id") or ""
+    ).strip()
+    if not conv_id:
+        return False
+    if _has_trusted_brain_session_mismatch(payload, conv_id):
+        return True
+
+    norm_payload: dict[str, Any] = dict(payload)
+    if not norm_payload.get("artifactDirectoryPath") and isinstance(
+        norm_payload.get("artifact_directory_path"), str
+    ):
+        norm_payload["artifactDirectoryPath"] = norm_payload["artifact_directory_path"]
+
+    try:
+        from stop_hook_event import (
+            _agy_transcript_candidates,
+            _brain_session_mismatch,
+            _is_subagent_first_line,
+        )
+    except Exception:
+        return False
+
+    for cand in _agy_transcript_candidates(norm_payload, conv_id):
+        if _read_transcript_first_line(cand) is not None:
+            return False
+
+    for cand in _candidate_transcript_paths(norm_payload):
+        parts = Path(cand).parts
+        real_parts = Path(os.path.realpath(cand)).parts
+        if _brain_session_mismatch(parts, conv_id) or _brain_session_mismatch(
+            real_parts, conv_id
+        ):
+            first_line = _read_transcript_first_line(cand)
+            if first_line and _is_subagent_first_line(first_line):
+                return True
+    return False
+
+
 def session_start_allows_injection(*, slot: str = "", raw_stdin: str = "") -> bool:
     """Return True iff an Antigravity SessionStart payload is a non-subagent driver invocation.
 
@@ -810,6 +874,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit 0 (and clear any pending notice) iff stdin is a non-subagent SessionStart payload.",
     )
+    mode.add_argument(
+        "--has-brain-mismatch",
+        action="store_true",
+        help="Exit 0 iff stdin carries a brain/<id> path mismatched with conversationId.",
+    )
     parser.add_argument("--slot", default="", help="Sanitized slot identifier.")
     parser.add_argument("--conversation-id", default="", help="Raw Antigravity conversationId.")
     parser.add_argument(
@@ -844,6 +913,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.session_start_guard:
         stdin_text = sys.stdin.read() if args.stdin else ""
         return 0 if session_start_allows_injection(slot=args.slot, raw_stdin=stdin_text) else 1
+    if args.has_brain_mismatch:
+        stdin_text = sys.stdin.read() if args.stdin else ""
+        return 0 if has_brain_session_mismatch(stdin_text) else 1
 
     raw = sys.stdin.read()
     output = handle_pre_invocation(raw)

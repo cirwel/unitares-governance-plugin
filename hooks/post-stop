@@ -216,6 +216,24 @@ if [[ "${STOP_FORMAT_OK:-}" != "1" ]]; then
   exit 0
 fi
 
+# Reject Antigravity Stop payloads carrying a brain/<other_id> directory that
+# disagrees with conversationId (e.g. an invoke_subagent child sharing its
+# parent's conversationId without parentConversationId) before transcript
+# recovery, lazy auto-onboarding, or check-ins can bind or write to the parent
+# slot. Self-bound children with their own conversationId pass unaffected.
+if [[ "${HOOK_HOST}" == "agy" \
+      && "${HOOK_MODE}" != "session_start" \
+      && ( "${PAYLOAD}" == *'DirectoryPath"'* \
+           || "${PAYLOAD}" == *'directory_path"'* \
+           || "${PAYLOAD}" == *'transcriptPath"'* \
+           || "${PAYLOAD}" == *'transcript_path"'* ) \
+      && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
+      && printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+        --has-brain-mismatch \
+        --stdin >/dev/null 2>&1; then
+  exit 0
+fi
+
 # Resolve slot-aware session cache via shared helper.
 SESSION_LOOKUP="${PLUGIN_ROOT}/scripts/_session_lookup.py"
 if [[ ! -f "${SESSION_LOOKUP}" ]]; then

@@ -1128,3 +1128,136 @@ def test_review_round2_symlink_dir_clear_oversized_step0_mixed_payloads_and_prio
         check=True,
     )
     assert not mixed_notice.exists()
+
+
+def test_stop_with_mismatched_brain_directory_skips_auto_onboard_and_parent_checkin(tmp_path):
+    """A child Stop carrying parent conversationId + mismatched brain/<child> neither binds the parent slot nor checks in under it."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    home_dir.mkdir()
+    ws.mkdir()
+    parent_cid = "conv-parent-stop-guard"
+
+    class MockHandler(BaseHTTPRequestHandler):
+        calls: list[dict] = []
+
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            MockHandler.calls.append(body)
+            if body.get("name") == "onboard":
+                resp = {
+                    "success": True,
+                    "result": {
+                        "uuid": UUID_A,
+                        "client_session_id": CSID_A,
+                        "agent_id": "Antigravity_parent",
+                        "onboard_origin": "harness_backstop",
+                        "onboard_origin_basis": "explicit_argument",
+                    },
+                }
+            else:
+                resp = {"success": True, "result": {"ok": True}}
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = HTTPServer(("127.0.0.1", 0), MockHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    stop_env = _base_env(
+        home_dir,
+        ws,
+        {
+            "UNITARES_SERVER_URL": f"http://127.0.0.1:{port}",
+            "UNITARES_AUTO_ONBOARD": "on",
+            "UNITARES_CHECKIN_LOG": str(tmp_path / "checkins.log"),
+        },
+    )
+    child_ide_art = home_dir / ".gemini" / "antigravity-ide" / "brain" / "child-subagent-id"
+    child_ide_art.mkdir(parents=True)
+
+    try:
+        # 1) Unbound parent slot: child Stop with mismatched artifactDirectoryPath must NOT onboard or cache.
+        res_child_unbound = subprocess.run(
+            [str(POST_STOP_HOOK), "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": parent_cid,
+                    "artifactDirectoryPath": str(child_ide_art),
+                    "workspacePaths": [str(ws)],
+                    "last_assistant_message": "Subagent finished.",
+                }
+            ),
+            capture_output=True,
+            text=True,
+            cwd=str(ws),
+            env=stop_env,
+            timeout=15,
+            check=False,
+        )
+        assert res_child_unbound.returncode == 0
+        assert res_child_unbound.stdout == "{}\n"
+        assert MockHandler.calls == []
+        assert not (home_dir / ".unitares" / _slot_filename(parent_cid)).exists()
+        assert not _pending_path(home_dir, parent_cid).exists()
+
+        # 2) Parent's own Turn 1 Stop still auto-onboards and stages the parent's PreInvocation notice!
+        parent_ide_art = home_dir / ".gemini" / "antigravity-ide" / "brain" / parent_cid
+        parent_ide_art.mkdir(parents=True)
+        res_parent_stop = subprocess.run(
+            [str(POST_STOP_HOOK), "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": parent_cid,
+                    "artifactDirectoryPath": str(parent_ide_art),
+                    "workspacePaths": [str(ws)],
+                    "last_assistant_message": "Parent Turn 1 complete.",
+                }
+            ),
+            capture_output=True,
+            text=True,
+            cwd=str(ws),
+            env=stop_env,
+            timeout=15,
+            check=False,
+        )
+        assert res_parent_stop.returncode == 0
+        assert res_parent_stop.stdout == "{}\n"
+        assert any(c.get("name") == "onboard" for c in MockHandler.calls)
+        assert _pending_path(home_dir, parent_cid).is_file()
+
+        # 3) Already-bound parent slot: child Stop with mismatched artifactDirectoryPath makes zero check-in calls.
+        MockHandler.calls.clear()
+        res_child_bound = subprocess.run(
+            [str(POST_STOP_HOOK), "--host", "agy"],
+            input=json.dumps(
+                {
+                    "conversationId": parent_cid,
+                    "artifactDirectoryPath": str(child_ide_art),
+                    "workspacePaths": [str(ws)],
+                    "last_assistant_message": "Second subagent finished.",
+                }
+            ),
+            capture_output=True,
+            text=True,
+            cwd=str(ws),
+            env=stop_env,
+            timeout=15,
+            check=False,
+        )
+        assert res_child_bound.returncode == 0
+        assert res_child_bound.stdout == "{}\n"
+        assert MockHandler.calls == []
+        assert _pending_path(home_dir, parent_cid).is_file()
+    finally:
+        server.shutdown()
+        server.server_close()
