@@ -849,6 +849,31 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
     assert CSID_A not in res_sub_ss.stdout
     assert _pending_path(home_dir, "team:1").is_file()
 
+    # Subagent SessionStart carrying team:1 + mismatched trusted brain/<child-id> (without
+    # parentConversationId or transcript on disk yet) also emits {}\n and keeps notice intact.
+    trusted_child_dir = home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-only-hint"
+    trusted_child_dir.mkdir(parents=True)
+    res_sub_brain_ss = subprocess.run(
+        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+        input=json.dumps(
+            {
+                "conversationId": "team:1",
+                "artifactDirectoryPath": str(trusted_child_dir),
+                "workspacePaths": [str(ws)],
+            }
+        ),
+        env=_base_env(home_dir, ws),
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert res_sub_brain_ss.returncode == 0
+    assert res_sub_brain_ss.stdout == "{}\n"
+    assert CSID_A not in res_sub_brain_ss.stdout
+    assert _pending_path(home_dir, "team:1").is_file()
+
     # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
     res_colon_ss = subprocess.run(
         [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
@@ -1018,18 +1043,22 @@ def test_review_round2_symlink_dir_clear_oversized_step0_mixed_payloads_and_prio
     assert res_int_parent.stdout == "{}\n"
     assert notice_big.is_file()
 
-    # Trusted primary driver transcript (step-0 USER_INPUT) takes priority over a stale secondary transcriptPath.
+    # Trusted primary driver transcript (step-0 USER_INPUT) takes priority over a stale secondary
+    # transcriptPath — EVEN when that secondary path sits under a mismatched brain/<other-id> dir.
     trusted_logs = home_dir / ".gemini" / "antigravity-cli" / "brain" / conv_big / ".system_generated" / "logs"
     trusted_logs.mkdir(parents=True)
     (trusted_logs / "transcript.jsonl").write_text(
         json.dumps({"step_index": 0, "type": "USER_INPUT", "text": "driver"}) + "\n",
         encoding="utf-8",
     )
+    stale_mismatched_brain_log = tmp_path / "brain" / "stale-other-conv" / "log.jsonl"
+    stale_mismatched_brain_log.parent.mkdir(parents=True)
+    stale_mismatched_brain_log.write_text(big_line + "\n", encoding="utf-8")
     res_driver = _run_pre_invocation(
         {
             "conversationId": conv_big,
             "artifactDirectoryPath": str(trusted_logs.parent.parent),
-            "transcriptPath": str(big_sub_transcript),
+            "transcriptPath": str(stale_mismatched_brain_log),
         },
         home_dir=home_dir,
         ws=ws,

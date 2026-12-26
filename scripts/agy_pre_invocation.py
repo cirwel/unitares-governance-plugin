@@ -544,6 +544,8 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
             prefix = variant.rstrip("/") + "/"
             if prefix not in root_prefixes:
                 root_prefixes.append(prefix)
+    saw_trusted_match = False
+    saw_trusted_mismatch = False
     for raw_path in raw_paths:
         for cand in (os.path.normpath(raw_path), os.path.realpath(raw_path)):
             for prefix in root_prefixes:
@@ -552,9 +554,11 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
                 rel = cand[len(prefix) :]
                 if not rel:
                     continue
-                if rel != conv_id and not rel.startswith(f"{conv_id}/"):
-                    return True
-    return False
+                if rel == conv_id or rel.startswith(f"{conv_id}/"):
+                    saw_trusted_match = True
+                else:
+                    saw_trusted_mismatch = True
+    return saw_trusted_mismatch and not saw_trusted_match
 
 
 def _read_transcript_first_line(path: str) -> bytes | None:
@@ -606,8 +610,18 @@ def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
     except Exception:
         return False
 
-    # Inspect explicit brain/<other_id> candidates first (filtered out for the
-    # driver by _agy_transcript_candidates when a child passes parent conv_id).
+    # Share stop_hook_event's priority order (trusted app-data brain > brain-bound > other)
+    # and stop at the first readable regular transcript so a secondary/stale
+    # transcript (including a mismatched brain/<other_id> path) cannot suppress a
+    # legitimate primary driver notice.
+    for cand in _agy_transcript_candidates(norm_payload, conv_id):
+        first_line = _read_transcript_first_line(cand)
+        if first_line is not None:
+            return bool(first_line and _is_subagent_first_line(first_line))
+
+    # Only when no slot-compatible transcript is readable, inspect explicit
+    # brain/<other_id> candidates (filtered out for the driver by
+    # _agy_transcript_candidates when a child passes parent conv_id).
     for cand in _candidate_transcript_paths(norm_payload):
         parts = Path(cand).parts
         real_parts = Path(os.path.realpath(cand)).parts
@@ -617,15 +631,42 @@ def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
             first_line = _read_transcript_first_line(cand)
             if first_line and _is_subagent_first_line(first_line):
                 return True
-
-    # Share stop_hook_event's priority order (trusted app-data brain > brain-bound > other)
-    # and stop at the first readable regular transcript so a secondary transcript
-    # cannot suppress a legitimate driver notice.
-    for cand in _agy_transcript_candidates(norm_payload, conv_id):
-        first_line = _read_transcript_first_line(cand)
-        if first_line is not None:
-            return bool(first_line and _is_subagent_first_line(first_line))
     return False
+
+
+def session_start_allows_injection(*, slot: str = "", raw_stdin: str = "") -> bool:
+    """Return True iff an Antigravity SessionStart payload is a non-subagent driver invocation.
+
+    When allowed and a raw ``conversationId`` is present, atomically clears any
+    staged PreInvocation pending notice for that exact ``conversationId`` so
+    SessionStart and PreInvocation never double-announce.
+    """
+    if not raw_stdin or not raw_stdin.strip():
+        return False
+    try:
+        payload = json.loads(raw_stdin)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    try:
+        from stop_hook_event import _has_conflicting_agy_slot_ids
+
+        if _has_conflicting_agy_slot_ids(payload):
+            return False
+    except Exception:
+        return False
+
+    conv_raw = payload.get("conversationId")
+    conv_clean = conv_raw.strip() if isinstance(conv_raw, str) and conv_raw.strip() else ""
+    effective_id = conv_clean or str(payload.get("session_id") or "").strip()
+    if not effective_id:
+        return False
+    if _payload_is_subagent(payload, effective_id):
+        return False
+    if conv_clean:
+        clear_pending_notice(slot, conversation_id=conv_clean)
+    return True
 
 
 def _claim_and_read_notice(target: Path) -> dict[str, Any] | None:
@@ -763,6 +804,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Remove any pending notice for --slot/--conversation-id.",
     )
+    mode.add_argument(
+        "--session-start-guard",
+        action="store_true",
+        help="Exit 0 (and clear any pending notice) iff stdin is a non-subagent SessionStart payload.",
+    )
     parser.add_argument("--slot", default="", help="Sanitized slot identifier.")
     parser.add_argument("--conversation-id", default="", help="Raw Antigravity conversationId.")
     parser.add_argument(
@@ -794,6 +840,9 @@ def main(argv: list[str] | None = None) -> int:
             raw_stdin=stdin_text,
         )
         return 0
+    if args.session_start_guard:
+        stdin_text = sys.stdin.read() if args.stdin else ""
+        return 0 if session_start_allows_injection(slot=args.slot, raw_stdin=stdin_text) else 1
 
     raw = sys.stdin.read()
     output = handle_pre_invocation(raw)
