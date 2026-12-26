@@ -412,9 +412,7 @@ def _slot_home_binding_metadata(*,home:Path,slot:str,agent_uuid:str,client_sessi
     if expected_raw_session_id and cached_hsid!=expected_raw_session_id:
       return(False,None,'',cache_gen)
   elif expected_raw_session_id:
-    if data_slot!=expected_raw_session_id:
-      return(False,None,'',cache_gen)
-    if host=='agy' and('_' in data_slot or len(data_slot)>=64):
+    if data_slot!=expected_raw_session_id or '_' in data_slot or len(data_slot)>=64:
       return(False,None,'',cache_gen)
   if str(data.get('uuid') or '')!=agent_uuid or str(data.get('client_session_id') or '')!=client_session_id:
     return(False,None,'',cache_gen)
@@ -960,6 +958,75 @@ def _extract_apply_patch_test_tokens(raw_args:Any,base_cwd:str|None)->list[str]:
       _append_bounded_unique(out_toks,tok_ap,64)
   return out_toks
 
+def _parse_maxfail_arg(raw_val:str)->tuple[bool,bool]:
+  cleaned=raw_val.strip().strip('\'"')
+  try:
+    n_val=int(cleaned)
+  except ValueError:
+    return(False,True)
+  return(n_val>0,False)
+
+def _codex_apply_patch_text_succeeded(txt:str)->bool:
+  low=txt.strip().lower()
+  if not low:
+    return False
+  bad_markers=('verification failed','patch failed','failed to','error:','rejected','permission denied','no such file','invalid patch','corrupt patch','cannot ','traceback (most recent call last)','aborted','declined')
+  if low.startswith(('error','fail','fatal','denied','refused')) or any((bm in low for bm in bad_markers)):
+    return False
+  return True
+
+def _codex_apply_patch_output_succeeded(raw_ap_out:Any)->bool:
+  if raw_ap_out is None or isinstance(raw_ap_out,bool):
+    return False
+  obj:Any=raw_ap_out
+  if isinstance(raw_ap_out,str):
+    s_trim=raw_ap_out.strip()
+    if not s_trim:
+      return False
+    if s_trim.startswith('{') and s_trim.endswith('}'):
+      try:
+        obj=json.loads(s_trim)
+      except ValueError:
+        return False
+  if isinstance(obj,Mapping):
+    if obj.get('isError') is True or obj.get('is_error') is True or obj.get('success') is False:
+      return False
+    if obj.get('error') not in(None,'',False):
+      return False
+    st_v=obj.get('status')
+    if isinstance(st_v,str) and st_v.strip().lower() in('failed','error','declined','cancelled','canceled','aborted'):
+      return False
+    meta_v=obj.get('metadata')
+    for src_d in(obj,meta_v if isinstance(meta_v,Mapping) else {}):
+      for ck in('exit_code','returncode','exitCode','code'):
+        if ck in src_d and src_d[ck] is not None:
+          cv=src_d[ck]
+          if isinstance(cv,bool):
+            return False
+          if isinstance(cv,int):
+            if cv!=0:
+              return False
+          elif isinstance(cv,str) and cv.strip():
+            try:
+              if int(cv.strip())!=0:
+                return False
+            except ValueError:
+              return False
+          else:
+            return False
+    inner_out=obj.get('output') if obj.get('output') is not None else obj.get('content')
+    if isinstance(inner_out,str):
+      return _codex_apply_patch_text_succeeded(inner_out)
+    if isinstance(inner_out,list):
+      if any((isinstance(it,Mapping) and(it.get('isError') is True or it.get('is_error') is True) for it in inner_out)):
+        return False
+      txts=[str(it.get('text') or '') for it in inner_out if isinstance(it,Mapping)]
+      return _codex_apply_patch_text_succeeded('\n'.join(txts)) if txts else bool(obj.get('success') is True)
+    return bool(obj.get('success') is True or(isinstance(meta_v,Mapping) and meta_v.get('exit_code')==0))
+  if isinstance(obj,str):
+    return _codex_apply_patch_text_succeeded(obj)
+  return False
+
 def _is_file_excluded_by_pytest_ignores(raw_file:str,eff_cwd:str|None,ignores:list[str],ignore_globs:list[str])->bool:
   tf=raw_file.split('::',1)[0].strip()
   while tf.startswith('./'):
@@ -1242,7 +1309,9 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
         if flag_name in _FILE_SUBSET_VALUE_FLAGS:
           file_subset_filtered=True
         if flag_name=='--maxfail':
-          early_abort=True
+          (mf_ea,mf_bad)=_parse_maxfail_arg(eq_val)
+          early_abort=early_abort or mf_ea
+          has_unknown_flag=has_unknown_flag or mf_bad
         if flag_name in _PYTEST_OUTPUT_PATH_FLAGS:
           dest=_extract_pytest_output_dest(flag_name,eq_val)
           if dest:
@@ -1326,7 +1395,9 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
           if tok in _FILE_SUBSET_VALUE_FLAGS:
             file_subset_filtered=True
           if tok=='--maxfail':
-            early_abort=True
+            (mf_ea2,mf_bad2)=_parse_maxfail_arg(val)
+            early_abort=early_abort or mf_ea2
+            has_unknown_flag=has_unknown_flag or mf_bad2
           if tok in _PYTEST_OUTPUT_PATH_FLAGS:
             dest=_extract_pytest_output_dest(tok,val)
             if dest:
@@ -4446,9 +4517,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             pending_codex_edit_calls.pop(next(iter(pending_codex_edit_calls)))
       elif ri_pt in('function_call_output','custom_tool_call_output') and ri_cid and ri_cid in pending_codex_edit_calls:
         prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[])
-        raw_ap_out=p.get('output')
-        ap_failed=bool(isinstance(raw_ap_out,Mapping) and(raw_ap_out.get('isError') is True or raw_ap_out.get('is_error') is True or raw_ap_out.get('success') is False)) or(isinstance(raw_ap_out,str) and('verification failed' in raw_ap_out.lower() or 'patch failed' in raw_ap_out.lower() or 'apply_patch verification failed' in raw_ap_out.lower()))
-        if not ap_failed and prev_ap_toks:
+        if _codex_apply_patch_output_succeeded(p.get('output')) and prev_ap_toks:
           for t_ap in prev_ap_toks:
             _append_bounded_unique(dirty_test_shas,t_ap,64)
     if _process_codex_binding_record(entry,p,entry_start_offset=entry_start)[0]:

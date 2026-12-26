@@ -264,6 +264,15 @@ is_subagent = (
     bool(str(payload.get("agent_id") or "").strip())
     or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
 )
+raw_sid_pre = payload.get("session_id")
+raw_cid_pre = payload.get("conversationId")
+has_conflicting_sids = (
+    isinstance(raw_sid_pre, str)
+    and bool(raw_sid_pre.strip())
+    and isinstance(raw_cid_pre, str)
+    and bool(raw_cid_pre.strip())
+    and raw_sid_pre.strip() != raw_cid_pre.strip()
+)
 
 raw_input = payload.get("tool_input")
 raw_dict = raw_input if isinstance(raw_input, dict) else ({} if raw_input is None else None)
@@ -285,6 +294,23 @@ spawn_reason_pre = (
     if isinstance(effective_args, dict)
     else ""
 )
+
+if has_conflicting_sids and not is_subagent:
+    has_conf_proof = any(
+        _non_empty(d, f)[0]
+        for d in (raw_dict, flat_input, effective_args)
+        if isinstance(d, dict)
+        for f in ("client_session_id", "continuity_token")
+    )
+    if (
+        effective_suffix in ("onboard", "start_session", "identity", "bind_session")
+        or has_conf_proof
+        or (suffix == "use_tool" and effective_args is None)
+    ):
+        _emit_deny(
+            "Refusing governance identity or proof call because hook payload "
+            "carries conflicting conversationId and session_id."
+        )
 
 kind = ""
 if suffix in ("process_agent_update", "sync_state"):

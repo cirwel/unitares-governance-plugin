@@ -986,7 +986,7 @@ def run_under_owner_clear_guard(
     home_path: Path | None = None,
     expected_clear_generation: int,
     expected_mirror_clear_generation: int,
-    expected_owner_uuid: str,
+    expected_owner_uuid: str | None,
     action: Callable[[dict[str, Any]], bool],
 ) -> bool:
     """Execute ``action(current)`` under cache locks iff no clear or owner switch occurred."""
@@ -1014,8 +1014,12 @@ def run_under_owner_clear_guard(
             authority_path=authority_path,
             home_is_primary=home_is_primary,
         )
-        cur_uuid = str(current.get("uuid") or "").strip()
-        if expected_owner_uuid and cur_uuid != expected_owner_uuid:
+        cur_active_uuid = (
+            str(current.get("uuid") or "").strip()
+            if current.get("prior_process") is not True
+            else ""
+        )
+        if expected_owner_uuid is not None and cur_active_uuid != expected_owner_uuid:
             return False
         return bool(action(current))
 

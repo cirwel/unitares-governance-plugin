@@ -287,6 +287,8 @@ def _legacy_owner_ambiguous(data:dict[str,Any],stdin_payload:str)->bool:
     data_slot=str(data.get('slot') or '').strip()
     if not raw_in_sid or not data_slot:
         return False
+    if '_' not in data_slot and len(data_slot)<64 and(raw_in_sid==data_slot):
+        return False
     uses_agy_cid=False
     try:
         parsed=json.loads(stdin_payload) if stdin_payload else None
@@ -295,13 +297,10 @@ def _legacy_owner_ambiguous(data:dict[str,Any],stdin_payload:str)->bool:
             uses_agy_cid=has_cid
     except Exception:
         uses_agy_cid=False
-    if not uses_agy_cid:
-        return data_slot!=raw_in_sid
-    if '_' not in data_slot and len(data_slot)<64 and(raw_in_sid==data_slot):
-        return False
-    uuid_str=str(data.get('uuid') or '').strip()
-    if _has_matching_agy_pending_notice(raw_in_sid,data_slot,uuid_str):
-        return False
+    if uses_agy_cid:
+        uuid_str=str(data.get('uuid') or '').strip()
+        if _has_matching_agy_pending_notice(raw_in_sid,data_slot,uuid_str):
+            return False
     return True
 
 

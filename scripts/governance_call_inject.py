@@ -2206,6 +2206,53 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         bool(str(data.get("agent_id") or "").strip())
         or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
     )
+    raw_sid_v = data.get("session_id")
+    raw_cid_v = data.get("conversationId")
+    has_conflicting_sids = (
+        isinstance(raw_sid_v, str)
+        and bool(raw_sid_v.strip())
+        and isinstance(raw_cid_v, str)
+        and bool(raw_cid_v.strip())
+        and raw_sid_v.strip() != raw_cid_v.strip()
+    )
+    if (
+        has_conflicting_sids
+        and not is_sub_evt
+        and (
+            host != "claude"
+            or not _is_bundled_claude_tool(data.get("tool_name"))
+            or _bundled_transport_is_secure()
+        )
+    ):
+        conf_msg = (
+            "Refusing governance identity or proof call because hook payload "
+            "carries conflicting conversationId and session_id."
+        )
+        if suffix in GATEWAY_SUFFIXES:
+            cf_inner_tool = _extract_agy_gateway_inner_tool(tool_input)
+            cf_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
+            cf_merged = (
+                _merge_agy_gateway_inner_args(tool_input, cf_inner_args)
+                if isinstance(cf_inner_args, dict)
+                else None
+            )
+            if (
+                cf_inner_tool in ANCHORED_MINT_SUFFIXES
+                or cf_inner_tool in IDENTITY_ASSERT_SUFFIXES
+                or cf_inner_tool in PROOF_GUARD_SUFFIXES
+                or cf_inner_args is None
+                or cf_merged is None
+                or _has_slot_bound_proof(tool_input)
+                or _has_slot_bound_proof(cf_merged)
+            ):
+                return _deny_output(conf_msg)
+        elif (
+            suffix in ANCHORED_MINT_SUFFIXES
+            or suffix in IDENTITY_ASSERT_SUFFIXES
+            or suffix in PROOF_GUARD_SUFFIXES
+            or _has_slot_bound_proof(tool_input)
+        ):
+            return _deny_output(conf_msg)
     try:
         from _session_lookup import colliding_slot_owner_for_hook
 

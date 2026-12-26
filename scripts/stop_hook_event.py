@@ -3106,6 +3106,7 @@ class _AgyTurnOnboardInspection(NamedTuple):
     turn_fp:str=""
     unreadable_tail:bool=False
     has_contradictory_onboard:bool=False
+    has_untrusted_onboard:bool=False
     subagent_proofs:tuple[tuple[str,str],...]=()
 
 
@@ -3253,6 +3254,7 @@ def _inspect_current_turn_agy_onboards_internal(
     planner_batch_id=0
     batch_discontinuity = False
     saw_contradictory_onboard=False
+    saw_untrusted_onboard=False
     active_csid_cache=""
     active_csid_dirty=False
     has_live_slot_so_far=bool(slot_already_live)
@@ -3424,7 +3426,17 @@ def _inspect_current_turn_agy_onboards_internal(
                         if not is_uuid_ro:
                             batch_discontinuity=True
                     elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
-                        pass
+                        if not is_uuid_ro:
+                            if is_ro_cand and entry.get("status")not in("RUNNING","ERROR")and not entry.get("error"):
+                                _untr_sp,_untr_txt=_read_agy_full_spilled_text(str(entry.get("content")or ""),transcript_path_used)
+                                if _untr_sp and _untr_txt is None:
+                                    saw_untrusted_onboard=True
+                                else:
+                                    _untr_c,_untr_bad=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid="",allow_bound_identity=False)
+                                    if _untr_bad or(_untr_c is not None and _untr_c.get("_positive_mint")is True):
+                                        saw_untrusted_onboard=True
+                            else:
+                                saw_untrusted_onboard=True
                     else:
                         raw_ob_content=str(entry.get("content") or "")
                         ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(
@@ -3598,6 +3610,7 @@ def _inspect_current_turn_agy_onboards_internal(
         refusal_steps=tuple(refusal_steps),
         turn_fp=cur_turn_fp,
         has_contradictory_onboard=saw_contradictory_onboard,
+        has_untrusted_onboard=saw_untrusted_onboard,
         subagent_proofs=tuple(in_turn_sub_out),
     )
 
@@ -4038,7 +4051,8 @@ def _snapshot_agy_clear_guard(
         p_ws=_cache_path("session",ws_p,safe_s)
         p_hm=_cache_path("session",Path.home(),safe_s)
         cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm)
-        return(p_ws,p_hm,cg1,cg2,_strict_str_id(cur.get("uuid")))
+        act_u=(_strict_str_id(cur.get("uuid"))if cur.get("prior_process")is not True else "")
+        return(p_ws,p_hm,cg1,cg2,act_u)
     except Exception:
         return None
 
@@ -4065,8 +4079,9 @@ def _persist_agy_subagent_proofs_guarded(
 
         def _commit_sub(current:dict[str,Any])->bool:
             cur_u=_strict_str_id(current.get("uuid"))
+            cur_act_u=(cur_u if current.get("prior_process")is not True else "")
             cur_c=_strict_str_id(current.get("client_session_id"))
-            if cur_u!=exp_u:
+            if cur_act_u!=exp_u:
                 return False
             cur_hsid=_strict_str_id(current.get("host_session_id"))
             cur_s=_strict_str_id(current.get("slot"))
@@ -4126,7 +4141,7 @@ def _recover_agy_identity_with_status(
             clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
-        if truncated_without_start:
+        if truncated_without_start or info.has_untrusted_onboard:
             return _RECOVER_INCONCLUSIVE
         if info.subagent_proofs:
             _persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs)
@@ -4247,7 +4262,7 @@ def _recover_agy_identity_with_status(
         return _RECOVER_INCONCLUSIVE
     if info.subagent_proofs:
         _post_owner_u=(
-            _strict_str_id(chosen.get("uuid"))
+            (_strict_str_id(chosen.get("uuid"))if chosen.get("prior_process")is not True else "")
             if(committed and chosen is not None)
             else(rec_clear_guard[4]if rec_clear_guard is not None else "")
         )
@@ -4279,7 +4294,7 @@ def _recover_agy_identity_with_status(
     if committed or matched_existing:
         clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_COMMITTED
-    if chosen is not None or truncated_without_start:
+    if chosen is not None or truncated_without_start or info.has_untrusted_onboard:
         return _RECOVER_INCONCLUSIVE
     clear_agy_turn_mint_marker(marker_key)
     return _RECOVER_NONE
