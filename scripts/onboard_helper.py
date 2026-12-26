@@ -491,11 +491,20 @@ def run_onboard(
             elif not (has_hook_harness and not force_new) and req_slot == cur_hsid:
                 return ""
             owner_id=cur_hsid
-        elif cur_slot and not agy_pending_notice_ok and (
-            (clean_req_hsid and cur_slot!=clean_req_hsid)
-            or ((has_hook_harness or bool(clean_req_hsid)) and not is_codex_fallback_slot and ("_" in cur_slot or len(cur_slot) >= 64))
-            or (not clean_req_hsid and not is_codex_fallback_slot and has_hook_harness and not force_new)
-            or (req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot))
+        elif (
+            cur_slot
+            and not agy_pending_notice_ok
+            and (not req_slot or _slot_filename(cur_slot) == _slot_filename(req_slot))
+            and (
+                (clean_req_hsid and cur_slot != clean_req_hsid)
+                or (
+                    (has_hook_harness or bool(clean_req_hsid))
+                    and not is_codex_fallback_slot
+                    and ("_" in cur_slot or len(cur_slot) >= 64)
+                )
+                or (not clean_req_hsid and not is_codex_fallback_slot and has_hook_harness and not force_new)
+                or (req_slot and cur_slot != req_slot)
+            )
         ):
             owner_id=cur_slot
         else:

@@ -6087,7 +6087,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       if abs_end<=effective_agy_floor or unresolved_name_ob_offset is not None:
         continue
       if not cmd_meta or entry.get('status')=='ERROR' or entry.get('error'):
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       content=str(entry.get('content') or '')
@@ -6117,11 +6117,11 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           pending_tasks[task_id]=bg_meta
           while len(pending_tasks)>MAX_PENDING_TASKS:
             pending_tasks.pop(next(iter(pending_tasks)))
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       if entry.get('status')=='RUNNING':
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       raw_call_id=cmd_meta.pop('_call_id',None)
@@ -6172,12 +6172,12 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             s_ag_pr=classify_test_command(command=cmd_meta,output=s_ag_p[0],exit_code=s_ag_p[1],slot='',home=None,cache_hit=s_ag_p[2],cache_miss=s_ag_p[3],apply_ledger=False)
             if s_ag_pr.get('emit') in('test_passed','test_failed'):
               _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(s_ag_pr.get('emit')),output=s_ag_p[0])
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       parsed=_parse_agy_output_and_exit_code(entry,content,transcript_path)
       if parsed is None:
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       seen.add(key)
@@ -6186,7 +6186,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         seen.add(extra_key)
         completed.append(extra_key)
       (output,exit_code,cache_hit,cache_miss)=parsed
-      if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+      if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
         processed_end=abs_end
       if skip_watermark_only or batch_planner_start<disabled_skip_until or abs_start<disabled_skip_until or foreign_tainted or scan_incomplete or(not post_bind_proven) or(not start_ts_ok):
         if scan_incomplete and(not skip_watermark_only) and(batch_planner_start>=disabled_skip_until) and(abs_start>=disabled_skip_until) and(not foreign_tainted) and post_bind_proven and start_ts_ok:
@@ -6209,13 +6209,13 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       content=str(entry.get('content') or '')
       auth_done=_extract_authenticated_agy_task_completion(content,raw_session_id)
       if auth_done is None:
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       (task_id,body_text)=auth_done
       cmd_meta=pending_tasks.pop(task_id,None)
       if not cmd_meta:
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       key=hashlib.sha256(f'bg:{task_id}'.encode('utf-8')).hexdigest()
@@ -6226,18 +6226,18 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             s_bg_pr=classify_test_command(command=cmd_meta,output=s_bg_p[0],exit_code=s_bg_p[1],slot='',home=None,cache_hit=s_bg_p[2],cache_miss=s_bg_p[3],apply_ledger=False)
             if s_bg_pr.get('emit') in('test_passed','test_failed'):
               _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(s_bg_pr.get('emit')),output=s_bg_p[0])
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       parsed=_parse_agy_output_and_exit_code(entry,body_text,transcript_path)
       if parsed is None:
-        if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+        if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
       seen.add(key)
       completed.append(key)
       (output,exit_code,cache_hit,cache_miss)=parsed
-      if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
+      if not pending_batch and(not pending_edit_batch) and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
         processed_end=abs_end
       msg_ts=_parse_entry_timestamp(entry.get('completed_at') or entry.get('created_at') or entry.get('timestamp')) or _extract_agy_sysmsg_timestamp(content)
       bg_cutoff=bind_ts
@@ -6623,6 +6623,8 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
       except Exception:
         if 200<=status_u<300:
           return 'ok'
+        if status_u>=500 and status_u!=503:
+          return 'uncertain_http_5xx'
         return 'uncertain_timeout'
       if 200<=status_u<300:
         return 'ok'
@@ -6630,6 +6632,8 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
         return 'retryable_failure'
       if 400<=status_u<500 and status_u!=408:
         return 'permanent_failure'
+      if status_u>=500:
+        return 'uncertain_http_5xx'
       return 'uncertain_timeout'
     except ValueError:
       return 'permanent_failure'
@@ -6652,6 +6656,8 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
       except Exception:
         if 200<=status<300:
           return 'ok'
+        if status>=500 and status!=503:
+          return 'uncertain_http_5xx'
         return 'uncertain_timeout'
       if 200<=status<300:
         return 'ok'
@@ -6659,6 +6665,8 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
         return 'retryable_failure'
       if 400<=status<500 and status!=408:
         return 'permanent_failure'
+      if status>=500:
+        return 'uncertain_http_5xx'
       return 'uncertain_timeout'
   except urllib.error.HTTPError as exc:
     code=int(getattr(exc,'code',500) or 500)
@@ -6666,6 +6674,8 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
       return 'retryable_failure'
     if 400<=code<500 and code!=408:
       return 'permanent_failure'
+    if code>=500:
+      return 'uncertain_http_5xx'
     return 'uncertain_timeout'
   except(InsecureBearerTransportError,ValueError):
     return 'permanent_failure'
@@ -7413,12 +7423,16 @@ def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,
                 retry_counts.pop(k_ok,None)
                 if k_ok in logged_failures:
                   logged_failures.remove(k_ok)
-            elif outcome_status=='uncertain_timeout':
+            elif outcome_status in('uncertain_timeout','uncertain_http_5xx'):
               for k_ut in inv_keys:
                 retry_counts.pop(k_ut,None)
               t_verdict=dict(verdict)
-              t_verdict['kind']='post_timeout_uncertain'
-              t_verdict['suppress_reason']='harness_outcome_timeout_not_retried'
+              if outcome_status=='uncertain_http_5xx':
+                t_verdict['kind']='post_http_5xx_uncertain'
+                t_verdict['suppress_reason']='harness_outcome_http_5xx_not_retried'
+              else:
+                t_verdict['kind']='post_timeout_uncertain'
+                t_verdict['suppress_reason']='harness_outcome_timeout_not_retried'
               _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=t_verdict,now=inv.get('ts'))
               failed_posts+=len(to_post)-idx
               break

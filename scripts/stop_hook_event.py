@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 from collections.abc import Mapping,Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime,timezone
@@ -1845,133 +1844,6 @@ def _evicted_candidate_csids_from_generic(entry:Mapping[str,Any],candidates:list
                 evicted.add(cand_csid)
     return evicted
 
-def _normalize_ws_root_path(raw_root:str)->str:
-    cleaned=raw_root.strip()
-    if cleaned.startswith('file://'):
-        parsed=urllib.parse.urlparse(cleaned)
-        if parsed.scheme=='file' and parsed.netloc in('','localhost'):
-            unquoted=urllib.parse.unquote(parsed.path or '')
-            if unquoted.startswith('/'):
-                return unquoted
-        return ''
-    return cleaned if cleaned.startswith('/') else ''
-
-def _is_home_slot_brain_transcript(transcript_path:str,session_id:str)->bool:
-    if not transcript_path or not transcript_path.startswith('/') or not session_id:
-        return False
-    if '/' in session_id or session_id in('.','..'):
-        return False
-    fd=_open_regular_transcript_fd(transcript_path,check_write_bits=True)
-    if fd is None:
-        return False
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-    cand_real=os.path.realpath(transcript_path)
-    home_real=os.path.realpath(str(Path.home())).rstrip('/')
-    if not home_real or cand_real!=f'{home_real}/brain/{session_id}/.system_generated/logs/transcript.jsonl':
-        return False
-    if not all(
-        _dir_is_safe_owned(d)
-        for d in(
-            Path(home_real)/'brain',
-            Path(home_real)/'brain'/session_id,
-            Path(home_real)/'brain'/session_id/'.system_generated',
-            Path(home_real)/'brain'/session_id/'.system_generated'/'logs',
-        )
-    ):
-        return False
-    cur_parent=Path(cand_real).parent
-    for _ in range(32):
-        try:
-            if(cur_parent/'.git').exists():
-                return False
-        except OSError:
-            return False
-        if cur_parent.parent==cur_parent:
-            break
-        cur_parent=cur_parent.parent
-    return True
-
-def _is_non_workspace_verified_transcript(transcript_path:str,payload:Mapping[str,Any],workspace:str|Path|None=None)->bool:
-    if not transcript_path or not transcript_path.startswith('/'):
-        return False
-    if transcript_path.startswith('/workspace/') or transcript_path=='/workspace':
-        return False
-    session_id=str(payload.get('conversationId') or payload.get('session_id') or '').strip()
-    if session_id and('_' in session_id or len(session_id)>=64 or any((not(ch.isalnum() or ch=='-') for ch in session_id))):
-        return False
-    fd=_open_regular_transcript_fd(transcript_path,check_write_bits=True)
-    if fd is None:
-        return False
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-    cand_real=os.path.realpath(transcript_path)
-    if cand_real.startswith('/workspace/') or cand_real=='/workspace':
-        return False
-    home_real=os.path.realpath(str(Path.home())).rstrip('/')
-    if not home_real or cand_real==home_real or cand_real.startswith(home_real+'/'):
-        return False
-    home_parent=str(Path(home_real).parent).rstrip('/')
-    sys_tmp_roots={
-        '/tmp','/private/tmp','/var/tmp','/private/var/tmp','/var/folders','/private/var/folders',
-        os.path.realpath(tempfile.gettempdir()).rstrip('/'),
-    }
-    if (
-        not home_parent
-        or len(Path(home_parent).parts)<4
-        or not any(home_parent==tr or home_parent.startswith(tr+'/') for tr in sys_tmp_roots if tr)
-        or not cand_real.startswith(home_parent+'/')
-    ):
-        return False
-    raw_app_dir=(os.environ.get('ANTIGRAVITY_APP_DATA_DIR') or '').strip()
-    if raw_app_dir.startswith('/'):
-        app_real=os.path.realpath(raw_app_dir).rstrip('/')
-        if app_real==home_parent or app_real.startswith(home_parent+'/'):
-            return False
-    for home_brain in(
-        Path(home_real)/'.gemini'/'antigravity'/'brain',
-        Path(home_real)/'.gemini'/'antigravity-cli'/'brain',
-        Path(home_real)/'.antigravity'/'brain',
-    ):
-        if _candidate_exists_or_inaccessible(str(home_brain)):
-            return False
-    ws_roots:list[str]=[]
-    if workspace is not None and str(workspace).strip():
-        ws_roots.append(str(workspace).strip())
-    for key in('workspace','cwd','workspace_dir','workspaceDir'):
-        raw_v=payload.get(key)
-        if isinstance(raw_v,str) and raw_v.strip():
-            ws_roots.append(raw_v.strip())
-    raw_ws_list=payload.get('workspacePaths')
-    if isinstance(raw_ws_list,list):
-        for item in raw_ws_list:
-            if isinstance(item,str) and item.strip():
-                ws_roots.append(item.strip())
-    for raw_root in ws_roots:
-        norm_root=_normalize_ws_root_path(raw_root)
-        if not norm_root:
-            continue
-        root_real=os.path.realpath(norm_root).rstrip('/')
-        if not root_real:
-            continue
-        if cand_real==root_real or cand_real.startswith(root_real+'/'):
-            return False
-    cur_parent=Path(cand_real).parent
-    for _ in range(32):
-        try:
-            if(cur_parent/'.git').exists():
-                return False
-        except OSError:
-            return False
-        if cur_parent.parent==cur_parent:
-            break
-        cur_parent=cur_parent.parent
-    return True
-
 def _agy_extract_planner_gov_tool_suffix(call:Mapping[str,Any])->str:
     name=str(call.get('name') or '').strip()
     args=call.get('args') if isinstance(call.get('args'),Mapping) else {}
@@ -3192,6 +3064,7 @@ def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
     *,
     require_slot_bound: bool = False,
+    allow_unverified_transcript: bool = False,
     workspace:str|Path|None=None,
     slot_already_live:bool=False,
     in_flight_call_id:str="",
@@ -3282,11 +3155,10 @@ def _inspect_current_turn_agy_onboards_internal(
             turn_fp=cur_turn_fp,
         )
 
-    is_slot_bound_tx=bool(session_id)and(
-        _is_trusted_slot_bound_transcript(transcript_path_used,session_id)
-        or(not require_slot_bound and _is_home_slot_brain_transcript(transcript_path_used,session_id))
+    is_slot_bound_tx = bool(session_id) and _is_trusted_slot_bound_transcript(
+        transcript_path_used, session_id
     )
-    is_trusted_tx=is_slot_bound_tx or(not require_slot_bound and _is_non_workspace_verified_transcript(transcript_path_used,payload,workspace=workspace))
+    is_trusted_tx = is_slot_bound_tx or allow_unverified_transcript
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     refusal_steps:list[dict[str,Any]]=[]
@@ -3695,7 +3567,9 @@ def inspect_current_turn_agy_onboards(
 ]:
     """Return ``(succeeded_candidates, failed_attempts, turn_boundary_step)`` for the current agy turn."""
     info = _inspect_current_turn_agy_onboards_internal(
-        payload, require_slot_bound=require_slot_bound
+        payload,
+        require_slot_bound=require_slot_bound,
+        allow_unverified_transcript=not require_slot_bound,
     )
     if require_complete_turn and (
         info.truncated_without_start

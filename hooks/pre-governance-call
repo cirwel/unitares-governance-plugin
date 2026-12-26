@@ -319,7 +319,10 @@ elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"
     if not is_subagent:
         kind = (
             "subagent_identity"
-            if (effective_suffix in ("onboard", "start_session") and spawn_reason_pre == "subagent")
+            if (
+                effective_suffix in ("onboard", "start_session")
+                and spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
+            )
             else "identity"
         )
 
@@ -350,7 +353,13 @@ if colliding_owner:
         if isinstance(d, dict)
         for f in ("client_session_id", "continuity_token")
     )
-    if not (is_subagent or (spawn_reason_pre == "subagent" and not has_slot_proof)):
+    if not (
+        is_subagent
+        or (
+            spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
+            and not has_slot_proof
+        )
+    ):
         if (
             effective_suffix in ("onboard", "start_session", "identity", "bind_session")
             or has_slot_proof

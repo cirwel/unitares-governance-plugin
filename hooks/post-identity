@@ -302,7 +302,8 @@ else:
     suffix = raw_suffix
     _effective_input = _outer_input
 
-if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
+_early_spawn_reason = str(_effective_input.get("spawn_reason") or "").strip().lower()
+if _early_spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}:
     if suffix in ("onboard", "start_session"):
         try:
             from _session_lookup import (
@@ -326,7 +327,12 @@ if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent"
                 )
         except Exception:
             pass
-    print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+        sys.exit(0)
+    if _early_spawn_reason == "subagent":
+        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
+    else:
+        print("__SKIP__:child_spawn_reason_not_cached")
     sys.exit(0)
 
 _raw_sid_top = data.get("session_id")
@@ -729,7 +735,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     )
     _idle_unmarked_replacement = (
         _slot_idle_post
-        and not _resumed
+        and _positive_mint
         and _spawn_reason not in {"subagent", "dispatch", "dialectic_reviewer"}
         and not _host_subagent_event
     )
@@ -1020,6 +1026,8 @@ except Exception:
 
 if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
     _skip("bind_session_empty_slot_unverified")
+if _cached_uuid and str(uuid_val) != _cached_uuid and not _resolved_csid:
+    _skip("replacement_mint_missing_csid")
 
 _was_server_rejected = (
     _slot_is_server_rejected

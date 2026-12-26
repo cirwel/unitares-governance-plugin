@@ -84,7 +84,7 @@ from onboard_helper import (  # noqa: E402
     run_onboard,
     unwrap_tool_response,
 )
-from _session_cache_io import session_cache_lock  # noqa: E402
+from _session_cache_io import home_session_mirror_is_valid, session_cache_lock  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
 
 
@@ -792,10 +792,38 @@ class IdentitySidecar:
         ).hexdigest()
 
     def read_session(self, slot: str) -> dict[str, Any]:
-        return load_authoritative_session_for_hook(
-            self.workspace,
-            json.dumps({"session_id": slot}),
-        )
+        payload_str = json.dumps({"session_id": slot})
+        data = load_authoritative_session_for_hook(self.workspace, payload_str)
+        if data:
+            return data
+        try:
+            raw_home = (
+                _read_cache(Path.home(), slot)
+                if home_session_mirror_is_valid(_cache_path(Path.home(), slot))
+                else {}
+            )
+        except OSError:
+            return {}
+        if (
+            raw_home.get("schema_version") == 2
+            and raw_home.get("slot") == slot
+            and not str(raw_home.get("host_session_id") or "").strip()
+        ):
+            def _stamp_hsid(cur: dict[str, Any]) -> dict[str, Any] | None:
+                if (
+                    cur.get("schema_version") != 2
+                    or cur.get("slot") != slot
+                    or str(cur.get("host_session_id") or "").strip()
+                ):
+                    return None
+                return {**cur, "host_session_id": slot}
+
+            try:
+                _update_cache_transaction(self.workspace, _stamp_hsid, slot)
+            except (TimeoutError, OSError):
+                return dict(raw_home)
+            return load_authoritative_session_for_hook(self.workspace, payload_str)
+        return {}
 
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
@@ -1809,12 +1837,15 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
                             self, 409, {"success": False, "slot": slot, "error": refusal}
                         )
                         return
+                else:
+                    sidecar.read_session(slot)
                 result = run_onboard(
                     server_url=sidecar.server_url,
                     agent_name=str(body.get("agent_name") or sidecar.agent_name),
                     model_type=str(body.get("model_type") or sidecar.model_type),
                     workspace=sidecar.workspace,
                     slot=slot,
+                    raw_host_session_id=slot,
                     force_new=bool(body.get("ignore_lineage", False)),
                     auth_token=sidecar.auth_token,
                     timeout=sidecar.timeout,
