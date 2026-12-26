@@ -309,21 +309,21 @@ if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent"
                 _raw_nonconflicting_hook_slot,
                 colliding_slot_owner_for_hook,
                 extract_subagent_mint_proof,
-                load_authoritative_session_for_hook,
-                record_subagent_session_proof,
             )
-            from session_cache import consume_valid_session_snapshot
+            from session_cache import consume_snapshot_and_record_subagent_proof
 
             _sub_slot = _raw_nonconflicting_hook_slot(raw_stdin)
             if _sub_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
-                _snap_ok = consume_valid_session_snapshot(os.getcwd(), _sub_slot, _tool_event_id)
-                _sub_proof = extract_subagent_mint_proof(data.get("tool_response")) if _snap_ok else None
-                if _sub_proof is not None:
-                    _drv = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
-                    _drv_c = str(_drv.get("client_session_id") or "").strip()
-                    _drv_u = str(_drv.get("uuid") or "").strip()
-                    if _sub_proof[0] != _drv_c and _sub_proof[1] != _drv_u:
-                        record_subagent_session_proof(_sub_slot, _sub_proof[0], _sub_proof[1])
+                _sub_proof = extract_subagent_mint_proof(data.get("tool_response"))
+                _p_c, _p_u = _sub_proof if _sub_proof is not None else ("", "")
+                consume_snapshot_and_record_subagent_proof(
+                    os.getcwd(),
+                    _sub_slot,
+                    _tool_event_id,
+                    _p_c,
+                    _p_u,
+                    kind="child",
+                )
         except Exception:
             pass
     print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
@@ -481,18 +481,25 @@ if isinstance(resp, dict):
     _scan_outer_env(resp)
 
 _cand_dicts = []
-if isinstance(resp, dict) and isinstance(resp.get("structuredContent"), dict) and "success" not in resp:
+if isinstance(resp, dict) and isinstance(resp.get("structuredContent"), dict):
     _cand_dicts.append(resp["structuredContent"])
 parts = None
 if isinstance(resp, list):
     parts = resp
-elif isinstance(resp, dict) and "content" in resp and "success" not in resp:
-    parts = resp.get("content")
-    if parts is not None and not isinstance(parts, list):
+elif isinstance(resp, dict) and "content" in resp:
+    _raw_content = resp.get("content")
+    if isinstance(_raw_content, list):
+        parts = _raw_content
+    elif _raw_content is not None and "success" not in resp:
         _skip("malformed_content_list")
 if isinstance(parts, list):
     for _part in parts:
         if not isinstance(_part, dict):
+            if isinstance(resp, dict) and "success" in resp and any(
+                k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
+            ):
+                parts = None
+                break
             _skip("malformed_content_part")
         if _part.get("isError") is True or _part.get("is_error") is True:
             _skip("content_part_error")
@@ -500,6 +507,10 @@ if isinstance(parts, list):
         if isinstance(_raw_ptxt, str) and _raw_ptxt.strip():
             _ptxt = _raw_ptxt.strip()
             if not (_ptxt.startswith("{") and _ptxt.endswith("}")):
+                if isinstance(resp, dict) and "success" in resp and any(
+                    k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")
+                ):
+                    continue
                 if "{" in _ptxt or not _cand_dicts:
                     _skip("response_not_dict")
                 continue
@@ -510,8 +521,11 @@ if isinstance(parts, list):
             if not isinstance(_pdec, dict):
                 _skip("response_not_dict")
             _cand_dicts.append(_pdec)
-if not _cand_dicts and isinstance(resp, dict) and "content" not in resp and "structuredContent" not in resp:
-    _cand_dicts.append(resp)
+if isinstance(resp, dict) and (
+    (not _cand_dicts and ("content" not in resp and "structuredContent" not in resp))
+    or ("success" in resp and any(k in resp for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance")))
+):
+    _cand_dicts.append({k: v for k, v in resp.items() if k not in ("content", "structuredContent")})
 if not _cand_dicts:
     _skip("response_not_dict")
 
@@ -567,7 +581,9 @@ uuid_val = (
     or resp.get("uuid")
     or canonical.get("agent_uuid")
     or canonical.get("uuid")
+    or bound_identity.get("agent_uuid")
     or bound_identity.get("uuid")
+    or canonical_bound_identity.get("agent_uuid")
     or canonical_bound_identity.get("uuid")
 )
 if not uuid_val:
@@ -702,20 +718,21 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
                 from _session_lookup import (
                     _raw_nonconflicting_hook_slot,
                     extract_subagent_mint_proof,
-                    record_subagent_session_proof,
                 )
-                from session_cache import consume_valid_session_snapshot
+                from session_cache import consume_snapshot_and_record_subagent_proof
 
                 _live_sub_slot = _raw_nonconflicting_hook_slot(raw_stdin)
-                if _live_sub_slot and consume_valid_session_snapshot(os.getcwd(), _live_sub_slot, _tool_event_id):
+                if _live_sub_slot:
                     _live_proof = extract_subagent_mint_proof(data.get("tool_response"))
-                    if _live_proof is not None and _live_proof[0] != _cached_csid and _live_proof[1] != _cached_uuid:
-                        record_subagent_session_proof(
-                            _live_sub_slot,
-                            _live_proof[0],
-                            _live_proof[1],
-                            kind="child" if _is_child_reason else "co_resident",
-                        )
+                    _lp_c, _lp_u = _live_proof if _live_proof is not None else ("", "")
+                    consume_snapshot_and_record_subagent_proof(
+                        os.getcwd(),
+                        _live_sub_slot,
+                        _tool_event_id,
+                        _lp_c,
+                        _lp_u,
+                        kind="child" if _is_child_reason else "co_resident",
+                    )
                     print("__SKIP_NO_SNAPSHOT__:mint_uuid_mismatch_without_authoritative_lineage")
                     sys.exit(0)
             except Exception:
@@ -877,14 +894,22 @@ def _maybe_record_subagent_rebind(sub_kind):
         )
     if not proven_sub_bind:
         return False
-    from _session_lookup import _raw_nonconflicting_hook_slot, record_subagent_session_proof
-    from session_cache import consume_valid_session_snapshot
+    from _session_lookup import _raw_nonconflicting_hook_slot
+    from session_cache import consume_snapshot_and_record_subagent_proof
 
     rot_slot = _raw_nonconflicting_hook_slot(raw_stdin)
-    if not rot_slot or not consume_valid_session_snapshot(os.getcwd(), rot_slot, _tool_event_id):
+    if not rot_slot:
         return False
-    record_subagent_session_proof(rot_slot, sub_csid, str(uuid_val), kind=sub_kind or "child")
-    return True
+    return bool(
+        consume_snapshot_and_record_subagent_proof(
+            os.getcwd(),
+            rot_slot,
+            _tool_event_id,
+            sub_csid,
+            str(uuid_val),
+            kind=sub_kind or "child",
+        )
+    )
 
 
 if _resume_uuid_mismatch:

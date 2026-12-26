@@ -56,7 +56,7 @@ require owner-only non-group/world-writable (`mode & 0o022 == 0`) app-data
 transcript files; when a host runs under `umask 002` with a shared primary
 group, recovery fails closed as inconclusive (suppressing auto-onboarding to
 avoid minting a duplicate identity over an unreadable transcript) and records a
-diagnostic in `~/.unitares/hooks/checkins.log`.
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`).
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a

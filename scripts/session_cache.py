@@ -56,9 +56,10 @@ from _session_cache_io import (  # noqa: E402
     clear_session_cache,
     ensure_cache_dir_ignored as _ensure_cache_dir_ignored,
     peek_session_cache_snapshot,
+    read_session_clear_counters,
     reserve_session_cache_snapshot,
+    run_under_owner_clear_guard,
     update_session_cache,
-    verify_session_cache_generations,
 )
 from _session_lookup import _slot_filename  # noqa: E402
 
@@ -612,12 +613,27 @@ def cmd_clear(args: argparse.Namespace) -> int:
             return rec_slot
         return None
 
+    sub_proofs_cleared = True
+
+    def _clear_sub_proofs_locked() -> None:
+        nonlocal sub_proofs_cleared
+        if not (raw_slot and safe_slot):
+            return
+        try:
+            from _session_lookup import clear_subagent_session_proofs
+
+            sub_proofs_cleared = bool(
+                clear_subagent_session_proofs(raw_slot, home=home_dir)
+            )
+        except Exception:
+            sub_proofs_cleared = False
+
     conflict_owner = clear_session_cache(
         path,
         home_path=home_path,
         owner_guard=_locked_owner_guard if (raw_slot and safe_slot) else None,
+        on_cleared_locked=_clear_sub_proofs_locked if (raw_slot and safe_slot) else None,
     )
-    sub_proofs_cleared = True
     outcomes_cleared = True
     if raw_slot and safe_slot:
         cfg_outcomes=os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
@@ -664,14 +680,6 @@ def cmd_clear(args: argparse.Namespace) -> int:
                     inj_path.unlink(missing_ok=True)
                 except OSError:
                     outcomes_cleared = False
-        try:
-            from _session_lookup import clear_subagent_session_proofs
-
-            sub_proofs_cleared = bool(
-                clear_subagent_session_proofs(raw_slot, home=home_dir)
-            )
-        except Exception:
-            sub_proofs_cleared = False
         if os.path.lexists(outcomes_root):
             if os.path.islink(outcomes_root) or not os.path.isdir(outcomes_root):
                 outcomes_cleared = False
@@ -926,15 +934,22 @@ def _discard_session_snapshot_file(
     return True
 
 
-def consume_valid_session_snapshot(
+def consume_snapshot_and_record_subagent_proof(
     workspace: Path | str | None,
-    slot: str | None,
+    raw_slot: str | None,
     snapshot_id: str | None,
+    client_session_id: str,
+    agent_uuid: str,
+    *,
+    kind: str = "child",
 ) -> bool:
-    """Atomically consume ``snapshot_id`` and return True iff slot generations still match."""
+    """Atomically validate clear/owner snapshot under cache locks and persist subagent proof."""
     snap_id = str(snapshot_id or "").strip()
-    safe_slot = _slot_suffix(str(slot or "").strip())
-    if not snap_id or not safe_slot:
+    clean_raw_slot = str(raw_slot or "").strip()
+    safe_slot = _slot_suffix(clean_raw_slot)
+    csid_clean = str(client_session_id or "").strip()
+    uuid_clean = str(agent_uuid or "").strip()
+    if not snap_id or not clean_raw_slot or not safe_slot:
         return False
     ws_path = _workspace_path(os.fspath(workspace) if workspace is not None else None)
     snapshot_path = _session_snapshot_path(ws_path, snap_id)
@@ -944,19 +959,41 @@ def consume_valid_session_snapshot(
             snapshot.get("schema_version") != 1
             or snapshot.get("event_id") != snap_id
             or _slot_suffix(str(snapshot.get("slot") or "")) != safe_slot
-            or not isinstance(snapshot.get("generation"), int)
-            or isinstance(snapshot.get("generation"), bool)
-            or not isinstance(snapshot.get("authority_generation"), int)
-            or isinstance(snapshot.get("authority_generation"), bool)
+            or not isinstance(snapshot.get("clear_generation"), int)
+            or isinstance(snapshot.get("clear_generation"), bool)
+            or not isinstance(snapshot.get("mirror_clear_generation"), int)
+            or isinstance(snapshot.get("mirror_clear_generation"), bool)
+            or not csid_clean
+            or not uuid_clean
         ):
             return False
+        exp_owner = str(snapshot.get("owner_uuid") or "").strip()
         path = _cache_path("session", ws_path, safe_slot)
         home_path = _cache_path("session", Path.home(), safe_slot)
-        return verify_session_cache_generations(
+
+        def _commit_proof(current: dict[str, Any]) -> bool:
+            drv_c = str(current.get("client_session_id") or "").strip()
+            drv_u = str(current.get("uuid") or "").strip()
+            if csid_clean == drv_c or uuid_clean == drv_u:
+                return False
+            from _session_lookup import record_subagent_session_proof
+
+            return bool(
+                record_subagent_session_proof(
+                    clean_raw_slot,
+                    csid_clean,
+                    uuid_clean,
+                    kind=kind,
+                )
+            )
+
+        return run_under_owner_clear_guard(
             path,
             home_path=home_path,
-            expected_generation=snapshot["generation"],
-            expected_authority_generation=snapshot["authority_generation"],
+            expected_clear_generation=snapshot["clear_generation"],
+            expected_mirror_clear_generation=snapshot["mirror_clear_generation"],
+            expected_owner_uuid=exp_owner,
+            action=_commit_proof,
         )
     finally:
         snapshot_path.unlink(missing_ok=True)
@@ -970,14 +1007,23 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
-    snap_fn = (
-        peek_session_cache_snapshot
-        if getattr(args, "read_only", False)
-        else reserve_session_cache_snapshot
-    )
-    _, generation, authority_generation = snap_fn(
-        path,
-        home_path=home_path,
+    if getattr(args, "read_only", False):
+        current, generation, authority_generation, clear_gen, mirror_clear_gen = (
+            peek_session_cache_snapshot(path, home_path=home_path)
+        )
+    else:
+        current, generation, authority_generation = reserve_session_cache_snapshot(
+            path,
+            home_path=home_path,
+        )
+        clear_gen, mirror_clear_gen = read_session_clear_counters(
+            path,
+            home_path=home_path,
+        )
+    owner_uuid = (
+        str(current.get("uuid") or "").strip()
+        if current.get("prior_process") is not True
+        else ""
     )
     _prune_session_snapshots(workspace)
     snapshot = {
@@ -986,6 +1032,9 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "slot": slot,
         "generation": generation,
         "authority_generation": authority_generation,
+        "clear_generation": clear_gen,
+        "mirror_clear_generation": mirror_clear_gen,
+        "owner_uuid": owner_uuid,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(_session_snapshot_path(workspace, args.event_id), snapshot)

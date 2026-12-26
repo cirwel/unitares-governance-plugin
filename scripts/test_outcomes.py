@@ -1850,6 +1850,63 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),s_cwds[0] if len(s_cwds)==1 else norm_cwd) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
   return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp}
 
+def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[str]:
+  if isinstance(raw_command,list):
+    if not raw_command:
+      return[]
+    parts_s=[str(x) for x in raw_command]
+    if sum((len(x) for x in parts_s))>MAX_COMMAND_SCAN_CHARS:
+      return[]
+    if not any(('test' in x.lower() or 'conftest' in x.lower() for x in parts_s)):
+      return[]
+    if len(parts_s)>=3 and parts_s[1] in {'-c','-lc'} and(parts_s[0].rsplit('/',1)[-1] in {'sh','bash','zsh','dash','ksh'}):
+      return _extract_shell_written_test_tokens(parts_s[2],base_cwd)
+    (_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,_wc,_cu,_ad,_aa)=_inspect_clause(parts_s,is_argv=True,working_cwd=base_cwd,cwd_unknown=base_cwd is None)
+    out_av:list[str]=[]
+    for p_w in sorted(cw):
+      if _is_real_tree_write_target(p_w) and(not any((ch in p_w for ch in('$','`','*','?','[')))):
+        tok_w=_edited_test_token(p_w,base_cwd)
+        if tok_w:
+          _append_bounded_unique(out_av,tok_w,64)
+    return out_av
+  if not isinstance(raw_command,str) or not raw_command.strip():
+    return[]
+  probe_low=raw_command[:MAX_HEREDOC_INPUT_CHARS].lower()
+  if 'test' not in probe_low and 'conftest' not in probe_low:
+    return[]
+  (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
+  if oversized:
+    return[]
+  (clauses,operators,lexed_redirects,_hcs,_hve)=_split_shell_clauses_with_redirects(stripped)
+  cur_cwd=base_cwd
+  cur_unk=base_cwd is None
+  top_unc=bool(operators&{';','\n'})
+  cand_pairs:list[tuple[str,str|None]]=[]
+  p_env:dict[str,str]={}
+  e_amb=False
+  for clause in clauses:
+    clause_cwd=None if cur_unk else cur_cwd
+    (_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,cur_cwd,cur_unk,p_env,e_amb)=_inspect_clause(clause,working_cwd=cur_cwd,cwd_unknown=cur_unk,persisted_env=p_env,env_ambiguous=e_amb,unconditional_seq=top_unc)
+    for p_c in sorted(cw):
+      cand_pairs.append((p_c,clause_cwd))
+  eff_redir_cwd=None if cur_unk else cur_cwd
+  for lr in lexed_redirects:
+    cand_pairs.append((lr,eff_redir_cwd))
+  for(h_pref,h_body) in heredocs:
+    (_,_,pref_r,_pcs,_pve)=_split_shell_clauses_with_redirects(h_pref)
+    for pr in pref_r:
+      cand_pairs.append((pr,eff_redir_cwd))
+    if _WRITE_CALL.search(h_body):
+      for bp in _extract_py_paths_linear(h_body):
+        cand_pairs.append((bp,eff_redir_cwd))
+  out_sh:list[str]=[]
+  for(raw_p,p_cwd) in cand_pairs:
+    if _is_real_tree_write_target(raw_p) and(not any((ch in raw_p for ch in('$','`','*','?','[')))):
+      tok_s=_edited_test_token(raw_p,p_cwd)
+      if tok_s:
+        _append_bounded_unique(out_sh,tok_s,64)
+  return out_sh
+
 def _coerce_command_metadata(raw:Mapping[str,Any]|str|list[str],*,cwd:str|None=None)->dict[str,Any]:
   if isinstance(raw,(str,list)):
     return extract_command_metadata(raw,cwd=cwd)
@@ -3323,7 +3380,8 @@ def _scan_codex_gap_candidate_rows(fd:int,gap_start:int,gap_end:int,*,deadline:f
         continue
       is_bind_or_turn=any((m in raw_line for m in _CODEX_BIND_GAP_MARKERS))
       is_test_cmd=b'CommandExecution' in raw_line and any((tm in raw_line for tm in _CODEX_TEST_GAP_MARKERS))
-      if not is_bind_or_turn and(not is_test_cmd):
+      is_test_edit=b'apply_patch' in raw_line or b'FileChange' in raw_line or b'function_call_output' in raw_line or b'custom_tool_call_output' in raw_line or(b'CommandExecution' in raw_line and(b'test' in raw_line or b'TEST' in raw_line or b'conftest' in raw_line))
+      if not is_bind_or_turn and(not is_test_cmd) and(not is_test_edit):
         continue
       try:
         parsed=json.loads(stripped)
@@ -3409,7 +3467,8 @@ def _scan_agy_gap_onboard_entries(fd:int,gap_start:int,gap_end:int,*,deadline:fl
       if not(stripped.startswith(b'{') and stripped.endswith(b'}')):
         return(entries,gap_end,True)
       is_turn_or_sys=b'USER_INPUT' in raw_line or b'SYSTEM_MESSAGE' in raw_line
-      is_planner_cand=b'PLANNER_RESPONSE' in raw_line and(any((m in raw_line for m in _AGY_ONBOARD_GAP_MARKERS)) or(b'run_command' in raw_line and any((tm in raw_line for tm in _CODEX_TEST_GAP_MARKERS))))
+      is_edit_cand=any((et.encode('utf-8') in raw_line for et in _AGY_TEST_EDIT_TOOLS)) or(b'run_command' in raw_line and(b'test' in raw_line or b'TEST' in raw_line or b'conftest' in raw_line))
+      is_planner_cand=b'PLANNER_RESPONSE' in raw_line and(any((m in raw_line for m in _AGY_ONBOARD_GAP_MARKERS)) or is_edit_cand or(b'run_command' in raw_line and any((tm in raw_line for tm in _CODEX_TEST_GAP_MARKERS))))
       if not capture_batch and(not is_planner_cand) and(not is_turn_or_sys):
         continue
       try:
@@ -3429,12 +3488,17 @@ def _scan_agy_gap_onboard_entries(fd:int,gap_start:int,gap_end:int,*,deadline:fl
             if isinstance(rc,Mapping) and _agy_governance_call_sent_csid(rc)[0]:
               has_gov=True
               break
-            if isinstance(rc,dict) and str(rc.get('name') or '').strip()=='run_command':
-              rargs=rc.get('args') if isinstance(rc.get('args'),Mapping) else {}
-              rcmd=_unwrap_agy_arg_string(rargs.get('CommandLine'))
-              if isinstance(rcmd,str) and _TEST_PREFILTER.search(rcmd[:MAX_HEREDOC_INPUT_CHARS]):
+            if isinstance(rc,dict):
+              rc_nm=str(rc.get('name') or '').strip()
+              if rc_nm in _AGY_TEST_EDIT_TOOLS:
                 has_test_rc=True
                 break
+              if rc_nm=='run_command':
+                rargs=rc.get('args') if isinstance(rc.get('args'),Mapping) else {}
+                rcmd=_unwrap_agy_arg_string(rargs.get('CommandLine'))
+                if isinstance(rcmd,str) and(_TEST_PREFILTER.search(rcmd[:MAX_HEREDOC_INPUT_CHARS]) or 'test' in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower() or 'conftest' in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower()):
+                  has_test_rc=True
+                  break
         if has_ob or has_gov or has_test_rc:
           capture_batch=True
           entries.append((l_start,l_end,ent))
@@ -3607,6 +3671,13 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         if not prev_csha and gv.get('exp_csid'):
           prev_csha=_csid_sha(str(gv.get('exp_csid') or ''))
         pending_codex_gov_calls[gk]={'exp_csid_sha':prev_csha,'auto_match':bool(gv.get('auto_match')),'auto_inj':bool(gv.get('auto_inj',gv.get('auto_match')))}
+  pending_codex_edit_calls:dict[str,list[str]]={}
+  if same and(not reverify_from_bof) and(not identity_changed) and isinstance(previous.get('pending_codex_edit_calls'),Mapping):
+    for(ek,ev) in list(previous['pending_codex_edit_calls'].items())[-32:]:
+      if isinstance(ek,str) and ek and isinstance(ev,list):
+        etoks=[str(x) for x in ev if isinstance(x,str) and ':' in x][:64]
+        if etoks:
+          pending_codex_edit_calls[ek]=etoks
   last_nl=data.rfind(b'\n')
   end=start+last_nl+1 if last_nl>=0 else start
   entries=_entries_with_spans(data) if last_nl>=0 else[]
@@ -3635,6 +3706,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if 'last_folded_disabled_marker_id' in previous:
       st_dict['last_folded_disabled_marker_id']=previous['last_folded_disabled_marker_id']
     st_dict.setdefault('pending_codex_gov_calls',pending_codex_gov_calls)
+    st_dict.setdefault('pending_codex_edit_calls',pending_codex_edit_calls)
     st_dict.setdefault('auto_origin_cmd_cutoff_ts',auto_origin_cmd_cutoff_ts)
     st_dict.setdefault('incomplete_call_ids',incomplete_call_ids)
     st_dict['dirty_test_shas']=dirty_test_shas[-64:]
@@ -4111,7 +4183,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             if isinstance(dis_cid,str) and dis_cid and(_codex_raw_command_passes_prefilter(it_done.get('command')) is not None):
               dis_key=hashlib.sha256(dis_cid.encode('utf-8')).hexdigest()
               _append_bounded_unique(completed,dis_key,MAX_COMPLETED_TEST_IDS)
-          if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict) and(it_done.get('type')=='CommandExecution') and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id) and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
+          if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict) and(it_done.get('type') in {'CommandExecution','FileChange'}) and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id) and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
+            cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+        elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')=='response_item' and cold_last_turn_id and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
+          ri_gap_t=p.get('type')
+          if ri_gap_t in {'function_call_output','custom_tool_call_output'} or(ri_gap_t in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch'):
             cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
         cold_processed_end=_ge
       if skip_watermark_only:
@@ -4259,17 +4335,17 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       ri_cid=str(p.get('call_id') or p.get('id') or '').strip()
       if ri_pt in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch':
         ap_toks=_extract_apply_patch_test_tokens(p.get('input') if p.get('input') is not None else p.get('arguments'),norm_meta_cwd)
-        if ap_toks:
-          for t_ap in ap_toks:
-            _append_bounded_unique(dirty_test_shas,t_ap,64)
-          if ri_cid:
-            pending_codex_edit_calls[ri_cid]=ap_toks
+        if ap_toks and ri_cid:
+          pending_codex_edit_calls[ri_cid]=ap_toks
+          while len(pending_codex_edit_calls)>32:
+            pending_codex_edit_calls.pop(next(iter(pending_codex_edit_calls)))
       elif ri_pt in {'function_call_output','custom_tool_call_output'} and ri_cid and ri_cid in pending_codex_edit_calls:
         prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[])
         raw_ap_out=p.get('output')
-        ap_failed=bool(isinstance(raw_ap_out,Mapping) and(raw_ap_out.get('isError') is True or raw_ap_out.get('is_error') is True)) or(isinstance(raw_ap_out,str) and('verification failed' in raw_ap_out.lower() or 'patch failed' in raw_ap_out.lower()))
-        if ap_failed and prev_ap_toks:
-          dirty_test_shas=[x for x in dirty_test_shas if x not in prev_ap_toks]
+        ap_failed=bool(isinstance(raw_ap_out,Mapping) and(raw_ap_out.get('isError') is True or raw_ap_out.get('is_error') is True or raw_ap_out.get('success') is False)) or(isinstance(raw_ap_out,str) and('verification failed' in raw_ap_out.lower() or 'patch failed' in raw_ap_out.lower() or 'apply_patch verification failed' in raw_ap_out.lower()))
+        if not ap_failed and prev_ap_toks:
+          for t_ap in prev_ap_toks:
+            _append_bounded_unique(dirty_test_shas,t_ap,64)
     if _process_codex_binding_record(entry,p,entry_start_offset=entry_start)[0]:
       processed_end=max(processed_end,entry_end)
       continue
@@ -4380,7 +4456,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if status=='failed' and raw_code==0:
       processed_end=max(processed_end,entry_end)
       continue
-    pre_binding_snapshot={'known_turn_ids':list(known_turn_ids[-MAX_TRACKED_TURNS:]),'excluded_turn_ids':list(excluded_turn_ids[-MAX_EXCLUDED_TURNS:]),'disabled_turn_ids':list(disabled_turn_ids[-MAX_EXCLUDED_TURNS:]),'awaiting_post_rebind_turn':awaiting_post_rebind_turn,'awaiting_in_delta_bind':awaiting_in_delta_bind,'active_in_flight_ids':list(active_in_flight_ids[-64:]),'tainted_call_ids':list(tainted_call_ids[-128:]),'incomplete_call_ids':list(incomplete_call_ids[-128:]),'pending_codex_id_calls':dict(pending_codex_id_calls),'pending_codex_gov_calls':dict(pending_codex_gov_calls),'last_target_bind_ts':last_target_bind_ts,'auto_origin_cmd_cutoff_ts':auto_origin_cmd_cutoff_ts,'seen_bound_uuid':seen_bound_uuid,'foreign_tainted':foreign_tainted,'scan_incomplete':scan_incomplete,'dirty_test_shas':list(dirty_test_shas[-64:])}
+    pre_binding_snapshot={'known_turn_ids':list(known_turn_ids[-MAX_TRACKED_TURNS:]),'excluded_turn_ids':list(excluded_turn_ids[-MAX_EXCLUDED_TURNS:]),'disabled_turn_ids':list(disabled_turn_ids[-MAX_EXCLUDED_TURNS:]),'awaiting_post_rebind_turn':awaiting_post_rebind_turn,'awaiting_in_delta_bind':awaiting_in_delta_bind,'active_in_flight_ids':list(active_in_flight_ids[-64:]),'tainted_call_ids':list(tainted_call_ids[-128:]),'incomplete_call_ids':list(incomplete_call_ids[-128:]),'pending_codex_id_calls':dict(pending_codex_id_calls),'pending_codex_gov_calls':dict(pending_codex_gov_calls),'pending_codex_edit_calls':dict(pending_codex_edit_calls),'last_target_bind_ts':last_target_bind_ts,'auto_origin_cmd_cutoff_ts':auto_origin_cmd_cutoff_ts,'seen_bound_uuid':seen_bound_uuid,'foreign_tainted':foreign_tainted,'scan_incomplete':scan_incomplete,'dirty_test_shas':list(dirty_test_shas[-64:])}
     if call_id in active_in_flight_ids:
       active_in_flight_ids.remove(call_id)
     was_tainted_start=call_id in tainted_call_ids
@@ -4408,16 +4484,19 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if key in seen:
       processed_end=max(processed_end,entry_end)
       continue
-    raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
-    if raw_cmd is None:
-      processed_end=max(processed_end,entry_end)
-      continue
     chosen_raw_cwd:Any=None
     for cand_cwd in(item.get('cwd'),p.get('cwd'),raw_meta_cwd):
       if cand_cwd is not None and(not(isinstance(cand_cwd,str) and(not cand_cwd.strip()))):
         chosen_raw_cwd=cand_cwd
         break
     (item_cwd,item_cwd_bad)=_normalize_host_cwd(chosen_raw_cwd)
+    raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
+    if raw_cmd is None:
+      if raw_code==0 and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item):
+        for sh_tok in _extract_shell_written_test_tokens(item.get('command'),item_cwd if not item_cwd_bad else norm_meta_cwd):
+          _append_bounded_unique(dirty_test_shas,sh_tok,64)
+      processed_end=max(processed_end,entry_end)
+      continue
     (output,cache_hit,cache_miss)=_codex_command_output_and_cache_flags(item)
     seen.add(key)
     completed.append(key)
@@ -4436,7 +4515,10 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):
       ever_active_under_target=True
     cdx_cmd_meta=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
-    if dirty_test_shas:
+    if not cdx_cmd_meta['has_test_cmd'] and raw_code==0:
+      for sh_tok2 in _extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd):
+        _append_bounded_unique(dirty_test_shas,sh_tok2,64)
+    elif dirty_test_shas:
       cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
       if cdx_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd):
         cdx_cmd_meta['prior_test_edit']=True
@@ -4952,6 +5034,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       p_step=None
       exp_stepless=False
     p_gov:dict[str,tuple[str,bool,str,str]]={}
+    p_edit:dict[str,tuple[str,list[str]]]={}
     sl_rem_by_turn:dict[str,dict[str,int]]={}
     if agy_pretool_records:
       scan_tfp=_agy_span_turn_fp(None,0,None) if slice_entries and slice_entries[0][0]==0 else ''
@@ -4982,7 +5065,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     sl_target_batch_id=0
     sl_turn_fp=_agy_span_turn_fp(None,0,None) if slice_entries and slice_entries[0][0]==0 else ''
     for(s_start,s_end,s_ent) in slice_entries:
-      if stop_when_empty and(not p_ob) and(not p_gov):
+      if stop_when_empty and(not p_ob) and(not p_gov) and(not p_edit):
         break
       c_step=_step_int(s_ent)
       if s_ent.get('type')=='USER_INPUT':
@@ -5003,6 +5086,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           pending_tasks.clear()
         p_ob={}
         p_gov={}
+        p_edit={}
         g_idx=0
         p_step=None
         exp_stepless=False
@@ -5012,15 +5096,31 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         for(ob_i,ob_m) in ob_map.items():
           p_ob[str(ob_i)]=ob_m
         raw_c=s_ent.get('tool_calls')
-        if isinstance(raw_c,list) and(target_client_session_id or target_agent_uuid):
+        if isinstance(raw_c,list):
           for(g_i,g_c) in enumerate(raw_c):
             if isinstance(g_c,Mapping):
-              (is_g_s,sent_c_s,auto_c_s)=_agy_governance_call_sent_csid(g_c)
-              if is_g_s:
-                g_cid_s=str(g_c.get('id') or g_c.get('toolUseId') or '').strip()
-                g_suf_s=_agy_extract_planner_gov_tool_suffix(g_c)
-                p_gov[str(g_i)]=(sent_c_s,auto_c_s,g_cid_s,g_suf_s)
-        if p_ob or p_gov:
+              if target_client_session_id or target_agent_uuid:
+                (is_g_s,sent_c_s,auto_c_s)=_agy_governance_call_sent_csid(g_c)
+                if is_g_s:
+                  g_cid_s=str(g_c.get('id') or g_c.get('toolUseId') or '').strip()
+                  g_suf_s=_agy_extract_planner_gov_tool_suffix(g_c)
+                  p_gov[str(g_i)]=(sent_c_s,auto_c_s,g_cid_s,g_suf_s)
+              if not skip_watermark_only and s_start>=disabled_skip_until:
+                gc_nm=str(g_c.get('name') or '').strip()
+                gc_args=g_c.get('args') if isinstance(g_c.get('args'),Mapping) else {}
+                if gc_nm in _AGY_TEST_EDIT_TOOLS:
+                  ge_p=_unwrap_agy_arg_string(gc_args.get('Path') or gc_args.get('TargetFile') or gc_args.get('file_path') or gc_args.get('path'))
+                  ge_t=_edited_test_token(ge_p,agy_cwd if not agy_cwd_bad else None)
+                  if ge_t:
+                    p_edit[str(g_i)]=('tool',[ge_t])
+                elif gc_nm=='run_command':
+                  gc_cmd=_unwrap_agy_arg_string(gc_args.get('CommandLine'))
+                  if isinstance(gc_cmd,str) and(not _TEST_PREFILTER.search(gc_cmd[:MAX_HEREDOC_INPUT_CHARS])):
+                    (gc_cwd,gc_bad)=_resolve_agy_run_command_cwd(gc_args,agy_cwd,agy_cwd_bad)
+                    sh_et=_extract_shell_written_test_tokens(gc_cmd,gc_cwd if not gc_bad else None)
+                    if sh_et:
+                      p_edit[str(g_i)]=('shell',sh_et)
+        if p_ob or p_gov or p_edit:
           if c_step is not None:
             p_step=c_step
           elif isinstance(raw_c,list) and len(raw_c)==1:
@@ -5032,8 +5132,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               pending_tasks.clear()
             p_ob={}
             p_gov={}
+            p_edit={}
         continue
-      if(p_ob or p_gov or p_step is not None or exp_stepless) and s_type in('GENERIC','SYSTEM_MESSAGE'):
+      if(p_ob or p_gov or p_edit or p_step is not None or exp_stepless) and s_type in('GENERIC','SYSTEM_MESSAGE'):
         if exp_stepless:
           exp_stepless=False
           if s_type!='GENERIC' or c_step is not None:
@@ -5043,6 +5144,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               pending_tasks.clear()
             p_ob={}
             p_gov={}
+            p_edit={}
         elif p_step is None or c_step!=p_step+1:
           if _has_binding_ob(p_ob):
             foreign_tainted=True
@@ -5050,13 +5152,24 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             pending_tasks.clear()
           p_ob={}
           p_gov={}
+          p_edit={}
           p_step=None
         else:
           p_step=c_step
       if s_type=='GENERIC':
         ob_m=p_ob.pop(str(g_idx),None)
         gov_m=p_gov.pop(str(g_idx),None)
+        ed_m=p_edit.pop(str(g_idx),None)
         g_idx+=1
+        if ed_m is not None and(not skip_watermark_only) and(s_start>=disabled_skip_until) and(s_ent.get('status') not in {'RUNNING','ERROR'}) and(not s_ent.get('error')):
+          (ed_kind,ed_toks)=ed_m
+          ed_ok=True
+          if ed_kind=='shell':
+            ed_parsed=_parse_agy_output_and_exit_code(s_ent,str(s_ent.get('content') or ''),transcript_path)
+            ed_ok=bool(ed_parsed is not None and ed_parsed[1]=='0')
+          if ed_ok:
+            for et_k in ed_toks:
+              _append_bounded_unique(agy_dirty_test_shas,et_k,64)
         obs_inj_sl=''
         if gov_m is not None and gov_m[1] and(not gov_m[0]) and agy_pretool_records:
           sf_sl=gov_m[3].casefold()
@@ -5367,7 +5480,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   seen=set(completed)
   invocations:list[dict[str,Any]]=[]
   pending_batch:dict[str,dict[str,Any]]={}
-  pending_edit_batch:dict[str,str]={}
+  pending_edit_batch:dict[str,Any]={}
   pending_onboard_batch:dict[str,dict[str,str]]={}
   pending_gov_batch:dict[str,tuple[str,bool]]={}
   effective_agy_floor=max(prev_offset,reverify_agy_floor) if established_cursor else 0
@@ -5510,7 +5623,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             e_tok=_edited_test_token(e_raw_p,agy_cwd if not agy_cwd_bad else None)
             if e_tok:
               has_tracked_call=True
-              pending_edit_batch[str(idx)]=e_tok
+              pending_edit_batch[str(idx)]=('tool',[e_tok])
             continue
           if c_name_ag!='run_command':
             continue
@@ -5518,15 +5631,23 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           cmd_val=_unwrap_agy_arg_string(args.get('CommandLine'))
           if isinstance(cmd_val,str) and cmd_val.strip():
             has_tracked_call=True
+            (cmd_cwd,cmd_cwd_bad)=_resolve_agy_run_command_cwd(args,agy_cwd,agy_cwd_bad)
             if _TEST_PREFILTER.search(cmd_val[:MAX_HEREDOC_INPUT_CHARS]):
-              (cmd_cwd,cmd_cwd_bad)=_resolve_agy_run_command_cwd(args,agy_cwd,agy_cwd_bad)
               extracted_meta=extract_command_metadata(cmd_val,cwd=cmd_cwd,cwd_unknown=cmd_cwd_bad,require_cwd_for_scope=True)
+              if not extracted_meta['has_test_cmd']:
+                sh_w_toks=_extract_shell_written_test_tokens(cmd_val,cmd_cwd if not cmd_cwd_bad else None)
+                if sh_w_toks:
+                  pending_edit_batch[str(idx)]=('shell',sh_w_toks)
               extracted_meta['_eff_cwd']=cmd_cwd or ''
               extracted_meta['_raw_cmd_sig']=hashlib.sha256(cmd_val.encode('utf-8')).hexdigest()[:16]
               cmd_call_id=str(call.get('id') or call.get('toolUseId') or '').strip()
               if cmd_call_id:
                 extracted_meta['_call_id']=cmd_call_id
               pending_batch[str(idx)]=extracted_meta
+            else:
+              sh_w_toks2=_extract_shell_written_test_tokens(cmd_val,cmd_cwd if not cmd_cwd_bad else None)
+              if sh_w_toks2:
+                pending_edit_batch[str(idx)]=('shell',sh_w_toks2)
       if has_tracked_call:
         if curr_step is not None:
           prev_batch_step=curr_step
@@ -5575,7 +5696,14 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       cmd_meta=pending_batch.pop(slot_key_str,None)
       generic_idx+=1
       if edit_tok and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(entry.get('status') not in {'RUNNING','ERROR'}) and(not entry.get('error')) and(reverify_agy_bof or abs_end>effective_agy_floor):
-        _append_bounded_unique(agy_dirty_test_shas,edit_tok,64)
+        (m_ekind,m_etoks)=edit_tok if isinstance(edit_tok,tuple) else('tool',[edit_tok])
+        m_eok=True
+        if m_ekind=='shell':
+          m_ep=_parse_agy_output_and_exit_code(entry,str(entry.get('content') or ''),transcript_path)
+          m_eok=bool(m_ep is not None and m_ep[1]=='0')
+        if m_eok:
+          for m_et in m_etoks:
+            _append_bounded_unique(agy_dirty_test_shas,m_et,64)
       obs_inj_main=''
       if gov_meta is not None and gov_meta[1] and(not gov_meta[0]) and agy_pretool_records:
         sf_mn=gov_meta[3].casefold()

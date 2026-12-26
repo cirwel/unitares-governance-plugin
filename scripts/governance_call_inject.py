@@ -1821,6 +1821,28 @@ def _blocks_auto_injection(tool_input:dict)->bool:
     return _has_flattened_proof_field(tool_input) or _nested_kwargs_declares_proof_key(tool_input)
 
 
+def _declares_any_non_null_proof_key(tool_input: dict) -> bool:
+    if any(k in tool_input and tool_input.get(k) is not None for k in PROOF_FIELDS):
+        return True
+    if _nested_kwargs_declares_proof_key(tool_input):
+        return True
+    if "kwargs" in tool_input:
+        flat = _flatten_proof_input(tool_input)
+        if flat is None or any(k in flat and flat.get(k) is not None for k in PROOF_FIELDS):
+            return True
+    if "arguments" in tool_input:
+        gw_in, _, _ = _parse_agy_gateway_args(tool_input)
+        if gw_in is None or (
+            isinstance(gw_in, dict)
+            and (
+                any(k in gw_in and gw_in.get(k) is not None for k in PROOF_FIELDS)
+                or _nested_kwargs_declares_proof_key(gw_in)
+            )
+        ):
+            return True
+    return False
+
+
 def _env_anchor() -> str:
     orchestrated = os.environ.get("UNITARES_ORCHESTRATED", "").strip().lower()
     if orchestrated not in {"1", "true", "yes", "on"}:
@@ -2353,7 +2375,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # caller declared no identity intent of its own. A present proof field
     # means explicit caller intent always wins — skip injection, but still
     # honor any tag normalization above.
-    if (can_auto_inject and not _blocks_auto_injection(tool_input) and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))):
+    if (
+        can_auto_inject
+        and not _blocks_auto_injection(tool_input)
+        and not (is_sub_evt and _declares_any_non_null_proof_key(tool_input))
+        and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))
+    ):
         try:
             from _session_lookup import load_usable_session_for_hook
             sess = load_usable_session_for_hook(Path.cwd(), raw)

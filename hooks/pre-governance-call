@@ -457,6 +457,12 @@ if (
 def _args_match_slot(mapping):
     if not isinstance(mapping, dict):
         return False, False
+    if is_subagent:
+        for pf in PROOF_FIELDS:
+            if pf in mapping and mapping.get(pf) is not None:
+                pv = mapping.get(pf)
+                if isinstance(pv, str) and not pv.strip():
+                    return False, False
     hu, uv = _non_empty(mapping, "agent_uuid")
     if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
         return False, False
@@ -501,6 +507,11 @@ def _will_auto_inject():
     if suffix not in INJECT_SUFFIXES:
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
+        return False
+    if is_subagent and any(
+        isinstance(d_m, dict) and any(pf in d_m and d_m.get(pf) is not None for pf in PROOF_FIELDS)
+        for d_m in (raw_dict, flat_input, effective_args)
+    ):
         return False
     if (
         _has_proof_field(raw_dict)

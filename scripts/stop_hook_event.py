@@ -3248,6 +3248,7 @@ def _inspect_current_turn_agy_onboards_internal(
     persisted_subagent_csid_shas:set[str]=set()
     drv_auth_uuid=""
     drv_auth_csid=""
+    _drv_rec:dict[str,Any]={}
     if is_slot_bound_tx and session_id:
         try:
             from _session_lookup import load_authoritative_session_for_hook,load_subagent_proof_csid_map
@@ -3523,13 +3524,20 @@ def _inspect_current_turn_agy_onboards_internal(
 
     in_turn_sub_out:list[tuple[str,str]]=[]
     if is_slot_bound_tx and session_id and not(slice_corrupt_or_gapped or batch_discontinuity):
-        _non_sub_cands=[cd for cd,cm in candidates if cm.get("spawn_reason")not in("dispatch","dialectic_reviewer")or not(drv_auth_uuid or len(candidates)>1)]
-        _final_drv_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd in _non_sub_cands))if u}
-        _final_drv_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd in _non_sub_cands))if c}
+        _accepted_drv_pairs:set[tuple[str,str]]=set()
+        try:
+            resolve_agy_turn_candidates(candidates,current=_drv_rec,inherited=bool(_drv_rec.get("prior_process")is True),slot=session_id,truncated_without_start=truncated_without_start,refusal_steps=refusal_steps,accepted_driver_pairs_out=_accepted_drv_pairs)
+        except Exception:
+            pass
+        _final_drv_u={u for u in(drv_auth_uuid,*(du for _,du in _accepted_drv_pairs))if u}
+        _final_drv_c={c for c in(drv_auth_csid,*(dc for dc,_ in _accepted_drv_pairs))if c}
         _raw_sub_pairs=list(turn_subagent_pairs)
         for cd_s,cm_s in candidates:
             if cm_s.get("spawn_reason")in("dispatch","dialectic_reviewer")and cd_s.get("_positive_mint")is True and not cd_s.get("_non_binding"):
-                _raw_sub_pairs.append((_strict_str_id(cd_s.get("client_session_id")),_strict_str_id(cd_s.get("uuid"))))
+                _sc_cand=_strict_str_id(cd_s.get("client_session_id"))
+                _su_cand=_strict_str_id(cd_s.get("uuid"))
+                if(_sc_cand,_su_cand)not in _accepted_drv_pairs:
+                    _raw_sub_pairs.append((_sc_cand,_su_cand))
         for _psc,_psu in _raw_sub_pairs:
             if _psc and _psu and _psu not in _final_drv_u and _psc not in _final_drv_c:
                 in_turn_sub_out.append((_psc,_psu))
@@ -3594,7 +3602,7 @@ def resolve_agy_turn_candidates(
     inherited: bool = False,
     slot: str = "",
     truncated_without_start: bool = False,
-    refusal_steps: Sequence[Mapping[str, Any]] = (), return_in_turn_eviction: bool = False, _ignore_attached_refusals: bool = False,
+    refusal_steps: Sequence[Mapping[str, Any]] = (), return_in_turn_eviction: bool = False, _ignore_attached_refusals: bool = False, accepted_driver_pairs_out: set[tuple[str, str]] | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Apply chronological agy slot-binding rules to current-turn candidates.
 
@@ -3881,6 +3889,8 @@ def resolve_agy_turn_candidates(
                 state.pop("bound_at",None)
             state_uuid=cand_uuid
             state_csid=cand_csid
+            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:
+                accepted_driver_pairs_out.add((cand_csid,cand_uuid))
             state_inherited=False
             in_turn_evicted_seq=0
             state_batch_id=cand_batch_int
@@ -3902,6 +3912,8 @@ def resolve_agy_turn_candidates(
                 state.pop("bound_at",None)
             state_uuid = cand_uuid
             state_csid = cand_csid
+            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:
+                accepted_driver_pairs_out.add((cand_csid,cand_uuid))
             state_inherited = False
             state_batch_id=cand_batch_int
             mutated = True
@@ -3913,6 +3925,8 @@ def resolve_agy_turn_candidates(
                 if tool_name=="identity" and not(candidate.get("_positive_mint")is True or candidate.get("_server_proven_identity")is True or meta.get("legacy_identity_resume")=="1"):
                     continue
                 matched_existing = True
+                if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:
+                    accepted_driver_pairs_out.add((cand_csid,cand_uuid))
                 continue
             if tool_name=="identity" and not (candidate.get("_positive_mint") is True or candidate.get("_server_proven_identity") is True or meta.get("legacy_identity_resume")=="1"):
                 continue
@@ -3927,6 +3941,8 @@ def resolve_agy_turn_candidates(
             if not step_bound_at:
                 state.pop("bound_at",None)
             state_csid = cand_csid
+            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:
+                accepted_driver_pairs_out.add((cand_csid,cand_uuid))
             state_batch_id=cand_batch_int
             mutated = True
             continue
@@ -3948,6 +3964,8 @@ def resolve_agy_turn_candidates(
                 state.pop("bound_at",None)
             state_uuid = cand_uuid
             state_csid = cand_csid
+            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:
+                accepted_driver_pairs_out.add((cand_csid,cand_uuid))
             in_turn_evicted_seq=0
             state_batch_id=cand_batch_int
             mutated = True
