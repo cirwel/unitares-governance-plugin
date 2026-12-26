@@ -746,45 +746,45 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         _prune_stale_subagent_proof_files(parent,now)
     return ok
 
-def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str]]:
-    """Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``."""
+def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str],str]:
+    """Return ``('present', uuid, kind)``, ``('absent', None, '')``, or ``('unavailable', None, '')``."""
     csid_clean=(client_session_id or '').strip()
     uuid_clean=(agent_uuid or '').strip()
     if not csid_clean and not uuid_clean:
-        return('absent',None)
+        return('absent',None,'')
     path=_subagent_proof_ledger_path(_raw_nonconflicting_hook_slot(stdin_payload))
     if path is None:
-        return('absent',None)
+        return('absent',None,'')
     parent=path.parent
     try:
         pst=os.lstat(parent)
     except(FileNotFoundError,NotADirectoryError):
-        return('absent',None)
+        return('absent',None,'')
     except OSError:
-        return('unavailable',None)
+        return('unavailable',None,'')
     if stat.S_ISLNK(pst.st_mode) or(not stat.S_ISDIR(pst.st_mode)):
-        return('unavailable',None)
+        return('unavailable',None,'')
     digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32] if csid_clean else ''
     lock_fd:Optional[int]=None
     try:
         lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.5)
         if lock_fd is None:
-            return('unavailable',None)
+            return('unavailable',None,'')
         try:
             fst=os.lstat(path)
         except FileNotFoundError:
-            return('absent',None)
+            return('absent',None,'')
         except OSError:
-            return('unavailable',None)
+            return('unavailable',None,'')
         getuid=getattr(os,'getuid',None)
         if not stat.S_ISREG(fst.st_mode) or(callable(getuid) and fst.st_uid!=getuid()) or(os.name!='nt' and fst.st_mode&0o077!=0):
-            return('unavailable',None)
+            return('unavailable',None,'')
         try:
             loaded_chk=json.loads(path.read_text(encoding='utf-8'))
         except(OSError,ValueError):
-            return('unavailable',None)
+            return('unavailable',None,'')
         if not isinstance(loaded_chk,dict) or(not isinstance(loaded_chk.get('entries'),dict)):
-            return('unavailable',None)
+            return('unavailable',None,'')
         now=time.time()
         cur=_load_subagent_proof_entries(path,now)
         matched_key=digest if(digest and digest in cur) else ''
@@ -795,17 +795,23 @@ def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str=
                     break
         rec=cur.get(matched_key) if matched_key else None
         if not rec:
-            return('absent',None)
+            return('absent',None,'')
         found_uuid=str(rec.get('uuid') or '').strip()
         if not found_uuid:
-            return('absent',None)
-        cur[matched_key]={'ts':now,'uuid':found_uuid,'kind':'co_resident' if rec.get('kind')=='co_resident' else 'child'}
+            return('absent',None,'')
+        found_kind='co_resident' if rec.get('kind')=='co_resident' else 'child'
+        cur[matched_key]={'ts':now,'uuid':found_uuid,'kind':found_kind}
         _write_subagent_proof_entries_unlocked(path,cur)
-        return('present',found_uuid)
+        return('present',found_uuid,found_kind)
     except OSError:
-        return('unavailable',None)
+        return('unavailable',None,'')
     finally:
         _release_subagent_lock(lock_fd)
+
+def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str]]:
+    """Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``."""
+    st_p,u_p,_k_p=check_subagent_session_proof_entry(stdin_payload,client_session_id,agent_uuid=agent_uuid)
+    return(st_p,u_p)
 
 def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
     """Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot."""

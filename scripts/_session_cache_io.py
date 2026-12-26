@@ -904,6 +904,67 @@ def _session_cache_locks(
             authority_lock.__exit__(None, None, None)
 
 
+def peek_session_cache_snapshot(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+) -> tuple[dict[str, Any], int, int | None]:
+    """Read current cache and generation tokens under transaction locks without advancing."""
+    path, home_path, authority_path, home_is_primary = _transaction_paths(
+        path,
+        home_path,
+    )
+    home_cache_path = path if home_is_primary else home_path
+    with _session_cache_locks(
+        path,
+        home_path,
+        authority_path=authority_path,
+        lock_mirror=False,
+    ):
+        current = _read_transaction_current_unlocked(
+            path,
+            authority_path=authority_path,
+            home_is_primary=home_is_primary,
+        )
+        authority_generation = None
+        if authority_path is not None and home_cache_path is not None:
+            authority_generation = int(
+                _read_authority_unlocked(authority_path, home_cache_path).get("generation") or 0
+            )
+        generation = read_cache_generation_unlocked(path)
+        return current, generation, authority_generation
+
+
+def verify_session_cache_generations(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+    expected_generation: int,
+    expected_authority_generation: int | None,
+) -> bool:
+    """Return True iff slot cache generations still match a pre-tool snapshot."""
+    path, home_path, authority_path, home_is_primary = _transaction_paths(
+        path,
+        home_path,
+    )
+    home_cache_path = path if home_is_primary else home_path
+    with _session_cache_locks(
+        path,
+        home_path,
+        authority_path=authority_path,
+        lock_mirror=False,
+    ):
+        if read_cache_generation_unlocked(path) != expected_generation:
+            return False
+        if expected_authority_generation is not None:
+            if authority_path is None or home_cache_path is None:
+                return False
+            authority_state = _read_authority_unlocked(authority_path, home_cache_path)
+            if int(authority_state.get("generation") or 0) != expected_authority_generation:
+                return False
+        return True
+
+
 def reserve_session_cache_snapshot(
     path: Path,
     *,

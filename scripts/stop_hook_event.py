@@ -3452,6 +3452,21 @@ def _inspect_current_turn_agy_onboards_internal(
                             _in_turn_sub=bool((_cu_chk and _cu_chk in turn_subagent_uuids)or(_cc_chk and _cc_chk in turn_subagent_csids)or(_rc_chk and _rc_chk in turn_subagent_csids))
                             _persisted_sub=bool(candidate.get("_positive_mint")is not True and((_cu_chk and _cu_chk in persisted_subagent_uuids)or(_cc_chk and hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)or(_rc_chk and hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)))
                             if _in_turn_sub or _persisted_sub:
+                                if(
+                                    tool_kind in("bind_session","identity")
+                                    and _cu_chk
+                                    and _cc_chk
+                                    and(_cu_chk in turn_subagent_uuids or _cu_chk in persisted_subagent_uuids)
+                                    and not candidate.get("_non_binding")
+                                    and not candidate.get("_explicitly_unproven")
+                                    and candidate.get("_positive_mint")is not True
+                                ):
+                                    _known_drv_u_r={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd,_ in candidates))if u}
+                                    _known_drv_c_r={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd,_ in candidates))if c}
+                                    if _cu_chk not in _known_drv_u_r and _cc_chk not in _known_drv_c_r:
+                                        turn_subagent_uuids.add(_cu_chk)
+                                        turn_subagent_csids.add(_cc_chk)
+                                        turn_subagent_pairs.append((_cc_chk,_cu_chk))
                                 candidate=None
                         if candidate is not None:
                             candidate["_trusted_transcript"]=is_trusted_tx

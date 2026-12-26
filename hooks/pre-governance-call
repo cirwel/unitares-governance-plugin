@@ -290,8 +290,12 @@ kind = ""
 if suffix in ("process_agent_update", "sync_state"):
     kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
-    if not is_subagent and spawn_reason_pre != "subagent":
-        kind = "identity"
+    if not is_subagent:
+        kind = (
+            "subagent_identity"
+            if (effective_suffix in ("onboard", "start_session") and spawn_reason_pre == "subagent")
+            else "identity"
+        )
 
 # Single authoritative read of the protected HOME slot binding.
 existing = {}
@@ -361,6 +365,19 @@ if (
 ):
     parent_id = str(effective_args.get("parent_agent_id") or "").strip()
     is_force_new = _truthy(effective_args.get("force_new"))
+    if (
+        kind == "identity"
+        and bool(cached_uuid)
+        and (
+            spawn_reason_pre in ("dispatch", "dialectic_reviewer")
+            or (
+                existing.get("prior_process") is not True
+                and is_force_new
+                and (spawn_reason_pre in ("explicit", "compaction") or bool(parent_id))
+            )
+        )
+    ):
+        kind = "subagent_identity"
 
     # 1. Live-slot progressive `use_tool` -> `onboard|start_session` duplicate-mint
     # guard (`governance_call_inject.py` skips `use_tool`, so enforce the exact
@@ -577,6 +594,15 @@ elif [[ "${PRE_KIND}" == "identity" \
         && -n "${HOOK_SLOT}" \
         && -f "${SESSION_CACHE_HELPER}" ]]; then
   python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
+    --workspace "${PWD}" \
+    --event-id "${PRE_EVENT_ID}" \
+    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+elif [[ "${PRE_KIND}" == "subagent_identity" \
+        && -n "${PRE_EVENT_ID}" \
+        && -n "${HOOK_SLOT}" \
+        && -f "${SESSION_CACHE_HELPER}" ]]; then
+  python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
+    --read-only \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
     --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true

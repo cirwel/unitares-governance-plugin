@@ -55,8 +55,10 @@ from _session_cache_io import (  # noqa: E402
     _CACHE_IGNORE,
     clear_session_cache,
     ensure_cache_dir_ignored as _ensure_cache_dir_ignored,
+    peek_session_cache_snapshot,
     reserve_session_cache_snapshot,
     update_session_cache,
+    verify_session_cache_generations,
 )
 from _session_lookup import _slot_filename  # noqa: E402
 
@@ -924,6 +926,42 @@ def _discard_session_snapshot_file(
     return True
 
 
+def consume_valid_session_snapshot(
+    workspace: Path | str | None,
+    slot: str | None,
+    snapshot_id: str | None,
+) -> bool:
+    """Atomically consume ``snapshot_id`` and return True iff slot generations still match."""
+    snap_id = str(snapshot_id or "").strip()
+    safe_slot = _slot_suffix(str(slot or "").strip())
+    if not snap_id or not safe_slot:
+        return False
+    ws_path = _workspace_path(os.fspath(workspace) if workspace is not None else None)
+    snapshot_path = _session_snapshot_path(ws_path, snap_id)
+    snapshot = _read_json(snapshot_path)
+    try:
+        if (
+            snapshot.get("schema_version") != 1
+            or snapshot.get("event_id") != snap_id
+            or _slot_suffix(str(snapshot.get("slot") or "")) != safe_slot
+            or not isinstance(snapshot.get("generation"), int)
+            or isinstance(snapshot.get("generation"), bool)
+            or not isinstance(snapshot.get("authority_generation"), int)
+            or isinstance(snapshot.get("authority_generation"), bool)
+        ):
+            return False
+        path = _cache_path("session", ws_path, safe_slot)
+        home_path = _cache_path("session", Path.home(), safe_slot)
+        return verify_session_cache_generations(
+            path,
+            home_path=home_path,
+            expected_generation=snapshot["generation"],
+            expected_authority_generation=snapshot["authority_generation"],
+        )
+    finally:
+        snapshot_path.unlink(missing_ok=True)
+
+
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
     slot = _slot_suffix(args.slot.strip())
@@ -932,7 +970,12 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
-    _, generation, authority_generation = reserve_session_cache_snapshot(
+    snap_fn = (
+        peek_session_cache_snapshot
+        if getattr(args, "read_only", False)
+        else reserve_session_cache_snapshot
+    )
+    _, generation, authority_generation = snap_fn(
         path,
         home_path=home_path,
     )
@@ -1263,6 +1306,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snapshot_session.add_argument("--workspace")
     p_snapshot_session.add_argument("--event-id", required=True)
     p_snapshot_session.add_argument("--slot", required=True)
+    p_snapshot_session.add_argument("--read-only", action="store_true")
     p_snapshot_session.add_argument("--echo", action="store_true")
     p_snapshot_session.set_defaults(func=cmd_snapshot_session)
 
