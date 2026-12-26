@@ -195,11 +195,20 @@ def test_bind_overrides_compact_mode_for_an_unusable_recent_cache(tmp_path):
 def test_resume_marks_the_inherited_cache(tmp_path):
     cache = tmp_path / ".unitares" / _slot_filename(SLOT)
     _seed_cache(cache)
-    _, onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "resume"})
+    stdout, onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "resume"})
     assert onboards == []
     data = json.loads(cache.read_text())
     assert data["prior_process"] is True
     assert data["uuid"] == UUID and data["client_session_id"] == CSID
+    context = _context(stdout)
+    # Regression (#453): resume marks the cache prior_process, so SessionStart
+    # must NOT emit compact "Continue normally" prose or a contradictory bare
+    # force_new co-location hint that post-identity would skip.
+    assert "Continue normally" not in context
+    assert "Slot-scoped governance state is present" not in context
+    assert "Bind fresh instead with plain" not in context
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in context
+    assert CSID not in context
 
 
 def test_anchored_resume_preserves_usable_cache_without_prior_process_marker(tmp_path):
@@ -227,12 +236,56 @@ def test_resume_with_home_only_binding_writes_a_complete_marked_cache(tmp_path):
     workspace.mkdir()
     mirror = tmp_path / ".unitares" / _slot_filename(SLOT)
     _seed_cache(mirror)
-    _, onboards = _serve(tmp_path, cwd=workspace,
-                         hook_payload={"session_id": SLOT, "source": "resume"})
+    stdout, onboards = _serve(tmp_path, cwd=workspace,
+                              hook_payload={"session_id": SLOT, "source": "resume"})
     assert onboards == []
     data = json.loads((workspace / ".unitares" / _slot_filename(SLOT)).read_text())
     assert data["prior_process"] is True
     assert data["uuid"] == UUID and data["client_session_id"] == CSID
+    context = _context(stdout)
+    assert "Continue normally" not in context
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in context
+    assert CSID not in context
+
+
+def test_startup_then_resume_suppresses_nudge_marker_and_server_rejected_allows_bare_mint(tmp_path):
+    # 1) Full startup -> resume flow (#453): startup writes both cache and nudge
+    # state; immediate resume within COMPACT_TTL must still give successor guidance
+    # rather than "Continue normally" or "Onboarding context was already shown".
+    startup_out, startup_onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "startup"})
+    assert len(startup_onboards) == 1
+    assert "already bound" in _context(startup_out)
+
+    resume_out, resume_onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "resume"})
+    assert resume_onboards == []
+    resume_ctx = _context(resume_out)
+    assert "Continue normally" not in resume_ctx
+    assert "Onboarding context was already shown" not in resume_ctx
+    assert "Bind fresh instead with plain" not in resume_ctx
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in resume_ctx
+    assert len(resume_ctx.encode("utf-8")) <= 4000
+
+    # 2) A server_rejected prior_process cache (dead/deleted server identity) also
+    # suppresses "Continue normally", and advises bare start_session(force_new=true)
+    # matching post-identity's _evicted_owner_fresh_mint rule.
+    rejected_slot = "rejected-slot-453"
+    rejected_cache = tmp_path / ".unitares" / _slot_filename(rejected_slot)
+    _seed_cache(
+        rejected_cache,
+        slot=rejected_slot,
+        prior_process=True,
+        prior_process_reason="server_rejected",
+    )
+    rej_out, rej_onboards = _serve(
+        tmp_path,
+        hook_payload={"session_id": rejected_slot, "source": "resume"},
+    )
+    assert rej_onboards == []
+    rej_ctx = _context(rej_out)
+    assert "Continue normally" not in rej_ctx
+    assert "Slot-scoped governance state is present" not in rej_ctx
+    assert "`start_session(force_new=true)` (raw fallback: `onboard(force_new=true)`)" in rej_ctx
+    assert f'parent_agent_id="{UUID}"' not in rej_ctx
 
 
 def _exported_pointer(env_file):

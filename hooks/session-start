@@ -340,11 +340,17 @@ COMPACT_MODE=0
 COMPACT_TTL_SECS="${UNITARES_HOOK_COMPACT_TTL:-3600}"
 if [[ -n "${WORKSPACE_CACHE}" && -f "${WORKSPACE_CACHE}" ]]; then
   CACHE_MTIME=$(python3 - "${WORKSPACE_CACHE}" <<'PY' 2>/dev/null || echo 0
+import json
 import os
 import sys
 
 try:
-    print(int(os.path.getmtime(sys.argv[1])))
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or data.get("prior_process") is True:
+        print(0)
+    else:
+        print(int(os.path.getmtime(sys.argv[1])))
 except Exception:
     print(0)
 PY
@@ -735,6 +741,13 @@ fi
 # mirror is written out complete rather than shadowed by an identity-less file.
 # Orchestrated anchors (ANCHOR_RESUME_ENABLED=1, e.g. Discord / dispatch_beam)
 # deliberately keep one identity across turns, so their cache stays usable.
+if [[ "${EAGER_SOURCE}" == "resume" && "${ANCHOR_RESUME_ENABLED}" != "1" ]]; then
+  # A resumed host session is a new process whose inherited binding is not
+  # active; never collapse its guidance to "Continue normally" or suppress it
+  # behind the earlier process's nudge marker (#453).
+  COMPACT_MODE=0
+  NUDGE_ALREADY_SHOWN=0
+fi
 if [[ "${EAGER_SOURCE}" == "resume" && "${ANCHOR_RESUME_ENABLED}" != "1" && -n "${EAGER_EXISTING}" ]]; then
   EAGER_INHERITED=$(python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
 import json
@@ -754,6 +767,41 @@ PY
       --workspace "${PWD}" --slot "${HOST_SESSION_ID}" --merge \
       --json "${EAGER_INHERITED}" >/dev/null 2>&1 || true
   fi
+fi
+INHERITED_PRIOR_UUID=""
+AUTHORITATIVE_PRIOR_PROCESS=0
+if [[ "${ANCHOR_RESUME_ENABLED}" != "1" && -z "${COMPACTION_CONTEXT}" && -n "${HOST_SESSION_ID}" ]]; then
+  PRIOR_STATE=$(python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _session_lookup import load_authoritative_session_for_hook
+
+data = load_authoritative_session_for_hook(".", sys.argv[2]) or {}
+if data.get("prior_process") is True:
+    reason = str(data.get("prior_process_reason") or "").strip()
+    uuid = str(data.get("uuid") or data.get("agent_uuid") or "").strip()
+    valid_uuid = bool(
+        re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+            r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            uuid,
+        )
+    )
+    print("1")
+    if valid_uuid and reason != "server_rejected":
+        print(uuid)
+PY
+)
+  if [[ "$(printf '%s\n' "${PRIOR_STATE}" | sed -n 1p)" == "1" ]]; then
+    AUTHORITATIVE_PRIOR_PROCESS=1
+    INHERITED_PRIOR_UUID="$(printf '%s\n' "${PRIOR_STATE}" | sed -n 2p)"
+  fi
+fi
+if [[ "${AUTHORITATIVE_PRIOR_PROCESS}" == "1" ]]; then
+  NUDGE_ALREADY_SHOWN=0
+  COMPACT_MODE=0
 fi
 if [[ ( "${EAGER_SOURCE}" == "startup" || "${EAGER_SOURCE}" == "clear" || "${EAGER_SOURCE}" == "fork" ) \
       && -n "${EAGER_EXISTING}" ]]; then
@@ -983,6 +1031,9 @@ calls, so call check_working_state / sync_state directly. Do NOT call
 start_session(force_new=true): it would mint a second identity for this same
 process. Lineage needs a new mint only for a real spawn or a handoff from an
 exited predecessor; then pass parent_agent_id (or spawn_reason=\"explicit\")."
+    elif [[ -n "${INHERITED_PRIOR_UUID}" ]]; then
+      IDENTITY_BLOCK="Identity attribution: this ${HOOK_HOST} session resumed an earlier process (UUID \`${INHERITED_PRIOR_UUID}\`) and has not bound its own identity yet; the cached binding is marked \`prior_process\` and is not active for this process.
+Before substantive work, bind as its successor with \`start_session(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\` (raw fallback: \`onboard(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\`); bare \`start_session(force_new=true)\` does not replace a \`prior_process\` slot cache. ${AUTO_ONBOARD_NOTE}"
     else
       IDENTITY_BLOCK="Identity attribution: bind this process before substantive work with
 \`start_session(force_new=true)\` (raw fallback: \`onboard(force_new=true)\`).
@@ -1002,9 +1053,14 @@ ${RECOVERY_GUIDANCE}"
 
   # Suppress the lineage hint on anchored sessions: it nudges force_new /
   # parent declaration, which contradicts resume-one-identity-per-anchor.
-  # Also suppressed once SessionStart has bound this process: the hint's
-  # start_session(force_new=true, parent_agent_id=...) would mint a second one.
-  if [[ "${ANCHOR_RESUME_ENABLED}" != "1" && -z "${EAGER_BOUND_UUID}" && -n "${WORKSPACE_LINEAGE_HINT}" ]]; then
+  # Also suppressed once SessionStart has bound this process, or when the
+  # authoritative slot cache is already an inherited prior_process binding
+  # named above (avoiding the contradictory bare-force_new co-location hint),
+  # unless an orchestrator explicitly supplied UNITARES_PARENT_AGENT_ID.
+  if [[ "${ANCHOR_RESUME_ENABLED}" != "1" \
+        && -z "${EAGER_BOUND_UUID}" \
+        && ( "${AUTHORITATIVE_PRIOR_PROCESS}" != "1" || -n "${ENV_PARENT_UUID}" ) \
+        && -n "${WORKSPACE_LINEAGE_HINT}" ]]; then
     CONTEXT="${CONTEXT}
 
 ${WORKSPACE_LINEAGE_HINT}"
