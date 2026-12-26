@@ -56,8 +56,14 @@ import sys
 import tempfile
 import time
 import uuid as uuid_mod
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    _fcntl = None  # type: ignore[assignment]
 
 # Required under `python3 -I`, which drops the script's directory from sys.path.
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -71,11 +77,13 @@ from _session_lookup import (  # noqa: E402
 from binding_activity import idle_hours, is_idle  # noqa: E402
 
 PENDING_PREFIX = ".agy-pending-notice-"
+PENDING_LOCK_NAME = ".agy-pending-notice.lock"
 HARNESS_BACKSTOP_ORIGIN = "harness_backstop"
 _SAFE_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
 _CSID_RE = re.compile(r"^[A-Za-z0-9:/._-]{1,200}$")
-_MAX_NOTICE_BYTES = 4096
+_MAX_NOTICE_BYTES = 16384
 _MAX_PROOF_BYTES = 65536
+_MAX_STEP0_LINE_BYTES = 2 * 1024 * 1024
 
 
 def _unitares_home_dir() -> Path:
@@ -94,7 +102,61 @@ def _safe_dir_ok(directory: Path) -> bool:
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    return _is_owned_by_current_uid(info)
+    if not _is_owned_by_current_uid(info):
+        return False
+    if info.st_mode & stat.S_IWOTH:
+        return False
+    try:
+        from stop_hook_event import _mode_and_owner_safe
+
+        return _mode_and_owner_safe(info, check_write_bits=True)
+    except Exception:
+        return not bool(info.st_mode & stat.S_IWGRP)
+
+
+@contextmanager
+def _pending_notice_lock(parent: Path, *, timeout_s: float = 2.0) -> Iterator[bool]:
+    """Serialize notice staging, claiming, clearing, and sweeping under ``parent``."""
+    if not _safe_dir_ok(parent):
+        yield False
+        return
+    if _fcntl is None:
+        yield True
+        return
+    lock_path = parent / PENDING_LOCK_NAME
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(str(lock_path), flags, 0o600)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
+            yield False
+            return
+        fchmod = getattr(os, "fchmod", None)
+        if callable(fchmod) and (info.st_mode & 0o077):
+            fchmod(fd, 0o600)
+        deadline = time.monotonic() + max(timeout_s, 0.05)
+        locked = False
+        while True:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.01)
+            except OSError:
+                break
+        yield locked
+    except OSError:
+        yield False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _canonical_uuid(value: Any) -> str:
@@ -186,11 +248,7 @@ def _is_pending_notice_artifact_name(name: str) -> bool:
     )
 
 
-def sweep_stale_pending_notices(*, now: float | None = None) -> int:
-    """Remove abandoned regular pending-notice files (and claim/tmp sidecars) older than ``idle_hours()``."""
-    base = _unitares_home_dir()
-    if not _safe_dir_ok(base):
-        return 0
+def _sweep_stale_pending_notices_unlocked(base: Path, *, now: float | None = None) -> int:
     cutoff = (time.time() if now is None else now) - max(idle_hours() * 3600.0, 60.0)
     removed = 0
     try:
@@ -213,6 +271,15 @@ def sweep_stale_pending_notices(*, now: float | None = None) -> int:
             except OSError:
                 pass
     return removed
+
+
+def sweep_stale_pending_notices(*, now: float | None = None) -> int:
+    """Remove abandoned regular pending-notice files (and claim/tmp sidecars) older than ``idle_hours()``."""
+    base = _unitares_home_dir()
+    with _pending_notice_lock(base) as locked:
+        if not locked:
+            return 0
+        return _sweep_stale_pending_notices_unlocked(base, now=now)
 
 
 def _load_active_backstop_binding(slot: str) -> tuple[str, str] | None:
@@ -289,6 +356,7 @@ def write_pending_notice(
     *,
     conversation_id: str = "",
     raw_stdin: str | None = None,
+    expected_uuid: str = "",
 ) -> bool:
     """Atomically stage a pending notice for a live ``harness_backstop`` slot."""
     if not isinstance(slot, str) or not slot.strip():
@@ -301,29 +369,20 @@ def write_pending_notice(
     )
     if not conv_clean:
         return False
+    expected_uuid_clean = ""
+    if isinstance(expected_uuid, str) and expected_uuid.strip():
+        expected_uuid_clean = _canonical_uuid(expected_uuid)
+        if not expected_uuid_clean:
+            return False
     binding = _load_active_backstop_binding(slot_clean)
     if binding is None:
         return False
     uuid_str, _csid = binding
+    if expected_uuid_clean and uuid_str.lower() != expected_uuid_clean.lower():
+        return False
     try:
         target = pending_notice_path(conv_clean)
     except ValueError:
-        return False
-    parent = target.parent
-    try:
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError:
-        return False
-    if not _safe_dir_ok(parent):
-        return False
-    sweep_stale_pending_notices()
-    try:
-        existing = os.lstat(target)
-        if not stat.S_ISREG(existing.st_mode) or not _is_owned_by_current_uid(existing):
-            return False
-    except FileNotFoundError:
-        pass
-    except OSError:
         return False
 
     payload = json.dumps(
@@ -335,31 +394,54 @@ def write_pending_notice(
         },
         separators=(",", ":"),
     ) + "\n"
+    if len(payload.encode("utf-8")) > _MAX_NOTICE_BYTES:
+        return False
 
-    tmp_path: str | None = None
+    parent = target.parent
     try:
-        fd, tmp_path = tempfile.mkstemp(
-            dir=str(parent),
-            prefix=target.name + ".tmp.",
-        )
-        fchmod = getattr(os, "fchmod", None)
-        if callable(fchmod):
-            fchmod(fd, 0o600)
-        elif tmp_path is not None:
-            os.chmod(tmp_path, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp_path, target)
-        tmp_path = None
-        return True
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError:
         return False
-    finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+    if not _safe_dir_ok(parent):
+        return False
+
+    with _pending_notice_lock(parent) as locked:
+        if not locked:
+            return False
+        _sweep_stale_pending_notices_unlocked(parent)
+        try:
+            existing = os.lstat(target)
+            if not stat.S_ISREG(existing.st_mode) or not _is_owned_by_current_uid(existing):
+                return False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+
+        tmp_path: str | None = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(
+                dir=str(parent),
+                prefix=target.name + ".tmp.",
+            )
+            fchmod = getattr(os, "fchmod", None)
+            if callable(fchmod):
+                fchmod(fd, 0o600)
+            elif tmp_path is not None:
+                os.chmod(tmp_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_path, target)
+            tmp_path = None
+            return True
+        except OSError:
+            return False
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
 
 def clear_pending_notice(
@@ -381,17 +463,23 @@ def clear_pending_notice(
         target = pending_notice_path(conv_clean)
     except ValueError:
         return False
-    try:
-        info = os.lstat(target)
-    except OSError:
+    parent = target.parent
+    if not _safe_dir_ok(parent):
         return False
-    if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
-        return False
-    try:
-        os.unlink(target)
-        return True
-    except OSError:
-        return False
+    with _pending_notice_lock(parent) as locked:
+        if not locked:
+            return False
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
+            return False
+        try:
+            os.unlink(target)
+            return True
+        except OSError:
+            return False
 
 
 def _candidate_transcript_paths(payload: dict[str, Any]) -> list[str]:
@@ -469,40 +557,74 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
     return False
 
 
+def _read_transcript_first_line(path: str) -> bytes | None:
+    """Read up to 2 MiB of the first line of a UID-owned regular transcript without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not _is_owned_by_current_uid(info):
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.readline(_MAX_STEP0_LINE_BYTES)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _payload_is_subagent(payload: dict[str, Any], conv_id: str) -> bool:
     for parent_key in ("parentConversationId", "parent_conversation_id"):
-        parent_cid = payload.get(parent_key)
-        if isinstance(parent_cid, str) and parent_cid.strip():
+        parent_val = payload.get(parent_key)
+        if (
+            parent_val is not None
+            and not isinstance(parent_val, bool)
+            and str(parent_val).strip()
+        ):
             return True
     if _has_trusted_brain_session_mismatch(payload, conv_id):
         return True
-    candidates = _candidate_transcript_paths(payload)
-    if candidates:
-        try:
-            from stop_hook_event import _is_subagent_first_line
 
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            for cand in candidates:
-                fd = -1
-                try:
-                    fd = os.open(cand, flags)
-                    info = os.fstat(fd)
-                    if stat.S_ISREG(info.st_mode) and _is_owned_by_current_uid(info):
-                        with os.fdopen(fd, "rb") as handle:
-                            fd = -1
-                            first_line = handle.readline(65536)
-                        if first_line and _is_subagent_first_line(first_line):
-                            return True
-                except OSError:
-                    continue
-                finally:
-                    if fd >= 0:
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
-        except Exception:
-            pass
+    norm_payload: dict[str, Any] = dict(payload)
+    if not norm_payload.get("artifactDirectoryPath") and isinstance(
+        norm_payload.get("artifact_directory_path"), str
+    ):
+        norm_payload["artifactDirectoryPath"] = norm_payload["artifact_directory_path"]
+
+    try:
+        from stop_hook_event import (
+            _agy_transcript_candidates,
+            _brain_session_mismatch,
+            _is_subagent_first_line,
+        )
+    except Exception:
+        return False
+
+    # Inspect explicit brain/<other_id> candidates first (filtered out for the
+    # driver by _agy_transcript_candidates when a child passes parent conv_id).
+    for cand in _candidate_transcript_paths(norm_payload):
+        parts = Path(cand).parts
+        real_parts = Path(os.path.realpath(cand)).parts
+        if _brain_session_mismatch(parts, conv_id) or _brain_session_mismatch(
+            real_parts, conv_id
+        ):
+            first_line = _read_transcript_first_line(cand)
+            if first_line and _is_subagent_first_line(first_line):
+                return True
+
+    # Share stop_hook_event's priority order (trusted app-data brain > brain-bound > other)
+    # and stop at the first readable regular transcript so a secondary transcript
+    # cannot suppress a legitimate driver notice.
+    for cand in _agy_transcript_candidates(norm_payload, conv_id):
+        first_line = _read_transcript_first_line(cand)
+        if first_line is not None:
+            return bool(first_line and _is_subagent_first_line(first_line))
     return False
 
 
@@ -586,7 +708,19 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
     if not slot:
         return {}
 
-    notice = _claim_and_read_notice(notice_path)
+    notice: dict[str, Any] | None = None
+    with _pending_notice_lock(notice_path.parent) as locked:
+        if not locked:
+            return {}
+        peeked = _open_read_regular_json(notice_path, max_bytes=_MAX_NOTICE_BYTES)
+        if not peeked:
+            return {}
+        # Preserve valid notices across mixed payload shapes (e.g. session_id
+        # added or omitted on one invocation changing _extract_slot).
+        if peeked.get("conversation_id") != conv_id or peeked.get("slot") != slot:
+            return {}
+        notice = _claim_and_read_notice(notice_path)
+
     if not notice:
         return {}
     if str(notice.get("onboard_origin") or "").strip() != HARNESS_BACKSTOP_ORIGIN:
@@ -632,6 +766,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slot", default="", help="Sanitized slot identifier.")
     parser.add_argument("--conversation-id", default="", help="Raw Antigravity conversationId.")
     parser.add_argument(
+        "--expected-uuid",
+        default="",
+        help="Optional bound UUID verified by Stop before staging.",
+    )
+    parser.add_argument(
         "--stdin",
         action="store_true",
         help="Read the hook JSON payload from stdin to extract the raw conversationId.",
@@ -644,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
             args.slot,
             conversation_id=args.conversation_id,
             raw_stdin=stdin_text,
+            expected_uuid=args.expected_uuid,
         )
         return 0
     if args.clear_pending:

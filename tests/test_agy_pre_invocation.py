@@ -826,7 +826,8 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
         )
         assert _pending_path(home_dir, cid).is_file()
 
-    # Subagent SessionStart carrying team:1 + parentConversationId must NOT clear team:1's notice.
+    # Subagent SessionStart carrying team:1 + parentConversationId must NOT clear team:1's notice
+    # AND must emit neutral {}\n (never leaking the parent's client_session_id proof token).
     res_sub_ss = subprocess.run(
         [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
         input=json.dumps(
@@ -844,6 +845,8 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
         check=False,
     )
     assert res_sub_ss.returncode == 0
+    assert res_sub_ss.stdout == "{}\n"
+    assert CSID_A not in res_sub_ss.stdout
     assert _pending_path(home_dir, "team:1").is_file()
 
     # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
@@ -922,3 +925,153 @@ def test_sweep_removes_stale_claim_and_tmp_sidecars_while_preserving_fresh_ones(
     assert not stale_tmp.exists()
     assert fresh_claim.is_file()
     assert unrelated.is_file()
+
+
+def test_review_round2_symlink_dir_clear_oversized_step0_mixed_payloads_and_priority(tmp_path):
+    """Covers symlinked/world-writable ~/.unitares on clear, >64KiB step-0 SYSTEM_MESSAGE,
+    mixed session_id/conversationId payload preservation, trusted transcript priority,
+    non-string parentConversationId, and expected_uuid mismatch refusal."""
+    home_dir = tmp_path / "home"
+    ws = tmp_path / "ws"
+    home_dir.mkdir()
+    ws.mkdir()
+
+    # 1) Symlinked ~/.unitares directory: clear_pending_notice must refuse without unlinking target.
+    sym_home = tmp_path / "sym_home"
+    sym_home.mkdir()
+    outside_dir = tmp_path / "outside_unitares"
+    outside_dir.mkdir(mode=0o700)
+    (sym_home / ".unitares").symlink_to(outside_dir)
+    victim = _pending_path(Path(tmp_path / "dummy"), "conv-sym-dir")
+    victim_in_outside = outside_dir / victim.name
+    victim_in_outside.write_text("{}", encoding="utf-8")
+    victim_in_outside.chmod(0o600)
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--clear-pending",
+            "--slot=conv-sym-dir",
+            "--conversation-id=conv-sym-dir",
+        ],
+        env=_base_env(sym_home, ws),
+        check=True,
+    )
+    assert victim_in_outside.is_file(), "clear_pending_notice must not follow symlinked ~/.unitares"
+
+    # World-writable ~/.unitares directory is also refused on clear.
+    ww_home = tmp_path / "ww_home"
+    ww_unitares = ww_home / ".unitares"
+    ww_unitares.mkdir(parents=True)
+    ww_notice = _pending_path(ww_home, "conv-ww")
+    ww_notice.write_text("{}", encoding="utf-8")
+    ww_notice.chmod(0o600)
+    ww_unitares.chmod(0o777)
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(HELPER),
+                "--clear-pending",
+                "--slot=conv-ww",
+                "--conversation-id=conv-ww",
+            ],
+            env=_base_env(ww_home, ws),
+            check=True,
+        )
+        assert ww_notice.is_file(), "clear_pending_notice must refuse world-writable ~/.unitares"
+    finally:
+        ww_unitares.chmod(0o700)
+
+    # 2) Oversized (>64 KiB) step-0 SYSTEM_MESSAGE where "text" precedes "type": "SYSTEM_MESSAGE",
+    # and non-string parentConversationId.
+    conv_big = "conv-oversized-step0"
+    _write_proof_cache(home_dir, conv_big, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+    subprocess.run(
+        [sys.executable, "-I", str(HELPER), "--write-pending", f"--slot={conv_big}", f"--conversation-id={conv_big}"],
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    notice_big = _pending_path(home_dir, conv_big)
+    assert notice_big.is_file()
+
+    big_sub_transcript = tmp_path / "big-sub.jsonl"
+    big_line = json.dumps({"step_index": 0, "text": "a" * 70000, "type": "SYSTEM_MESSAGE"})
+    assert len(big_line.encode("utf-8")) > 65536
+    big_sub_transcript.write_text(big_line + "\n", encoding="utf-8")
+
+    res_big_sub = _run_pre_invocation(
+        {"conversationId": conv_big, "transcriptPath": str(big_sub_transcript)},
+        home_dir=home_dir,
+        ws=ws,
+    )
+    assert res_big_sub.stdout == "{}\n"
+    assert notice_big.is_file(), ">64 KiB step-0 SYSTEM_MESSAGE must still classify as subagent"
+
+    res_int_parent = _run_pre_invocation(
+        {"conversationId": conv_big, "parentConversationId": 12345},
+        home_dir=home_dir,
+        ws=ws,
+    )
+    assert res_int_parent.stdout == "{}\n"
+    assert notice_big.is_file()
+
+    # Trusted primary driver transcript (step-0 USER_INPUT) takes priority over a stale secondary transcriptPath.
+    trusted_logs = home_dir / ".gemini" / "antigravity-cli" / "brain" / conv_big / ".system_generated" / "logs"
+    trusted_logs.mkdir(parents=True)
+    (trusted_logs / "transcript.jsonl").write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "text": "driver"}) + "\n",
+        encoding="utf-8",
+    )
+    res_driver = _run_pre_invocation(
+        {
+            "conversationId": conv_big,
+            "artifactDirectoryPath": str(trusted_logs.parent.parent),
+            "transcriptPath": str(big_sub_transcript),
+        },
+        home_dir=home_dir,
+        ws=ws,
+    )
+    assert UUID_A in json.loads(res_driver.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert not notice_big.exists()
+
+    # 3) Mixed payload shape: notice staged for {"conversationId": "team:1"} (slot="team_1") is NOT
+    # destroyed by an invocation carrying {"conversationId": "team:1", "session_id": "team:1"} (slot="team:1").
+    _write_proof_cache(home_dir, "team_1", uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+    subprocess.run(
+        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot=team_1", "--conversation-id=team:1"],
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    mixed_notice = _pending_path(home_dir, "team:1")
+    assert mixed_notice.is_file()
+
+    res_mismatch_shape = _run_pre_invocation(
+        {"conversationId": "team:1", "session_id": "team:1"},
+        home_dir=home_dir,
+        ws=ws,
+    )
+    assert res_mismatch_shape.stdout == "{}\n"
+    assert mixed_notice.is_file(), "mismatched slot shape must not destroy pending notice"
+
+    res_match_shape = _run_pre_invocation({"conversationId": "team:1"}, home_dir=home_dir, ws=ws)
+    assert UUID_A in json.loads(res_match_shape.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert not mixed_notice.exists()
+
+    # 4) --expected-uuid mismatch skips staging (competing writer protection).
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot=team_1",
+            "--conversation-id=team:1",
+            f"--expected-uuid={UUID_B}",
+        ],
+        env=_base_env(home_dir, ws),
+        check=True,
+    )
+    assert not mixed_notice.exists()

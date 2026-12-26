@@ -428,11 +428,11 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
   _AGY_UUID_RE='^[0-9a-fA-F-]{36}$'
   _AGY_CSID_RE='^[A-Za-z0-9:/._-]{1,200}$'
   if [[ "${HOOK_HOST}" == "agy" \
+        && "${AGY_IS_SUBAGENT:-false}" != "True" \
+        && "${AGY_IS_SUBAGENT:-false}" != "true" \
         && "${UUID:-}" =~ $_AGY_UUID_RE \
         && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
     if [[ -n "${RAW_SLOT:-}" \
-          && "${AGY_IS_SUBAGENT:-false}" != "True" \
-          && "${AGY_IS_SUBAGENT:-false}" != "true" \
           && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
           && compgen -G "${HOME}/.unitares/.agy-pending-notice-*.json" >/dev/null; then
       printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
@@ -455,11 +455,13 @@ if [[ "${HOOK_HOST}" == "agy" \
       && "${ANCHOR_BIND_TRIED:-0}" == "1" \
       && "${ANCHOR_RESUME_ENABLED:-0}" != "1" \
       && -n "${CSID:-}" \
+      && -n "${UUID:-}" \
       && -n "${RAW_SLOT:-}" \
       && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
   printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
     --write-pending \
     --slot="${RAW_SLOT}" \
+    --expected-uuid="${UUID}" \
     --stdin >/dev/null 2>&1 || true
 fi
 
