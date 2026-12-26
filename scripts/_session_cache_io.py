@@ -1252,20 +1252,11 @@ def clear_session_cache(
                 mirror_valid=False,
             )
         if locked_home is not None:
-            try:
-                advance_cache_generation_unlocked(locked_home)
-                advance_clear_generation_unlocked(locked_home)
-            except OSError:
-                pass
-            try:
-                locked_home.unlink(missing_ok=True)
-            except OSError:
-                pass
+            advance_cache_generation_unlocked(locked_home)
+            advance_clear_generation_unlocked(locked_home)
+            locked_home.unlink(missing_ok=True)
         advance_cache_generation_unlocked(path)
-        try:
-            advance_clear_generation_unlocked(path)
-        except OSError:
-            pass
+        advance_clear_generation_unlocked(path)
         path.unlink(missing_ok=True)
         if on_cleared_locked is not None:
             on_cleared_locked()

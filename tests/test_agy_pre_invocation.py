@@ -829,34 +829,17 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
         )
         assert _pending_path(home_dir, cid).is_file()
 
-    # On a legacy cache without host_session_id, competing pending notices for the same
-    # sanitized slot are ambiguous and must fail closed without leaking CSID_A or unlinking.
-    for competing_cid in ("team:1", "team/1"):
-        res_ambig_ss = subprocess.run(
+    def _ss(cid: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
-            input=json.dumps({"conversationId": competing_cid, "workspacePaths": [str(ws)]}),
-            env=_base_env(home_dir, ws),
-            cwd=str(ws),
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+            input=json.dumps({"conversationId": cid, "workspacePaths": [str(ws)]}),
+            env=_base_env(home_dir, ws), cwd=str(ws), capture_output=True, text=True, timeout=15,
         )
-        assert res_ambig_ss.returncode == 0
-        assert res_ambig_ss.stdout == "{}\n"
-        assert CSID_A not in res_ambig_ss.stdout
-        assert _pending_path(home_dir, competing_cid).is_file()
 
-    # Bind authoritative host_session_id="team:1" onto shared_slot while keeping all three
-    # sibling notice files on disk to verify exact per-conversation notice unlinking.
-    _write_proof_cache(
-        home_dir,
-        shared_slot,
-        uuid_str=UUID_A,
-        csid=CSID_A,
-        origin="harness_backstop",
-        host_session_id="team:1",
-    )
+    for cid in ("team:1", "team/1"):
+        r_amb = _ss(cid)
+        assert r_amb.returncode == 0 and r_amb.stdout == "{}\n" and _pending_path(home_dir, cid).is_file()
+    _write_proof_cache(home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop", host_session_id="team:1")
 
     # Subagent SessionStart carrying team:1 + parentConversationId must NOT clear team:1's notice
     # AND must emit neutral {}\n (never leaking the parent's client_session_id proof token).
@@ -930,21 +913,8 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
             assert res_sub_brain_pre.stdout == "{}\n"
             assert _pending_path(home_dir, "team:1").is_file()
 
-    # Colliding conversation team/1 cannot read or clear team:1's slot while owned by team:1.
-    res_other_owner_ss = subprocess.run(
-        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
-        input=json.dumps({"conversationId": "team/1", "workspacePaths": [str(ws)]}),
-        env=_base_env(home_dir, ws),
-        cwd=str(ws),
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_other_owner_ss.returncode == 0
-    assert res_other_owner_ss.stdout == "{}\n"
-    assert CSID_A not in res_other_owner_ss.stdout
-    assert _pending_path(home_dir, "team/1").is_file()
+    r_other = _ss("team/1")
+    assert r_other.returncode == 0 and r_other.stdout == "{}\n" and _pending_path(home_dir, "team/1").is_file()
 
     # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
     res_colon_ss = subprocess.run(
@@ -964,14 +934,7 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
     assert _pending_path(home_dir, "team_1").is_file()
 
     # Top-level SessionStart for team/1 (STOP_HOST_SESSION_ID=='') removes ONLY team/1's notice; team_1 remains.
-    _write_proof_cache(
-        home_dir,
-        shared_slot,
-        uuid_str=UUID_A,
-        csid=CSID_A,
-        origin="harness_backstop",
-        host_session_id="team/1",
-    )
+    _write_proof_cache(home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop", host_session_id="team/1")
     res_slash_ss = subprocess.run(
         [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
         input=json.dumps({"conversationId": "team/1", "workspacePaths": [str(ws)]}),

@@ -2156,6 +2156,9 @@ def _coerce_command_metadata(raw:Mapping[str,Any]|str|list[str],*,cwd:str|None=N
   raw_launch_ts=raw.get('launch_ts')
   if isinstance(raw_launch_ts,(int,float)) and(not isinstance(raw_launch_ts,bool)):
     out_meta['launch_ts']=float(raw_launch_ts)
+  raw_effective_cwd=raw.get('effective_cwd') or raw.get('_eff_cwd')
+  if isinstance(raw_effective_cwd,str) and raw_effective_cwd.strip().startswith('/'):
+    out_meta['effective_cwd']=os.path.normpath(raw_effective_cwd.strip())
   return out_meta
 
 def _parse_counts(clean_output:str)->tuple[dict[str,int|None],int]:
@@ -5898,6 +5901,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             invocations.clear()
             pending_tasks.clear()
           pending_batch={}
+          pending_edit_batch={}
           pending_onboard_batch={}
           pending_gov_batch={}
       if not pending_batch and(not pending_edit_batch) and(not _has_binding_ob(pending_onboard_batch)) and(not pending_gov_batch) and(abs_end>processed_end):
@@ -6251,7 +6255,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         continue
       if bind_ts is not None and isinstance(bg_launch_ts,(int,float)) and(not isinstance(bg_launch_ts,bool)) and(float(bg_launch_ts)>=bind_ts):
         ever_active_under_target=True
-      has_open_planner_batch=bool(pending_batch or pending_onboard_batch or pending_gov_batch)
+      has_open_planner_batch=bool(pending_batch or pending_edit_batch or pending_onboard_batch or pending_gov_batch)
       bg_cursor_start=min(abs_start,batch_planner_start) if has_open_planner_batch else abs_start
       bg_pre_state=dict(batch_pre_state) if has_open_planner_batch else {'awaiting_in_delta_bind':awaiting_in_delta_bind,'last_target_bind_ts':last_target_bind_ts,'seen_bound_uuid':seen_bound_uuid,'foreign_tainted':foreign_tainted,'scan_incomplete':scan_incomplete,'turn_noid_occ':dict(turn_noid_occ),'turn_noid_fp':cur_noid_tfp,'agy_user_turn_ord':agy_user_turn_ord,'dirty_test_shas':list(agy_dirty_test_shas[-64:]),'post_in_tx_bind':bool((target_bind_batch_id>0 or prior_in_tx_bind) and(not foreign_tainted))}
       bg_raw_meta=cmd_meta
@@ -6266,6 +6270,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       invocations.clear()
       pending_tasks.clear()
     pending_batch={}
+    pending_edit_batch={}
     pending_onboard_batch={}
     pending_gov_batch={}
     generic_idx=0
@@ -6273,7 +6278,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     expect_stepless_batch=False
     if abs_end>processed_end:
       processed_end=abs_end
-  hold_incomplete_batch=bool(_has_binding_ob(pending_onboard_batch) or(bool(target_client_session_id) and(not foreign_tainted) and bool(pending_gov_batch)) or(not awaiting_in_delta_bind and pending_batch))
+  hold_incomplete_batch=bool(_has_binding_ob(pending_onboard_batch) or(bool(target_client_session_id) and(not foreign_tainted) and bool(pending_gov_batch)) or(not awaiting_in_delta_bind and bool(pending_batch or pending_edit_batch)))
   if rem_agy_cold_spans:
     final_offset=prev_offset
   elif unresolved_name_ob_offset is not None:

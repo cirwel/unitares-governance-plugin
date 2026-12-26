@@ -377,6 +377,8 @@ def _scan_outer_env(d_env):
     if (
         d_env.get("isError") is True
         or d_env.get("is_error") is True
+        or c_env.get("isError") is True
+        or c_env.get("is_error") is True
         or d_env.get("refused") is True
         or c_env.get("refused") is True
         or d_env.get("success") is False
@@ -551,6 +553,13 @@ resp = _cand_dicts[0]
 canonical = resp.get("raw_governance")
 if not isinstance(canonical, dict):
     canonical = {}
+if (
+    resp.get("isError") is True
+    or resp.get("is_error") is True
+    or canonical.get("isError") is True
+    or canonical.get("is_error") is True
+):
+    _skip("outer_envelope_failed")
 
 response_success = resp.get("success")
 if response_success is None:
@@ -718,6 +727,12 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and _spawn_reason in {"explicit", "compaction"}
         and not _host_subagent_event
     )
+    _idle_unmarked_replacement = (
+        _slot_idle_post
+        and not _resumed
+        and _spawn_reason not in {"subagent", "dispatch", "dialectic_reviewer"}
+        and not _host_subagent_event
+    )
     _evicted_owner_fresh_mint = (
         _slot_is_server_rejected
         and _positive_mint
@@ -725,7 +740,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and _spawn_reason in {"", "new_session"}
         and not _host_subagent_event
     )
-    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint):
+    if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint or _idle_unmarked_replacement):
         _is_child_reason = _spawn_reason in {"dispatch", "dialectic_reviewer"}
         _is_live_deliberate = (
             _existing.get("prior_process") is not True
