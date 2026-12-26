@@ -1107,7 +1107,9 @@ def clear_session_cache(
         authority_path=authority_path,
     ) as (locked_home, _home_error):
         if owner_guard is not None:
-            conflict_owner = owner_guard(locked_home, path)
+            auth_primary = path if home_is_primary else locked_home
+            secondary_mirror = (locked_home if locked_home is not None else path) if home_is_primary else path
+            conflict_owner = owner_guard(auth_primary, secondary_mirror)
             if conflict_owner:
                 return conflict_owner
         if authority_path is not None and home_cache_path is not None:

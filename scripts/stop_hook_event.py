@@ -3747,17 +3747,25 @@ def _recover_agy_identity_with_status(
         cur_slot=_strict_str_id(current.get("slot"))
         try:
             try:
-                from _session_lookup import _slot_filename as _agy_slot_fn
+                from _session_lookup import (
+                    _has_matching_agy_pending_notice as _agy_has_notice,
+                    _slot_filename as _agy_slot_fn,
+                )
             except ModuleNotFoundError:
-                from scripts._session_lookup import _slot_filename as _agy_slot_fn
+                from scripts._session_lookup import (
+                    _has_matching_agy_pending_notice as _agy_has_notice,
+                    _slot_filename as _agy_slot_fn,
+                )
         except Exception:
-            _agy_slot_fn=lambda s:str(s or "")  # noqa: E731
-        req_owner_id=raw_conv_id or slot_clean
-        has_legacy_slot_mismatch=bool(
+            _agy_slot_fn = lambda s: str(s or "")  # noqa: E731
+            _agy_has_notice = lambda *_a: False  # noqa: E731
+        req_owner_id = raw_conv_id or slot_clean
+        has_legacy_slot_mismatch = bool(
             not cur_hsid
             and cur_slot
             and req_owner_id
             and (cur_slot != req_owner_id or "_" in cur_slot or len(cur_slot) >= 64)
+            and not (raw_conv_id and state_uuid and _agy_has_notice(raw_conv_id, cur_slot, state_uuid))
             and _agy_slot_fn(cur_slot) == _agy_slot_fn(slot_clean)
         )
         has_owner_mismatch=bool((cur_hsid and raw_conv_id and cur_hsid!=raw_conv_id)or has_legacy_slot_mismatch)

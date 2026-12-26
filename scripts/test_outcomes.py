@@ -5176,12 +5176,23 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     return invocations,_with_agy_disabled_meta(ret_agy_state)
 
 def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Mapping[str,Any],host:str,home:Path,agent_uuid:str,client_session_id:str,deadline:float|None=None,apply_ledger_immediately:bool=False,skip_watermark_only:bool=False,)->dict[str,Any]|None:
-    raw_expected_sid=""
-    if host=="agy":
-        resolved_raw_agy=_resolve_agy_raw_session_id_for_slot(payload,slot)
+    raw_expected_sid = ""
+    if host == "agy":
+        resolved_raw_agy = _resolve_agy_raw_session_id_for_slot(payload, slot)
         if resolved_raw_agy is None:
             return None
-        raw_expected_sid=resolved_raw_agy
+        raw_expected_sid = resolved_raw_agy
+    elif host == "codex":
+        if _has_conflicting_agy_slot_ids(payload):
+            return None
+        raw_cdx_sid = payload.get("session_id")
+        cdx_sid_clean = raw_cdx_sid.strip() if isinstance(raw_cdx_sid, str) and raw_cdx_sid.strip() else ""
+        if cdx_sid_clean:
+            if cdx_sid_clean != slot and _slot_filename(cdx_sid_clean) != _slot_filename(slot):
+                return None
+            raw_expected_sid = cdx_sid_clean
+        else:
+            raw_expected_sid = slot
     binding_ok,bind_ts,bind_tag,home_cache_gen=_slot_home_binding_metadata(home=home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=raw_expected_sid,host=host,)
     if not binding_ok:
         return{"stale_binding":True}
@@ -5287,24 +5298,39 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
         _append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict={"emit":"none","kind":"scan_incomplete","suppress_reason":"scan_incomplete","dropped_commands":scan_inc_withheld,},)
     if ft_withheld>0:
         _append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict={"emit":"none","kind":"foreign_tainted","suppress_reason":"foreign_slot_binding_taint","dropped_commands":ft_withheld,},)
+    rewind_targets: set[int] = set()
+    rewound_budget_off: int | None = None
     if budget_hit:
-        collector_offset=int(next_state.get("offset",0)or 0)
+        collector_offset = int(next_state.get("offset", 0) or 0)
         if unclassified_starts:
-            rewound_budget_off=min(collector_offset,min(unclassified_starts))
+            rewound_budget_off = min(collector_offset, min(unclassified_starts))
         else:
-            rewound_budget_off=max(prev_offset,last_classified_end)
-        next_state["offset"]=rewound_budget_off
-        next_state["cursor_prefix_sha256"]=_recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=home,offset=rewound_budget_off)
-        if unclassified_keys and isinstance(next_state.get("completed"),list):
-            next_state["completed"]=[k for k in next_state["completed"]if k not in unclassified_keys]
-    rewind_prefix_shas:dict[int,str]={}
+            rewound_budget_off = max(prev_offset, last_classified_end)
+        next_state["offset"] = rewound_budget_off
+        if rewound_budget_off > 0:
+            rewind_targets.add(rewound_budget_off)
+        if unclassified_keys and isinstance(next_state.get("completed"), list):
+            next_state["completed"] = [
+                k for k in next_state["completed"] if k not in unclassified_keys
+            ]
     if emittable:
-        cand_rewind_offs={prev_offset}
-        for em_inv,_em_v in emittable:
-            if isinstance(em_inv.get("cursor_start"),int):
-                cand_rewind_offs.add(int(em_inv["cursor_start"]))
-        for r_off in cand_rewind_offs:
-            rewind_prefix_shas[r_off]=_recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=home,offset=r_off)
+        if prev_offset > 0:
+            rewind_targets.add(prev_offset)
+        for em_inv, _em_v in emittable[-MAX_POSTS_PER_STOP:]:
+            if isinstance(em_inv.get("cursor_start"), int) and int(em_inv["cursor_start"]) > 0:
+                rewind_targets.add(int(em_inv["cursor_start"]))
+    rewind_prefix_shas = _recompute_prefix_shas_for_rewinds(
+        payload,
+        slot=slot,
+        host=host,
+        home=home,
+        offsets=rewind_targets,
+        deadline=deadline,
+    )
+    if prev_offset <= 0:
+        rewind_prefix_shas.setdefault(0, "")
+    if rewound_budget_off is not None:
+        next_state["cursor_prefix_sha256"] = rewind_prefix_shas.get(rewound_budget_off, "")
     next_state["slot_hash"]=slot_digest
     next_state["identity_hash"]=identity_digest
     next_state["logged_post_failures"]=logged_post_failures
@@ -5394,39 +5420,94 @@ def _sender_accepts_timeout(fn:Callable[...,Any])->bool:
 def _disabled_marker_path(c_path:Path)->Path:
     return c_path.parent/f"{c_path.name}.disabled"
 
-def _recompute_prefix_sha_for_rewind(payload:Mapping[str,Any],*,slot:str,host:str,home:Path,offset:int,)->str:
-    """Compute ``cursor_prefix_sha256`` at ``offset`` so cursor rewinds still detect rewrites."""
-    if offset<=0:
-        return ""
-    fd:int|None=None
+def _recompute_prefix_shas_for_rewinds(
+    payload: Mapping[str, Any],
+    *,
+    slot: str,
+    host: str,
+    home: Path,
+    offsets: set[int],
+    deadline: float | None = None,
+) -> dict[int, str]:
+    """Compute ``cursor_prefix_sha256`` for ``offsets`` in one streaming pass."""
+    positive = sorted(o for o in offsets if isinstance(o, int) and o > 0)
+    out: dict[int, str] = {0: ""} if 0 in offsets else {}
+    if not positive:
+        return out
+    fd: int | None = None
     try:
-        if host=="codex":
-            if payload.get("session_id")!=slot:
-                return ""
-            t_path=payload.get("transcript_path")
-            if not isinstance(t_path,str)or not t_path:
-                return ""
-            fd=_open_trusted_codex_jsonl_fd(t_path,home=home)
-        elif host=="agy":
-            raw_sess_id=_resolve_agy_raw_session_id_for_slot(payload,slot)
+        if host == "codex":
+            raw_p_sid = payload.get("session_id")
+            p_sid = raw_p_sid.strip() if isinstance(raw_p_sid, str) else ""
+            if p_sid and p_sid != slot and _slot_filename(p_sid) != _slot_filename(slot):
+                return out
+            t_path = payload.get("transcript_path")
+            if not isinstance(t_path, str) or not t_path:
+                return out
+            fd = _open_trusted_codex_jsonl_fd(t_path, home=home)
+        elif host == "agy":
+            raw_sess_id = _resolve_agy_raw_session_id_for_slot(payload, slot)
             if raw_sess_id is None:
-                return ""
-            for cand in _agy_transcript_candidates(payload,raw_sess_id,require_slot_bound=True):
-                opened=_open_regular_transcript_fd(cand,check_write_bits=True)
+                return out
+            for cand in _agy_transcript_candidates(payload, raw_sess_id, require_slot_bound=True):
+                opened = _open_regular_transcript_fd(cand, check_write_bits=True)
                 if opened is not None:
-                    fd=opened
+                    fd = opened
                     break
         if fd is None:
-            return ""
-        return _fd_prefix_sha256(fd,offset)
+            return out
+        small = [o for o in positive if o <= _MAX_PREFIX_HASH_BYTES]
+        large = [o for o in positive if o > _MAX_PREFIX_HASH_BYTES]
+        if small:
+            max_small = small[-1]
+            hasher = hashlib.sha256()
+            pos = 0
+            idx = 0
+            saw = False
+            while pos < max_small and idx < len(small):
+                if deadline is not None and time.monotonic() >= deadline:
+                    return out
+                next_target = small[idx]
+                step = min(65536, next_target - pos)
+                chunk = _read_range(fd, pos, pos + step)
+                if not chunk:
+                    break
+                saw = True
+                hasher.update(chunk)
+                pos += len(chunk)
+                while idx < len(small) and pos == small[idx]:
+                    out[small[idx]] = hasher.copy().hexdigest()[:32] if saw else ""
+                    idx += 1
+                if len(chunk) < step:
+                    break
+        for big_off in large:
+            if deadline is not None and time.monotonic() >= deadline:
+                return out
+            out[big_off] = _fd_prefix_sha256(fd, big_off)
+        return out
     except OSError:
-        return ""
+        return out
     finally:
         if fd is not None:
             try:
                 os.close(fd)
             except OSError:
                 pass
+
+
+def _recompute_prefix_sha_for_rewind(
+    payload: Mapping[str, Any],
+    *,
+    slot: str,
+    host: str,
+    home: Path,
+    offset: int,
+) -> str:
+    if offset <= 0:
+        return ""
+    return _recompute_prefix_shas_for_rewinds(
+        payload, slot=slot, host=host, home=home, offsets={offset}
+    ).get(offset, "")
 
 def _probe_disabled_transcript_fingerprint(payload:Mapping[str,Any],*,slot:str,host:str,home:Path,)->tuple[int,int,int,str]|None:
     """Stat and hash the last <=4 KiB of the trusted transcript without cursor lock."""

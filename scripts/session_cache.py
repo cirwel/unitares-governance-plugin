@@ -369,11 +369,21 @@ def cmd_set(args: argparse.Namespace) -> int:
         prev_hsid=str(existing.get("host_session_id")or "").strip()
         prev_slot=str(existing.get("slot")or "").strip()
         req_slot=(slot or "").strip()
-        incoming_has_bound_at="bound_at" in payload
-        incoming_has_hsid="host_session_id" in payload
-        incoming_hsid=str(payload.get("host_session_id")or "").strip()
-        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and req_slot and prev_slot!=req_slot and _slot_filename(prev_slot)==_slot_filename(req_slot))
-        has_owner_collision=bool((prev_hsid and incoming_hsid and incoming_hsid!=prev_hsid)or has_legacy_slot_collision)
+        incoming_has_bound_at = "bound_at" in payload
+        incoming_has_hsid = "host_session_id" in payload
+        incoming_hsid = str(payload.get("host_session_id") or "").strip()
+        eff_incoming_owner = incoming_hsid or req_slot
+        has_legacy_slot_collision = bool(
+            not prev_hsid
+            and prev_slot
+            and req_slot
+            and prev_slot != req_slot
+            and _slot_filename(prev_slot) == _slot_filename(req_slot)
+        )
+        has_owner_collision = bool(
+            (prev_hsid and eff_incoming_owner and eff_incoming_owner != prev_hsid)
+            or has_legacy_slot_collision
+        )
         if(args.merge and has_owner_collision and not prev_inactive and prev_uuid and prev_csid):
             slot_is_idle=False
             check_slot=prev_slot or req_slot
@@ -400,19 +410,27 @@ def cmd_set(args: argparse.Namespace) -> int:
                 prev_inactive=False
                 prev_hsid=""
                 prev_slot=""
-            new_u_probe=str(payload.get("uuid")or "").strip()
-            new_c_probe=str(payload.get("client_session_id")or "").strip()
-            if(not incoming_has_hsid and prev_hsid and((new_u_probe and new_u_probe!=prev_uuid)or(new_c_probe and new_c_probe!=prev_csid))):
-                existing.pop("host_session_id",None)
-                # Auto-migrate v1 legacy tokens during merge: a pre-existing
-                # slot file from before S11/S20 may carry a real continuity_token
-                # at rest. Without this strip, the token-rejection check below
-                # would fire on every merge against such a cache and brick
-                # callers like the post-edit auto-checkin stamp (errors swallowed
-                # via `|| true`). The strip is one-way: we never re-introduce a
-                # legacy token; we only let new writes (whose own continuity_token
-                # is checked below) succeed. Stderr breadcrumb keeps the
-                # migration legible per axiom #14.
+            new_u_probe = str(payload.get("uuid") or "").strip()
+            new_c_probe = str(payload.get("client_session_id") or "").strip()
+            if (
+                not incoming_has_hsid
+                and prev_hsid
+                and not eff_incoming_owner
+                and (
+                    (new_u_probe and new_u_probe != prev_uuid)
+                    or (new_c_probe and new_c_probe != prev_csid)
+                )
+            ):
+                existing.pop("host_session_id", None)
+            # Auto-migrate v1 legacy tokens during merge: a pre-existing
+            # slot file from before S11/S20 may carry a real continuity_token
+            # at rest. Without this strip, the token-rejection check below
+            # would fire on every merge against such a cache and brick
+            # callers like the post-edit auto-checkin stamp (errors swallowed
+            # via `|| true`). The strip is one-way: we never re-introduce a
+            # legacy token; we only let new writes (whose own continuity_token
+            # is checked below) succeed. Stderr breadcrumb keeps the
+            # migration legible per axiom #14.
             stale_token = existing.get("continuity_token")
             if isinstance(stale_token, str) and stale_token.strip():
                 existing.pop("continuity_token", None)

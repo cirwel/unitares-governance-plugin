@@ -464,6 +464,9 @@ def run_onboard(
         cur_slot = str(cur_cache.get("slot") or "").strip()
         req_slot = (slot or "").strip()
         is_agy_harness = (host_harness or "").strip().casefold() in ("antigravity", "agy")
+        is_codex_fallback_slot = cur_slot.startswith(
+            ("codex-thread_id-", "codex-conversation_id-", "codex-transcript_path-")
+        )
         if cur_hsid:
             if clean_req_hsid:
                 if cur_hsid == clean_req_hsid:
@@ -474,7 +477,7 @@ def run_onboard(
         elif cur_slot and (
             (clean_req_hsid and cur_slot != clean_req_hsid)
             or (is_agy_harness and ("_" in cur_slot or len(cur_slot) >= 64))
-            or (not clean_req_hsid and has_hook_harness and not force_new)
+            or (not clean_req_hsid and not is_codex_fallback_slot and has_hook_harness and not force_new)
             or (req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot))
         ):
             owner_id = cur_slot
@@ -632,10 +635,13 @@ def run_onboard(
             "status": "onboard_superseded",
             "error": "session cache changed while onboarding; newer local state preserved",
         }
-    post_tx_collision = _is_active_slot_collision(new_cache)
-    if post_tx_collision:
-        return {"status": "slot_collision", "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
-        }
+    if not committed_fresh_identity:
+        post_tx_collision = _is_active_slot_collision(new_cache)
+        if post_tx_collision:
+            return {
+                "status": "slot_collision",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
+            }
 
     result = {
         "status": "ok",

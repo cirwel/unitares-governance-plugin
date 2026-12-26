@@ -119,6 +119,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -243,14 +244,14 @@ def _stamp_model(data: dict, suffix: str, updated: dict) -> bool:
     return True
 
 
-    # Attribution-relevant tools whose server schemas accept client_session_id
-    # (all inherit AgentIdentityMixin), plus their friendly-workflow aliases.
-    # Deliberately EXCLUDES every identity-minting/resuming/binding tool from the
-    # general slot-cache injector. onboard/start_session have a narrower anchored
-    # exception below: inject UNITARES_CLIENT_SESSION_ID only when force_new is
-    # absent. identity/bind_session remain excluded because injecting proof there
-    # would silently flip assert/bind semantics (council finding 2026-06-12).
-    # Also excludes any tool not verified against the server schemas.
+# Attribution-relevant tools whose server schemas accept client_session_id
+# (all inherit AgentIdentityMixin), plus their friendly-workflow aliases.
+# Deliberately EXCLUDES every identity-minting/resuming/binding tool from the
+# general slot-cache injector. onboard/start_session have a narrower anchored
+# exception below: inject UNITARES_CLIENT_SESSION_ID only when force_new is
+# absent. identity/bind_session remain excluded because injecting proof there
+# would silently flip assert/bind semantics (council finding 2026-06-12).
+# Also excludes any tool not verified against the server schemas.
 INJECT_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
