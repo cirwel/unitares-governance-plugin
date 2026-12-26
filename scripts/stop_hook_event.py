@@ -192,9 +192,9 @@ def _provenance_identifier(
     return ""
 
 
-    # Claude Stop payloads carry no model field, but the host records the model on
-    # every assistant entry of its transcript. The newest entries are at the end, so
-    # only a bounded tail is read: this runs once per turn.
+# Claude Stop payloads carry no model field, but the host records the model on
+# every assistant entry of its transcript. The newest entries are at the end, so
+# only a bounded tail is read: this runs once per turn.
 _TRANSCRIPT_TAIL_BYTES = 256 * 1024
 # Antigravity transcripts record one GENERIC step (up to ~4.1 KB in compact
 # transcript.jsonl) per tool call, so a 90-tool /pipeline turn reaches ~300 KB.
@@ -258,9 +258,9 @@ def normalize_claude(payload: Mapping[str, Any]) -> StopHookEvent:
             "Claude Stop payload last_assistant_message must be a string or null"
         )
 
-        # Current Claude Stop events do not include tool calls. Older plugin
-        # harnesses did, so preserve their observed count without claiming zero
-        # when the field is absent.
+    # Current Claude Stop events do not include tool calls. Older plugin
+    # harnesses did, so preserve their observed count without claiming zero
+    # when the field is absent.
     tool_calls = payload.get("tool_calls")
     if tool_calls is None:
         count = None
@@ -517,10 +517,10 @@ def _agy_transcript_candidates(
             other.append(cand)
     if require_slot_bound:
         return trusted_bound
-        # Prefer trusted host app-data transcripts over workspace brain/<slot>
-        # lookalikes so Stop and PreToolUse never disagree when both exist; fall
-        # back to workspace brain/<slot> or ``other`` only when higher-priority
-        # derived paths are genuinely absent on disk.
+    # Prefer trusted host app-data transcripts over workspace brain/<slot>
+    # lookalikes so Stop and PreToolUse never disagree when both exist; fall
+    # back to workspace brain/<slot> or ``other`` only when higher-priority
+    # derived paths are genuinely absent on disk.
     present_trusted = [p for p in trusted_bound if _candidate_exists_or_inaccessible(p)]
     if present_trusted:
         return present_trusted
@@ -2117,6 +2117,7 @@ def _parse_onboard_json_lines_detailed(
     extra_csids:set[str]=set()
     saw_malformed_positive=False
     saw_malformed_id_type=False
+    csidless_positive_mint=False
     csidless_non_binding=False
     csidless_weak_assurance=False
     csidless_lineage_rejected=False
@@ -2221,6 +2222,7 @@ def _parse_onboard_json_lines_detailed(
         has_gov_identity_signal=bool(has_valid_uuid or credentials_withheld or archived_resp or resumed_false or identity_status or assurance_dicts or lineage_rejected)
         if not has_valid_uuid or not csid_val:
             if has_gov_identity_signal:
+                csidless_positive_mint=csidless_positive_mint or bool(has_valid_uuid and raw_is_created and not non_binding_resp)
                 csidless_non_binding=csidless_non_binding or non_binding_resp
                 csidless_weak_assurance=(csidless_weak_assurance or assurance_explicitly_weak)
                 csidless_lineage_rejected=(csidless_lineage_rejected or lineage_rejected)
@@ -2248,6 +2250,7 @@ def _parse_onboard_json_lines_detailed(
     if not parsed_candidates:
         return None, bool(
             saw_malformed_positive
+            or csidless_positive_mint
             or len(extra_uuids) > 1
             or len(extra_csids) > 1
             or (bool(extra_uuids) and bool(extra_csids))
@@ -3569,9 +3572,9 @@ def resolve_agy_turn_candidates(
                     matched_existing=False
                     mutated=True
                     break
-                    # Evaluate candidates in chronological order so that on an unbound/idle
-                    # slot the FIRST valid mint binds the slot and any subsequent unparented
-                    # duplicate in the same turn is rejected by live-slot protection.
+    # Evaluate candidates in chronological order so that on an unbound/idle
+    # slot the FIRST valid mint binds the slot and any subsequent unparented
+    # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
         if meta.get("readonly_lookup")=="1" and candidate.get("_positive_mint") is not True:
             continue
@@ -3763,10 +3766,10 @@ def resolve_agy_turn_candidates(
             state_batch_id=cand_batch_int
             mutated = True
             continue
-            # Protect a live, non-idle slot binding against silent overwrites by
-            # unparented duplicate mints, mismatched parent_agent_id, rejected
-            # server lineage dispositions (e.g. rejected_coincidental), or
-            # foreign identity/bind_session resumes (#416).
+        # Protect a live, non-idle slot binding against silent overwrites by
+        # unparented duplicate mints, mismatched parent_agent_id, rejected
+        # server lineage dispositions (e.g. rejected_coincidental), or
+        # foreign identity/bind_session resumes (#416).
         declared_switch = (
             meta.get("tool") in ("onboard", "start_session")
             and meta.get("parent_agent_id") == state_uuid

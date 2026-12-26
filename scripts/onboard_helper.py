@@ -471,7 +471,7 @@ def run_onboard(
             if clean_req_hsid:
                 if cur_hsid==clean_req_hsid:
                     return ""
-            elif not (has_hook_harness and not force_new):
+            elif not (has_hook_harness and not force_new) and req_slot == cur_hsid:
                 return ""
             owner_id=cur_hsid
         elif cur_slot and (

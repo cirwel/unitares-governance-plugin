@@ -48,6 +48,8 @@ HB_ORIG='harness_backstop'
 SRV_REJ='server_rejected'
 
 def _env(tmp_path:Path,monkeypatch:pytest.MonkeyPatch,*,home:bool=True,token:str|None='op-token',pid:bool=False,outcomes:str|None=None)->None:
+    for k in('UNITARES_OPERATOR_TOKEN_FILE','UNITARES_SECRETS_ENV','UNITARES_SECRETS_FILE'):
+        monkeypatch.delenv(k,raising=False)
     if home:
         monkeypatch.setenv('HOME',str(tmp_path))
     if token is not None:
@@ -5222,5 +5224,45 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
         assert _run_to(_cdx_pay(gs,gt),gs,'codex',tmp_path,agent_uuid=UUID_B,client_session_id=CSID_B,deadline=time.monotonic()-1.0)==S_BUD
         ci=_ccur(tmp_path,gs)
         assert ci['known_turn_ids']==[] and ci['awaiting_post_rebind_turn'] is True
+        rs=_u4('e6700001')
+        rt=_cdx_boot(tmp_path,rs,'r67_rw.jsonl',ti)
+        fb_ln=_jd(_cdx_sm(rs,'trw1',_fn(),_jd(_new_bind(UUID_B,CSID_B)),t23))+'\n'
+        _cdx_app(rt,rs,'trw1',*(_cdx_msg('m'*4000) for _ in range(17)),_cdx_msg('x'*700),_cdx_msg('n'*12000),_cdx_pyt('crw1','trw1','rw_ok',rs,t23),cwd='/workspace',ts=ti)
+        assert _targets(_run_cdx_sent(rt,rs,tmp_path))==[_tf('rw_ok')]
+        _append(rt,_cdx_start('trw_d',ts=t24))
+        for _ in range(18):
+            assert _run_cdx(rt,rs,tmp_path,deadline=time.monotonic()-1.0)==S_BUD
+        raw_rt=rt.read_bytes()
+        fb_b=fb_ln.encode('utf-8')
+        tgt_pos=raw_rt.find(b'xxxxxxxxxx',65536)
+        nl_s=raw_rt.rfind(b'\n',0,tgt_pos)+1
+        nl_e=raw_rt.find(b'\n',tgt_pos)+1
+        assert 65536<=nl_s and nl_e<=18*4096 and(nl_e-nl_s)>len(fb_b)+20
+        repl_b=fb_b[:-1]+b' '*(nl_e-nl_s-len(fb_b))+b'\n'
+        assert len(repl_b)==nl_e-nl_s
+        rt.write_bytes(raw_rt[:nl_s]+repl_b+raw_rt[nl_e:])
+        _append(rt,_cdx_start('trw2',ts=t24),_cdx_pyt('crw2','trw2','rw_stolen',rs,t24))
+        while _ccur(tmp_path,rs).get('prefix_verify_next_block',0)>0:
+            assert _run_cdx(rt,rs,tmp_path,deadline=time.monotonic()-1.0) in(S_BUD,S_NONE)
+        assert _run_cdx_sent(rt,rs,tmp_path,S_NONE)==[] and _ccur(tmp_path,rs)['foreign_tainted'] is True
     finally:
         _patch(monkeypatch,to,'_PREFIX_BLOCK_BYTES',64*1024*1024)
+    _sc_ok('set','session','--workspace',str(tmp_path),'--slot','alpha.1','--json',_jd(_srec('alpha_1',host_session_id='alpha.1')),env=ue)
+    oh_calls:list[int]=[]
+    for fn_fl in(False,True):
+        oh_r=oh.run_onboard(server_url=DEAD_URL,agent_name='x',model_type='codex',workspace=tmp_path,slot='alpha+1',force_new=fn_fl,post_json=lambda*_a:(oh_calls.append(1),{'result':_new_bind(UUID_B,CSID_B)})[1])
+        assert oh_r['status']=='slot_collision' and oh_calls==[]
+    assert _usess(tmp_path,'alpha_1')['uuid']==UUID and _usess(tmp_path,'alpha_1')['host_session_id']=='alpha.1'
+    ms=_u4('e6700002')
+    (mb,mt)=_agy_tr(tmp_path,monkeypatch,ms)
+    _agy_app(mt,0,'m',*_agy_start_cg(1,_fn(),'mc1',_jd({'success':True,'uuid':UUID_B,'is_new':True}),t23))
+    mi=_insp_agy(_agy_pay(ms,mb))
+    assert mi.corrupt_or_gapped is True and mi.failed_attempts==[]
+    _agy_rec_eq(ms,mb,tmp_path,REC_INC)
+    _sc_ok('bump-edit','--workspace',str(tmp_path),'--slot',cs,'--file-path','arr.py',env=ue)
+    ae={'session_id':cs,'tool_use_id':'tu-arr-str','tool_name':CDX_SYNC,'tool_input':{'response_text':'ok'}}
+    _run_hook('pre-governance-call','--host','codex',env=ue,cwd=tmp_path,inp=_jd(ae),check=True)
+    _run_hook('post-checkin','--host','codex',env=ue,cwd=tmp_path,inp=_jd({**ae,'tool_response':_jd([{'type':'text','text':_jd({'success':True,'agent_uuid':UUID_B})}])}),check=True)
+    assert json.loads(_run_sc('get','milestone','--workspace',str(tmp_path),'--slot',cs,env=ue).stdout)['edit_count']==1
+    for af in('pytest @args.txt','./scripts/dev/test-cache.sh -- @args.txt','pytest -- @args.txt','pytest -k @args.txt tests/test_ok.py'):
+        assert _cls(af,tmp_path)['emit']=='none'

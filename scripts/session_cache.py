@@ -720,11 +720,11 @@ def list_session_slots(workspace: Path | str | None = None) -> list[dict[str, An
                 "updated_at": data.get("updated_at"),
                 "path": str(path),
             })
-            # Sort by parsed UTC datetime, not raw ISO string. Mixed-offset
-            # timestamps (e.g., +05:30 vs +00:00) sort incorrectly by string
-            # comparison even though Python's `fromisoformat` normalizes them.
-            # Entries that fail to parse or claim timestamps far in the future
-            # fall back to _MIN_UTC under reverse=True so they don't displace real entries.
+    # Sort by parsed UTC datetime, not raw ISO string. Mixed-offset
+    # timestamps (e.g., +05:30 vs +00:00) sort incorrectly by string
+    # comparison even though Python's `fromisoformat` normalizes them.
+    # Entries that fail to parse or claim timestamps far in the future
+    # fall back to _MIN_UTC under reverse=True so they don't displace real entries.
     _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
     future_ceiling = datetime.now(timezone.utc) + timedelta(minutes=5)
 
@@ -771,10 +771,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-    # Per-workspace cap on how many distinct file paths we remember in the
-    # milestone accumulator. The accumulator exists so auto-checkin can report a
-    # concrete file list; beyond ~20 entries the summary becomes noise and the
-    # cache starts growing unbounded in long-running sessions.
+# Per-workspace cap on how many distinct file paths we remember in the
+# milestone accumulator. The accumulator exists so auto-checkin can report a
+# concrete file list; beyond ~20 entries the summary becomes noise and the
+# cache starts growing unbounded in long-running sessions.
 MILESTONE_FILE_CAP = 20
 
 

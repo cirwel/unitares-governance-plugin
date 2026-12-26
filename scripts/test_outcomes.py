@@ -999,7 +999,7 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
     ordered_value_selectors:list[str]=[]
     output_paths:set[str]=set()
     has_non_exec=False
-    has_unknown_flag=False
+    has_unknown_flag=any((t.startswith('@') for t in args))
     consumed_wrapper_ddash=False
     after_double_dash=False
     idx=0
@@ -2796,32 +2796,28 @@ def _verify_cursor_prefix(fd:int,info:os.stat_result,offset:int,expected_sha:str
     cur_fsize=int(info.st_size)
     has_prev_meta=bool(isinstance(prev_mtime_ns,int) and(not isinstance(prev_mtime_ns,bool)) and isinstance(prev_ctime_ns,int) and(not isinstance(prev_ctime_ns,bool)) and isinstance(prev_fsize,int) and(not isinstance(prev_fsize,bool)))
     inode_unchanged=bool(has_prev_meta and prev_mtime_ns==cur_mtime and(prev_ctime_ns==cur_ctime) and(prev_fsize==cur_fsize))
-    grew_only=bool(has_prev_meta and(not inode_unchanged) and(cur_fsize>int(prev_fsize)))
-    dirty_before=prev_dirty if(inode_unchanged or grew_only) else max(prev_dirty,start_blk)
+    dirty_before=(prev_dirty if inode_unchanged else max(prev_dirty,start_blk)) if start_blk>0 else 0
     head_len=min(offset,65536)
     if start_blk>0 and len(prev_head_sha)==32:
         if _fd_range_sha256(fd,0,head_len)!=prev_head_sha:
             return('mismatch',[])
     req_wrap=min(dirty_before,start_blk)
-    order=[(b_idx,'main') for b_idx in range(start_blk,num_segs)]+[(b_idx,'req') for b_idx in range(0,req_wrap)]+([(b_idx,'opp') for b_idx in range(req_wrap,start_blk)] if grew_only and start_blk>req_wrap else[])
+    order=[(b_idx,'main') for b_idx in range(start_blk,num_segs)]+[(b_idx,'req') for b_idx in range(0,req_wrap)]
     for(step_i,(b_idx,phase)) in enumerate(order):
-        if phase=='opp':
-            if deadline is not None and time.monotonic()>=deadline:
-                break
-        elif step_i>0 and deadline is not None and(time.monotonic()>=deadline):
-            next_dirty=0 if phase=='req' else dirty_before
+        if step_i>0 and deadline is not None and(time.monotonic()>=deadline):
+            if phase=='req':
+                return('reverify',[])
             h_sha=prev_head_sha if len(prev_head_sha)==32 else _fd_range_sha256(fd,0,head_len)
-            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,next_dirty,cur_mtime,cur_ctime,cur_fsize)
+            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,dirty_before,cur_mtime,cur_ctime,cur_fsize)
         seg_s=b_idx*b_sz
         seg_e=min(seg_s+b_sz,offset)
         try:
-            seg_sha=_fd_range_sha256(fd,seg_s,seg_e,deadline=deadline,allow_abort=step_i>0 or phase=='opp',allow_immediate_abort=phase=='opp')
+            seg_sha=_fd_range_sha256(fd,seg_s,seg_e,deadline=deadline,allow_abort=step_i>0)
         except _PrefixHashDeadlineExceeded:
-            if phase=='opp':
-                break
-            next_dirty=0 if phase=='req' else dirty_before
+            if phase=='req':
+                return('reverify',[])
             h_sha=prev_head_sha if len(prev_head_sha)==32 else _fd_range_sha256(fd,0,head_len)
-            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,next_dirty,cur_mtime,cur_ctime,cur_fsize)
+            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,dirty_before,cur_mtime,cur_ctime,cur_fsize)
         if seg_sha!=blocks[b_idx]:
             return('mismatch',[])
     return('match',blocks[:offset//b_sz])
@@ -3313,7 +3309,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             _append_bounded_unique(excluded_turn_ids,open_tid,MAX_EXCLUDED_TURNS)
         known_turn_ids=[]
     reverify_from_bof=bool(same and offset==0 and(reverify_cmd_floor>0))
-    awaiting_post_rebind_turn=bool(same and(not reverify_from_bof) and(previous.get('awaiting_post_rebind_turn') is True))
+    awaiting_post_rebind_turn=bool(same and(previous.get('awaiting_post_rebind_turn') is True))
     active_in_flight_ids=[str(x) for x in previous.get('active_in_flight_ids',[]) if isinstance(x,str) and x][-64:] if same and(not reverify_from_bof) and isinstance(previous.get('active_in_flight_ids'),list) else[]
     tainted_call_ids=[str(x) for x in previous.get('tainted_call_ids',[]) if isinstance(x,str) and x][-128:] if isinstance(previous.get('tainted_call_ids'),list) else[]
     incomplete_call_ids=[str(x) for x in previous.get('incomplete_call_ids',[]) if isinstance(x,str) and x][-128:] if same and(not reverify_from_bof) and(not identity_changed) and isinstance(previous.get('incomplete_call_ids'),list) else[]
