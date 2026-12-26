@@ -347,6 +347,10 @@ def _scan_outer_env(d_env):
     if not isinstance(d_env, dict):
         return set(), set()
     c_env = d_env.get("raw_governance") if isinstance(d_env.get("raw_governance"), dict) else {}
+    if ("bound_identity" in d_env and d_env["bound_identity"] is not None and not isinstance(d_env["bound_identity"], dict)) or (
+        "bound_identity" in c_env and c_env["bound_identity"] is not None and not isinstance(c_env["bound_identity"], dict)
+    ):
+        _skip("malformed_outer_identity_type")
     bi_e = d_env.get("bound_identity") if isinstance(d_env.get("bound_identity"), dict) else {}
     cbi_e = c_env.get("bound_identity") if isinstance(c_env.get("bound_identity"), dict) else {}
     surf_e = d_env.get("surface_context") if isinstance(d_env.get("surface_context"), dict) else {}

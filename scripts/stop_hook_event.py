@@ -1542,7 +1542,9 @@ def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
         outer_summary=(val.get("state_summary")if isinstance(val.get("state_summary"),Mapping)else{})
         outer_canon_summary=(val_canon.get("state_summary")if isinstance(val_canon.get("state_summary"),Mapping)else{})
         outer_lin=str(val.get("lineage_state")or val_canon.get("lineage_state")or outer_summary.get("lineage_state")or outer_canon_summary.get("lineage_state")or val.get("lineage_disposition")or val_canon.get("lineage_disposition")or "").strip().lower()
-        outer_assur=[d for d in(val.get("identity_assurance"),val_canon.get("identity_assurance"),)if isinstance(d,Mapping)]
+        outer_id_ctx=(val.get("identity_context")if isinstance(val.get("identity_context"),Mapping)else{})
+        outer_canon_id_ctx=(val_canon.get("identity_context")if isinstance(val_canon.get("identity_context"),Mapping)else{})
+        outer_assur=[d for d in(val.get("identity_assurance"),val_canon.get("identity_assurance"),outer_id_ctx.get("identity_assurance"),outer_canon_id_ctx.get("identity_assurance"),)if isinstance(d,Mapping)]
         inherited_outer:dict[str,Any]={}
         if outer_failed:
             inherited_outer["_outer_envelope_failed"]=True
@@ -2152,18 +2154,16 @@ def _parse_onboard_json_lines_detailed(
             success = canonical.get("success", True)
         if success is not True:
             continue
-        bound_id:dict[str,Any]={}
-        canon_bound_id:dict[str,Any]={}
-        if allow_bound_identity:
-            if isinstance(resp.get("bound_identity"),dict):
-                bound_id=resp["bound_identity"]
-            if isinstance(canonical.get("bound_identity"),dict):
-                canon_bound_id=canonical["bound_identity"]
-        malformed_id_type=False
-        for src_d,id_k in ((resp,"agent_uuid"),(resp,"uuid"),(canonical,"agent_uuid"),(canonical,"uuid"),(bound_id,"agent_uuid"),(bound_id,"uuid"),(canon_bound_id,"agent_uuid"),(canon_bound_id,"uuid"),(resp,"client_session_id"),(canonical,"client_session_id"),(bound_id,"client_session_id"),(canon_bound_id,"client_session_id"),):
-            if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k],str):
-                malformed_id_type=True
-                break
+        obs_bi:dict[str,Any]=resp["bound_identity"] if isinstance(resp.get("bound_identity"),dict) else {}
+        obs_cbi:dict[str,Any]=canonical["bound_identity"] if isinstance(canonical.get("bound_identity"),dict) else {}
+        bound_id:dict[str,Any]=obs_bi if allow_bound_identity else {}
+        canon_bound_id:dict[str,Any]=obs_cbi if allow_bound_identity else {}
+        malformed_id_type=bool(("bound_identity" in resp and resp["bound_identity"] is not None and not isinstance(resp["bound_identity"],dict)) or ("bound_identity" in canonical and canonical["bound_identity"] is not None and not isinstance(canonical["bound_identity"],dict)))
+        if not malformed_id_type:
+            for src_d,id_k in ((resp,"agent_uuid"),(resp,"uuid"),(canonical,"agent_uuid"),(canonical,"uuid"),(obs_bi,"agent_uuid"),(obs_bi,"uuid"),(obs_cbi,"agent_uuid"),(obs_cbi,"uuid"),(resp,"client_session_id"),(canonical,"client_session_id"),(obs_bi,"client_session_id"),(obs_cbi,"client_session_id"),):
+                if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k],str):
+                    malformed_id_type=True
+                    break
         if malformed_id_type:
             saw_malformed_id_type=True
             if (
@@ -2177,14 +2177,27 @@ def _parse_onboard_json_lines_detailed(
             ):
                 saw_malformed_positive=True
             continue
-        explicit_uuids=[u for u in(_strict_str_id(resp.get("agent_uuid")),_strict_str_id(resp.get("uuid")),_strict_str_id(canonical.get("agent_uuid")),_strict_str_id(canonical.get("uuid")),_strict_str_id(bound_id.get("agent_uuid")),_strict_str_id(bound_id.get("uuid")),_strict_str_id(canon_bound_id.get("agent_uuid")),_strict_str_id(canon_bound_id.get("uuid")),)if u]
+        top_uuids=[u for u in(_strict_str_id(resp.get("agent_uuid")),_strict_str_id(resp.get("uuid")),_strict_str_id(canonical.get("agent_uuid")),_strict_str_id(canonical.get("uuid")),)if u]
+        bi_uuids=[u for u in(_strict_str_id(obs_bi.get("agent_uuid")),_strict_str_id(obs_bi.get("uuid")),_strict_str_id(obs_cbi.get("agent_uuid")),_strict_str_id(obs_cbi.get("uuid")),)if u]
+        if len(set(top_uuids+bi_uuids))>1:
+            return None,True
+        for bi_u in bi_uuids:
+            if _UUID_RE.fullmatch(bi_u):
+                extra_uuids.add(bi_u)
+        explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(bound_id.get("agent_uuid")),_strict_str_id(bound_id.get("uuid")),_strict_str_id(canon_bound_id.get("agent_uuid")),_strict_str_id(canon_bound_id.get("uuid")),))if u]
         if len(set(explicit_uuids))>1:
             return None,True
         uuid_val=explicit_uuids[0]if explicit_uuids else ""
         has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
         if has_valid_uuid:
             extra_uuids.add(uuid_val)
-        explicit_csids=[c for u_c in(_strict_str_id(resp.get("client_session_id")),_strict_str_id(canonical.get("client_session_id")),_strict_str_id(bound_id.get("client_session_id")),_strict_str_id(canon_bound_id.get("client_session_id")),)for c in (u_c,) if c]
+        top_csids=[c for c in(_strict_str_id(resp.get("client_session_id")),_strict_str_id(canonical.get("client_session_id")),)if c]
+        bi_csids=[c for c in(_strict_str_id(obs_bi.get("client_session_id")),_strict_str_id(obs_cbi.get("client_session_id")),)if c]
+        if len(set(top_csids+bi_csids))>1:
+            return None,True
+        for bi_c in bi_csids:
+            extra_csids.add(bi_c)
+        explicit_csids=[c for u_c in(*top_csids,_strict_str_id(bound_id.get("client_session_id")),_strict_str_id(canon_bound_id.get("client_session_id")),)for c in (u_c,) if c]
         if len(set(explicit_csids))>1:
             return None,True
         raw_csid=explicit_csids[0]if explicit_csids else ""
@@ -2467,7 +2480,7 @@ def _agy_pretool_inject_path(slot:str)->Path:
     digest=hashlib.sha256(slot_clean.encode("utf-8")).hexdigest()[:16]
     return _agy_pretool_inject_dir()/f"inj-{safe}-{digest}.json"
 
-def _file_has_live_pinned_agy_receipt(path:Path,*,now:float)->bool:
+def _file_has_live_agy_receipt(path:Path,*,now:float,pinned_only:bool=False)->bool:
     fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
     if fd is None:
         return False
@@ -2489,12 +2502,49 @@ def _file_has_live_pinned_agy_receipt(path:Path,*,now:float)->bool:
     if not isinstance(parsed,dict)or not isinstance(parsed.get("records"),list):
         return False
     for item in parsed["records"]:
-        if not isinstance(item,dict)or item.get("pinned")is not True:
+        if not isinstance(item,dict):
+            continue
+        is_pin=item.get("pinned")is True
+        if pinned_only and not is_pin:
             continue
         raw_ts=item.get("ts")
-        if(isinstance(raw_ts,(int,float))and not isinstance(raw_ts,bool)and(now-float(raw_ts))<=_AGY_PRETOOL_INJECT_PINNED_TTL_S):
+        ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if is_pin else _AGY_PRETOOL_INJECT_TTL_S
+        if(isinstance(raw_ts,(int,float))and not isinstance(raw_ts,bool)and(now-float(raw_ts))<=ttl_lim):
             return True
     return False
+
+def _file_has_live_pinned_agy_receipt(path:Path,*,now:float)->bool:
+    return _file_has_live_agy_receipt(path,now=now,pinned_only=True)
+
+def _close_agy_pretool_lock_fd(lock_fd:int|None)->None:
+    if lock_fd is None or lock_fd<0:
+        return
+    try:
+        fcntl.flock(lock_fd,fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(lock_fd)
+    except OSError:
+        pass
+
+def _unlink_stale_agy_pretool_inject_locked(path:Path,*,now:float,timeout_s:float=0.0)->None:
+    lock_fd=_open_agy_pretool_lock_fd(path,timeout_s=timeout_s)
+    if lock_fd is None:
+        return
+    try:
+        st2=os.lstat(path)
+        if not stat.S_ISREG(st2.st_mode)or st2.st_uid!=os.getuid():
+            return
+        age2=now-float(st2.st_mtime)
+        if age2<=_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+            return
+        if not _file_has_live_agy_receipt(path,now=now):
+            os.unlink(path)
+    except OSError:
+        pass
+    finally:
+        _close_agy_pretool_lock_fd(lock_fd)
 
 def _sweep_stale_agy_pretool_inject_files(inject_dir:Path,*,now:float)->None:
     uid=os.getuid()
@@ -2523,11 +2573,8 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir:Path,*,now:float)->None:
                         if is_tmp:
                             if age_s>3600.0:
                                 os.unlink(dent.path)
-                        elif age_s>_AGY_PRETOOL_INJECT_PINNED_TTL_S:
-                            os.unlink(dent.path)
                         elif age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
-                            if not _file_has_live_pinned_agy_receipt(Path(dent.path),now=now):
-                                os.unlink(dent.path)
+                            _unlink_stale_agy_pretool_inject_locked(Path(dent.path),now=now,timeout_s=0.0)
                     except OSError:
                         continue
         except OSError:
@@ -2664,7 +2711,7 @@ def _open_agy_pretool_lock_fd(path:Path,*,timeout_s:float=0.25)->int|None:
             return None
         if(st.st_mode&0o077)!=0:
             os.fchmod(fd,0o600)
-        deadline=time.monotonic()+max(0.02,timeout_s)
+        deadline=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
         while True:
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -2921,10 +2968,7 @@ def load_agy_pretool_injections(slot:str)->list[dict[str,Any]]:
         if(isinstance(raw_ts,(int,float))and not isinstance(raw_ts,bool)and(now-float(raw_ts))<=ttl_lim):
             out.append(item)
     if not out and st_mtime>0.0 and(now-st_mtime)>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _unlink_stale_agy_pretool_inject_locked(path,now=now,timeout_s=0.0)
     return out
 
 def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_id:str,tool:str,prev_logged_step:int|None,planner_step:int|None,generic_step:int|None,consumed_indices:set[int],turn_fp:str="",remaining_idless_for_tool:int=1,matched_out:list[dict[str,Any]]|None=None,)->str:
@@ -2979,25 +3023,29 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
         rec_tfp=_strict_str_id(rec.get("turn_fp"))
         if tfp_clean and rec_tfp and rec_tfp!=tfp_clean:
             continue
+        has_idless_turn=bool(tfp_clean and rec_tfp and rec_tfp==tfp_clean)
         raw_ls=rec.get("last_step")
         rec_ls=(raw_ls if isinstance(raw_ls,int)and not isinstance(raw_ls,bool)else None)
         if not tfp_clean and rec_tfp and rec_ls is None and rec.get("pinned")is not True and(planner_step is not None or generic_step is not None):
             continue
+        has_idless_step=False
         if rec_ls is None:
-            if not tfp_clean and rec_tfp and planner_step is None and generic_step is None:
-                eligible=True
-            else:
-                eligible=(planner_step is None or planner_step<=2)and(prev_logged_step is None or prev_logged_step<=1)
+            if planner_step is not None and generic_step is not None:
+                if not((planner_step<=2)and(prev_logged_step is None or prev_logged_step<=1)):
+                    continue
+                if not rec_tfp or has_idless_turn:
+                    has_idless_step=True
         elif planner_step is not None and generic_step is not None:
             if prev_logged_step is not None:
-                eligible=(rec_ls==prev_logged_step)or(planner_step<=rec_ls<=generic_step-1)
+                step_ok=(rec_ls==prev_logged_step)or(planner_step<=rec_ls<=generic_step-1)
             else:
-                eligible=(planner_step-1)<=rec_ls<=(generic_step-1)
-        elif planner_step is None and generic_step is None:
-            eligible=True
-        else:
-            eligible=False
-        if eligible:
+                step_ok=(planner_step-1)<=rec_ls<=(generic_step-1)
+            if not step_ok:
+                continue
+            has_idless_step=True
+        elif planner_step is not None or generic_step is not None:
+            continue
+        if has_idless_turn or has_idless_step:
             eligible_idxs.append(r_idx)
     if not eligible_idxs:
         return ""
@@ -3069,6 +3117,7 @@ def _inspect_current_turn_agy_onboards_internal(
     in_flight_call_id:str="",
     in_flight_tool_suffix:str="",
     include_turn_mint_marker:bool=True,
+    persist_subagent_proofs:bool=False,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     if _has_conflicting_agy_slot_ids(payload):
@@ -3193,7 +3242,9 @@ def _inspect_current_turn_agy_onboards_internal(
     has_live_slot_so_far=bool(slot_already_live)
     turn_subagent_uuids:set[str]=set()
     turn_subagent_csids:set[str]=set()
-    turn_subagent_csid_shas:set[str]=set()
+    turn_subagent_pairs:list[tuple[str,str]]=[]
+    persisted_subagent_uuids:set[str]=set()
+    persisted_subagent_csid_shas:set[str]=set()
     drv_auth_uuid=""
     drv_auth_csid=""
     if is_slot_bound_tx and session_id:
@@ -3206,9 +3257,9 @@ def _inspect_current_turn_agy_onboards_internal(
             _persisted_sub_map=load_subagent_proof_csid_map(session_id)
             for _psh,_pu in _persisted_sub_map.items():
                 if(not drv_auth_uuid or _pu!=drv_auth_uuid)and(not _drv_csid_sha or _psh!=_drv_csid_sha):
-                    turn_subagent_csid_shas.add(_psh)
+                    persisted_subagent_csid_shas.add(_psh)
                     if _pu:
-                        turn_subagent_uuids.add(_pu)
+                        persisted_subagent_uuids.add(_pu)
         except Exception:
             pass
     def _has_binding_pending(pm:Mapping[int,Mapping[str,str]],*,include_named_lookup:bool=True)->bool:
@@ -3346,13 +3397,7 @@ def _inspect_current_turn_agy_onboards_internal(
                             if _su and _sc and _su not in _known_drv_u and _sc not in _known_drv_c:
                                 turn_subagent_uuids.add(_su)
                                 turn_subagent_csids.add(_sc)
-                                turn_subagent_csid_shas.add(hashlib.sha256(_sc.encode("utf-8")).hexdigest()[:32])
-                                if is_slot_bound_tx and session_id:
-                                    try:
-                                        from _session_lookup import record_subagent_session_proof
-                                        record_subagent_session_proof(session_id,_sc,_su)
-                                    except Exception:
-                                        pass
+                                turn_subagent_pairs.append((_sc,_su))
                 else:
                     tool_kind=call_meta.get("tool")
                     is_ro_cand=call_meta.get("readonly_lookup")=="1"
@@ -3403,11 +3448,9 @@ def _inspect_current_turn_agy_onboards_internal(
                             _cu_chk=_strict_str_id(candidate.get("uuid"))
                             _cc_chk=_strict_str_id(candidate.get("client_session_id"))
                             _rc_chk=_strict_str_id(call_meta.get("requested_csid"))
-                            if (
-                                (_cu_chk and _cu_chk in turn_subagent_uuids)
-                                or (_cc_chk and (_cc_chk in turn_subagent_csids or hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
-                                or (_rc_chk and (_rc_chk in turn_subagent_csids or hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
-                            ):
+                            _in_turn_sub=bool((_cu_chk and _cu_chk in turn_subagent_uuids)or(_cc_chk and _cc_chk in turn_subagent_csids)or(_rc_chk and _rc_chk in turn_subagent_csids))
+                            _persisted_sub=bool(candidate.get("_positive_mint")is not True and((_cu_chk and _cu_chk in persisted_subagent_uuids)or(_cc_chk and hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)or(_rc_chk and hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)))
+                            if _in_turn_sub or _persisted_sub:
                                 candidate=None
                         if candidate is not None:
                             candidate["_trusted_transcript"]=is_trusted_tx
@@ -3461,6 +3504,17 @@ def _inspect_current_turn_agy_onboards_internal(
                 batch_discontinuity=True
         else:
             batch_discontinuity=True
+
+    if persist_subagent_proofs and turn_subagent_pairs and is_slot_bound_tx and session_id and not(slice_corrupt_or_gapped or batch_discontinuity):
+        _final_drv_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd,_ in candidates))if u}
+        _final_drv_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd,_ in candidates))if c}
+        try:
+            from _session_lookup import record_subagent_session_proof
+            for _psc,_psu in turn_subagent_pairs:
+                if _psu not in _final_drv_u and _psc not in _final_drv_c:
+                    record_subagent_session_proof(session_id,_psc,_psu)
+        except Exception:
+            pass
 
     return _AgyTurnOnboardInspection(
         candidates=candidates,
@@ -3739,7 +3793,8 @@ def resolve_agy_turn_candidates(
         if(tool_name=="identity" and meta.get("legacy_identity_resume")!="1" and not is_slot_bound_cand):
             continue
         if used_fallback_csid:
-            if not(is_slot_bound_cand and not candidate.get("_non_binding")and tool_name=="bind_session" and candidate.get("_bound_ok")is True and bool(state_uuid)and cand_uuid==state_uuid and not lineage_rejected and((slot_is_server_rejected and proven_rebind_after_eviction)or(not has_server_rejected_reason and((not state_inherited and not state_csid)or(initial_cache_was_usable and cand_csid==state_csid))))):
+            proven_live_rotation=bool(req_meta_csid and cand_csid==req_meta_csid and(not state_inherited or initial_cache_was_usable))
+            if not(is_slot_bound_cand and not candidate.get("_non_binding")and not candidate.get("_explicitly_unproven")and tool_name=="bind_session" and candidate.get("_bound_ok")is True and bool(state_uuid)and cand_uuid==state_uuid and not lineage_rejected and((slot_is_server_rejected and proven_rebind_after_eviction)or(not has_server_rejected_reason and((not state_inherited and not state_csid)or(initial_cache_was_usable and cand_csid==state_csid)or proven_live_rotation)))):
                 continue
             if(not has_server_rejected_reason and initial_cache_was_usable and cand_csid==state_csid):
                 if initial_bound_ts is not None and cand_step_ts is not None:
@@ -3749,7 +3804,7 @@ def resolve_agy_turn_candidates(
                 state_inherited=False
                 matched_existing=True
                 continue
-            if slot_is_server_rejected and truncated_without_start:
+            if(slot_is_server_rejected or state_inherited)and truncated_without_start:
                 return _abort_on_truncation()
             if state.get("onboard_origin"):
                 entry_cache["onboard_origin"]=state["onboard_origin"]
@@ -3908,7 +3963,7 @@ def _recover_agy_identity_with_status(
                 slot_live_before_turn=True
     except Exception:
         slot_live_before_turn=False
-    info=_inspect_current_turn_agy_onboards_internal(payload,workspace=workspace,slot_already_live=slot_live_before_turn,)
+    info=_inspect_current_turn_agy_onboards_internal(payload,workspace=workspace,slot_already_live=slot_live_before_turn,persist_subagent_proofs=True,)
     candidates = info.candidates
     refusal_steps=info.refusal_steps
     truncated_without_start = info.truncated_without_start

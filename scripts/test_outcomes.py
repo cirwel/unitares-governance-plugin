@@ -166,6 +166,26 @@ def _disarm_itimer()->None:
     except OSError:
       pass
 
+@contextmanager
+def _pause_itimer():
+  rem=0.0
+  has_it=hasattr(signal,'ITIMER_REAL') and hasattr(signal,'getitimer') and hasattr(signal,'setitimer')
+  if has_it:
+    try:
+      rem=float(signal.getitimer(signal.ITIMER_REAL)[0])
+      if rem>0.0:
+        signal.setitimer(signal.ITIMER_REAL,0.0)
+    except OSError:
+      rem=0.0
+  try:
+    yield
+  finally:
+    if has_it and rem>0.0:
+      try:
+        signal.setitimer(signal.ITIMER_REAL,max(0.005,rem))
+      except OSError:
+        pass
+
 def _explicit_opt_in(raw:str|None)->bool:
   return(raw or '').strip().lower() in _AFFIRMATIVE_VALUES
 
@@ -1720,6 +1740,7 @@ _LEDGER_FILE_RE=re.compile('^test-ledger-[0-9a-f]{32}\\.json$')
 _LEDGER_TMP_RE=re.compile('^\\.test-ledger-[0-9a-f]{32}\\.json\\.\\d+\\.\\d+\\.tmp$')
 _CURSOR_FILE_RE=re.compile('^cursor-[0-9a-f]{32}\\.json(?:\\.disabled)?$')
 _CURSOR_TMP_RE=re.compile('^\\.cursor-[0-9a-f]{32}\\.json(?:\\.disabled)?\\.\\d+\\.\\d+\\.tmp$')
+_CURSOR_LOCK_RE=re.compile('^\\.cursor-[0-9a-f]{32}\\.lck$')
 
 def _resolution_ledger_path(analysis_dir:Path,ledger_scope:str)->Path:
   return analysis_dir/f'test-ledger-{_slot_hash(ledger_scope)}.json'
@@ -2284,7 +2305,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
       if isinstance(decoded,Mapping):
         if decoded.get('isError') is True or decoded.get('is_error') is True or 'Err' in decoded or _binding_json_is_refused(decoded):
           return ''
-        str_is_direct_app=any((k in decoded for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
+        str_is_direct_app=any((k in decoded for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed')))
         str_wrapper_keys=('content','structuredContent','output','result') if str_is_direct_app else('content','structuredContent','output','result','text')
         if any((k in decoded for k in str_wrapper_keys)):
           unwrapped_d=_extract_codex_tool_response_text(decoded,_depth+1)
@@ -2293,7 +2314,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
   if isinstance(obj,Mapping):
     if obj.get('isError') is True or obj.get('is_error') is True or 'Err' in obj or _binding_json_is_refused(obj):
       return ''
-    is_direct_app=any((k in obj for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
+    is_direct_app=any((k in obj for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed')))
     combined_parts:list[str]=[]
     if is_direct_app:
       try:
@@ -2361,8 +2382,10 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
     chk_canon=raw_obj.get('raw_governance') if isinstance(raw_obj.get('raw_governance'),dict) else {}
     if raw_obj.get('_has_surrounding_prose') is True or chk_canon.get('_has_surrounding_prose') is True:
       return None
-    chk_bound_id=raw_obj.get('bound_identity') if tool_hint=='bind_session' and isinstance(raw_obj.get('bound_identity'),dict) else {}
-    chk_canon_bound_id=chk_canon.get('bound_identity') if tool_hint=='bind_session' and isinstance(chk_canon.get('bound_identity'),dict) else {}
+    if('bound_identity' in raw_obj and raw_obj['bound_identity'] is not None and(not isinstance(raw_obj['bound_identity'],dict))) or('bound_identity' in chk_canon and chk_canon['bound_identity'] is not None and(not isinstance(chk_canon['bound_identity'],dict))):
+      return None
+    chk_bound_id=raw_obj.get('bound_identity') if isinstance(raw_obj.get('bound_identity'),dict) else {}
+    chk_canon_bound_id=chk_canon.get('bound_identity') if isinstance(chk_canon.get('bound_identity'),dict) else {}
     chk_uuids=[v.strip() for v in(raw_obj.get('agent_uuid'),raw_obj.get('uuid'),chk_canon.get('agent_uuid'),chk_canon.get('uuid'),chk_bound_id.get('agent_uuid'),chk_bound_id.get('uuid'),chk_canon_bound_id.get('agent_uuid'),chk_canon_bound_id.get('uuid')) if isinstance(v,str) and v.strip()]
     if len(set(chk_uuids))>1:
       return None
@@ -2382,8 +2405,8 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
   csidless_resumed_false=False
   for raw_obj in decoded_objs:
     canon_pre=raw_obj.get('raw_governance') if isinstance(raw_obj.get('raw_governance'),dict) else {}
-    bound_id_pre=raw_obj.get('bound_identity') if tool_hint=='bind_session' and isinstance(raw_obj.get('bound_identity'),dict) else {}
-    canon_bound_pre=canon_pre.get('bound_identity') if tool_hint=='bind_session' and isinstance(canon_pre.get('bound_identity'),dict) else {}
+    bound_id_pre=raw_obj.get('bound_identity') if isinstance(raw_obj.get('bound_identity'),dict) else {}
+    canon_bound_pre=canon_pre.get('bound_identity') if isinstance(canon_pre.get('bound_identity'),dict) else {}
     pre_succ=raw_obj.get('success')
     if pre_succ is None:
       pre_succ=canon_pre.get('success',True)
@@ -2434,16 +2457,18 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
       continue
     if allow_empty_csid:
       canon=raw_obj.get('raw_governance') if isinstance(raw_obj.get('raw_governance'),dict) else {}
-      bound_id=raw_obj.get('bound_identity') if tool_hint=='bind_session' and isinstance(raw_obj.get('bound_identity'),dict) else {}
-      canon_bound_id=canon.get('bound_identity') if tool_hint=='bind_session' and isinstance(canon.get('bound_identity'),dict) else {}
+      obs_bi_e=raw_obj.get('bound_identity') if isinstance(raw_obj.get('bound_identity'),dict) else {}
+      obs_cbi_e=canon.get('bound_identity') if isinstance(canon.get('bound_identity'),dict) else {}
+      bound_id=obs_bi_e if tool_hint=='bind_session' else {}
+      canon_bound_id=obs_cbi_e if tool_hint=='bind_session' else {}
       bad_id_field=False
-      for(src_m,k_id) in((raw_obj,'agent_uuid'),(raw_obj,'uuid'),(canon,'agent_uuid'),(canon,'uuid'),(bound_id,'agent_uuid'),(bound_id,'uuid'),(canon_bound_id,'agent_uuid'),(canon_bound_id,'uuid'),(raw_obj,'client_session_id'),(canon,'client_session_id'),(bound_id,'client_session_id'),(canon_bound_id,'client_session_id')):
+      for(src_m,k_id) in((raw_obj,'agent_uuid'),(raw_obj,'uuid'),(canon,'agent_uuid'),(canon,'uuid'),(obs_bi_e,'agent_uuid'),(obs_bi_e,'uuid'),(obs_cbi_e,'agent_uuid'),(obs_cbi_e,'uuid'),(raw_obj,'client_session_id'),(canon,'client_session_id'),(obs_bi_e,'client_session_id'),(obs_cbi_e,'client_session_id')):
         if k_id in src_m and src_m[k_id] is not None and(not isinstance(src_m[k_id],str)):
           bad_id_field=True
           break
       if bad_id_field:
         continue
-      exp_c_vals=[v.strip() for v in(raw_obj.get('client_session_id'),canon.get('client_session_id'),bound_id.get('client_session_id'),canon_bound_id.get('client_session_id')) if isinstance(v,str) and v.strip()]
+      exp_c_vals=[v.strip() for v in(raw_obj.get('client_session_id'),canon.get('client_session_id'),obs_bi_e.get('client_session_id'),obs_cbi_e.get('client_session_id')) if isinstance(v,str) and v.strip()]
       if exp_c_vals:
         continue
       has_err=bool(str(raw_obj.get('error') or canon.get('error') or raw_obj.get('lineage_error') or canon.get('lineage_error') or '').strip())
@@ -5824,7 +5849,9 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
   if emittable:
     if prev_offset>0:
       rewind_targets.add(prev_offset)
-    for(em_inv,_em_v) in emittable[-MAX_POSTS_PER_STOP:]:
+    has_prev_def=bool(isinstance(state,Mapping) and state.get('deferred_call_keys'))
+    rw_candidates=(*emittable[:MAX_POSTS_PER_STOP+1],*emittable[-MAX_POSTS_PER_STOP:]) if has_prev_def else emittable[-MAX_POSTS_PER_STOP:]
+    for(em_inv,_em_v) in rw_candidates:
       if isinstance(em_inv.get('cursor_start'),int) and int(em_inv['cursor_start'])>0:
         rewind_targets.add(int(em_inv['cursor_start']))
   base_ns_off=int(next_state.get('offset',0) or 0)
@@ -6090,7 +6117,7 @@ def _flock_exclusive_file(lock_file:Path,*,timeout_s:float,err_msg:str):
     return
   lock_file.parent.mkdir(parents=True,exist_ok=True)
   flags=os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0)
-  end_t=time.monotonic()+max(0.02,timeout_s)
+  end_t=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
   fd=os.open(str(lock_file),flags,0o600)
   locked=False
   try:
@@ -6139,8 +6166,7 @@ def _flock_exclusive_file(lock_file:Path,*,timeout_s:float,err_msg:str):
         pass
 
 def _cursor_state_lock_path(c_path:Path)->Path:
-  shard_c=hashlib.sha256(c_path.name.encode('utf-8')).hexdigest()[0]
-  return c_path.parent/f'.shard-{shard_c}.lck'
+  return c_path.parent/f'.{c_path.stem}.lck'
 
 @contextmanager
 def _state_lock(c_path:Path,*,timeout_s:float=0.25):
@@ -6300,30 +6326,68 @@ def _fold_disabled_sidecar_into_state(c_path:Path,state:Mapping[str,Any]|None,*,
   return(merged,marker_id,False)
 CURSOR_RETENTION_S=30.0*86400.0
 
-def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None)->None:
+def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None,deadline:float|None=None)->None:
   if not _dir_is_safe_owned(cursor_dir):
+    return
+  if deadline is not None and time.monotonic()>=deadline:
     return
   cur_now=time.time() if now is None else float(now)
   uid=os.getuid()
-  total_dentries=0
+  raw_dentries=0
+  non_lock_dentries=0
   matched_count=0
+  lck_pruned=0
   try:
     with os.scandir(str(cursor_dir)) as it:
       for dent in it:
-        total_dentries+=1
-        if total_dentries>4096 or matched_count>=256:
+        if deadline is not None and time.monotonic()>=deadline:
+          break
+        raw_dentries+=1
+        if raw_dentries>65536 or non_lock_dentries>4096 or matched_count>=256:
           break
         name=dent.name
-        is_tmp=_CURSOR_TMP_RE.match(name) is not None
-        is_cur=_CURSOR_FILE_RE.match(name) is not None
-        if not(is_cur or is_tmp):
+        is_lck=_CURSOR_LOCK_RE.match(name) is not None
+        if not is_lck:
+          non_lock_dentries+=1
+        is_tmp=not is_lck and(_CURSOR_TMP_RE.match(name) is not None)
+        is_cur=not is_lck and(not is_tmp) and(_CURSOR_FILE_RE.match(name) is not None)
+        if not(is_cur or is_tmp or is_lck):
           continue
-        matched_count+=1
+        if is_cur or is_tmp:
+          matched_count+=1
         try:
           if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
             continue
           st=dent.stat(follow_symlinks=False)
           if st.st_uid!=uid:
+            continue
+          if is_lck:
+            if fcntl is None or lck_pruned>=64 or cur_now-float(st.st_mtime)<CURSOR_RETENTION_S*2.0:
+              continue
+            base_cur=f'{name[1:-4]}.json'
+            if os.path.lexists(cursor_dir/base_cur) or os.path.lexists(cursor_dir/f'{base_cur}.disabled'):
+              continue
+            lfd=-1
+            try:
+              lfd=os.open(dent.path,os.O_RDWR|getattr(os,'O_NOFOLLOW',0))
+              fcntl.flock(lfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+              st_fd=os.fstat(lfd)
+              st_p=os.lstat(dent.path)
+              if st_fd.st_ino==st_p.st_ino and stat.S_ISREG(st_p.st_mode) and st_p.st_uid==uid and(cur_now-float(st_p.st_mtime)>=CURSOR_RETENTION_S*2.0) and(not os.path.lexists(cursor_dir/base_cur)) and(not os.path.lexists(cursor_dir/f'{base_cur}.disabled')):
+                os.unlink(dent.path)
+                lck_pruned+=1
+            except(BlockingIOError,OSError):
+              pass
+            finally:
+              if lfd>=0:
+                try:
+                  fcntl.flock(lfd,fcntl.LOCK_UN)
+                except OSError:
+                  pass
+                try:
+                  os.close(lfd)
+                except OSError:
+                  pass
             continue
           ttl_s=3600.0 if is_tmp else CURSOR_RETENTION_S
           if cur_now-float(st.st_mtime)>=ttl_s:
@@ -6331,7 +6395,7 @@ def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None)->None:
               os.unlink(dent.path)
             else:
               p_cur=Path(dent.path)
-              lk_cm=_disabled_sidecar_lock(p_cur,timeout_s=0.02) if name.endswith('.disabled') else _state_lock(p_cur,timeout_s=0.02)
+              lk_cm=_disabled_sidecar_lock(p_cur,timeout_s=0.0) if name.endswith('.disabled') else _state_lock(p_cur,timeout_s=0.0)
               try:
                 with lk_cm:
                   st2=os.lstat(p_cur)
@@ -6400,10 +6464,11 @@ def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,
           return
         w_plan=_collect_and_classify_unlocked(w_payload,slot,state=w_state,host=host,home=resolved_home,agent_uuid=agent_uuid,client_session_id=client_session_id,deadline=deadline,skip_watermark_only=True)
         if w_plan is not None and 'next_state' in w_plan and _slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=w_raw_exp,host=host)[0]:
-          _disarm_itimer()
-          _write_state(w_path,w_plan['next_state'])
-          _unlink_disabled_sidecar_if_complete(w_path,w_plan['next_state'],expected_marker_id=w_marker_id)
-      _prune_stale_cursor_files(w_path.parent)
+          with _pause_itimer():
+            _write_state(w_path,w_plan['next_state'])
+            _unlink_disabled_sidecar_if_complete(w_path,w_plan['next_state'],expected_marker_id=w_marker_id)
+      if time.monotonic()<deadline:
+        _prune_stale_cursor_files(w_path.parent,deadline=min(deadline,time.monotonic()+0.05))
     except(TimeoutError,OSError):
       pass
   if not enabled(host):
@@ -6430,8 +6495,12 @@ def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,
   if not eff_main_slot:
     return 'skip_no_transcript'
   path=cursor_path(resolved_home,eff_main_slot,host)
+  def _maybe_prune_cursors()->None:
+    if time.monotonic()<deadline:
+      _prune_stale_cursor_files(path.parent,deadline=min(deadline,time.monotonic()+0.05))
   lock_wait=max(0.05,min(_lock_timeout_s(),MAX_LOCK_WAIT_S,deadline-time.monotonic()))
   slot_digest_main=_slot_hash(f'{host}:{eff_main_slot}')
+  early_status:str|None=None
   try:
     with _state_lock(path,timeout_s=lock_wait):
       (state,consumed_marker_id,sidecar_err)=_fold_disabled_sidecar_into_state(path,_read_state(path),slot_hash=slot_digest_main)
@@ -6454,175 +6523,209 @@ def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,
       if not emittable and(not withheld) and(not budget_hit):
         if not _binding_unchanged():
           return 'skip_stale_binding'
-        _disarm_itimer()
-        _write_state(path,base_next_state)
-        _unlink_disabled_sidecar_if_complete(path,base_next_state,expected_marker_id=consumed_marker_id)
-        _prune_stale_cursor_files(path.parent)
-        return 'skip_nothing_new'
-      if not emittable:
+        base_next_state.pop('deferred_call_keys',None)
+        with _pause_itimer():
+          _write_state(path,base_next_state)
+          _unlink_disabled_sidecar_if_complete(path,base_next_state,expected_marker_id=consumed_marker_id)
+        early_status='skip_nothing_new'
+      elif not emittable:
         if not _binding_unchanged():
           return 'skip_stale_binding'
-        _disarm_itimer()
-        _write_state(path,base_next_state)
-        _unlink_disabled_sidecar_if_complete(path,base_next_state,expected_marker_id=consumed_marker_id)
-        _prune_stale_cursor_files(path.parent)
-        if budget_hit:
-          return 'budget_exhausted'
-        return 'withheld' if withheld>0 else 'skip_nothing_new'
-      dropped=0
-      if len(emittable)>MAX_POSTS_PER_STOP:
-        overflow=emittable[:-MAX_POSTS_PER_STOP]
-        dropped=len(overflow)
-        for(inv,verdict) in overflow:
-          verdict.pop('_scope_keys',None)
-          dropped_verdict=dict(verdict)
-          dropped_verdict['kind']='cap_dropped'
-          dropped_verdict['suppress_reason']='exceeded_max_posts_per_stop'
-          _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=dropped_verdict,now=inv.get('ts'))
-      to_post=emittable[-MAX_POSTS_PER_STOP:]
-      deliver=sender if sender is not None else post_harness_outcome_detailed
-      accepts_timeout=_sender_accepts_timeout(deliver)
-      logged_failures:list[str]=list(base_next_state.get('logged_post_failures') or[])
-      emitted=0
-      failed_posts=0
-      stale_mid_delivery=False
-      rollback_from_idx:int|None=0
-      def _build_cursor_state(r_idx:int|None,cur_logged:list[str])->dict[str,Any]:
-        st=dict(base_next_state)
-        if r_idx is not None:
-          unposted=to_post[r_idx:]
+        if not budget_hit:
+          base_next_state.pop('deferred_call_keys',None)
+        with _pause_itimer():
+          _write_state(path,base_next_state)
+          _unlink_disabled_sidecar_if_complete(path,base_next_state,expected_marker_id=consumed_marker_id)
+        early_status='budget_exhausted' if budget_hit else('withheld' if withheld>0 else 'skip_nothing_new')
+      if early_status is None:
+        raw_prev_def=state.get('deferred_call_keys') if isinstance(state,Mapping) else None
+        prev_def_set={str(x) for x in raw_prev_def if isinstance(x,str) and x} if isinstance(raw_prev_def,list) else set()
+        has_deferred_backlog=bool(prev_def_set and any((str(inv.get('call_key') or '') in prev_def_set for(inv,_v) in emittable)))
+        dropped=0
+        overflow:list[tuple[dict[str,Any],dict[str,Any]]]=[]
+        tail_deferred:list[tuple[dict[str,Any],dict[str,Any]]]=[]
+        if len(emittable)>MAX_POSTS_PER_STOP:
+          if has_deferred_backlog:
+            to_post=emittable[:MAX_POSTS_PER_STOP]
+            tail_deferred=emittable[MAX_POSTS_PER_STOP:]
+          else:
+            overflow=emittable[:-MAX_POSTS_PER_STOP]
+            to_post=emittable[-MAX_POSTS_PER_STOP:]
+        else:
+          to_post=emittable
+        deliver=sender if sender is not None else post_harness_outcome_detailed
+        accepts_timeout=_sender_accepts_timeout(deliver)
+        logged_failures:list[str]=list(base_next_state.get('logged_post_failures') or[])
+        emitted=0
+        failed_posts=0
+        stale_mid_delivery=False
+        rollback_from_idx:int|None=0
+        def _build_cursor_state(r_idx:int|None,cur_logged:list[str],*,include_overflow:bool=False)->dict[str,Any]:
+          st=dict(base_next_state)
+          unposted=(overflow if include_overflow else[])+(to_post[r_idx:] if r_idx is not None else[])+tail_deferred
           if unposted:
             (earliest_unposted,_ev)=min(unposted,key=lambda pair:int(pair[0]['cursor_start']) if isinstance(pair[0].get('cursor_start'),int) else 0)
             if isinstance(earliest_unposted.get('pre_binding_state'),Mapping):
               st.update(dict(earliest_unposted['pre_binding_state']))
-          unposted_keys={str(rem_inv[kf]) for(rem_inv,_rv) in unposted for kf in('call_key','extra_call_key') if rem_inv.get(kf)}
-          if unposted_keys and isinstance(st.get('completed'),list):
-            st['completed']=[k for k in st['completed'] if k not in unposted_keys]
-          pt=st.get('pending_tasks')
-          if isinstance(pt,dict):
-            pt_copy=dict(pt)
+            unposted_keys={str(rem_inv[kf]) for(rem_inv,_rv) in unposted for kf in('call_key','extra_call_key') if rem_inv.get(kf)}
+            if unposted_keys and isinstance(st.get('completed'),list):
+              st['completed']=[k for k in st['completed'] if k not in unposted_keys]
+            pt=st.get('pending_tasks')
+            if isinstance(pt,dict):
+              pt_copy=dict(pt)
+              for(rem_inv,_rv) in unposted:
+                if rem_inv.get('bg_task_id') and isinstance(rem_inv.get('bg_cmd_meta'),dict):
+                  pt_copy[str(rem_inv['bg_task_id'])]=rem_inv['bg_cmd_meta']
+              st['pending_tasks']=pt_copy
+            starts=[int(rem_inv['cursor_start']) for(rem_inv,_rv) in unposted if isinstance(rem_inv.get('cursor_start'),int)]
+            if starts:
+              rewound_off=min(int(st.get('offset',0) or 0),min(starts))
+            else:
+              rewound_off=int(plan['prev_offset'])
+            st['offset']=rewound_off
+            r_shas=plan.get('rewind_prefix_shas')
+            rw_sha_v=str(r_shas[rewound_off]) if isinstance(r_shas,Mapping) and rewound_off in r_shas else _recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=resolved_home,offset=rewound_off)
+            st['cursor_prefix_sha256']=rw_sha_v
+            rw_blks_v=_REWIND_BLOCKS_MEMO.get(rewound_off)
+            b_sz_cur=max(4096,int(_PREFIX_BLOCK_BYTES))
+            if rw_blks_v and _combine_block_shas(rw_blks_v)==rw_sha_v:
+              st['cursor_block_shas']=list(rw_blks_v)
+            elif 0<rewound_off<=b_sz_cur and len(rw_sha_v)==32 and(not rw_sha_v.startswith('partial:')):
+              st['cursor_block_shas']=[rw_sha_v]
+            else:
+              st.pop('cursor_block_shas',None)
+            def_keys:list[str]=[]
             for(rem_inv,_rv) in unposted:
-              if rem_inv.get('bg_task_id') and isinstance(rem_inv.get('bg_cmd_meta'),dict):
-                pt_copy[str(rem_inv['bg_task_id'])]=rem_inv['bg_cmd_meta']
-            st['pending_tasks']=pt_copy
-          starts=[int(rem_inv['cursor_start']) for(rem_inv,_rv) in unposted if isinstance(rem_inv.get('cursor_start'),int)]
-          if starts:
-            rewound_off=min(int(st.get('offset',0) or 0),min(starts))
+              ck_d=str(rem_inv.get('call_key') or '')
+              if ck_d:
+                _append_bounded_unique(def_keys,ck_d,256)
+            if def_keys:
+              st['deferred_call_keys']=def_keys
+            else:
+              st.pop('deferred_call_keys',None)
           else:
-            rewound_off=int(plan['prev_offset'])
-          st['offset']=rewound_off
-          r_shas=plan.get('rewind_prefix_shas')
-          rw_sha_v=str(r_shas.get(rewound_off) or '') if isinstance(r_shas,Mapping) else _recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=resolved_home,offset=rewound_off)
-          st['cursor_prefix_sha256']=rw_sha_v
-          rw_blks_v=_REWIND_BLOCKS_MEMO.get(rewound_off)
-          b_sz_cur=max(4096,int(_PREFIX_BLOCK_BYTES))
-          if rw_blks_v and _combine_block_shas(rw_blks_v)==rw_sha_v:
-            st['cursor_block_shas']=list(rw_blks_v)
-          elif 0<rewound_off<=b_sz_cur and len(rw_sha_v)==32 and(not rw_sha_v.startswith('partial:')):
-            st['cursor_block_shas']=[rw_sha_v]
-          else:
-            st.pop('cursor_block_shas',None)
-        st['logged_post_failures']=cur_logged[-MAX_LOGGED_POST_FAILURES:]
-        st['updated_at']=time.time()
-        return st
-      try:
-        for(idx,(inv,verdict)) in enumerate(to_post):
-          rollback_from_idx=idx
-          scope_keys=list(verdict.pop('_scope_keys',None) or[])
-          (cur_ok,_cur_bts,cur_btag,cur_gen)=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=str(plan.get('raw_expected_sid') or ''),host=host)
-          if not cur_ok or cur_btag!=plan['bind_tag'] or cur_gen!=plan['home_cache_gen']:
-            stale_mid_delivery=True
-            if emitted>0:
+            st.pop('deferred_call_keys',None)
+          st['logged_post_failures']=cur_logged[-MAX_LOGGED_POST_FAILURES:]
+          st['updated_at']=time.time()
+          return st
+        try:
+          for(idx,(inv,verdict)) in enumerate(to_post):
+            rollback_from_idx=idx
+            scope_keys=list(verdict.pop('_scope_keys',None) or[])
+            (cur_ok,_cur_bts,cur_btag,cur_gen)=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=str(plan.get('raw_expected_sid') or ''),host=host)
+            if not cur_ok or cur_btag!=plan['bind_tag'] or cur_gen!=plan['home_cache_gen']:
+              stale_mid_delivery=True
+              if emitted>0:
+                failed_posts+=len(to_post)-idx
+              break
+            remaining=deadline-time.monotonic()
+            if remaining<MIN_POST_TIMEOUT_S:
+              budget_hit=True
+              for(rem_inv,rem_verdict) in((overflow if idx==0 else[])+to_post[idx:]+tail_deferred):
+                rem_verdict.pop('_scope_keys',None)
+                ck=str(rem_inv.get('call_key') or '')
+                if not ck or ck not in logged_failures:
+                  if ck:
+                    _append_bounded_unique(logged_failures,ck,MAX_LOGGED_POST_FAILURES)
+                  b_verdict=dict(rem_verdict)
+                  b_verdict['kind']='budget_deferred'
+                  b_verdict['suppress_reason']='helper_budget_deferred_for_retry'
+                  _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=b_verdict,now=rem_inv.get('ts'))
               failed_posts+=len(to_post)-idx
-            break
-          remaining=deadline-time.monotonic()
-          if remaining<MIN_POST_TIMEOUT_S:
-            budget_hit=True
-            for(rem_inv,rem_verdict) in to_post[idx:]:
-              rem_verdict.pop('_scope_keys',None)
-              ck=str(rem_inv.get('call_key') or '')
+              break
+            (cand_ledger,resolved_s)=_apply_ledger_transition(committed_ledger,emit_type=verdict['emit'],scope_keys=scope_keys,now=inv.get('ts'))
+            verdict['resolved_after_s']=resolved_s
+            body=build_outcome_body(agent_uuid=agent_uuid,client_session_id=client_session_id,host=host,verdict=verdict)
+            post_idx_rollback:int|None=idx+1 if idx+1<len(to_post) else None
+            _write_state(path,_build_cursor_state(post_idx_rollback,logged_failures))
+            rollback_from_idx=post_idx_rollback
+            try:
+              if accepts_timeout:
+                raw_res=deliver(server_url,operator_token,body,timeout=min(TOTAL_HELPER_BUDGET_S,remaining))
+              else:
+                raw_res=deliver(server_url,operator_token,body)
+              if isinstance(raw_res,str):
+                outcome_status=raw_res
+              else:
+                outcome_status='ok' if bool(raw_res) else 'retryable_failure'
+            except _HelperBudgetTimeout:
+              budget_hit=True
+              outcome_status='uncertain_timeout'
+            except Exception as exc:
+              if _is_provable_pre_send_connect_error(exc):
+                outcome_status='retryable_failure'
+              else:
+                outcome_status='uncertain_timeout'
+            ck=str(inv.get('call_key') or '')
+            if outcome_status=='ok':
+              emitted+=1
+              committed_ledger=cand_ledger
+              ledger_dirty=True
+              if ck and ck in logged_failures:
+                logged_failures.remove(ck)
+            elif outcome_status=='uncertain_timeout':
+              t_verdict=dict(verdict)
+              t_verdict['kind']='post_timeout_uncertain'
+              t_verdict['suppress_reason']='harness_outcome_timeout_not_retried'
+              _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=t_verdict,now=inv.get('ts'))
+              failed_posts+=len(to_post)-idx
+              break
+            elif outcome_status=='permanent_failure':
+              p_verdict=dict(verdict)
+              p_verdict['kind']='post_rejected'
+              p_verdict['suppress_reason']='harness_outcome_permanent_rejection'
+              _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=p_verdict,now=inv.get('ts'))
+              failed_posts+=1
+            else:
+              rollback_from_idx=idx
               if not ck or ck not in logged_failures:
                 if ck:
                   _append_bounded_unique(logged_failures,ck,MAX_LOGGED_POST_FAILURES)
-                b_verdict=dict(rem_verdict)
-                b_verdict['kind']='budget_deferred'
-                b_verdict['suppress_reason']='helper_budget_deferred_for_retry'
-                _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=b_verdict,now=rem_inv.get('ts'))
-            failed_posts+=len(to_post)-idx
-            break
-          (cand_ledger,resolved_s)=_apply_ledger_transition(committed_ledger,emit_type=verdict['emit'],scope_keys=scope_keys,now=inv.get('ts'))
-          verdict['resolved_after_s']=resolved_s
-          body=build_outcome_body(agent_uuid=agent_uuid,client_session_id=client_session_id,host=host,verdict=verdict)
-          post_idx_rollback:int|None=idx+1 if idx+1<len(to_post) else None
-          _write_state(path,_build_cursor_state(post_idx_rollback,logged_failures))
-          rollback_from_idx=post_idx_rollback
-          try:
-            if accepts_timeout:
-              raw_res=deliver(server_url,operator_token,body,timeout=min(TOTAL_HELPER_BUDGET_S,remaining))
-            else:
-              raw_res=deliver(server_url,operator_token,body)
-            if isinstance(raw_res,str):
-              outcome_status=raw_res
-            else:
-              outcome_status='ok' if bool(raw_res) else 'retryable_failure'
-          except _HelperBudgetTimeout:
-            budget_hit=True
-            outcome_status='uncertain_timeout'
-          except Exception as exc:
-            if _is_provable_pre_send_connect_error(exc):
-              outcome_status='retryable_failure'
-            else:
-              outcome_status='uncertain_timeout'
-          ck=str(inv.get('call_key') or '')
-          if outcome_status=='ok':
-            emitted+=1
-            committed_ledger=cand_ledger
-            ledger_dirty=True
-            if ck and ck in logged_failures:
-              logged_failures.remove(ck)
-          elif outcome_status=='uncertain_timeout':
-            t_verdict=dict(verdict)
-            t_verdict['kind']='post_timeout_uncertain'
-            t_verdict['suppress_reason']='harness_outcome_timeout_not_retried'
-            _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=t_verdict,now=inv.get('ts'))
-            failed_posts+=len(to_post)-idx
-            break
-          elif outcome_status=='permanent_failure':
-            p_verdict=dict(verdict)
-            p_verdict['kind']='post_rejected'
-            p_verdict['suppress_reason']='harness_outcome_permanent_rejection'
-            _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=p_verdict,now=inv.get('ts'))
-            failed_posts+=1
-          else:
-            rollback_from_idx=idx
-            if not ck or ck not in logged_failures:
-              if ck:
-                _append_bounded_unique(logged_failures,ck,MAX_LOGGED_POST_FAILURES)
-              f_verdict=dict(verdict)
-              f_verdict['kind']='post_failed'
-              f_verdict['suppress_reason']='harness_outcome_post_failed'
-              _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=f_verdict,now=inv.get('ts'))
-            failed_posts+=len(to_post)-idx
-            break
-      finally:
-        _disarm_itimer()
-        if rollback_from_idx is not None:
-          for(_ri,rem_v) in to_post[rollback_from_idx:]:
-            rem_v.pop('_scope_keys',None)
-        if (not stale_mid_delivery and _binding_unchanged()) or (emitted>0 and path.exists()):
-          next_state=_build_cursor_state(rollback_from_idx,logged_failures)
-          _write_state(path,next_state)
-          _unlink_disabled_sidecar_if_complete(path,next_state,expected_marker_id=consumed_marker_id)
-          if ledger_dirty and committed_ledger!=plan['initial_ledger']:
-            _save_resolution_ledger(plan['ledger_path'],committed_ledger)
+                f_verdict=dict(verdict)
+                f_verdict['kind']='post_failed'
+                f_verdict['suppress_reason']='harness_outcome_post_failed'
+                _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=f_verdict,now=inv.get('ts'))
+              failed_posts+=len(to_post)-idx
+              break
+        finally:
+          keep_overflow_for_retry=bool(overflow and rollback_from_idx==0)
+          for(_oi,ov_v) in overflow:
+            ov_v.pop('_scope_keys',None)
+          for(_ti,td_v) in tail_deferred:
+            td_v.pop('_scope_keys',None)
+          if rollback_from_idx is not None:
+            for(_ri,rem_v) in to_post[rollback_from_idx:]:
+              rem_v.pop('_scope_keys',None)
+          commit_ok=(not stale_mid_delivery and _binding_unchanged()) or(emitted>0 and path.exists())
+          if commit_ok and overflow and(not keep_overflow_for_retry):
+            dropped=len(overflow)
+            for(ov_inv,ov_verdict) in overflow:
+              dropped_verdict=dict(ov_verdict)
+              dropped_verdict['kind']='cap_dropped'
+              dropped_verdict['suppress_reason']='exceeded_max_posts_per_stop'
+              _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=dropped_verdict,now=ov_inv.get('ts'))
+          if commit_ok:
+            with _pause_itimer():
+              next_state=_build_cursor_state(rollback_from_idx,logged_failures,include_overflow=keep_overflow_for_retry)
+              _write_state(path,next_state)
+              if rollback_from_idx is None and(not tail_deferred):
+                _unlink_disabled_sidecar_if_complete(path,next_state,expected_marker_id=consumed_marker_id)
+              if ledger_dirty and committed_ledger!=plan['initial_ledger']:
+                _save_resolution_ledger(plan['ledger_path'],committed_ledger)
   except _HelperBudgetTimeout:
     return 'budget_exhausted'
+  except TimeoutError:
+    _append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict={'emit':'none','kind':'lock_timeout_deferred','suppress_reason':'cursor_state_lock_timeout'})
+    return 'ledger_error'
   except Exception:
     return 'ledger_error'
+  if early_status is not None:
+    _maybe_prune_cursors()
+    return early_status
   if stale_mid_delivery and emitted==0:
-    _prune_stale_cursor_files(path.parent)
+    _maybe_prune_cursors()
     return 'skip_stale_binding'
-  _prune_stale_cursor_files(path.parent)
+  _maybe_prune_cursors()
   if emitted>0:
     if failed_posts>0 or budget_hit or stale_mid_delivery:
       return 'partial_failed'

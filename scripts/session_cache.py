@@ -636,15 +636,32 @@ def cmd_clear(args: argparse.Namespace) -> int:
             )
         except OSError:
             pass
-        try:
-            (
-                home_dir
-                / CACHE_DIR
-                / "agy-pretool-inject"
-                / f"inj-{safe_slot}-{inj_digest}.json"
-            ).unlink(missing_ok=True)
-        except OSError:
-            pass
+        inj_path = (
+            home_dir
+            / CACHE_DIR
+            / "agy-pretool-inject"
+            / f"inj-{safe_slot}-{inj_digest}.json"
+        )
+        if os.path.lexists(inj_path):
+            try:
+                from stop_hook_event import (
+                    _close_agy_pretool_lock_fd,
+                    _open_agy_pretool_lock_fd,
+                )
+
+                inj_lfd = _open_agy_pretool_lock_fd(inj_path, timeout_s=0.5)
+                if inj_lfd is not None:
+                    try:
+                        inj_path.unlink(missing_ok=True)
+                    finally:
+                        _close_agy_pretool_lock_fd(inj_lfd)
+                else:
+                    outcomes_cleared = False
+            except Exception:
+                try:
+                    inj_path.unlink(missing_ok=True)
+                except OSError:
+                    outcomes_cleared = False
         try:
             from _session_lookup import clear_subagent_session_proofs
 
