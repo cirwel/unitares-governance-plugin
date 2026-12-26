@@ -684,10 +684,11 @@ def _tail_missing_is_inconclusive(
     *,
     require_slot_bound: bool = False,
     workspace: str | Path | None = None,
+    include_turn_mint_marker: bool = True,
 ) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
     _ = workspace
-    if _has_fresh_agy_turn_mint_marker(session_id):
+    if include_turn_mint_marker and _has_fresh_agy_turn_mint_marker(session_id):
         return True
     for cand in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
@@ -2192,7 +2193,9 @@ def _parse_onboard_json_lines_detailed(
 
     parsed_candidates: list[dict[str, Any]] = []
     extra_uuids: set[str] = set()
+    extra_csids: set[str] = set()
     saw_malformed_positive = False
+    saw_malformed_id_type = False
     csidless_non_binding = False
     csidless_weak_assurance = False
     csidless_lineage_rejected = False
@@ -2217,6 +2220,7 @@ def _parse_onboard_json_lines_detailed(
                 malformed_id_type = True
                 break
         if malformed_id_type:
+            saw_malformed_id_type = True
             if (
                 resp.get("is_new") is True
                 or canonical.get("is_new") is True
@@ -2235,10 +2239,12 @@ def _parse_onboard_json_lines_detailed(
         has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
         if has_valid_uuid:
             extra_uuids.add(uuid_val)
-        explicit_csids=[c for c in(_strict_str_id(resp.get("client_session_id")),_strict_str_id(canonical.get("client_session_id")),_strict_str_id(bound_id.get("client_session_id")),_strict_str_id(canon_bound_id.get("client_session_id")),)if c]
+        explicit_csids=[c for u_c in(_strict_str_id(resp.get("client_session_id")),_strict_str_id(canonical.get("client_session_id")),_strict_str_id(bound_id.get("client_session_id")),_strict_str_id(canon_bound_id.get("client_session_id")),)for c in (u_c,) if c]
         if len(set(explicit_csids))>1:
             return None, True
         raw_csid=explicit_csids[0]if explicit_csids else ""
+        if raw_csid:
+            extra_csids.add(raw_csid)
         used_fallback_csid=False
         fb_clean=_strict_str_id(fallback_csid)
         requested_csid_mismatch=bool(allow_bound_identity and fb_clean and raw_csid and raw_csid!=fb_clean)
@@ -2309,9 +2315,19 @@ def _parse_onboard_json_lines_detailed(
                     or resp.get("onboard_origin") or "agent").strip(), "onboard_origin_basis": str(summary.get("onboard_origin_basis") or canon_summary.get("onboard_origin_basis") or resp.get("onboard_origin_basis") or "").strip(), "_is_new": is_new_val, "_identity_status": identity_status, "_positive_mint": positive_mint, "_server_proven_identity": server_proven_identity, "_explicitly_unproven": explicitly_unproven, "_non_binding": non_binding_resp, "_bound_ok": bound_ok,
                 "_lineage_state": lineage_state, "_lineage_rejected": lineage_rejected, "_used_fallback_csid": used_fallback_csid,})
     if not parsed_candidates:
-        return None, bool(saw_malformed_positive or len(extra_uuids) > 1)
+        return None, bool(
+            saw_malformed_positive
+            or len(extra_uuids) > 1
+            or len(extra_csids) > 1
+            or (bool(extra_uuids) and bool(extra_csids))
+        )
     first = dict(parsed_candidates[0])
-    if any(u != first["uuid"] for u in extra_uuids) or saw_malformed_positive:
+    if (
+        any(u != first["uuid"] for u in extra_uuids)
+        or any(c != first["client_session_id"] for c in extra_csids)
+        or saw_malformed_positive
+        or saw_malformed_id_type
+    ):
         return None, True
     for other in parsed_candidates[1:]:
         if other["uuid"] != first["uuid"] or other["client_session_id"] != first["client_session_id"]:
@@ -3102,7 +3118,11 @@ def _inspect_current_turn_agy_onboards_internal(
     payload: Mapping[str, Any],
     *,
     require_slot_bound: bool = False,
-    workspace: str | Path | None = None, slot_already_live: bool = False, in_flight_call_id: str = "", in_flight_tool_suffix: str = "",
+    workspace: str | Path | None = None,
+    slot_already_live: bool = False,
+    in_flight_call_id: str = "",
+    in_flight_tool_suffix: str = "",
+    include_turn_mint_marker: bool = True,
 ) -> _AgyTurnOnboardInspection:
     """Inspect the current Antigravity turn's onboard attempts and scan completeness."""
     if _has_conflicting_agy_slot_ids(payload):
@@ -3137,7 +3157,11 @@ def _inspect_current_turn_agy_onboards_internal(
     )
     if tail is None:
         missing_inconc = _tail_missing_is_inconclusive(
-            payload, session_id, require_slot_bound=require_slot_bound, workspace=workspace,
+            payload,
+            session_id,
+            require_slot_bound=require_slot_bound,
+            workspace=workspace,
+            include_turn_mint_marker=include_turn_mint_marker,
         )
         return _AgyTurnOnboardInspection(
             candidates=[],

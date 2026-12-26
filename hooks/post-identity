@@ -291,6 +291,22 @@ else:
     _effective_input = _outer_input
 
 if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
+    if suffix in ("onboard", "start_session"):
+        try:
+            from _session_lookup import (
+                _raw_nonconflicting_hook_slot,
+                colliding_slot_owner_for_hook,
+                extract_subagent_mint_proof,
+                record_subagent_session_proof,
+            )
+
+            _sub_slot = _raw_nonconflicting_hook_slot(raw_stdin)
+            if _sub_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
+                _sub_proof = extract_subagent_mint_proof(data.get("tool_response"))
+                if _sub_proof is not None:
+                    record_subagent_session_proof(_sub_slot, _sub_proof[0], _sub_proof[1])
+        except Exception:
+            pass
     print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
     sys.exit(0)
 

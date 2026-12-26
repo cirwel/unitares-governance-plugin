@@ -1006,11 +1006,17 @@ def _handle_agy_mint_call(
 
     Returns ``(deny_output, updated_mint_args)``.
     """
+    eff_mint_pre = _flatten_proof_input(mint_args)
+    mint_is_sub = bool(
+        isinstance(eff_mint_pre, dict)
+        and str(eff_mint_pre.get("spawn_reason") or "").strip().lower() == "subagent"
+    )
     mismatch = _foreign_slot_proof_reason(
         mint_args if proof_check_args is None else proof_check_args,
         raw,
         binding=binding if proof_binding is None else proof_binding,
         binding_idle=binding_idle,
+        allow_subagent_proof=mint_is_sub,
     )
     if mismatch:
         return _deny_output(mismatch, host="agy"), None
@@ -1358,7 +1364,11 @@ def _agy_effective_binding_with_meta(data: dict, raw: str, *, in_flight_tool_suf
             inspection = _inspect_current_turn_agy_onboards_internal(
                 data,
                 require_slot_bound=True,
-                slot_already_live=is_live_cache, in_flight_call_id=in_flight_call_id, in_flight_tool_suffix=in_flight_tool_suffix,)
+                slot_already_live=is_live_cache,
+                in_flight_call_id=in_flight_call_id,
+                in_flight_tool_suffix=in_flight_tool_suffix,
+                include_turn_mint_marker=False,
+            )
             last_step = inspection.last_step
             turn_fp = inspection.turn_fp
             prior_is_rejected = bool(isinstance(prior_cached, dict) and prior_cached.get("prior_process") is True and str(prior_cached.get("prior_process_reason") or "").strip() == "server_rejected"
@@ -1806,6 +1816,7 @@ def _foreign_slot_proof_reason(
     auto_inject: bool = False,
     binding: dict | None = None,
     binding_idle: bool = False,
+    allow_subagent_proof: bool = True,
 ) -> str | None:
     """Reject proof that conflicts with this host slot's protected owner."""
     if binding is not None:
@@ -1838,6 +1849,25 @@ def _foreign_slot_proof_reason(
             or not isinstance(expected, str)
             or value.strip() != expected.strip()
         ):
+            if (
+                field == "client_session_id"
+                and allow_subagent_proof
+                and isinstance(value, str)
+                and value.strip()
+            ):
+                try:
+                    from _session_lookup import lookup_subagent_session_proof
+
+                    rec_sub_uuid = lookup_subagent_session_proof(raw, value.strip())
+                except Exception:
+                    rec_sub_uuid = None
+                if rec_sub_uuid:
+                    req_u = inspect_input.get("agent_uuid")
+                    if req_u is None or (
+                        isinstance(req_u, str)
+                        and (not req_u.strip() or req_u.strip() == rec_sub_uuid)
+                    ):
+                        continue
             # Surface the protected agent_uuid and recovery guidance without
             # printing continuity_token (a cross-process bearer secret) or
             # echoing the slot's client_session_id on mismatch denials (which
@@ -1884,9 +1914,7 @@ def _foreign_slot_proof_reason(
                             "or pass your active client_session_id. If you "
                             "are a separate subagent, do not adopt the "
                             "driver's identity — start a subagent session "
-                            'with spawn_reason="subagent" (shared-session_id '
-                            "slots without a host subagent event marker block "
-                            "foreign proof on the driver slot)."
+                            'with spawn_reason="subagent".'
                         )
                     return (
                         f"Refusing {field} because the protected slot binding "
@@ -1896,9 +1924,7 @@ def _foreign_slot_proof_reason(
                         "(from your start_session output or session start "
                         "banner). If you are a separate subagent, do not adopt "
                         "the driver's identity — start a subagent session with "
-                        'spawn_reason="subagent" (shared-session_id slots '
-                        "without a host subagent event marker block foreign "
-                        "proof on the driver slot)."
+                        'spawn_reason="subagent".'
                     )
                 if auto_inject and field == "client_session_id":
                     return (
@@ -1908,9 +1934,7 @@ def _foreign_slot_proof_reason(
                         "hook injects the active slot binding automatically. "
                         "If you are a separate subagent, do not adopt the "
                         "driver's identity — start a subagent session with "
-                        'spawn_reason="subagent" (shared-session_id slots '
-                        "without a host subagent event marker block foreign "
-                        "proof on the driver slot)."
+                        'spawn_reason="subagent".'
                     )
                 return (
                     f"Refusing {field} that conflicts with the protected "
@@ -1920,9 +1944,7 @@ def _foreign_slot_proof_reason(
                     "(from your start_session output or session start banner). "
                     "If you are a separate subagent, do not adopt the driver's "
                     "identity — start a subagent session with "
-                    'spawn_reason="subagent" (shared-session_id slots without '
-                    "a host subagent event marker block foreign proof on the "
-                    "driver slot)."
+                    'spawn_reason="subagent".'
                 )
             return (
                 f"Refusing {field} that conflicts with the protected current-slot "
@@ -2184,10 +2206,19 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             return None
         else:
             gw_can_inj = _gateway_target_injectable(tool_input) and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+            gw_allow_sub = (
+                gw_target_c not in ANCHORED_MINT_SUFFIXES
+                or str(gw_merged_c.get("spawn_reason") or "").strip().lower() == "subagent"
+            )
             gw_mismatch = (
                 None
                 if is_sub_evt
-                else _foreign_slot_proof_reason(gw_merged_c, raw, auto_inject=gw_can_inj)
+                else _foreign_slot_proof_reason(
+                    gw_merged_c,
+                    raw,
+                    auto_inject=gw_can_inj,
+                    allow_subagent_proof=gw_allow_sub,
+                )
             )
             if gw_mismatch:
                 return _deny_output(gw_mismatch)
@@ -2210,10 +2241,23 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     can_auto_inject = suffix in INJECT_SUFFIXES and (
         host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
     )
+    direct_flat_pre = _flatten_proof_input(tool_input) if suffix in ANCHORED_MINT_SUFFIXES else None
+    direct_allow_sub = (
+        suffix not in ANCHORED_MINT_SUFFIXES
+        or (
+            isinstance(direct_flat_pre, dict)
+            and str(direct_flat_pre.get("spawn_reason") or "").strip().lower() == "subagent"
+        )
+    )
     mismatch = (
         None
         if is_sub_evt
-        else _foreign_slot_proof_reason(tool_input, raw, auto_inject=can_auto_inject)
+        else _foreign_slot_proof_reason(
+            tool_input,
+            raw,
+            auto_inject=can_auto_inject,
+            allow_subagent_proof=direct_allow_sub,
+        )
     )
     if mismatch:
         return _deny_output(mismatch)

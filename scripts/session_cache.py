@@ -611,6 +611,16 @@ def cmd_clear(args: argparse.Namespace) -> int:
             ).unlink(missing_ok=True)
         except OSError:
             pass
+        for sub_name in (
+            f"sub-{safe_slot}-{inj_digest}.json",
+            f"sub-{safe_slot}-{inj_digest}.lock",
+        ):
+            try:
+                (home_dir / CACHE_DIR / "subagent-proofs" / sub_name).unlink(
+                    missing_ok=True
+                )
+            except OSError:
+                pass
         for host_tag in ("codex", "agy"):
             c_digest = hashlib.sha256(f"{host_tag}:{raw_slot}".encode("utf-8")).hexdigest()[:32]
             for c_name in (f"cursor-{c_digest}.json", f"cursor-{c_digest}.json.disabled"):

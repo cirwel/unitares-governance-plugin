@@ -2458,6 +2458,8 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str="",allow_empty_
             return None
     parsed_results:list[dict[str,Any]]=[]
     extra_uuids:set[str]=set()
+    extra_csids:set[str]=set()
+    saw_bad_id_type=False
     csidless_non_binding=False
     csidless_weak=False
     csidless_lineage_rej=False
@@ -2471,9 +2473,15 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str="",allow_empty_
         if pre_succ is None:
             pre_succ=canon_pre.get("success",True)
         if pre_succ is True:
+            for src_pre,k_pre in((raw_obj,"agent_uuid"),(raw_obj,"uuid"),(canon_pre,"agent_uuid"),(canon_pre,"uuid"),(bound_id_pre,"agent_uuid"),(bound_id_pre,"uuid"),(canon_bound_pre,"agent_uuid"),(canon_bound_pre,"uuid"),(raw_obj,"client_session_id"),(canon_pre,"client_session_id"),(bound_id_pre,"client_session_id"),(canon_bound_pre,"client_session_id"),):
+                if k_pre in src_pre and src_pre[k_pre]is not None and not isinstance(src_pre[k_pre],str):
+                    saw_bad_id_type=True
             for raw_u_cand in(raw_obj.get("agent_uuid"),raw_obj.get("uuid"),canon_pre.get("agent_uuid"),canon_pre.get("uuid"),bound_id_pre.get("agent_uuid"),bound_id_pre.get("uuid"),canon_bound_pre.get("agent_uuid"),canon_bound_pre.get("uuid"),):
                 if isinstance(raw_u_cand,str)and _UUID_RE.fullmatch(raw_u_cand.strip()):
                     extra_uuids.add(raw_u_cand.strip())
+            for raw_c_cand in(raw_obj.get("client_session_id"),canon_pre.get("client_session_id"),bound_id_pre.get("client_session_id"),canon_bound_pre.get("client_session_id"),):
+                if isinstance(raw_c_cand,str)and raw_c_cand.strip():
+                    extra_csids.add(raw_c_cand.strip())
             pre_id_status=str(raw_obj.get("identity_status")or canon_pre.get("identity_status")or "").strip().lower()
             pre_id_ctx=(raw_obj.get("identity_context")if isinstance(raw_obj.get("identity_context"),dict)else{})
             pre_canon_ctx=(canon_pre.get("identity_context")if isinstance(canon_pre.get("identity_context"),dict)else{})
@@ -2558,9 +2566,11 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str="",allow_empty_
     if not parsed_results:
         return None
     chosen_res=dict(parsed_results[0])
-    if any(u!=chosen_res["uuid"]for u in extra_uuids):
+    if saw_bad_id_type or any(u!=chosen_res["uuid"]for u in extra_uuids):
         return None
     chosen_csid=str(chosen_res.get("client_session_id")or "").strip()
+    if len(extra_csids)>1 or(chosen_csid and any(c!=chosen_csid for c in extra_csids))or(not chosen_csid and bool(extra_csids)):
+        return None
     for alt in parsed_results[1:]:
         if alt["uuid"]!=chosen_res["uuid"]:
             return None
@@ -2696,37 +2706,62 @@ def _pair_csid_token(val: str) -> str:
         return clean[7:]
     return _csid_sha(clean)
 
-_MAX_PREFIX_HASH_BYTES = 64 * 1024 * 1024
-
+_PREFIX_SHA_MEMO: dict[tuple[int, int, int, int, int], str] = {}
+_PREFIX_MEMO_DEPTH = 0
 
 def _fd_prefix_sha256(fd: int, end_offset: int) -> str:
     if end_offset <= 0:
-        return ""
+        return ''
+    memo_key: tuple[int, int, int, int, int] | None = None
+    if _PREFIX_MEMO_DEPTH > 0:
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_size >= end_offset:
+                memo_key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, end_offset)
+                hit = _PREFIX_SHA_MEMO.get(memo_key)
+                if hit is not None:
+                    return hit
+        except OSError:
+            memo_key = None
     hasher = hashlib.sha256()
     saw_bytes = False
-    if end_offset <= _MAX_PREFIX_HASH_BYTES:
-        pos = 0
-        while pos < end_offset:
-            step = min(65536, end_offset - pos)
-            chunk = _read_range(fd, pos, pos + step)
-            if not chunk:
-                break
-            saw_bytes = True
-            hasher.update(chunk)
-            pos += len(chunk)
-            if len(chunk) < step:
-                break
-    else:
-        win = min(end_offset, 4 * 1024 * 1024)
-        head = _read_range(fd, 0, win)
-        tail = _read_range(fd, max(0, end_offset - win), end_offset)
-        if head or tail:
-            saw_bytes = True
-            hasher.update(head)
-            hasher.update(f":{end_offset}:".encode("ascii"))
-            hasher.update(tail)
-    return hasher.hexdigest()[:32] if saw_bytes else ""
+    pos = 0
+    while pos < end_offset:
+        step = min(262144, end_offset - pos)
+        chunk = _read_range(fd, pos, pos + step)
+        if not chunk:
+            break
+        saw_bytes = True
+        hasher.update(chunk)
+        pos += len(chunk)
+        if len(chunk) < step:
+            break
+    digest = hasher.hexdigest()[:32] if saw_bytes else ''
+    if memo_key is not None and digest and (pos == end_offset):
+        if len(_PREFIX_SHA_MEMO) >= 32:
+            _PREFIX_SHA_MEMO.pop(next(iter(_PREFIX_SHA_MEMO)))
+        _PREFIX_SHA_MEMO[memo_key] = digest
+    return digest
 
+def _cursor_prefix_sha_matches(fd: int, info: os.stat_result, offset: int, expected_sha: str) -> bool:
+    if not expected_sha or offset <= 0:
+        return False
+    if expected_sha.startswith('partial:'):
+        parts = expected_sha.split(':', 3)
+        if len(parts) != 4:
+            return False
+        try:
+            hashed_pos = int(parts[1])
+            min_sz = int(parts[3])
+        except ValueError:
+            return False
+        part_sha = parts[2]
+        if not 0 <= hashed_pos < offset <= min_sz <= info.st_size:
+            return False
+        if hashed_pos == 0:
+            return part_sha == ''
+        return len(part_sha) == 32 and _fd_prefix_sha256(fd, hashed_pos) == part_sha
+    return len(expected_sha) == 32 and _fd_prefix_sha256(fd, offset) == expected_sha
 
 def _file_prefix_tail_sha256(transcript_path: str, end_offset: int) -> str:
     if end_offset <= 0 or not transcript_path:
@@ -2888,7 +2923,7 @@ def _append_bounded_unique(seq:list[str],item:str,cap:int)->None:
     seq.append(item)
     if len(seq)>cap:
         del seq[:-cap]
-_CODEX_BIND_GAP_MARKERS=(b"task_started",b"item_started",b"start_session",b"onboard",b"bind_session",b"identity",b"use_tool",b"mcp_tool_call",b"McpToolCall",b"mcp_tool_call_output",b"function_call_output",*(s.encode("utf-8")for s in sorted(_CODEX_GOVERNANCE_SERVERS)),*(t.encode("utf-8")for t in _CODEX_AUTO_INJECT_TOOLS),)
+_CODEX_BIND_GAP_MARKERS=(b"task_started",b"item_started",b"start_session",b"onboard",b"bind_session",b"identity",b"use_tool",b"mcp_tool_call",b"McpToolCall",b"mcp_tool_call_output",b"function_call_output",b"custom_tool_call",b"custom_tool_call_output",*(s.encode("utf-8")for s in sorted(_CODEX_GOVERNANCE_SERVERS)),*(t.encode("utf-8")for t in _CODEX_AUTO_INJECT_TOOLS),)
 _AGY_ONBOARD_GAP_MARKERS=(b"start_session",b"onboard",b"bind_session",b"identity",b"use_tool",b"call_mcp_tool",*(s.encode("utf-8")for s in sorted(_AGY_GOVERNANCE_SERVERS)),)
 _CODEX_TEST_GAP_MARKERS=(b"pytest",b"py.test",b"test-cache.sh",)
 
@@ -3134,7 +3169,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         )
         has_prev_codex_sha_key = "cursor_prefix_sha256" in previous
         if same and offset > 0 and (has_prev_codex_sha_key or prev_codex_cursor_sha):
-            if not prev_codex_cursor_sha or _fd_prefix_sha256(fd, offset) != prev_codex_cursor_sha:
+            if not _cursor_prefix_sha_matches(fd, info, offset, prev_codex_cursor_sha):
                 offset, same = 0, False
         prev_dis_incomplete=bool(previous.get("disabled_scan_incomplete")is True)
         prev_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
@@ -3273,7 +3308,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         st_dict.setdefault("auto_origin_cmd_cutoff_ts",auto_origin_cmd_cutoff_ts)
         st_dict.setdefault("incomplete_call_ids",incomplete_call_ids)
         if "cursor_prefix_sha256" not in st_dict:
-            if same and isinstance(cur_off,int)and cur_off==offset and prev_codex_cursor_sha:
+            if same and isinstance(cur_off,int)and cur_off==offset and len(prev_codex_cursor_sha)==32:
                 st_dict["cursor_prefix_sha256"]=prev_codex_cursor_sha
             elif isinstance(cur_off,int)and cur_off>0:
                 sha_fd=_open_trusted_codex_jsonl_fd(transcript_path,home=home)
@@ -3461,7 +3496,17 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         return not target_p or base_seen==target_p
     def _taint_if_contradictory_codex_onboard(resp_text:str,cmeta:Mapping[str,str])->bool:
         nonlocal foreign_tainted,scan_incomplete
-        if not resp_text or not _parse_onboard_json_lines_detailed(resp_text,allow_bound_identity=(cmeta.get("tool")=="bind_session"))[1]:
+        tool_n_c=str(cmeta.get("tool")or "")
+        is_rebind_c=tool_n_c in{"bind_session","identity"}
+        raw_fb_c=str(cmeta.get("requested_csid")or "").strip()if is_rebind_c else ""
+        req_sha_c=(str(cmeta.get("requested_csid_sha")or "").strip()or _csid_sha(raw_fb_c))if is_rebind_c else ""
+        fb_csid_c=""
+        if is_rebind_c:
+            if raw_fb_c:
+                fb_csid_c=raw_fb_c
+            elif req_sha_c and target_client_session_id and req_sha_c==_csid_sha(target_client_session_id):
+                fb_csid_c=target_client_session_id
+        if not resp_text or not _parse_onboard_json_lines_detailed(resp_text,fallback_csid=fb_csid_c,allow_bound_identity=(tool_n_c=="bind_session"))[1]:
             return False
         foreign_tainted=True
         scan_incomplete=True
@@ -3497,7 +3542,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
                         pending_codex_id_calls.pop(next(iter(pending_codex_id_calls)))
                     return True,False
                 return True,False
-            if ptype_val in{"function_call_output","mcp_tool_call_output"}:
+            if ptype_val in{"function_call_output","mcp_tool_call_output","custom_tool_call_output"}:
                 cid=str(p_obj.get("call_id")or p_obj.get("id")or "").strip()
                 cmeta=pending_codex_id_calls.pop(cid,None)if cid else None
                 gmeta=pending_codex_gov_calls.pop(cid,None)if cid else None
@@ -3594,7 +3639,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     def _is_codex_binding_row(entry_obj:Mapping[str,Any],p_obj:Mapping[str,Any])->bool:
         et_b=entry_obj.get("type")
         if et_b=="response_item":
-            return p_obj.get("type")in{"function_call","mcp_tool_call","custom_tool_call","function_call_output","mcp_tool_call_output",}
+            return p_obj.get("type")in{"function_call","mcp_tool_call","custom_tool_call","function_call_output","mcp_tool_call_output","custom_tool_call_output",}
         if et_b=="event_msg":
             pt_b=p_obj.get("type")
             if pt_b=="mcp_tool_call_end":
@@ -4145,7 +4190,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         )
         has_prev_sha_key = "cursor_prefix_sha256" in previous
         if same and prev_offset > 0 and (has_prev_sha_key or prev_cursor_sha):
-            if not prev_cursor_sha or _fd_prefix_sha256(fd, prev_offset) != prev_cursor_sha:
+            if not _cursor_prefix_sha_matches(fd, info, prev_offset, prev_cursor_sha):
                 prev_offset, same = 0, False
         prev_agy_dis_inc=bool(previous.get("disabled_scan_incomplete")is True)
         prev_agy_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
@@ -4233,7 +4278,11 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     agy_scan_incomplete_dropped=0
     turn_noid_occ:dict[str,int]={}
     cur_noid_tfp=""
+    agy_user_turn_ord=0
     if established_cursor and not identity_changed:
+        raw_saved_uto=previous.get("agy_user_turn_ord",0)
+        if isinstance(raw_saved_uto,int)and not isinstance(raw_saved_uto,bool)and raw_saved_uto>=0:
+            agy_user_turn_ord=raw_saved_uto
         raw_saved_nfp=previous.get("turn_noid_fp")
         if isinstance(raw_saved_nfp,str):
             cur_noid_tfp=raw_saved_nfp
@@ -4242,6 +4291,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             for nk,nv in list(raw_saved_nocc.items())[-64:]:
                 if(isinstance(nk,str)and nk and isinstance(nv,int)and not isinstance(nv,bool)and nv>0):
                     turn_noid_occ[nk]=nv
+    elif established_cursor:
+        raw_saved_uto_id=previous.get("agy_user_turn_ord",0)
+        if isinstance(raw_saved_uto_id,int)and not isinstance(raw_saved_uto_id,bool)and raw_saved_uto_id>=0:
+            agy_user_turn_ord=raw_saved_uto_id
     agy_cold_saw_boundary=bool(same and previous.get("agy_cold_gap_scan")is True and previous.get("agy_cold_saw_boundary")is True)
     prior_in_tx_bind=bool(established_cursor and not identity_changed and not foreign_tainted and previous.get("post_in_tx_bind")is True)
     max_corrupt_offset:int|None=(win_start-1)if gap_agy_corrupt else None
@@ -4562,8 +4615,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         st_dict.setdefault("auto_origin_cmd_cutoff_ts",agy_auto_origin_cmd_cutoff_ts)
         st_dict.setdefault("turn_noid_occ",dict(list(turn_noid_occ.items())[-64:]),)
         st_dict.setdefault("turn_noid_fp",cur_noid_tfp)
+        st_dict.setdefault("agy_user_turn_ord",agy_user_turn_ord)
         if "cursor_prefix_sha256" not in st_dict:
-            if same and isinstance(cur_off,int)and cur_off==prev_offset and prev_cursor_sha:
+            if same and isinstance(cur_off,int)and cur_off==prev_offset and len(prev_cursor_sha)==32:
                 st_dict["cursor_prefix_sha256"]=prev_cursor_sha
             elif isinstance(cur_off,int)and cur_off>0:
                 st_dict["cursor_prefix_sha256"]=_file_prefix_tail_sha256(transcript_path,cur_off)
@@ -4773,7 +4827,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     effective_agy_floor=prev_offset if established_cursor else 0
     init_cursor_floor=(prev_offset if established_cursor else(decoded_with_spans[0][0]if decoded_with_spans else win_start))
     batch_planner_start=init_cursor_floor
-    batch_pre_state:dict[str,Any]={"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"post_in_tx_bind":prior_in_tx_bind,}
+    batch_pre_state:dict[str,Any]={"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"agy_user_turn_ord":agy_user_turn_ord,"post_in_tx_bind":prior_in_tx_bind,}
     generic_idx=0
     planner_batch_id=0
     target_bind_batch_id=0
@@ -4784,11 +4838,16 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     all_known_spans=list(gap_agy_entries)+list(all_decoded_with_spans)if not(partial_agy_gap and established_cursor)else list(gap_agy_entries)
     first_main_off=decoded_with_spans[0][0]if decoded_with_spans else end
     prior_b_item:tuple[int,int,Mapping[str,Any]]|None=None
+    prior_user_count=0
     for cand_sp in all_known_spans:
         if cand_sp[0]>=first_main_off:
             break
         if cand_sp[2].get("type")=="USER_INPUT":
             prior_b_item=cand_sp
+            prior_user_count+=1
+    if not established_cursor:
+        agy_user_turn_ord=prior_user_count
+        batch_pre_state["agy_user_turn_ord"]=agy_user_turn_ord
     if prior_b_item is not None:
         init_main_turn_fp=_agy_span_turn_fp(prior_b_item[2],prior_b_item[0],_step_int(prior_b_item[2]))
     elif first_main_off==0 or(all_known_spans and all_known_spans[0][0]==0):
@@ -4849,6 +4908,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             if unresolved_name_ob_offset is not None:
                 unresolved_name_ob_offset=None
                 pending_tasks.clear()
+            if not established_cursor or abs_end>effective_agy_floor:
+                agy_user_turn_ord+=1
             main_turn_fp=_agy_span_turn_fp(entry,abs_start,curr_step)
             main_turn_prompt_hash=_agy_user_prompt_hash(entry)
             if(not established_cursor or abs_end>effective_agy_floor or main_turn_fp!=cur_noid_tfp):
@@ -4877,7 +4938,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             if established_cursor and abs_end<=prev_offset:
                 continue
             batch_planner_start=abs_start
-            batch_pre_state={"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"post_in_tx_bind":bool((target_bind_batch_id>0 or prior_in_tx_bind)and not foreign_tainted),}
+            batch_pre_state={"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"agy_user_turn_ord":agy_user_turn_ord,"post_in_tx_bind":bool((target_bind_batch_id>0 or prior_in_tx_bind)and not foreign_tainted),}
             onboard_map=_agy_driver_onboard_call_meta(entry)
             for ob_idx,ob_meta in onboard_map.items():
                 pending_onboard_batch[str(ob_idx)]=ob_meta
@@ -5146,20 +5207,20 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             step_ts_sig=f"{entry.get('created_at') or ''}|{_extract_agy_step_timestamp_iso(entry)}"
             if isinstance(raw_call_id,str)and raw_call_id:
                 rot_sig=(f"g:id:{raw_call_id}:{main_turn_prompt_hash}:" f"{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}")
-                pos_sig=f"g:pos:{info.st_dev}:{info.st_ino}:{abs_start}:{generic_idx}"
+                pos_sig=(f"g:pos:{info.st_dev}:{info.st_ino}:{abs_start}:{generic_idx}:" f"{raw_call_id}:{meta_hash}:{content_hash}:{step_ts_sig}")
                 rot_k=hashlib.sha256(rot_sig.encode("utf-8")).hexdigest()
                 pos_k=hashlib.sha256(pos_sig.encode("utf-8")).hexdigest()
                 key=pos_k if established_cursor else rot_k
                 extra_key=rot_k if established_cursor else pos_k
             else:
-                noid_occ_key=f"{main_turn_prompt_hash}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}"
+                noid_occ_key=f"{main_turn_prompt_hash}:u{agy_user_turn_ord}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}"
                 noid_occ=turn_noid_occ.get(noid_occ_key,0)+1
                 turn_noid_occ[noid_occ_key]=noid_occ
                 rot_sig=f"g:noid:{noid_occ_key}:{noid_occ}"
                 if curr_step is not None:
-                    pos_sig=f"g:step:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}"
+                    pos_sig=f"g:step:{info.st_dev}:{info.st_ino}:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}"
                 else:
-                    pos_sig=f"g:span:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}"
+                    pos_sig=f"g:span:{info.st_dev}:{info.st_ino}:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}"
                 rot_k=hashlib.sha256(rot_sig.encode("utf-8")).hexdigest()
                 pos_k=hashlib.sha256(pos_sig.encode("utf-8")).hexdigest()
                 key=pos_k if established_cursor else rot_k
@@ -5245,7 +5306,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                 ever_active_under_target=True
             has_open_planner_batch=bool(pending_batch or pending_onboard_batch or pending_gov_batch)
             bg_cursor_start=(min(abs_start,batch_planner_start)if has_open_planner_batch else abs_start)
-            bg_pre_state=(dict(batch_pre_state)if has_open_planner_batch else{"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"post_in_tx_bind":bool((target_bind_batch_id>0 or prior_in_tx_bind)and not foreign_tainted),})
+            bg_pre_state=(dict(batch_pre_state)if has_open_planner_batch else{"awaiting_in_delta_bind":awaiting_in_delta_bind,"last_target_bind_ts":last_target_bind_ts,"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,"turn_noid_occ":dict(turn_noid_occ),"turn_noid_fp":cur_noid_tfp,"agy_user_turn_ord":agy_user_turn_ord,"post_in_tx_bind":bool((target_bind_batch_id>0 or prior_in_tx_bind)and not foreign_tainted),})
             invocations.append({"command":cmd_meta,"output":output,"exit_code":exit_code,"cache_hit":cache_hit,"cache_miss":cache_miss,"ts":msg_ts,"start_ts":bg_launch_ts,"cursor_start":bg_cursor_start,"cursor_end":abs_end,"call_key":key,"bg_task_id":task_id,"bg_cmd_meta":cmd_meta,"pre_binding_state":bg_pre_state,})
             continue
         if _has_binding_ob(pending_onboard_batch)and(not established_cursor or abs_end>prev_offset):
@@ -5269,7 +5330,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         final_offset=processed_end
     else:
         final_offset=end
-    final_cursor_sha=(prev_cursor_sha if(same and final_offset==prev_offset and prev_cursor_sha)else _file_prefix_tail_sha256(transcript_path,final_offset))
+    final_cursor_sha=(prev_cursor_sha if(same and final_offset==prev_offset and len(prev_cursor_sha)==32)else _file_prefix_tail_sha256(transcript_path,final_offset))
     ret_agy_state:dict[str,Any]={"schema_version":SCHEMA_VERSION,"inode":info.st_ino,"device":info.st_dev,"offset":final_offset,"cursor_prefix_sha256":final_cursor_sha,"disabled_skip_until_offset":disabled_skip_until,"agy_cold_gap_scan":bool(rem_agy_cold_spans),"completed":completed[-MAX_COMPLETED_TEST_IDS:],"pending_tasks":pending_tasks,"awaiting_in_delta_bind":(awaiting_in_delta_bind if(broke_on_deadline or hold_incomplete_batch or partial_agy_gap or unresolved_name_ob_offset is not None)else False),"last_target_bind_ts":last_target_bind_ts,"auto_origin_cmd_cutoff_ts":agy_auto_origin_cmd_cutoff_ts,"post_in_tx_bind":bool((target_bind_batch_id>0 or prior_in_tx_bind)and not foreign_tainted),"seen_bound_uuid":seen_bound_uuid,"foreign_tainted":foreign_tainted,"scan_incomplete":scan_incomplete,}
     if agy_scan_incomplete_dropped>0:
         ret_agy_state["_scan_incomplete_withheld"]=agy_scan_incomplete_dropped
@@ -5316,7 +5377,7 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
     elif state.get("identity_hash")!=identity_digest:
         identity_changed=True
         logged_post_failures=[]
-        clean_state={"schema_version":state.get("schema_version",SCHEMA_VERSION),"inode":state.get("inode"),"device":state.get("device"),"offset":state.get("offset",0),"cursor_prefix_sha256":str(state.get("cursor_prefix_sha256")or ""),"raw_session_id":str(state.get("raw_session_id")or ""),"completed":([str(x)for x in state.get("completed",[])][-MAX_COMPLETED_TEST_IDS:]if isinstance(state.get("completed"),list)else[]),"known_turn_ids":(list(state.get("known_turn_ids",[]))if isinstance(state.get("known_turn_ids"),list)else[]),"excluded_turn_ids":(list(state.get("excluded_turn_ids",[]))if isinstance(state.get("excluded_turn_ids"),list)else[]),"disabled_turn_ids":(list(state.get("disabled_turn_ids",[]))if isinstance(state.get("disabled_turn_ids"),list)else[]),"active_in_flight_ids":(list(state.get("active_in_flight_ids",[]))if isinstance(state.get("active_in_flight_ids"),list)else[]),"tainted_call_ids":(list(state.get("tainted_call_ids",[]))if isinstance(state.get("tainted_call_ids"),list)else[]),"pending_codex_id_calls":(dict(state.get("pending_codex_id_calls"))if isinstance(state.get("pending_codex_id_calls"),Mapping)else{}),"pending_codex_gov_calls":(dict(state.get("pending_codex_gov_calls"))if isinstance(state.get("pending_codex_gov_calls"),Mapping)else{}),"disabled_skip_until_offset":state.get("disabled_skip_until_offset",0),"disabled_skip_until_ts":state.get("disabled_skip_until_ts"),"disabled_scan_incomplete":bool(state.get("disabled_scan_incomplete")is True),"disabled_pending_eof":bool(state.get("disabled_pending_eof")is True),"disabled_file_size":state.get("disabled_file_size",0),"disabled_tail_sha256":state.get("disabled_tail_sha256",""),"cold_gap_scan":bool(state.get("cold_gap_scan")is True),"cold_last_turn_id":state.get("cold_last_turn_id",""),"cold_last_turn_start":state.get("cold_last_turn_start",0),"cold_last_turn_ts":state.get("cold_last_turn_ts"),"agy_cold_gap_scan":bool(state.get("agy_cold_gap_scan")is True),"agy_cold_saw_boundary":bool(state.get("agy_cold_saw_boundary")is True),"awaiting_post_rebind_turn":bool(state.get("awaiting_post_rebind_turn")),"awaiting_in_delta_bind":True,}
+        clean_state={"schema_version":state.get("schema_version",SCHEMA_VERSION),"inode":state.get("inode"),"device":state.get("device"),"offset":state.get("offset",0),"cursor_prefix_sha256":str(state.get("cursor_prefix_sha256")or ""),"raw_session_id":str(state.get("raw_session_id")or ""),"agy_user_turn_ord":int(state.get("agy_user_turn_ord",0)or 0),"completed":([str(x)for x in state.get("completed",[])][-MAX_COMPLETED_TEST_IDS:]if isinstance(state.get("completed"),list)else[]),"known_turn_ids":(list(state.get("known_turn_ids",[]))if isinstance(state.get("known_turn_ids"),list)else[]),"excluded_turn_ids":(list(state.get("excluded_turn_ids",[]))if isinstance(state.get("excluded_turn_ids"),list)else[]),"disabled_turn_ids":(list(state.get("disabled_turn_ids",[]))if isinstance(state.get("disabled_turn_ids"),list)else[]),"active_in_flight_ids":(list(state.get("active_in_flight_ids",[]))if isinstance(state.get("active_in_flight_ids"),list)else[]),"tainted_call_ids":(list(state.get("tainted_call_ids",[]))if isinstance(state.get("tainted_call_ids"),list)else[]),"pending_codex_id_calls":(dict(state.get("pending_codex_id_calls"))if isinstance(state.get("pending_codex_id_calls"),Mapping)else{}),"pending_codex_gov_calls":(dict(state.get("pending_codex_gov_calls"))if isinstance(state.get("pending_codex_gov_calls"),Mapping)else{}),"disabled_skip_until_offset":state.get("disabled_skip_until_offset",0),"disabled_skip_until_ts":state.get("disabled_skip_until_ts"),"disabled_scan_incomplete":bool(state.get("disabled_scan_incomplete")is True),"disabled_pending_eof":bool(state.get("disabled_pending_eof")is True),"disabled_file_size":state.get("disabled_file_size",0),"disabled_tail_sha256":state.get("disabled_tail_sha256",""),"cold_gap_scan":bool(state.get("cold_gap_scan")is True),"cold_last_turn_id":state.get("cold_last_turn_id",""),"cold_last_turn_start":state.get("cold_last_turn_start",0),"cold_last_turn_ts":state.get("cold_last_turn_ts"),"agy_cold_gap_scan":bool(state.get("agy_cold_gap_scan")is True),"agy_cold_saw_boundary":bool(state.get("agy_cold_saw_boundary")is True),"awaiting_post_rebind_turn":bool(state.get("awaiting_post_rebind_turn")),"awaiting_in_delta_bind":True,}
         if "last_folded_disabled_marker_id" in state:
             clean_state["last_folded_disabled_marker_id"]=state["last_folded_disabled_marker_id"]
     else:
@@ -5523,35 +5584,25 @@ def _sender_accepts_timeout(fn:Callable[...,Any])->bool:
 def _disabled_marker_path(c_path:Path)->Path:
     return c_path.parent/f"{c_path.name}.disabled"
 
-def _recompute_prefix_shas_for_rewinds(
-    payload: Mapping[str, Any],
-    *,
-    slot: str,
-    host: str,
-    home: Path,
-    offsets: set[int],
-    deadline: float | None = None,
-) -> dict[int, str]:
+def _recompute_prefix_shas_for_rewinds(payload: Mapping[str, Any], *, slot: str, host: str, home: Path, offsets: set[int], deadline: float | None=None) -> dict[int, str]:
     """Compute ``cursor_prefix_sha256`` for ``offsets`` in one streaming pass."""
-    positive = sorted(o for o in offsets if isinstance(o, int) and o > 0)
-    out: dict[int, str] = {0: ""} if 0 in offsets else {}
+    positive = sorted((o for o in offsets if isinstance(o, int) and o > 0))
+    out: dict[int, str] = {0: ''} if 0 in offsets else {}
     if not positive:
         return out
-    eff_deadline = (
-        max(deadline, time.monotonic() + 0.2) if deadline is not None else None
-    )
+    eff_deadline = max(deadline, time.monotonic() + 0.2) if deadline is not None else None
     fd: int | None = None
     try:
-        if host == "codex":
-            raw_p_sid = payload.get("session_id")
-            p_sid = raw_p_sid.strip() if isinstance(raw_p_sid, str) else ""
-            if p_sid and p_sid != slot and _slot_filename(p_sid) != _slot_filename(slot):
+        if host == 'codex':
+            raw_p_sid = payload.get('session_id')
+            p_sid = raw_p_sid.strip() if isinstance(raw_p_sid, str) else ''
+            if p_sid and p_sid != slot and (_slot_filename(p_sid) != _slot_filename(slot)):
                 return out
-            t_path = payload.get("transcript_path")
+            t_path = payload.get('transcript_path')
             if not isinstance(t_path, str) or not t_path:
                 return out
             fd = _open_trusted_codex_jsonl_fd(t_path, home=home)
-        elif host == "agy":
+        elif host == 'agy':
             raw_sess_id = _resolve_agy_raw_session_id_for_slot(payload, slot)
             if raw_sess_id is None:
                 return out
@@ -5562,34 +5613,48 @@ def _recompute_prefix_shas_for_rewinds(
                     break
         if fd is None:
             return out
-        small = [o for o in positive if o <= _MAX_PREFIX_HASH_BYTES]
-        large = [o for o in positive if o > _MAX_PREFIX_HASH_BYTES]
-        if small:
-            max_small = small[-1]
-            hasher = hashlib.sha256()
-            pos = 0
-            idx = 0
-            saw = False
-            while pos < max_small and idx < len(small):
-                if eff_deadline is not None and time.monotonic() >= eff_deadline:
-                    return out
-                next_target = small[idx]
-                step = min(65536, next_target - pos)
-                chunk = _read_range(fd, pos, pos + step)
-                if not chunk:
-                    break
-                saw = True
-                hasher.update(chunk)
-                pos += len(chunk)
-                while idx < len(small) and pos == small[idx]:
-                    out[small[idx]] = hasher.copy().hexdigest()[:32] if saw else ""
-                    idx += 1
-                if len(chunk) < step:
-                    break
-        for big_off in large:
-            if eff_deadline is not None and time.monotonic() >= eff_deadline:
+        st_f = os.fstat(fd)
+        if _PREFIX_MEMO_DEPTH > 0 and stat.S_ISREG(st_f.st_mode):
+            remaining_pos: list[int] = []
+            for t_off in positive:
+                m_hit = _PREFIX_SHA_MEMO.get((st_f.st_dev, st_f.st_ino, st_f.st_mtime_ns, st_f.st_size, t_off))
+                if m_hit is not None:
+                    out[t_off] = m_hit
+                else:
+                    remaining_pos.append(t_off)
+            positive = remaining_pos
+            if not positive:
                 return out
-            out[big_off] = _fd_prefix_sha256(fd, big_off)
+        max_target = positive[-1]
+        hasher = hashlib.sha256()
+        pos = 0
+        idx = 0
+        saw = False
+        while pos < max_target and idx < len(positive):
+            if eff_deadline is not None and time.monotonic() >= eff_deadline:
+                part_sha = hasher.copy().hexdigest()[:32] if saw and pos > 0 else ''
+                for rem_off in positive[idx:]:
+                    if 0 < rem_off <= st_f.st_size:
+                        out[rem_off] = f'partial:{pos}:{part_sha}:{st_f.st_size}'
+                return out
+            next_target = positive[idx]
+            step = min(262144, next_target - pos)
+            chunk = _read_range(fd, pos, pos + step)
+            if not chunk:
+                break
+            saw = True
+            hasher.update(chunk)
+            pos += len(chunk)
+            while idx < len(positive) and pos == positive[idx]:
+                digest_t = hasher.copy().hexdigest()[:32] if saw else ''
+                out[positive[idx]] = digest_t
+                if _PREFIX_MEMO_DEPTH > 0 and digest_t and stat.S_ISREG(st_f.st_mode):
+                    if len(_PREFIX_SHA_MEMO) >= 32:
+                        _PREFIX_SHA_MEMO.pop(next(iter(_PREFIX_SHA_MEMO)))
+                    _PREFIX_SHA_MEMO[st_f.st_dev, st_f.st_ino, st_f.st_mtime_ns, st_f.st_size, positive[idx]] = digest_t
+                idx += 1
+            if len(chunk) < step:
+                break
         return out
     except OSError:
         return out
@@ -5599,7 +5664,6 @@ def _recompute_prefix_shas_for_rewinds(
                 os.close(fd)
             except OSError:
                 pass
-
 
 def _recompute_prefix_sha_for_rewind(
     payload: Mapping[str, Any],
@@ -5616,7 +5680,7 @@ def _recompute_prefix_sha_for_rewind(
     ).get(offset, "")
 
 def _probe_disabled_transcript_fingerprint(payload:Mapping[str,Any],*,slot:str,host:str,home:Path,)->tuple[int,int,int,str]|None:
-    """Stat and compute the prefix SHA-256 fingerprint (up to 64 MiB) of the trusted transcript without cursor lock."""
+    """Stat and compute the full-prefix SHA-256 fingerprint of the trusted transcript without cursor lock."""
     fd:int|None=None
     try:
         if host=="codex":
@@ -5917,8 +5981,18 @@ def _prune_stale_cursor_files(cursor_dir: Path, *, now: float | None = None) -> 
     except OSError:
         return
 
-def run(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,server_url:str,host:str,home:Path|None=None,sender:Callable[...,Any]|None=None,deadline:float|None=None,)->str:
+def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str, server_url: str, host: str, home: Path | None=None, sender: Callable[..., Any] | None=None, deadline: float | None=None) -> str:
     """Scan unread host transcript commands under ``_state_lock`` and emit verified outcomes."""
+    global _PREFIX_MEMO_DEPTH
+    _PREFIX_MEMO_DEPTH += 1
+    try:
+        return _run_inner(payload_text, agent_uuid=agent_uuid, client_session_id=client_session_id, slot=slot, server_url=server_url, host=host, home=home, sender=sender, deadline=deadline)
+    finally:
+        _PREFIX_MEMO_DEPTH = max(0, _PREFIX_MEMO_DEPTH - 1)
+        if _PREFIX_MEMO_DEPTH == 0:
+            _PREFIX_SHA_MEMO.clear()
+
+def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,server_url:str,host:str,home:Path|None=None,sender:Callable[...,Any]|None=None,deadline:float|None=None,)->str:
     if deadline is None:
         deadline=time.monotonic()+COOPERATIVE_DEADLINE_S
     if host not in{"codex","agy"}:

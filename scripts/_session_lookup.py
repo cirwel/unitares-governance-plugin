@@ -31,6 +31,8 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -467,6 +469,186 @@ def load_usable_session_for_hook(
     if not isinstance(client_session_id, str) or not client_session_id.strip():
         return {}
     return data
+
+
+_SUBAGENT_PROOF_TTL_S = 86400.0
+_SUBAGENT_PROOF_CAP = 64
+
+def _subagent_proof_ledger_path(raw_slot: str) -> Optional[Path]:
+    clean = (raw_slot or '').strip()
+    if not clean:
+        return None
+    safe = ''.join((c if c.isalnum() or c in ('-', '_') else '_' for c in clean))[:64]
+    digest = hashlib.sha256(clean.encode('utf-8')).hexdigest()[:16]
+    return Path.home() / '.unitares' / 'subagent-proofs' / f'sub-{safe}-{digest}.json'
+
+def _raw_nonconflicting_hook_slot(stdin_payload: str) -> str:
+    try:
+        parsed = json.loads(stdin_payload or '{}')
+    except Exception:
+        return ''
+    if not isinstance(parsed, dict):
+        return ''
+    sid = parsed.get('session_id')
+    cid = parsed.get('conversationId')
+    sid_s = sid.strip() if isinstance(sid, str) else ''
+    cid_s = cid.strip() if isinstance(cid, str) else ''
+    if sid_s and cid_s and (sid_s != cid_s):
+        return ''
+    if sid_s or cid_s:
+        return sid_s or cid_s
+    return str(_extract_slot(stdin_payload) or '').strip()
+
+def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]:
+    """Return ``(client_session_id, uuid)`` from a positive subagent mint response."""
+    resp = tool_response
+    if isinstance(resp, dict) and 'result' in resp and ('success' not in resp) and isinstance(resp.get('result'), (dict, list)):
+        resp = resp.get('result')
+    candidates: list[dict[str, Any]] = []
+    if isinstance(resp, dict) and resp.get('isError') is True:
+        return None
+    if isinstance(resp, dict) and isinstance(resp.get('structuredContent'), dict) and ('success' not in resp):
+        candidates.append(resp['structuredContent'])
+    parts = None
+    if isinstance(resp, list):
+        parts = resp
+    elif isinstance(resp, dict) and 'content' in resp and ('success' not in resp):
+        parts = resp.get('content') or []
+    if isinstance(parts, list):
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get('text'), str):
+                txt = part['text'].strip()
+                if txt.startswith('{') and txt.endswith('}'):
+                    try:
+                        dec = json.loads(txt)
+                    except Exception:
+                        return None
+                    if isinstance(dec, dict):
+                        candidates.append(dec)
+    if not candidates and isinstance(resp, dict):
+        candidates.append(resp)
+    if not candidates:
+        return None
+    seen_uuids: set[str] = set()
+    seen_csids: set[str] = set()
+    for obj in candidates:
+        if obj.get('isError') is True:
+            return None
+        canon = obj.get('raw_governance') if isinstance(obj.get('raw_governance'), dict) else {}
+        ok = obj.get('success')
+        if ok is None:
+            ok = canon.get('success', True)
+        if ok is not True:
+            return None
+        id_st = str(obj.get('identity_status') or canon.get('identity_status') or '').strip().lower()
+        created = bool(obj.get('is_new') is True or canon.get('is_new') is True or id_st == 'created')
+        if obj.get('refused') is True or canon.get('refused') is True or bool(obj.get('credentials_withheld') or canon.get('credentials_withheld')) or bool(obj.get('archived') or canon.get('archived') or id_st == 'archived') or ((obj.get('resumed') is False or canon.get('resumed') is False) and (not created)):
+            return None
+        u_vals = [v.strip() for v in (obj.get('agent_uuid'), obj.get('uuid'), canon.get('agent_uuid'), canon.get('uuid')) if isinstance(v, str) and v.strip()]
+        c_vals = [v.strip() for v in (obj.get('client_session_id'), canon.get('client_session_id')) if isinstance(v, str) and v.strip()]
+        if len(set(u_vals)) > 1 or len(set(c_vals)) > 1:
+            return None
+        if u_vals:
+            seen_uuids.add(u_vals[0])
+        if c_vals:
+            seen_csids.add(c_vals[0])
+    if len(seen_uuids) != 1 or len(seen_csids) != 1:
+        return None
+    return (next(iter(seen_csids)), next(iter(seen_uuids)))
+
+def _load_subagent_proof_entries(path: Path, now: float) -> dict[str, dict[str, Any]]:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return {}
+    getuid = getattr(os, 'getuid', None)
+    if not stat.S_ISREG(st.st_mode) or (callable(getuid) and st.st_uid != getuid()) or (os.name != 'nt' and st.st_mode & 63 != 0):
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    raw_ent = loaded.get('entries') if isinstance(loaded, dict) else None
+    if not isinstance(raw_ent, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for k, rec in raw_ent.items():
+        if not isinstance(k, str) or len(k) != 32 or (not isinstance(rec, dict)):
+            continue
+        ts_v, u_v = (rec.get('ts'), rec.get('uuid'))
+        if isinstance(ts_v, (int, float)) and (not isinstance(ts_v, bool)) and (-5.0 <= now - float(ts_v) < _SUBAGENT_PROOF_TTL_S) and isinstance(u_v, str) and u_v.strip():
+            out[k] = {'ts': float(ts_v), 'uuid': u_v.strip()}
+    return out
+
+def record_subagent_session_proof(raw_slot: str, client_session_id: str, agent_uuid: str) -> bool:
+    """Record a hashed ``spawn_reason='subagent'`` proof for shared-``session_id`` calls."""
+    csid_clean = (client_session_id or '').strip()
+    uuid_clean = (agent_uuid or '').strip()
+    path = _subagent_proof_ledger_path(raw_slot)
+    if path is None or not csid_clean or (not uuid_clean):
+        return False
+    csid_sha = hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
+    now = time.time()
+    parent = path.parent
+    try:
+        parent.mkdir(mode=448, parents=True, exist_ok=True)
+        if parent.is_symlink():
+            return False
+        os.chmod(parent, 448)
+    except OSError:
+        return False
+    lock_fd: Optional[int] = None
+    try:
+        if os.name != 'nt':
+            import fcntl
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+            lock_fd = os.open(str(path.with_suffix('.lock')), flags, 384)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        entries = _load_subagent_proof_entries(path, now)
+        entries[csid_sha] = {'ts': now, 'uuid': uuid_clean}
+        if len(entries) > _SUBAGENT_PROOF_CAP:
+            ordered = sorted(entries.items(), key=lambda kv: float(kv[1]['ts']))
+            entries = dict(ordered[-_SUBAGENT_PROOF_CAP:])
+        payload_bytes = (json.dumps({'schema_version': 1, 'entries': entries}, separators=(',', ':')) + '\n').encode('utf-8')
+        fd, tmp = tempfile.mkstemp(dir=str(parent), suffix='.tmp')
+        try:
+            try:
+                os.write(fd, payload_bytes)
+                if hasattr(os, 'fchmod'):
+                    os.fchmod(fd, 384)
+            finally:
+                os.close(fd)
+            os.replace(tmp, str(path))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+        return True
+    except OSError:
+        return False
+    finally:
+        if lock_fd is not None:
+            try:
+                import fcntl
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+
+def lookup_subagent_session_proof(stdin_payload: str, client_session_id: str) -> Optional[str]:
+    """Return recorded subagent ``uuid`` if ``client_session_id`` was minted on this exact slot."""
+    csid_clean = (client_session_id or '').strip()
+    path = _subagent_proof_ledger_path(_raw_nonconflicting_hook_slot(stdin_payload))
+    if path is None or not csid_clean:
+        return None
+    digest = hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
+    rec = _load_subagent_proof_entries(path, time.time()).get(digest)
+    return str(rec['uuid']) if rec else None
 
 
 def _cli() -> int:
