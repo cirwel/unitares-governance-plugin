@@ -400,6 +400,13 @@ def cmd_set(args: argparse.Namespace) -> int:
                 result_code = 4
                 return None
         if args.merge:
+            if prev_hsid and incoming_hsid and incoming_hsid != prev_hsid:
+                existing = {}
+                prev_uuid = ""
+                prev_csid = ""
+                prev_bound_at = None
+                prev_inactive = False
+                prev_hsid = ""
             new_u_probe = str(payload.get("uuid") or "").strip()
             new_c_probe = str(payload.get("client_session_id") or "").strip()
             if (

@@ -354,12 +354,18 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     that declares lineage (parent_agent_id) or a deliberate spawn_reason
     passes through: that is the explicit opt-in the identity invariants keep.
     """
-    if not _truthy(tool_input.get("force_new")):
+    eff = _flatten_proof_input(tool_input)
+    if eff is None:
+        sess_bad = _current_slot_binding(raw, idle_is_inherited=True)
+        if str(sess_bad.get("uuid") or "").strip() and str(sess_bad.get("client_session_id") or "").strip():
+            return "Refusing start_session/onboard call with unparseable or conflicting kwargs."
         return ""
-    parent = tool_input.get("parent_agent_id")
+    if not _truthy(eff.get("force_new")):
+        return ""
+    parent = eff.get("parent_agent_id")
     if isinstance(parent, str) and parent.strip():
         return ""
-    reason = str(tool_input.get("spawn_reason") or "").strip().lower()
+    reason = str(eff.get("spawn_reason") or "").strip().lower()
     if reason in DELIBERATE_SPAWN_REASONS:
         return ""
     sess = _current_slot_binding(raw, idle_is_inherited=True)
@@ -393,23 +399,21 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
 
 def _identity_call_mints_without_proof(tool_input: dict) -> bool:
     """Return True when an ``identity`` call would mint (``force_new``, bare, or name-only without proof)."""
-    if str(tool_input.get("spawn_reason") or "").strip().lower() == "subagent":
-        return False
-    if _truthy(tool_input.get("force_new")):
+    eff = _flatten_proof_input(tool_input)
+    if eff is None:
         return True
-    if _has_proof_field(tool_input):
+    if str(eff.get("spawn_reason") or "").strip().lower() == "subagent":
         return False
-    if _truthy(tool_input.get("resume")):
+    if _truthy(eff.get("force_new")):
+        return True
+    if _has_flattened_proof_field(tool_input):
+        return False
+    if _truthy(eff.get("resume")):
         return False
     return True
 
 
-def _agy_rejected_slot_identity_mint_reason(
-    tool_input: dict,
-    raw: str,
-    *,
-    binding: dict | None = None,
-    evicted_binding: dict | None = None,
+def _agy_rejected_slot_identity_mint_reason(tool_input: dict, raw: str, *, binding: dict | None = None, evicted_binding: dict | None = None,
 ) -> str:
     """Block unparented ``identity()`` / ``identity(force_new=True)`` on cross-host ``server_rejected`` slots."""
     if binding or not _identity_call_mints_without_proof(tool_input):
@@ -426,51 +430,33 @@ def _agy_rejected_slot_identity_mint_reason(
             auth_rec = {}
     rej_uuid = str(auth_rec.get("uuid") or "").strip()
     rej_csid = str(auth_rec.get("client_session_id") or "").strip()
-    if not (
-        auth_rec.get("prior_process") is True
-        and str(auth_rec.get("prior_process_reason") or "").strip()
-        == "server_rejected"
-        and rej_uuid
-        and rej_csid
-    ):
+    if not (auth_rec.get("prior_process") is True and str(auth_rec.get("prior_process_reason") or "").strip() == "server_rejected"
+        and rej_uuid and rej_csid):
         return ""
-    parent_raw = tool_input.get("parent_agent_id")
+    eff_rej = _flatten_proof_input(tool_input)
+    if eff_rej is None:
+        return "Refusing identity call with unparseable or conflicting kwargs."
+    parent_raw = eff_rej.get("parent_agent_id")
     parent = parent_raw.strip() if isinstance(parent_raw, str) else ""
     if parent:
-        return (
-            f"Slot binding {rej_uuid} is marked server_rejected; recover lineage "
-            f'with start_session(force_new=true, parent_agent_id="{rej_uuid}", '
-            'spawn_reason="explicit") rather than identity().'
-        )
+        return (f"Slot binding {rej_uuid} is marked server_rejected; recover lineage "
+            f'with start_session(force_new=true, parent_agent_id="{rej_uuid}", ' 'spawn_reason="explicit") rather than identity().')
     if not in_turn_evicted:
         try:
             try:
-                from stale_binding import (
-                    current_host_process_anchor as _id_rej_anchor_fn,
-                )
+                from stale_binding import (current_host_process_anchor as _id_rej_anchor_fn,)
             except ModuleNotFoundError:
-                from scripts.stale_binding import (
-                    current_host_process_anchor as _id_rej_anchor_fn,
-                )
+                from scripts.stale_binding import (current_host_process_anchor as _id_rej_anchor_fn,)
             cur_host_anchor = _id_rej_anchor_fn()
         except Exception:
             cur_host_anchor = ""
-        slot_matches_live_rejection = (
-            str(auth_rec.get("rejected_binding") or "").strip()
-            == f"{rej_uuid}:{rej_csid}"
-            and bool(cur_host_anchor)
-            and str(auth_rec.get("rejected_host_proc") or "").strip()
-            == cur_host_anchor
-        )
+        slot_matches_live_rejection = (str(auth_rec.get("rejected_binding") or "").strip() == f"{rej_uuid}:{rej_csid}"
+            and bool(cur_host_anchor) and str(auth_rec.get("rejected_host_proc") or "").strip() == cur_host_anchor)
         if not slot_matches_live_rejection:
-            return (
-                f"Slot binding {rej_uuid} was marked server_rejected under a prior "
+            return (f"Slot binding {rej_uuid} was marked server_rejected under a prior "
                 "or unverified host process, so an unparented identity() mint cannot "
-                "silently replace the slot owner. Recover explicitly with "
-                f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
-                'spawn_reason="explicit"), or pass spawn_reason="subagent" only '
-                "when spawning a separate subagent."
-            )
+                "silently replace the slot owner. Recover explicitly with " f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
+                'spawn_reason="explicit"), or pass spawn_reason="subagent" only ' "when spawning a separate subagent.")
     return ""
 
 
@@ -478,12 +464,18 @@ def _proofless_identity_reason(
     tool_input: dict, raw: str, *, binding: dict | None = None
 ) -> str:
     """Why bare identity() would silently replace this process's binding."""
-    if _has_proof_field(tool_input):
+    eff = _flatten_proof_input(tool_input)
+    if eff is None:
+        sess_bad = binding if binding is not None else _current_slot_binding(raw)
+        if str(sess_bad.get("uuid") or "").strip() and str(sess_bad.get("client_session_id") or "").strip():
+            return "Refusing identity call with unparseable or conflicting kwargs."
         return ""
-    name = tool_input.get("name")
+    if _has_flattened_proof_field(tool_input):
+        return ""
+    name = eff.get("name")
     if isinstance(name, str) and name.strip():
         return ""
-    if _truthy(tool_input.get("force_new")):
+    if _truthy(eff.get("force_new")):
         return ""
     sess = binding if binding is not None else _current_slot_binding(raw)
     uuid = str(sess.get("uuid") or "").strip()
@@ -616,12 +608,7 @@ def agy_pre_tool_use_matcher() -> str:
     # Plain characters only: the host's regex dialect is not documented, and
     # an escaped `\-` is a syntax error in some (JavaScript with /u).
     names = set(governance_server_aliases("agy"))
-    handled = (
-        INJECT_SUFFIXES
-        | ANCHORED_MINT_SUFFIXES
-        | IDENTITY_ASSERT_SUFFIXES
-        | PROOF_GUARD_SUFFIXES
-    )
+    handled = (INJECT_SUFFIXES | ANCHORED_MINT_SUFFIXES | IDENTITY_ASSERT_SUFFIXES | PROOF_GUARD_SUFFIXES)
     for part in names | handled:
         if not re.fullmatch(r"[a-z0-9_-]+", part):
             raise ValueError(f"matcher part needs escaping: {part!r}")
@@ -702,11 +689,8 @@ def _agy_claim_turn_mint_guard(
         prior_for_guard: dict | None = None
         prior_inherited = True
         try:
-            from _session_lookup import (
-                _extract_slot as _g_slot_fn,
-                load_authoritative_session_for_hook,
-                resolve_proof_session_file as _g_proof_fn,
-            )
+            from _session_lookup import (_extract_slot as _g_slot_fn, load_authoritative_session_for_hook,
+                resolve_proof_session_file as _g_proof_fn,)
 
             auth_rec = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
             g_uuid = str(auth_rec.get("uuid") or "").strip()
@@ -730,48 +714,22 @@ def _agy_claim_turn_mint_guard(
             prior_for_guard = None
             prior_inherited = True
 
-        inspection = _inspect_current_turn_agy_onboards_internal(
-            data, workspace=Path.cwd()
-        )
+        inspection = _inspect_current_turn_agy_onboards_internal(data, workspace=Path.cwd())
         candidates = inspection.candidates
         failed_attempts = inspection.failed_attempts
         turn_boundary_step = inspection.turn_boundary_step
         last_transcript_step = inspection.last_step
         if candidates:
-            chosen, _ = resolve_agy_turn_candidates(
-                candidates,
-                current=prior_for_guard,
-                inherited=prior_inherited,
-                refusal_steps=inspection.refusal_steps,
-            )
-            active_cand = (
-                None
-                if (chosen is not None and chosen.get("prior_process") is True)
-                else chosen
-            )
-            if active_cand is None and (
-                inspection.corrupt_or_gapped
-                or inspection.has_partial_eof_write
-                or inspection.truncated_without_start
-            ):
-                active_cand = next(
-                    (
-                        cand
-                        for cand, _meta in candidates
-                        if cand.get("_trusted_transcript", True) is True
-                        and not cand.get("_superseded_by_in_turn_eviction")
-                        and not cand.get("_used_fallback_csid")
-                        and not cand.get("_lineage_rejected")
-                        and not cand.get("_non_binding")
-                        and not cand.get("_explicitly_unproven")
-                        and (
-                            _meta.get("tool") in ("onboard", "start_session")
-                            or cand.get("_positive_mint") is True
-                            or cand.get("_server_proven_identity") is True
-                        )
-                    ),
-                    None,
-                )
+            chosen, _ = resolve_agy_turn_candidates(candidates, current=prior_for_guard, inherited=prior_inherited,
+                refusal_steps=inspection.refusal_steps,)
+            active_cand = (None if (chosen is not None and chosen.get("prior_process") is True) else chosen)
+            if active_cand is None and (inspection.corrupt_or_gapped or inspection.has_partial_eof_write
+                or inspection.truncated_without_start):
+                active_cand = next((cand for cand, _meta in candidates if cand.get("_trusted_transcript", True) is True
+                        and not cand.get("_superseded_by_in_turn_eviction") and not cand.get("_used_fallback_csid")
+                        and not cand.get("_lineage_rejected") and not cand.get("_non_binding") and not cand.get("_explicitly_unproven")
+                        and (_meta.get("tool") in ("onboard", "start_session") or cand.get("_positive_mint") is True
+                            or cand.get("_server_proven_identity") is True)), None,)
             first_uuid = str((active_cand or {}).get("uuid") or "").strip()
             first_csid = str((active_cand or {}).get("client_session_id") or "").strip()
             if first_uuid and first_csid:
@@ -837,12 +795,8 @@ def _agy_claim_turn_mint_guard(
             return ""
         fcntl.flock(fd, fcntl.LOCK_EX)
         os.lseek(fd, 0, os.SEEK_SET)
-        superseded_count = sum(
-            1
-            for _c, _m in candidates
-            if _c.get("_superseded_by_in_turn_eviction")
-            and _m.get("tool") in ANCHORED_MINT_SUFFIXES
-        )
+        superseded_count = sum(1 for _c, _m in candidates if _c.get("_superseded_by_in_turn_eviction")
+            and _m.get("tool") in ANCHORED_MINT_SUFFIXES)
         raw_existing = os.read(fd, 8192).decode("utf-8", errors="replace").strip()
         if raw_existing:
             try:
@@ -891,21 +845,14 @@ def _agy_claim_turn_mint_guard(
                     for item in mint_failed
                     if item.get("call_id")
                 }
-                superseded_ids = {
-                    str(_m.get("call_id") or "").strip()
-                    for _c, _m in candidates
-                    if _c.get("_superseded_by_in_turn_eviction")
-                    and _m.get("tool") in ANCHORED_MINT_SUFFIXES
-                    and _m.get("call_id")
-                }
+                superseded_ids = {str(_m.get("call_id") or "").strip() for _c, _m in candidates if _c.get("_superseded_by_in_turn_eviction")
+                    and _m.get("tool") in ANCHORED_MINT_SUFFIXES and _m.get("call_id")}
                 if prev_call_id:
                     # When the pending marker has a call ID, require the failed
                     # or in-turn-evicted mint attempt in the transcript to match
                     # that exact call ID so an unrelated failure cannot unlock a
                     # concurrent duplicate mint.
-                    prior_failed = (prev_call_id in failed_ids) or (
-                        prev_call_id in superseded_ids
-                    )
+                    prior_failed = (prev_call_id in failed_ids) or (prev_call_id in superseded_ids)
                 else:
                     prior_failed = (len(mint_failed) + superseded_count) > prev_baseline
                 if fresh and not new_turn and not same_call and not prior_failed:
@@ -916,13 +863,7 @@ def _agy_claim_turn_mint_guard(
                         "call's client_session_id, or pass spawn_reason=\"subagent\" only "
                         "when spawning a separate subagent."
                     )
-        mint_failed_count = (
-            sum(
-                1
-                for item in failed_attempts
-                if item.get("tool") in ANCHORED_MINT_SUFFIXES
-            )
-            + superseded_count
+        mint_failed_count = (sum(1 for item in failed_attempts if item.get("tool") in ANCHORED_MINT_SUFFIXES) + superseded_count
         )
         step_candidates = [
             s
@@ -962,39 +903,37 @@ def _agy_duplicate_mint_reason(
     anchor: str,
     binding: dict | None = None,
     binding_idle: bool = False,
-    evicted_binding: dict | None = None,
-    binding_unresolved: bool = False,
+    evicted_binding: dict | None = None, binding_unresolved: bool = False,
 ) -> str:
     """Why a start_session/onboard mint would split an agy slot."""
-    reason = str(tool_input.get("spawn_reason") or "").strip().lower()
+    eff = _flatten_proof_input(tool_input)
+    if eff is None:
+        return "Refusing start_session/onboard call with unparseable or conflicting kwargs."
+    reason = str(eff.get("spawn_reason") or "").strip().lower()
     if reason == "subagent":
         return ""
     if binding_unresolved and evicted_binding is not None:
         rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
-        return (
-            f"The current Antigravity turn's transcript exceeds the scan window "
+        return (f"The current Antigravity turn's transcript exceeds the scan window "
             f"after evicting slot binding {rej_u}, so Stop cannot commit a "
             "replacement identity until this turn ends. Finish the current turn "
             "so Stop records the eviction, then run start_session at the start "
-            'of the next turn (or pass spawn_reason="subagent" only when '
-            "spawning a separate subagent)."
-        )
-    parent_raw = tool_input.get("parent_agent_id")
+            'of the next turn (or pass spawn_reason="subagent" only when ' "spawning a separate subagent).")
+    parent_raw = eff.get("parent_agent_id")
     parent = parent_raw.strip() if isinstance(parent_raw, str) else ""
     has_parent = bool(parent)
     has_deliberate_reason = reason in DELIBERATE_SPAWN_REASONS
-    is_force_new = _truthy(tool_input.get("force_new"))
+    is_force_new = _truthy(eff.get("force_new"))
     # On start_session/onboard, only client_session_id or continuity_token
     # proves session resume; agent_id/agent_uuid alone still mints/name-claims.
     has_session_proof = _has_slot_bound_proof(tool_input)
     is_anchor_resume = bool(
         anchor
         and not is_force_new
-        and not _has_proof_field(tool_input)
+        and not _has_flattened_proof_field(tool_input)
         and not has_parent
         and not reason
-        and "orchestrated" not in tool_input
-        and "resume" not in tool_input
+        and "orchestrated" not in eff and "resume" not in eff
     )
     kind = "force_new" if is_force_new else "bare start_session/onboard"
     if binding is not None:
@@ -1039,83 +978,44 @@ def _agy_duplicate_mint_reason(
                 auth_rec = {}
         rej_uuid = str(auth_rec.get("uuid") or "").strip()
         rej_csid = str(auth_rec.get("client_session_id") or "").strip()
-        if (
-            auth_rec.get("prior_process") is True
-            and str(auth_rec.get("prior_process_reason") or "").strip()
-            == "server_rejected"
-            and rej_uuid
-            and rej_csid
-        ):
+        if (auth_rec.get("prior_process") is True and str(auth_rec.get("prior_process_reason") or "").strip() == "server_rejected"
+            and rej_uuid and rej_csid):
             if binding_unresolved:
-                return (
-                    "The current Antigravity turn's transcript exceeds the scan window "
+                return ("The current Antigravity turn's transcript exceeds the scan window "
                     f"on server_rejected slot {rej_uuid}, so Stop cannot commit a "
                     "replacement identity until this turn ends. Finish the current turn "
                     "and run start_session at the start of the next turn (or pass "
-                    'spawn_reason="subagent" only when spawning a separate subagent).'
-                )
+                    'spawn_reason="subagent" only when spawning a separate subagent).')
             if has_parent:
                 if parent != rej_uuid:
-                    return (
-                        f"Slot binding {rej_uuid} is marked server_rejected, so "
-                        f"parent_agent_id={parent} does not match the evicted slot "
-                        f'owner. Pass parent_agent_id="{rej_uuid}" with '
-                        'spawn_reason="explicit", or pass spawn_reason="subagent" '
-                        "only when spawning a separate subagent."
-                    )
-                if reason not in (
-                    "explicit",
-                    "compaction",
-                    "dispatch",
-                    "dialectic_reviewer",
-                ):
-                    return (
-                        f"Recovery on server_rejected slot {rej_uuid} with "
-                        f'parent_agent_id="{rej_uuid}" requires an explicit '
-                        'lineage spawn_reason ("explicit", "compaction", '
-                        '"dispatch", or "dialectic_reviewer") so Stop caches '
-                        "the successor binding."
-                    )
+                    return (f"Slot binding {rej_uuid} is marked server_rejected, so "
+                        f"parent_agent_id={parent} does not match the evicted slot " f'owner. Pass parent_agent_id="{rej_uuid}" with '
+                        'spawn_reason="explicit", or pass spawn_reason="subagent" ' "only when spawning a separate subagent.")
+                if reason not in ("explicit", "compaction", "dispatch", "dialectic_reviewer",):
+                    return (f"Recovery on server_rejected slot {rej_uuid} with " f'parent_agent_id="{rej_uuid}" requires an explicit '
+                        'lineage spawn_reason ("explicit", "compaction", ' '"dispatch", or "dialectic_reviewer") so Stop caches '
+                        "the successor binding.")
             else:
                 if not in_turn_evicted:
                     try:
                         try:
-                            from stale_binding import (
-                                current_host_process_anchor as _rej_anchor_fn,
-                            )
+                            from stale_binding import (current_host_process_anchor as _rej_anchor_fn,)
                         except ModuleNotFoundError:
-                            from scripts.stale_binding import (
-                                current_host_process_anchor as _rej_anchor_fn,
-                            )
+                            from scripts.stale_binding import (current_host_process_anchor as _rej_anchor_fn,)
                         cur_host_anchor = _rej_anchor_fn()
                     except Exception:
                         cur_host_anchor = ""
-                    slot_matches_live_rejection = (
-                        str(auth_rec.get("rejected_binding") or "").strip()
-                        == f"{rej_uuid}:{rej_csid}"
-                        and bool(cur_host_anchor)
-                        and str(auth_rec.get("rejected_host_proc") or "").strip()
-                        == cur_host_anchor
-                    )
+                    slot_matches_live_rejection = (str(auth_rec.get("rejected_binding") or "").strip() == f"{rej_uuid}:{rej_csid}"
+                        and bool(cur_host_anchor) and str(auth_rec.get("rejected_host_proc") or "").strip() == cur_host_anchor)
                     if not slot_matches_live_rejection:
-                        return (
-                            f"Slot binding {rej_uuid} was marked server_rejected "
-                            "under a prior or unverified host process, so an "
-                            "unparented mint would not be cached for this "
-                            "Antigravity slot. Pass explicit lineage with "
-                            f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
-                            'spawn_reason="explicit").'
-                        )
+                        return (f"Slot binding {rej_uuid} was marked server_rejected " "under a prior or unverified host process, so an "
+                            "unparented mint would not be cached for this " "Antigravity slot. Pass explicit lineage with "
+                            f'start_session(force_new=true, parent_agent_id="{rej_uuid}", ' 'spawn_reason="explicit").')
                 if reason not in ("", "new_session"):
-                    return (
-                        f"Unparented recovery on server_rejected slot {rej_uuid} "
-                        f'does not accept spawn_reason="{reason}" without '
+                    return (f"Unparented recovery on server_rejected slot {rej_uuid} " f'does not accept spawn_reason="{reason}" without '
                         "parent_agent_id (Stop recovery would refuse to cache "
-                        'it). Omit spawn_reason (or pass spawn_reason="new_session"), '
-                        "or declare lineage with "
-                        f'start_session(force_new=true, parent_agent_id="{rej_uuid}", '
-                        'spawn_reason="explicit").'
-                    )
+                        'it). Omit spawn_reason (or pass spawn_reason="new_session"), ' "or declare lineage with "
+                        f'start_session(force_new=true, parent_agent_id="{rej_uuid}", ' 'spawn_reason="explicit").')
     if has_parent and has_deliberate_reason:
         return ""
     return _agy_claim_turn_mint_guard(data, raw, kind=kind)
@@ -1129,8 +1029,7 @@ def _handle_agy_mint_call(
     binding: dict | None = None,
     binding_idle: bool = False,
     proof_binding: dict | None = None,
-    evicted_binding: dict | None = None,
-    binding_unresolved: bool = False,
+    evicted_binding: dict | None = None, binding_unresolved: bool = False,
 ) -> tuple[dict | None, dict | None]:
     """Evaluate a direct or use_tool-wrapped start_session/onboard call for agy.
 
@@ -1152,19 +1051,17 @@ def _handle_agy_mint_call(
         anchor=anchor,
         binding=binding,
         binding_idle=binding_idle,
-        evicted_binding=evicted_binding,
-        binding_unresolved=binding_unresolved,
+        evicted_binding=evicted_binding, binding_unresolved=binding_unresolved,
     )
     if duplicate:
         return _deny_output(duplicate, host="agy"), None
+    eff_mint = _flatten_proof_input(mint_args)
+    if eff_mint is None:
+        return (_deny_output("Refusing start_session/onboard call with unparseable or conflicting kwargs.", host="agy",), None,)
     if (
         anchor
-        and not _truthy(mint_args.get("force_new"))
-        and not _has_proof_field(mint_args)
-        and not mint_args.get("parent_agent_id")
-        and not mint_args.get("spawn_reason")
-        and "orchestrated" not in mint_args
-        and "resume" not in mint_args
+        and not _truthy(eff_mint.get("force_new")) and not _has_flattened_proof_field(mint_args) and not eff_mint.get("parent_agent_id")
+        and not eff_mint.get("spawn_reason") and "orchestrated" not in eff_mint and "resume" not in eff_mint
     ):
         updated_mint = dict(mint_args)
         updated_mint["client_session_id"] = anchor
@@ -1293,17 +1190,9 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
     pre_field_key = ""
     source_map: dict = tool_input
     if "kwargs" in tool_input:
-        peeled = (
-            _peel_kwargs_only(tool_input)
-            if ("arguments" not in tool_input and "args" not in tool_input)
-            else tool_input
-        )
+        peeled = (_peel_kwargs_only(tool_input) if ("arguments" not in tool_input and "args" not in tool_input) else tool_input)
         if isinstance(peeled, dict):
-            pre_field_key = (
-                "arguments"
-                if "arguments" in peeled or "args" not in peeled
-                else "args"
-            )
+            pre_field_key = ("arguments" if "arguments" in peeled or "args" not in peeled else "args")
             if isinstance(peeled.get(pre_field_key), str):
                 pre_was_str = True
         try:
@@ -1317,15 +1206,7 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
         if outer_flat is None:
             return None, pre_was_str, (pre_field_key or "arguments")
         source_map = outer_flat
-    field_key = (
-        pre_field_key
-        if pre_field_key
-        else (
-            "arguments"
-            if "arguments" in source_map or "args" not in source_map
-            else "args"
-        )
-    )
+    field_key = (pre_field_key if pre_field_key else ("arguments" if "arguments" in source_map or "args" not in source_map else "args"))
     raw_inner = source_map.get(field_key)
     if raw_inner is None:
         return {}, pre_was_str, field_key
@@ -1343,9 +1224,7 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
     return None, pre_was_str, field_key
 
 
-def _set_in_kwargs_chain(
-    container: dict, field_key: str, encoded_inner: object, *, _depth: int = 0
-) -> dict | None:
+def _set_in_kwargs_chain(container: dict, field_key: str, encoded_inner: object, *, _depth: int = 0) -> dict | None:
     if _depth > 10:
         return None
     updated = dict(container)
@@ -1354,9 +1233,7 @@ def _set_in_kwargs_chain(
         return updated
     raw_kw = container.get("kwargs")
     if isinstance(raw_kw, dict):
-        rewritten_kw = _set_in_kwargs_chain(
-            raw_kw, field_key, encoded_inner, _depth=_depth + 1
-        )
+        rewritten_kw = _set_in_kwargs_chain(raw_kw, field_key, encoded_inner, _depth=_depth + 1)
         if rewritten_kw is None:
             return None
         updated["kwargs"] = rewritten_kw
@@ -1365,9 +1242,7 @@ def _set_in_kwargs_chain(
         kw_dict = json.loads(raw_kw) if raw_kw.strip() else {}
         if not isinstance(kw_dict, dict):
             return None
-        rewritten_kw = _set_in_kwargs_chain(
-            kw_dict, field_key, encoded_inner, _depth=_depth + 1
-        )
+        rewritten_kw = _set_in_kwargs_chain(kw_dict, field_key, encoded_inner, _depth=_depth + 1)
         if rewritten_kw is None:
             return None
         updated["kwargs"] = json.dumps(rewritten_kw)
@@ -1375,17 +1250,9 @@ def _set_in_kwargs_chain(
     return None
 
 
-def _rewrite_agy_gateway_outer_with_inner(
-    tool_input: dict,
-    updated_inner: dict,
-    *,
-    field_key: str,
-    inner_was_str: bool,
-) -> dict:
+def _rewrite_agy_gateway_outer_with_inner(tool_input: dict, updated_inner: dict, *, field_key: str, inner_was_str: bool,) -> dict:
     """Place ``updated_inner`` back into top-level or ``kwargs``-wrapped ``use_tool`` input."""
-    encoded_inner: object = (
-        json.dumps(updated_inner) if inner_was_str else updated_inner
-    )
+    encoded_inner: object = (json.dumps(updated_inner) if inner_was_str else updated_inner)
     if field_key not in tool_input and "kwargs" in tool_input:
         rewritten = _set_in_kwargs_chain(tool_input, field_key, encoded_inner)
         if rewritten is not None:
@@ -1434,18 +1301,14 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     return binding, state
 
 
-def _agy_effective_binding_with_eviction(
-    data: dict, raw: str, *, in_flight_tool_suffix: str = ""
-) -> tuple[dict, str, dict | None]:
+def _agy_effective_binding_with_eviction(data: dict, raw: str, *, in_flight_tool_suffix: str = "") -> tuple[dict, str, dict | None]:
     """Resolve ``(binding, state, in_turn_evicted_binding)`` for this Antigravity slot."""
     binding, state, evicted, _slot, _cid, _lstep, _tfp = _agy_effective_binding_with_meta(
-        data, raw, in_flight_tool_suffix=in_flight_tool_suffix
-    )
+        data, raw, in_flight_tool_suffix=in_flight_tool_suffix)
     return binding, state, evicted
 
 
-def _agy_effective_binding_with_meta(
-    data: dict, raw: str, *, in_flight_tool_suffix: str = ""
+def _agy_effective_binding_with_meta(data: dict, raw: str, *, in_flight_tool_suffix: str = ""
 ) -> tuple[dict, str, dict | None, str, str, int | None, str]:
     """Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``."""
     try:
@@ -1456,13 +1319,7 @@ def _agy_effective_binding_with_meta(
         return {}, "conflicting_slot", None, "", "", None, ""
 
     raw_tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
-    raw_if_id = (
-        raw_tc.get("id")
-        or raw_tc.get("toolUseId")
-        or data.get("tool_use_id")
-        or data.get("toolUseId")
-        or ""
-    )
+    raw_if_id = (raw_tc.get("id") or raw_tc.get("toolUseId") or data.get("tool_use_id") or data.get("toolUseId") or "")
     in_flight_call_id = raw_if_id.strip() if isinstance(raw_if_id, str) else ""
     last_step: int | None = None
     turn_fp = ""
@@ -1475,8 +1332,7 @@ def _agy_effective_binding_with_meta(
     try:
         from _session_lookup import (
             _extract_slot,
-            colliding_slot_owner_for_hook,
-            load_authoritative_session_for_hook,
+            colliding_slot_owner_for_hook, load_authoritative_session_for_hook,
             resolve_proof_session_file,
         )
 
@@ -1513,9 +1369,7 @@ def _agy_effective_binding_with_meta(
         is_idle_cache = False
         slot = None
 
-    slot_str = str(
-        data.get("conversationId") or data.get("session_id") or (slot or "")
-    ).strip()
+    slot_str = str(data.get("conversationId") or data.get("session_id") or (slot or "")).strip()
     if slot:
         try:
             try:
@@ -1532,32 +1386,18 @@ def _agy_effective_binding_with_meta(
             inspection = _inspect_current_turn_agy_onboards_internal(
                 data,
                 require_slot_bound=True,
-                slot_already_live=is_live_cache,
-                in_flight_call_id=in_flight_call_id,
-                in_flight_tool_suffix=in_flight_tool_suffix,
-            )
+                slot_already_live=is_live_cache, in_flight_call_id=in_flight_call_id, in_flight_tool_suffix=in_flight_tool_suffix,)
             last_step = inspection.last_step
             turn_fp = inspection.turn_fp
-            prior_is_rejected = bool(
-                isinstance(prior_cached, dict)
-                and prior_cached.get("prior_process") is True
-                and str(prior_cached.get("prior_process_reason") or "").strip()
-                == "server_rejected"
+            prior_is_rejected = bool(isinstance(prior_cached, dict) and prior_cached.get("prior_process") is True
+                and str(prior_cached.get("prior_process_reason") or "").strip() == "server_rejected"
             )
             if inspection.corrupt_or_gapped:
                 if is_live_cache and cached:
                     return cached, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_idle_cache and cached:
                     return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step, turn_fp
-                return (
-                    {},
-                    "truncated",
-                    (prior_cached if prior_is_rejected else None),
-                    slot_str,
-                    in_flight_call_id,
-                    last_step,
-                    turn_fp,
-                )
+                return ({}, "truncated", (prior_cached if prior_is_rejected else None), slot_str, in_flight_call_id, last_step, turn_fp,)
             candidates = inspection.candidates
             refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
@@ -1584,62 +1424,32 @@ def _agy_effective_binding_with_meta(
                     if matched:
                         return cached, "live", None, slot_str, in_flight_call_id, last_step, turn_fp
                 elif is_idle_cache and cached and (candidates or refusal_steps):
-                    chosen_idle, matched_idle = resolve_agy_turn_candidates(
-                        candidates,
-                        current=cached,
-                        inherited=True,
-                        slot=slot,
-                        truncated_without_start=True,
-                        refusal_steps=refusal_steps,
-                        return_in_turn_eviction=True,
-                    )
+                    chosen_idle, matched_idle = resolve_agy_turn_candidates(candidates, current=cached, inherited=True, slot=slot,
+                        truncated_without_start=True, refusal_steps=refusal_steps, return_in_turn_eviction=True,)
                     if chosen_idle and chosen_idle.get("prior_process") is True:
                         return {}, "truncated", chosen_idle, slot_str, in_flight_call_id, last_step, turn_fp
-                    if (
-                        chosen_idle
-                        and str(chosen_idle.get("uuid") or "").strip()
-                        and str(chosen_idle.get("client_session_id") or "").strip()
-                    ):
+                    if (chosen_idle and str(chosen_idle.get("uuid") or "").strip()
+                        and str(chosen_idle.get("client_session_id") or "").strip()):
                         return chosen_idle, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                     if matched_idle:
                         return cached, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                 elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
-                    chosen_tr, _ = resolve_agy_turn_candidates(
-                        candidates,
-                        current=(prior_cached or None),
-                        inherited=True,
-                        slot=slot,
-                        truncated_without_start=True,
-                        refusal_steps=refusal_steps,
-                        return_in_turn_eviction=True,
-                    )
+                    chosen_tr, _ = resolve_agy_turn_candidates(candidates, current=(prior_cached or None), inherited=True, slot=slot,
+                        truncated_without_start=True, refusal_steps=refusal_steps, return_in_turn_eviction=True,)
                     if chosen_tr and chosen_tr.get("prior_process") is True:
                         return {}, "truncated", chosen_tr, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_live_cache and cached:
                     return cached, "truncated", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if is_idle_cache and cached:
                     return cached, "truncated_idle", None, slot_str, in_flight_call_id, last_step, turn_fp
-                return (
-                    {},
-                    "truncated",
-                    (prior_cached if prior_is_rejected else None),
-                    slot_str,
-                    in_flight_call_id,
-                    last_step,
-                    turn_fp,
-                )
+                return ({}, "truncated", (prior_cached if prior_is_rejected else None), slot_str, in_flight_call_id, last_step, turn_fp,)
             if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
                 chosen, matched = resolve_agy_turn_candidates(
                     candidates,
-                    current=(
-                        cached
-                        if (is_live_cache or is_idle_cache)
-                        else (prior_cached or None)
-                    ),
+                    current=(cached if (is_live_cache or is_idle_cache) else (prior_cached or None)),
                     inherited=not is_live_cache,
                     slot=slot,
-                    refusal_steps=refusal_steps,
-                    return_in_turn_eviction=True,
+                    refusal_steps=refusal_steps, return_in_turn_eviction=True,
                 )
                 if chosen and chosen.get("prior_process") is True:
                     return {}, "none", chosen, slot_str, in_flight_call_id, last_step, turn_fp
@@ -1650,14 +1460,7 @@ def _agy_effective_binding_with_meta(
                 ):
                     return chosen, "turn_transcript", None, slot_str, in_flight_call_id, last_step, turn_fp
                 if matched and (is_live_cache or is_idle_cache) and cached:
-                    return (
-                        cached,
-                        ("live" if is_live_cache else "turn_transcript"),
-                        None,
-                        slot_str,
-                        in_flight_call_id,
-                        last_step,
-                        turn_fp,
+                    return (cached, ("live" if is_live_cache else "turn_transcript"), None, slot_str, in_flight_call_id, last_step, turn_fp,
                     )
         except Exception:
             if is_live_cache and cached:
@@ -1719,63 +1522,31 @@ def _decide_agy(data: dict, raw: str) -> dict:
         if gw_norm_inner_tool and gw_norm_inner_tool != "use_tool":
             eff_in_flight_suffix = gw_norm_inner_tool
 
-    (
-        binding,
-        binding_state,
-        evicted_binding,
-        obs_slot,
-        obs_call_id,
-        obs_last_step,
-        obs_turn_fp,
-    ) = _agy_effective_binding_with_meta(
-        data, raw, in_flight_tool_suffix=eff_in_flight_suffix
-    )
+    (binding, binding_state, evicted_binding, obs_slot, obs_call_id, obs_last_step, obs_turn_fp,) = _agy_effective_binding_with_meta(
+        data, raw, in_flight_tool_suffix=eff_in_flight_suffix)
     if binding_state.startswith("colliding_slot:"):
         owner_cid = binding_state.split(":", 1)[1]
-        collide_msg = (
-            f"Refusing driver slot identity or proof call because sanitized slot "
-            f"cache is currently owned by active conversation '{owner_cid}'."
-        )
+        collide_msg = (f"Refusing driver slot identity or proof call because sanitized slot "
+            f"cache is currently owned by active conversation '{owner_cid}'.")
         if suffix in GATEWAY_SUFFIXES:
             inner_tool = gw_norm_inner_tool
             inner_args, _, _ = _parse_agy_gateway_args(tool_input)
-            merged_coll = (
-                _merge_agy_gateway_inner_args(tool_input, inner_args)
-                if isinstance(inner_args, dict)
-                else None
-            )
-            is_sub_gw = (
-                isinstance(merged_coll, dict)
-                and str(merged_coll.get("spawn_reason") or "").strip().casefold()
-                == "subagent"
-                and not _has_slot_bound_proof(merged_coll)
-                and not _has_slot_bound_proof(tool_input)
-            )
+            merged_coll = (_merge_agy_gateway_inner_args(tool_input, inner_args) if isinstance(inner_args, dict) else None)
+            is_sub_gw = (isinstance(merged_coll, dict) and str(merged_coll.get("spawn_reason") or "").strip().casefold() == "subagent"
+                and not _has_slot_bound_proof(merged_coll) and not _has_slot_bound_proof(tool_input))
             if is_sub_gw:
                 return allow
-            if (
-                inner_tool in ANCHORED_MINT_SUFFIXES
-                or inner_tool in IDENTITY_ASSERT_SUFFIXES
-                or inner_tool in PROOF_GUARD_SUFFIXES
-                or inner_args is None
-                or merged_coll is None
-                or _has_slot_bound_proof(tool_input)
-                or _has_slot_bound_proof(merged_coll)
-            ):
+            if (inner_tool in ANCHORED_MINT_SUFFIXES or inner_tool in IDENTITY_ASSERT_SUFFIXES or inner_tool in PROOF_GUARD_SUFFIXES
+                or inner_args is None or merged_coll is None or _has_slot_bound_proof(tool_input) or _has_slot_bound_proof(merged_coll)):
                 return _deny_output(collide_msg, host="agy")
             return allow
-        is_sub_direct = (
-            str(tool_input.get("spawn_reason") or "").strip().casefold() == "subagent"
-            and not _has_slot_bound_proof(tool_input)
-        )
+        flat_coll_d = _flatten_proof_input(tool_input)
+        is_sub_direct = (isinstance(flat_coll_d, dict) and str(flat_coll_d.get("spawn_reason") or "").strip().casefold() == "subagent"
+            and not _has_slot_bound_proof(tool_input))
         if is_sub_direct:
             return allow
-        if (
-            suffix in ANCHORED_MINT_SUFFIXES
-            or suffix in IDENTITY_ASSERT_SUFFIXES
-            or suffix in PROOF_GUARD_SUFFIXES
-            or _has_slot_bound_proof(tool_input)
-        ):
+        if (suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES or suffix in PROOF_GUARD_SUFFIXES
+            or _has_slot_bound_proof(tool_input)):
             return _deny_output(collide_msg, host="agy")
         return allow
     if binding_state == "conflicting_slot":
@@ -1783,11 +1554,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             "Refusing governance identity or proof call because hook payload "
             "carries conflicting conversationId and session_id."
         )
-        if (
-            suffix in ANCHORED_MINT_SUFFIXES
-            or suffix in IDENTITY_ASSERT_SUFFIXES
-            or suffix in PROOF_GUARD_SUFFIXES
-        ):
+        if (suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES or suffix in PROOF_GUARD_SUFFIXES):
             return _deny_output(ambiguous_msg, host="agy")
         if _has_slot_bound_proof(tool_input):
             return _deny_output(ambiguous_msg, host="agy")
@@ -1824,19 +1591,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if binding_unresolved:
-                if (
-                    evicted_binding is not None
-                    and inner_tool == "identity"
-                    and _identity_call_mints_without_proof(merged_inner)
-                ):
+                if (evicted_binding is not None and inner_tool == "identity" and _identity_call_mints_without_proof(merged_inner)):
                     rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
-                    return _deny_output(
-                        f"The current Antigravity turn's transcript exceeds the scan window "
+                    return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window "
                         f"after evicting slot binding {rej_u}, so Stop cannot commit a "
                         "replacement identity until this turn ends. Finish the current turn "
-                        "so Stop records the eviction, then mint at the start of the next turn.",
-                        host="agy",
-                    )
+                        "so Stop records the eviction, then mint at the start of the next turn.", host="agy",)
                 trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
                 if trunc_err:
                     return _deny_output(trunc_err, host="agy")
@@ -1847,16 +1607,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 binding=binding,
                 binding_idle=binding_idle,
                 proof_binding=proof_binding,
-                evicted_binding=evicted_binding,
-                binding_unresolved=binding_unresolved,
+                evicted_binding=evicted_binding, binding_unresolved=binding_unresolved,
             )
             if deny_resp is not None:
                 return deny_resp
             if updated_mint is not None:
-                updated_outer = _rewrite_agy_gateway_outer_with_inner(
-                    tool_input,
-                    updated_mint,
-                    field_key=inner_key,
+                updated_outer = _rewrite_agy_gateway_outer_with_inner(tool_input, updated_mint, field_key=inner_key,
                     inner_was_str=inner_was_str,
                 )
                 return _hook_output(
@@ -1873,19 +1629,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if binding_unresolved:
-                if (
-                    evicted_binding is not None
-                    and inner_tool == "identity"
-                    and _identity_call_mints_without_proof(merged_inner)
-                ):
+                if (evicted_binding is not None and inner_tool == "identity" and _identity_call_mints_without_proof(merged_inner)):
                     rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
-                    return _deny_output(
-                        f"The current Antigravity turn's transcript exceeds the scan window "
+                    return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window "
                         f"after evicting slot binding {rej_u}, so Stop cannot commit a "
                         "replacement identity until this turn ends. Finish the current turn "
-                        "so Stop records the eviction, then mint at the start of the next turn.",
-                        host="agy",
-                    )
+                        "so Stop records the eviction, then mint at the start of the next turn.", host="agy",)
                 trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
                 if trunc_err:
                     return _deny_output(trunc_err, host="agy")
@@ -1894,17 +1643,16 @@ def _decide_agy(data: dict, raw: str) -> dict:
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
-            rej_id_err = _agy_rejected_slot_identity_mint_reason(
-                merged_inner,
-                raw,
-                binding=binding,
-                evicted_binding=evicted_binding,
-            )
+            rej_id_err = _agy_rejected_slot_identity_mint_reason(merged_inner, raw, binding=binding, evicted_binding=evicted_binding,)
             if rej_id_err:
                 return _deny_output(rej_id_err, host="agy")
             duplicate = _proofless_identity_reason(merged_inner, raw, binding=binding)
             if duplicate:
                 return _deny_output(duplicate, host="agy")
+            return allow
+        if inner_tool in PROOF_GUARD_SUFFIXES:
+            if inner_args is None or merged_inner is None:
+                return _deny_output("Refusing use_tool bind_session call with unparseable or conflicting arguments.", host="agy",)
             return allow
         if inner_args is None or merged_inner is None:
             if isinstance(inner_args, dict) and merged_inner is None:
@@ -1913,23 +1661,15 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if _carries_proof(tool_input):
-                return _deny_output(
-                    "Refusing use_tool call with unparseable or conflicting identity arguments.",
-                    host="agy",
-                )
+                return _deny_output("Refusing use_tool call with unparseable or conflicting identity arguments.", host="agy",)
             return allow
         gw_injectable = _gateway_target_injectable(tool_input)
         if binding_unresolved:
             trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
             if trunc_err:
                 return _deny_output(trunc_err, host="agy")
-        mismatch = _foreign_slot_proof_reason(
-            merged_inner,
-            raw,
-            auto_inject=(can_inject and gw_injectable),
-            binding=proof_binding,
-            binding_idle=binding_idle,
-        )
+        mismatch = _foreign_slot_proof_reason(merged_inner, raw, auto_inject=(can_inject and gw_injectable), binding=proof_binding,
+            binding_idle=binding_idle,)
         if mismatch:
             return _deny_output(mismatch, host="agy")
         if not gw_injectable:
@@ -1937,19 +1677,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
         if binding_unresolved:
-            if (
-                evicted_binding is not None
-                and suffix == "identity"
-                and _identity_call_mints_without_proof(tool_input)
-            ):
+            if (evicted_binding is not None and suffix == "identity" and _identity_call_mints_without_proof(tool_input)):
                 rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
-                return _deny_output(
-                    f"The current Antigravity turn's transcript exceeds the scan window "
+                return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window "
                     f"after evicting slot binding {rej_u}, so Stop cannot commit a "
                     "replacement identity until this turn ends. Finish the current turn "
-                    "so Stop records the eviction, then mint at the start of the next turn.",
-                    host="agy",
-                )
+                    "so Stop records the eviction, then mint at the start of the next turn.", host="agy",)
             trunc_err = _truncated_proof_reason(tool_input, binding=binding)
             if trunc_err:
                 return _deny_output(trunc_err, host="agy")
@@ -1958,12 +1691,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         )
         if mismatch:
             return _deny_output(mismatch, host="agy")
-        rej_id_err = _agy_rejected_slot_identity_mint_reason(
-            tool_input,
-            raw,
-            binding=binding,
-            evicted_binding=evicted_binding,
-        )
+        rej_id_err = _agy_rejected_slot_identity_mint_reason(tool_input, raw, binding=binding, evicted_binding=evicted_binding,)
         if rej_id_err:
             return _deny_output(rej_id_err, host="agy")
         duplicate = _proofless_identity_reason(tool_input, raw, binding=binding)
@@ -1983,8 +1711,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             binding=binding,
             binding_idle=binding_idle,
             proof_binding=proof_binding,
-            evicted_binding=evicted_binding,
-            binding_unresolved=binding_unresolved,
+            evicted_binding=evicted_binding, binding_unresolved=binding_unresolved,
         )
         if deny_resp is not None:
             return deny_resp
@@ -2023,16 +1750,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
             updated = dict(tool_input)
 
     injected_sid = ""
-    has_caller_proof = _has_flattened_proof_field(tool_input) or (
-        suffix in GATEWAY_SUFFIXES
-        and (
-            not _gateway_target_injectable(tool_input)
-            or (
-                isinstance(gw_parsed_inner_args, dict)
-                and _has_flattened_proof_field(gw_parsed_inner_args)
-            )
-        )
-    )
+    has_caller_proof = _has_flattened_proof_field(tool_input) or (suffix in GATEWAY_SUFFIXES and (not _gateway_target_injectable(tool_input)
+            or (isinstance(gw_parsed_inner_args, dict) and _has_flattened_proof_field(gw_parsed_inner_args))))
     if not has_caller_proof and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
@@ -2046,14 +1765,8 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 from stop_hook_event import record_agy_pretool_injection
             except ModuleNotFoundError:
                 from scripts.stop_hook_event import record_agy_pretool_injection
-            record_agy_pretool_injection(
-                obs_slot,
-                call_id=obs_call_id,
-                tool=eff_in_flight_suffix,
-                last_step=obs_last_step,
-                turn_fp=obs_turn_fp,
-                csid=injected_sid,
-            )
+            record_agy_pretool_injection(obs_slot, call_id=obs_call_id, tool=eff_in_flight_suffix, last_step=obs_last_step,
+                turn_fp=obs_turn_fp, csid=injected_sid,)
         except Exception:
             pass
 
@@ -2424,69 +2137,36 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         colliding_owner_c = str(colliding_slot_owner_for_hook(raw) or "").strip()
     except Exception:
         colliding_owner_c = ""
-    if colliding_owner_c and (
-        host != "claude"
-        or not _is_bundled_claude_tool(data.get("tool_name"))
-        or _bundled_transport_is_secure()
-    ):
-        collide_c_msg = (
-            f"Refusing driver slot identity or proof call because sanitized slot "
-            f"cache is currently owned by active conversation '{colliding_owner_c}'."
-        )
-        is_sub_evt = (
-            bool(str(data.get("agent_id") or "").strip())
-            or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
-        )
+    if colliding_owner_c and (host != "claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()):
+        collide_c_msg = (f"Refusing driver slot identity or proof call because sanitized slot "
+            f"cache is currently owned by active conversation '{colliding_owner_c}'.")
+        is_sub_evt = (bool(str(data.get("agent_id") or "").strip()) or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1")
         if suffix in GATEWAY_SUFFIXES:
             c_inner_tool = _extract_agy_gateway_inner_tool(tool_input)
             c_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
-            c_merged = (
-                _merge_agy_gateway_inner_args(tool_input, c_inner_args)
-                if isinstance(c_inner_args, dict)
-                else None
-            )
-            c_is_sub = is_sub_evt or (
-                isinstance(c_merged, dict)
-                and str(c_merged.get("spawn_reason") or "").strip().casefold()
-                == "subagent"
-            )
-            if not (
-                c_is_sub
-                and isinstance(c_merged, dict)
-                and not _has_slot_bound_proof(c_merged)
-                and not _has_slot_bound_proof(tool_input)
-            ):
-                if (
-                    c_inner_tool in ANCHORED_MINT_SUFFIXES
-                    or c_inner_tool in IDENTITY_ASSERT_SUFFIXES
-                    or c_inner_tool == "bind_session"
-                    or c_inner_args is None
-                    or c_merged is None
-                    or _has_slot_bound_proof(tool_input)
-                    or _has_slot_bound_proof(c_merged)
-                ):
+            c_merged = (_merge_agy_gateway_inner_args(tool_input, c_inner_args) if isinstance(c_inner_args, dict) else None)
+            c_is_sub = is_sub_evt or (isinstance(c_merged, dict) and str(c_merged.get("spawn_reason") or "").strip().casefold()
+                == "subagent")
+            if not (c_is_sub and isinstance(c_merged, dict) and not _has_slot_bound_proof(c_merged)
+                and not _has_slot_bound_proof(tool_input)):
+                if (c_inner_tool in ANCHORED_MINT_SUFFIXES or c_inner_tool in IDENTITY_ASSERT_SUFFIXES or c_inner_tool == "bind_session"
+                    or c_inner_args is None or c_merged is None or _has_slot_bound_proof(tool_input) or _has_slot_bound_proof(c_merged)):
                     return _deny_output(collide_c_msg)
         else:
-            c_is_sub_d = is_sub_evt or (
-                str(tool_input.get("spawn_reason") or "").strip().casefold()
-                == "subagent"
-            )
+            flat_c_d = _flatten_proof_input(tool_input)
+            c_is_sub_d = is_sub_evt or (isinstance(flat_c_d, dict) and str(flat_c_d.get("spawn_reason") or "").strip().casefold()
+                == "subagent")
             if not (c_is_sub_d and not _has_slot_bound_proof(tool_input)):
-                if (
-                    suffix in ANCHORED_MINT_SUFFIXES
-                    or suffix in IDENTITY_ASSERT_SUFFIXES
-                    or suffix in PROOF_GUARD_SUFFIXES
-                    or _has_slot_bound_proof(tool_input)
-                ):
+                if (suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES or suffix in PROOF_GUARD_SUFFIXES
+                    or _has_slot_bound_proof(tool_input)):
                     return _deny_output(collide_c_msg)
     if suffix in PROOF_GUARD_SUFFIXES:
         return None
 
     if suffix in GATEWAY_SUFFIXES:
+        gw_target_c = _extract_agy_gateway_inner_tool(tool_input)
         gw_inner_c, _, _ = _parse_agy_gateway_args(tool_input)
-        gw_merged_c = (
-            _merge_agy_gateway_inner_args(tool_input, gw_inner_c)
-            if isinstance(gw_inner_c, dict)
+        gw_merged_c = (_merge_agy_gateway_inner_args(tool_input, gw_inner_c) if isinstance(gw_inner_c, dict)
             else None
         )
         if gw_inner_c is None or gw_merged_c is None:
@@ -2496,26 +2176,16 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 gw_bound_sess = load_usable_session_for_hook(Path.cwd(), raw)
             except Exception:
                 gw_bound_sess = None
-            if gw_bound_sess and (
-                host != "claude"
-                or not _is_bundled_claude_tool(data.get("tool_name"))
-                or _bundled_transport_is_secure()
-            ):
+            if gw_bound_sess and (host != "claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()):
                 if isinstance(gw_inner_c, dict) and gw_merged_c is None:
-                    return _deny_output(
-                        "Refusing use_tool call with conflicting outer and inner identity proof."
-                    )
+                    return _deny_output("Refusing use_tool call with conflicting outer and inner identity proof.")
                 if _carries_proof(tool_input):
-                    return _deny_output(
-                        "Refusing use_tool call with unparseable or conflicting identity arguments."
-                    )
+                    return _deny_output("Refusing use_tool call with unparseable or conflicting identity arguments.")
+        elif gw_target_c in PROOF_GUARD_SUFFIXES:
+            return None
         else:
-            gw_can_inj = _gateway_target_injectable(tool_input) and (
-                host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
-            )
-            gw_mismatch = _foreign_slot_proof_reason(
-                gw_merged_c, raw, auto_inject=gw_can_inj
-            )
+            gw_can_inj = _gateway_target_injectable(tool_input) and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+            gw_mismatch = _foreign_slot_proof_reason(gw_merged_c, raw, auto_inject=gw_can_inj)
             if gw_mismatch:
                 return _deny_output(gw_mismatch)
         if not _gateway_target_injectable(tool_input):
@@ -2546,24 +2216,27 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return _deny_output(mismatch)
 
     if suffix in ANCHORED_MINT_SUFFIXES:
+        eff_c_mint = _flatten_proof_input(tool_input)
+        if eff_c_mint is None:
+            if (host != "claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()
+            ) and _current_slot_binding(raw, idle_is_inherited=True):
+                return _deny_output("Refusing start_session/onboard call with unparseable or conflicting kwargs.")
+            return None
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
         # onboarding path. The exception is intentionally narrow: if the agent
         # explicitly names force_new or any proof field, pass the call through.
         anchor = _env_anchor()
-        if not anchor and not _has_proof_field(tool_input):
-            duplicate = _duplicate_mint_reason(tool_input, raw, host=host)
+        if not anchor and not _has_flattened_proof_field(tool_input):
+            duplicate = _duplicate_mint_reason(eff_c_mint, raw, host=host)
             if duplicate:
                 return _deny_output(duplicate)
         if (
             anchor
-            and not _truthy(tool_input.get("force_new"))
-            and not _has_proof_field(tool_input)
-            and not tool_input.get("parent_agent_id")
-            and not tool_input.get("spawn_reason")
-            and "orchestrated" not in tool_input
-            and "resume" not in tool_input
+            and not _truthy(eff_c_mint.get("force_new")) and not _has_flattened_proof_field(tool_input)
+            and not eff_c_mint.get("parent_agent_id") and not eff_c_mint.get("spawn_reason") and "orchestrated" not in eff_c_mint
+            and "resume" not in eff_c_mint
         ):
             updated["client_session_id"] = anchor
             # The process-owner check in _env_anchor authorizes this first-bind
@@ -2597,9 +2270,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # caller declared no identity intent of its own. A present proof field
     # means explicit caller intent always wins — skip injection, but still
     # honor any tag normalization above.
-    if not _has_flattened_proof_field(tool_input) and (
-        suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input)
-    ):
+    if not _has_flattened_proof_field(tool_input) and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input)):
         try:
             from _session_lookup import load_usable_session_for_hook
             sess = load_usable_session_for_hook(Path.cwd(), raw)

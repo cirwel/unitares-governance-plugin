@@ -495,8 +495,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
  proof_payload=json.dumps({"session_id":proof_slot,"transcript_path":str(proof_tr)})
  proof_posts:list[dict]=[]
  assert (to.run(proof_payload,agent_uuid=UUID,client_session_id=CSID,slot=proof_slot,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(proof_posts.append(b),"ok")[1])=="skip_stale_binding")
- for bad_cache in ({"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":2,"prior_process":True}, {"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":1},
-  {"uuid":UUID,"client_session_id":"wrong-csid","slot":proof_slot,"schema_version":2},
+ for bad_cache in ({"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":2,"prior_process":True}, {"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":1}, {"uuid":UUID,"client_session_id":"wrong-csid","slot":proof_slot,"schema_version":2},
   {"uuid":UUID,"client_session_id":CSID,"schema_version":2},  # missing embedded slot!
  ):
   replace_session_cache(ws_cache,bad_cache,home_path=home_cache)
@@ -2676,8 +2675,7 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
  for _ in range(5):
   assert (to.run(trim_payload,slot=trim_slot,agent_uuid=UUID,client_session_id=CSID,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path)=="skip_disabled")
  assert not to._disabled_marker_path(trim_cpath).exists()
-def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_rejected_successor_re_eviction_truncated_rejected_cache_mint_deny_conflicting_structured_content_codex_rewrite_import_and_expected_failure_induced(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_rejected_successor_re_eviction_truncated_rejected_cache_mint_deny_conflicting_structured_content_codex_rewrite_import_and_expected_failure_induced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import shutil
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
@@ -2769,8 +2767,7 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
  for ind_cmd in ("pytest tests/test_demo.py -q # expected failure","pytest tests/test_demo.py -q # expecting failure"):
   v_ind=to.classify_test_command(command=ind_cmd,output="FAILED tests/test_demo.py::test_x - assert 0\n1 failed in 0.1s\n",exit_code="1",slot="codex:r34:induced",home=tmp_path,cwd="/workspace")
   assert v_ind["emit"]=="none" and v_ind["kind"]=="induced"
-def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_stepless_gov_batch_cache_bound_at_refusal_cutoff_conflicting_identities_wrapped_argv_induced_pending_bare_identity_zsh_path_and_multi_summary_nonzero(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_stepless_gov_batch_cache_bound_at_refusal_cutoff_conflicting_identities_wrapped_argv_induced_pending_bare_identity_zsh_path_and_multi_summary_nonzero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -2830,8 +2827,7 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
   assert v_zp["emit"]=="none",f"falsely trusted {zpath_cmd}: {v_zp}"
  v_multi_nz=to.classify_test_command(command="pytest -s --cov-fail-under=90 tests/test_meta.py",output="1 failed in 0.02s\n5 passed in 0.40s\n",exit_code="1",slot="codex:r35:multinz",home=tmp_path,cwd="/workspace")
  assert v_multi_nz["emit"]=="none" and v_multi_nz["kind"]=="ambiguous_output"
-def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_eviction_taint_rotated_incomplete_disabled_oversized_error_envelope_bound_identity_csid_regex_perf_quoted_token_comments_and_codex_symlink(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_eviction_taint_rotated_incomplete_disabled_oversized_error_envelope_bound_identity_csid_regex_perf_quoted_token_comments_and_codex_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import time
  import governance_call_inject as gci  # type: ignore
@@ -2928,8 +2924,7 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
  sym_fd=to._open_trusted_codex_jsonl_fd(str(sym_tx),home=sym_home)
  assert sym_fd is not None
  os.close(sym_fd)
-def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_spill_precedence_disabled_renumber_and_stepless_shift_pending_recovery_mint_idle_eviction_guard_unscoped_idle_refusal_and_wrapped_argv_var_redirect(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_spill_precedence_disabled_renumber_and_stepless_shift_pending_recovery_mint_idle_eviction_guard_unscoped_idle_refusal_and_wrapped_argv_var_redirect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  import stale_binding as sb  # type: ignore
@@ -3027,8 +3022,7 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
  for argv_redir_cmd in (["env","bash","-c","OUT=tests/test_x.py; pytest tests/test_a.py 2>$OUT"],["env","OUT=tests/test_x.py","bash","-c","pytest tests/test_a.py 2>$OUT"]):
   v_ar=to.classify_test_command(command=argv_redir_cmd,output="1 passed in 0.1s\n",exit_code="0",slot="codex:r37:argv-redir",home=tmp_path,cwd="/workspace")
   assert v_ar["emit"]=="none",f"falsely emitted {argv_redir_cmd}: {v_ar}"
-def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_contradictory_assurance_order_explicit_rejection_under_foreign_taint_same_pair_fallback_bind_cutoff_and_repeated_post_enable_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_contradictory_assurance_order_explicit_rejection_under_foreign_taint_same_pair_fallback_bind_cutoff_and_repeated_post_enable_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  import stale_binding as sb  # type: ignore
@@ -3127,8 +3121,7 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
  rep7_posts:list[dict]=[]
  assert (to.run(rep7_payload,slot=rep7_slot,agent_uuid=UUID,client_session_id=CSID,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rep7_posts.append(b),"ok")[1])=="sent")
  assert len(rep7_posts)==1 and rep7_posts[0]["detail"]["targets"]==["tests/test_rep.py"]
-def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_session_proof_successful_search_quoting_refusal_older_rotation_cutoff_and_replay_idempotence_unreadable_onboard_spill_and_same_batch_live_reconfirm(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_session_proof_successful_search_quoting_refusal_older_rotation_cutoff_and_replay_idempotence_unreadable_onboard_spill_and_same_batch_live_reconfirm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  import stale_binding as sb  # type: ignore
@@ -3281,8 +3274,7 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
  for idx_w in range(4):
   to._append_withheld_ledger(home=tmp_path,agent_uuid=UUID,host="codex",verdict={"runner":"pytest","kind":"ambiguous_compound","suppress_reason":f"r-{idx_w}","targets":[]})
  assert w_path.exists() and Path(f"{w_path}.1").exists()
-def test_round41_unreadable_onboard_spill_taint_same_second_rejection_replay_csidless_repr_conflict_idle_rebind_activation_samesize_rewrite_fp_multiline_quote_heredoc_pretool_inject_receipt_and_dotted_disabled_probe(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_round41_unreadable_onboard_spill_taint_same_second_rejection_replay_csidless_repr_conflict_idle_rebind_activation_samesize_rewrite_fp_multiline_quote_heredoc_pretool_inject_receipt_and_dotted_disabled_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
  import binding_activity as ba  # noqa: E402
@@ -4302,3 +4294,92 @@ def test_round50_all_seven_review_findings(tmp_path: Path, monkeypatch: pytest.M
  she.record_agy_pretool_injection(pin_slot,call_id="call_1",tool="sync_state",csid=csid_b,turn_fp="tfp-2",pinned=False)
  pin_recs=she.load_agy_pretool_injections(pin_slot)
  assert [(r["turn_fp"],r["csid"],bool(r.get("pinned"))) for r in pin_recs]==[("tfp-1",CSID,True),("tfp-2",csid_b,False)]
+def test_round51_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import governance_call_inject as gci
+ import stop_hook_event as she
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-5151-4151-8151-515151515151"
+ csid_b="agent-b5151"
+ repo_root=Path(__file__).resolve().parents[1]
+ kw_slot=f"{SLOT}-r51-kw-mint"
+ _seed_home_slot_cache(tmp_path,kw_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ kwb,kwt=_trusted_agy_paths(tmp_path,monkeypatch,kw_slot)
+ _append(kwt,{"step_index":1,"type":"USER_INPUT","user_input":"kw"})
+ kw_agy_dup={"conversationId":kw_slot,"artifactDirectoryPath":str(kwb),"toolCall":{"name":"mcp_unitares-governance_start_session","args":{"kwargs":{"force_new":True}}}}
+ assert gci._decide_agy(kw_agy_dup,json.dumps(kw_agy_dup))["decision"]=="deny"
+ kw_agy_ho={"conversationId":kw_slot,"artifactDirectoryPath":str(kwb),"toolCall":{"name":"mcp_unitares-governance_start_session","args":{"kwargs":{"force_new":True,"parent_agent_id":UUID,"spawn_reason":"explicit"}}}}
+ assert gci._decide_agy(kw_agy_ho,json.dumps(kw_agy_ho))["decision"]=="allow"
+ kw_cl_dup={"session_id":kw_slot,"tool_name":"mcp__unitares-governance__start_session","tool_input":{"kwargs":{"force_new":True}}}
+ assert gci._decide("claude",kw_cl_dup,json.dumps(kw_cl_dup))["hookSpecificOutput"]["permissionDecision"]=="deny"
+ kw_cl_ho={"session_id":kw_slot,"tool_name":"mcp__unitares-governance__start_session","tool_input":{"kwargs":{"force_new":True,"parent_agent_id":UUID,"spawn_reason":"explicit"}}}
+ assert gci._decide("claude",kw_cl_ho,json.dumps(kw_cl_ho)) is None
+ for outer_flag in ({"credentials_withheld":True},{"archived":True}):
+  env_txt=json.dumps({**outer_flag,"result":{"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"is_new":True}})
+  cand_env=she._parse_onboard_json_lines(env_txt)
+  assert cand_env is not None and cand_env["_non_binding"] is True
+  assert she.resolve_agy_turn_candidates([(cand_env,{"tool":"start_session"})],current={},inherited=True,slot="s")==(None,False)
+  parsed_vb=to._parse_valid_binding_json_lines(env_txt,tool_hint="start_session")
+  assert parsed_vb is None or parsed_vb.get("_non_binding") is True
+  assert to._apply_slot_binding_event(parsed_vb,tool="start_session",prior_seen_uuid="",target_agent_uuid=uuid_b,target_client_session_id=csid_b,prior_tainted=False)[3] is False
+ st_slot=f"{SLOT}-r51-stale-rec"
+ st_ws=tmp_path/"st_ws"
+ st_ws.mkdir()
+ _seed_home_slot_cache(tmp_path,st_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ stb,stt=_trusted_agy_paths(tmp_path,monkeypatch,st_slot)
+ monkeypatch.setattr(she,"_AGY_TRANSCRIPT_TAIL_BYTES",2048)
+ she.record_agy_pretool_injection(st_slot,call_id="call_1",tool="sync_state",csid=CSID,turn_fp="tfp-turn-1",last_step=2)
+ _append(stt,{"step_index":1,"type":"USER_INPUT","user_input":"t2"},{"step_index":2,"type":"PLANNER_RESPONSE","content":"y"*4096},{"step_index":10,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"call_1","name":"mcp_unitares-governance_sync_state","args":{}}]},{"step_index":11,"type":"GENERIC","status":"DONE","completed_at":t1_iso,"content":json.dumps({"refused":True,"surface_context":{"resume_rejected_reason":"stable_session_id_rejected"},"reason":"no_such_agent"})})
+ assert she._recover_agy_identity_with_status({"conversationId":st_slot,"artifactDirectoryPath":str(stb)},workspace=st_ws,slot=st_slot)!=she._RECOVER_COMMITTED
+ st_cached=json.loads((tmp_path/".unitares"/to._slot_filename(st_slot)).read_text(encoding="utf-8"))
+ assert st_cached.get("prior_process") is not True
+ monkeypatch.setattr(she,"_AGY_TRANSCRIPT_TAIL_BYTES",2*1024*1024)
+ crw_slot=f"{SLOT}-r51-codex-rw"
+ _seed_home_slot_cache(tmp_path,crw_slot,uuid=UUID,csid=CSID)
+ crw_tr=_codex_rollout_path(tmp_path,"rollout-r51-crw.jsonl")
+ crw_c1=_codex_cmd("crw-1","pytest tests/test_crw_a.py -q",code=0,output="1 passed in 0.1s\n",thread_id=crw_slot,timestamp=t0_iso)
+ crw_c1["payload"]["turn_id"]="t-crw1"
+ pad_a={"type":"event_msg","payload":{"type":"agent_message","text":"a"*320}}
+ rows_orig=[{"type":"session_meta","payload":{"id":crw_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-crw1"}},pad_a,crw_c1]
+ _append(crw_tr,*rows_orig)
+ crw_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":crw_slot,"transcript_path":str(crw_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=crw_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(crw_posts.append(b),"ok")[1])=="sent"
+ crw_c2=_codex_cmd("crw-2","pytest tests/test_crw_b.py -q",code=0,output="1 passed in 0.1s\n",thread_id=crw_slot,timestamp=t2_iso)
+ crw_c2["payload"]["turn_id"]="t-crw1"
+ rows_rw=[{"type":"session_meta","payload":{"id":crw_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-crw1"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":crw_slot,"turn_id":"t-crw1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"is_new":True})}}},crw_c1,crw_c2]
+ crw_tr.write_text("\n".join(json.dumps(x) for x in rows_rw)+"\n",encoding="utf-8")
+ assert to.run(json.dumps({"session_id":crw_slot,"transcript_path":str(crw_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=crw_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(crw_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert [p["detail"]["targets"] for p in crw_posts]==[["tests/test_crw_a.py"]]
+ eq_raw="session.5151"
+ eq_san="session_5151"
+ _seed_home_slot_cache(tmp_path,eq_san,uuid=UUID,csid=CSID,extra={"host_session_id":eq_raw})
+ eqb,eqt=_trusted_agy_paths(tmp_path,monkeypatch,eq_raw)
+ _append(eqt,{"step_index":1,"type":"USER_INPUT","user_input":"eq"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"eq-1","name":"run_command","args":{"CommandLine":"pytest tests/test_eq_once.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ eq_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":eq_raw,"artifactDirectoryPath":str(eqb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=eq_san,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(eq_posts.append(b),"ok")[1])=="sent"
+ assert to.run(json.dumps({"conversationId":eq_raw,"session_id":eq_raw,"artifactDirectoryPath":str(eqb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=eq_raw,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(eq_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert len(eq_posts)==1
+ gw_bs_agy={"conversationId":kw_slot,"artifactDirectoryPath":str(kwb),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"kwargs":{"tool_name":"bind_session","arguments":{"client_session_id":csid_b}}}}}
+ assert gci._decide_agy(gw_bs_agy,json.dumps(gw_bs_agy))=={"decision":"allow"}
+ gw_bs_cl={"session_id":kw_slot,"tool_name":"mcp__unitares-governance__use_tool","tool_input":{"tool_name":"bind_session","arguments":{"client_session_id":csid_b}}}
+ assert gci._decide("claude",gw_bs_cl,json.dumps(gw_bs_cl)) is None
+ sp_slot=f"{SLOT}-r51-sp-idname"
+ sp_ws=tmp_path/"sp_ws"
+ sp_ws.mkdir()
+ spb,spt=_trusted_agy_paths(tmp_path,monkeypatch,sp_slot)
+ _append(spt,{"step_index":1,"type":"USER_INPUT","user_input":"sp"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"id-nm","name":"mcp_unitares-governance_identity","args":{"name":"NewName"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"The tool's output was truncated due to being too long. You can find the full output in a file at file://{spb}/.system_generated/steps/99/output.txt."},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"c-sp","name":"run_command","args":{"CommandLine":"pytest tests/test_after_spilled_name.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ assert she._recover_agy_identity_with_status({"conversationId":sp_slot,"artifactDirectoryPath":str(spb)},workspace=sp_ws,slot=sp_slot)==she._RECOVER_INCONCLUSIVE
+ _seed_home_slot_cache(tmp_path,sp_slot,uuid=UUID,csid=CSID)
+ sp_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":sp_slot,"artifactDirectoryPath":str(spb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=sp_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(sp_posts.append(b),"ok")[1])=="skip_nothing_new"
+ tk_slot="takeover_51"
+ _seed_home_slot_cache(tmp_path,tk_slot,uuid=UUID,csid=CSID,extra={"host_session_id":"takeover.51","prior_process":True,"prior_process_reason":"server_rejected","onboard_origin":"harness_backstop","cache_bound_at":t0_iso})
+ subprocess.run([sys.executable,str(repo_root/"scripts"/"session_cache.py"),"set","session","--workspace",str(tmp_path),"--slot",tk_slot,"--merge","--stamp"],input=json.dumps({"uuid":uuid_b,"client_session_id":csid_b,"host_session_id":"takeover+51","slot":tk_slot,"schema_version":2,"continuity_token":""}),text=True,check=True)
+ tk_after=json.loads((tmp_path/".unitares"/to._slot_filename(tk_slot)).read_text(encoding="utf-8"))
+ assert tk_after.get("prior_process") is not True and "onboard_origin" not in tk_after and tk_after["host_session_id"]=="takeover+51"

@@ -466,6 +466,7 @@ def _will_auto_inject():
             return False
         p_t = parse_mcp_tool_name(t.strip())
         tn = (p_t[1] if p_t else t.strip()).casefold()
+        matched_tn_pfx = False
         for pfx in ("mcp__", "mcp_"):
             if tn.startswith(pfx):
                 rest_t = tn[len(pfx):]
@@ -474,7 +475,12 @@ def _will_auto_inject():
                         tag_t = f"{srv_t}{sep_t}"
                         if rest_t.startswith(tag_t) and rest_t[len(tag_t):]:
                             tn = rest_t[len(tag_t):]
+                            matched_tn_pfx = True
                             break
+                    if matched_tn_pfx:
+                        break
+            if matched_tn_pfx:
+                break
         if tn not in INJECT_SUFFIXES or tn == "use_tool":
             return False
         nested = raw_dict.get("arguments")

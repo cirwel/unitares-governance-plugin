@@ -168,8 +168,7 @@ _SELECTION_VALUE_FLAGS = frozenset({"-k", "-m", "-c", "-o", "-p", "-W", "-n", "-
  "--rootdir", "--confcutdir", "--basetemp", "--cov", "--cov-config", "--cov-fail-under", "--asyncio-mode", "--deselect", "--ignore",
  "--ignore-glob", "--maxfail", "--timeout", "--timeout-method", "--reruns",})
 _SELECTION_BOOL_FLAGS = frozenset({"-x", "--exitfirst", "--lf", "--last-failed", "--ff", "--failed-first", "--nf", "--new-first", "--sw",
- "--stepwise", "--stepwise-skip", "--strict-markers", "--strict-config", "--strict", "--doctest-modules", "--forked", "--runxfail",
- "--quick", "--full", "--fresh",})
+ "--stepwise", "--stepwise-skip", "--strict-markers", "--strict-config", "--strict", "--doctest-modules", "--forked", "--runxfail", "--quick", "--full", "--fresh",})
 _PKG_RUN_BOOL_FLAGS = frozenset({"-q", "--quiet", "-v", "--verbose", "--frozen", "--locked", "--no-sync", "--isolated", "--no-project",
  "--no-dev", "--only-dev", "--all-extras", "--all-groups", "--no-default-groups", "--offline", "--no-cache",})
 _PKG_RUN_VALUE_FLAGS = frozenset({"--python", "-p", "--group", "--extra", "--package",})
@@ -237,10 +236,15 @@ def _analysis_dir(home: Path) -> Path:
  if configured:
   return Path(configured).expanduser().resolve()
  return home / ".unitares" / "analysis"
+def _canonical_cursor_slot(slot: str, host: str) -> str:
+ if host == "agy" and slot:
+  return "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot.strip())[:64]
+ return slot
 def cursor_path(home: Path, slot: str, host: str) -> Path:
  configured = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
  root = (Path(configured).expanduser().resolve() if configured else home / ".unitares" / CURSOR_DIRNAME)
- return root / f"cursor-{_slot_hash(f'{host}:{slot}')}.json"
+ eff_slot = _canonical_cursor_slot(slot, host)
+ return root / f"cursor-{_slot_hash(f'{host}:{eff_slot}')}.json"
 def _trusted_codex_session_roots(home: Path | None = None) -> tuple[Path, ...]:
  roots: list[Path] = []
  uid = os.geteuid()
@@ -351,8 +355,7 @@ def _extract_agy_header_pattern_timestamp(content: str, pattern: re.Pattern[str]
 def _extract_agy_step_start_and_end_ts(entry: Mapping[str, Any], content: str) -> tuple[float | None, float | None]:
  """Return ``(start_ts, end_ts)`` for an Antigravity GENERIC step."""
  created_ts = _parse_entry_timestamp(entry.get("created_at")) or _extract_agy_header_pattern_timestamp(content, _AGY_CREATED_AT_RE)
- completed_ts = _parse_entry_timestamp(entry.get("completed_at") or entry.get("timestamp")
- ) or _extract_agy_header_pattern_timestamp(content, _AGY_COMPLETED_AT_RE)
+ completed_ts = _parse_entry_timestamp(entry.get("completed_at") or entry.get("timestamp")) or _extract_agy_header_pattern_timestamp(content, _AGY_COMPLETED_AT_RE)
  end_ts = completed_ts if completed_ts is not None else created_ts
  return created_ts, end_ts
 def _extract_agy_sysmsg_timestamp(content: str) -> float | None:
@@ -532,8 +535,7 @@ def resolve_operator_token(home: Path | None = None) -> str:
  resolved_home = home or Path.home()
  xdg_root_raw = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
  xdg_root = Path(xdg_root_raw).expanduser() if xdg_root_raw else (resolved_home / ".config")
- for candidate in (xdg_root / "unitares" / "secrets.env", xdg_root / "cirwel" / "secrets.env", resolved_home / ".unitares" / "secrets.env",
- ):
+ for candidate in (xdg_root / "unitares" / "secrets.env", xdg_root / "cirwel" / "secrets.env", resolved_home / ".unitares" / "secrets.env",):
   text = _read_private_file_text(candidate)
   if not text:
    continue
@@ -550,8 +552,7 @@ def _extract_py_paths_linear(text: str) -> list[str]:
   if (4 <= len(tok) <= 240 and tok.endswith(".py") and all(ch.isalnum() or ch in "_./-" for ch in tok)):
    found.append(tok)
  return found
-def _scan_line_for_unquoted_heredoc(line: str, *, in_single: bool = False, in_double: bool = False,
-) -> tuple[tuple[int, str, bool, bool] | None, bool, bool, bool]:
+def _scan_line_for_unquoted_heredoc(line: str, *, in_single: bool = False, in_double: bool = False,) -> tuple[tuple[int, str, bool, bool] | None, bool, bool, bool]:
  """Scan one physical line carrying quote state across newlines.
 
     Returns ``(heredoc_info, next_in_single, next_in_double, malformed_heredoc)``
@@ -894,8 +895,7 @@ def _looks_like_test_path(path: str) -> bool:
  if not cleaned.endswith(".py") or cleaned.startswith("/dev/"):
   return False
  base = cleaned.rsplit("/", 1)[-1].lower()
- return (base.startswith("test_") or base.endswith("_test.py") or base == "conftest.py" or "/tests/" in cleaned
-  or cleaned.startswith("tests/"))
+ return (base.startswith("test_") or base.endswith("_test.py") or base == "conftest.py" or "/tests/" in cleaned or cleaned.startswith("tests/"))
 def _strip_agy_step_timestamps(text: str) -> str:
  """Strip leading Antigravity `Created At:` / `Completed At:` header lines."""
  return _AGY_STEP_META_PREFIX_RE.sub("", text, count=1)
@@ -934,8 +934,7 @@ def _runner_path_is_trusted(head: str, base: str, *, effective_cwd: str | None =
  if os.path.dirname(norm) in _TRUSTED_SYSTEM_BIN_DIRS and os.path.basename(norm) == base:
   return True
  parts = Path(norm).parts
- if (len(parts) == 8 and parts[:5] == ("/", "Library", "Frameworks", "Python.framework", "Versions") and parts[6] == "bin"
-  and parts[7] == base):
+ if (len(parts) == 8 and parts[:5] == ("/", "Library", "Frameworks", "Python.framework", "Versions") and parts[6] == "bin" and parts[7] == base):
   return True
  if (len(parts) == 6 and parts[:3] == ("/", "nix", "store") and parts[4] == "bin" and parts[5] == base):
   return True
@@ -992,8 +991,7 @@ def _normalize_runner_context(raw_exec: str, effective_cwd: str | None) -> str:
    return os.path.relpath(norm, norm_cwd)
  return norm
 def _parse_runner_args_detailed(raw_args: list[str], *, effective_cwd: str | None = None, require_cwd_for_scope: bool = False,
- env_selectors: list[str] | None = None, scope_ambiguous: bool = False, runner_context: str = "",
-) -> tuple[list[str], list[str], bool, bool, set[str]]:
+ env_selectors: list[str] | None = None, scope_ambiguous: bool = False, runner_context: str = "",) -> tuple[list[str], list[str], bool, bool, set[str]]:
  """Return ``(targets, scope_keys, has_non_exec, has_unknown_flag, output_paths)``."""
  args = list(raw_args)
  targets: list[str] = []
@@ -1018,8 +1016,7 @@ def _parse_runner_args_detailed(raw_args: list[str], *, effective_cwd: str | Non
    if flag_name in _NON_EXECUTING_PYTEST_FLAGS:
     has_non_exec = True
    if has_eq:
-    if "$" in flag_name or ("$" in eq_val and (flag_name in _PYTEST_OUTPUT_PATH_FLAGS
-      or flag_name in {"-p", "--import-mode", "-o", "--override-ini"})):
+    if "$" in flag_name or ("$" in eq_val and (flag_name in _PYTEST_OUTPUT_PATH_FLAGS or flag_name in {"-p", "--import-mode", "-o", "--override-ini"})):
      has_unknown_flag = True
     if flag_name in ("-o", "--override-ini") and "=" not in eq_val:
      has_unknown_flag = True
@@ -1106,8 +1103,7 @@ def _parse_runner_args_detailed(raw_args: list[str], *, effective_cwd: str | Non
     disp_target = _relativize_display_target(target, effective_cwd)
     if disp_target is not None:
      targets.append(disp_target)
-    norm_scope_target = (os.path.normpath(file_part) + ("::" + target.split("::", 1)[1] if "::" in target else "") if target.startswith("/")
-     else target)
+    norm_scope_target = (os.path.normpath(file_part) + ("::" + target.split("::", 1)[1] if "::" in target else "") if target.startswith("/") else target)
     target_scopes.append((norm_scope_target, param_suffix))
     matched_target = True
   if not matched_target:
@@ -1149,8 +1145,7 @@ def _inspect_pytest_addopts(raw_addopts: str | None) -> tuple[bool, bool]:
  _tgs, _sks, non_exec, unknown_flag, out_paths = _parse_runner_args_detailed(clauses[0])
  return non_exec, bool(unknown_flag or out_paths)
 def _parse_python_interpreter_invocation(tokens: list[str], pos: int, *, py_trusted: bool, untrusted_env: bool, eff_cwd: str | None,
- eff_req_cwd: bool, env_selectors: list[str], scope_ambiguous: bool,
-) -> tuple[set[str], str | None, int, list[str], list[str], bool, bool, set[str]]:
+ eff_req_cwd: bool, env_selectors: list[str], scope_ambiguous: bool,) -> tuple[set[str], str | None, int, list[str], list[str], bool, bool, set[str]]:
  """Parse CPython CLI flags faithfully, handling attached ``-c...`` and ``-m...``."""
  py_head_norm = _normalize_runner_context(tokens[pos], eff_cwd)
  py_cli_opts: list[str] = []
@@ -1238,8 +1233,7 @@ def _build_env_selectors(env_map: Mapping[str, str]) -> list[str]:
  return out
 def _inspect_clause(tokens: list[str], *, depth: int = 0, is_argv: bool = False, working_cwd: str | None = None, cwd_unknown: bool = False,
  require_cwd_for_scope: bool = False, persisted_env: Mapping[str, str] | None = None, env_ambiguous: bool = False,
- unconditional_seq: bool = False,) -> tuple[set[str], str | None, int, list[str], list[str], bool, bool, set[str], str | None, bool,
- dict[str, str], bool,]:
+ unconditional_seq: bool = False,) -> tuple[set[str], str | None, int, list[str], list[str], bool, bool, set[str], str | None, bool, dict[str, str], bool,]:
  """Inspect one clause, tracking runner trust, env vars, and ``cd``."""
  pos = 0
  n = len(tokens)
@@ -1500,8 +1494,7 @@ def _inspect_clause(tokens: list[str], *, depth: int = 0, is_argv: bool = False,
      break
     continue
    if arg.rsplit("/", 1)[-1] == "test-cache.sh":
-    if (bad_sh_flag or not sh_trusted or not _runner_path_is_trusted(arg, "test-cache.sh", effective_cwd=working_cwd,
-      cwd_unknown=cwd_unknown,)):
+    if (bad_sh_flag or not sh_trusted or not _runner_path_is_trusted(arg, "test-cache.sh", effective_cwd=working_cwd, cwd_unknown=cwd_unknown,)):
      return ({"test"}, "test-cache.sh", 1, [], [], False, True, set(), working_cwd, cwd_unknown, base_env, env_ambiguous,)
     sh_ctx = f"sh:{_normalize_runner_context(head, eff_cwd)}:{_normalize_runner_context(arg, eff_cwd)}"
     tgs, sks, non_exec, unk_flag, out_paths = _parse_runner_args_detailed(rest[idx + 1 :], effective_cwd=eff_cwd,
@@ -1517,8 +1510,7 @@ def _inspect_clause(tokens: list[str], *, depth: int = 0, is_argv: bool = False,
   py_trusted = _runner_path_is_trusted(head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown)
   pk, pr, ptc, ptg, psk, pne, pia, pwr = _parse_python_interpreter_invocation(tokens, pos, py_trusted=py_trusted,
    untrusted_env=untrusted_env, eff_cwd=eff_cwd, eff_req_cwd=eff_req_cwd, env_selectors=env_selectors, scope_ambiguous=clause_env_ambig,)
-  return (pk, pr, ptc, ptg, ([] if pia else psk), bool(pne or (addopts_non_exec and "test" in pk)), pia, pwr, working_cwd, cwd_unknown,
-   base_env, env_ambiguous,)
+  return (pk, pr, ptc, ptg, ([] if pia else psk), bool(pne or (addopts_non_exec and "test" in pk)), pia, pwr, working_cwd, cwd_unknown, base_env, env_ambiguous,)
  if base in {"uv", "poetry", "pipenv", "pdm", "hatch"}:
   pkg_trusted = _runner_path_is_trusted(head, base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown)
   if rest and rest[0] == "run" and depth < 2:
@@ -1554,8 +1546,7 @@ def _inspect_clause(tokens: list[str], *, depth: int = 0, is_argv: bool = False,
      break
     if pflag in {"--python", "-p"} and ("/" in pval or pval.startswith((".", "~"))):
      py_base = pval.rsplit("/", 1)[-1]
-     if not _PYTHON_BIN_RE.match(py_base) or not _runner_path_is_trusted(pval, py_base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown,
-     ):
+     if not _PYTHON_BIN_RE.match(py_base) or not _runner_path_is_trusted(pval, py_base, effective_cwd=working_cwd, cwd_unknown=cwd_unknown,):
       pkg_bad = True
       break
     pkg_opts.append(f"{pflag}={pval}")
@@ -1564,8 +1555,7 @@ def _inspect_clause(tokens: list[str], *, depth: int = 0, is_argv: bool = False,
     return ({"test"}, None, 1, [], [], False, True, set(), working_cwd, cwd_unknown, base_env, env_ambiguous,)
    if idx < len(rest):
     (sk, sr, stc, st, ssc, sne, sia, sw, ncwd, nunk, _nadd, _namb,) = _inspect_clause(rest[idx:], depth=depth + 1, is_argv=is_argv,
-     working_cwd=working_cwd, cwd_unknown=cwd_unknown, require_cwd_for_scope=require_cwd_for_scope, persisted_env=pkg_env,
-     env_ambiguous=clause_env_ambig,)
+     working_cwd=working_cwd, cwd_unknown=cwd_unknown, require_cwd_for_scope=require_cwd_for_scope, persisted_env=pkg_env, env_ambiguous=clause_env_ambig,)
     return (sk, sr, stc, st, ssc, sne, untrusted_env or sia, sw, ncwd, nunk, base_env, env_ambiguous,)
   return ({"other"}, None, 0, [], [], False, untrusted_env, set(), working_cwd, cwd_unknown, base_env, env_ambiguous,)
  inline_written: set[str] = set()
@@ -1619,13 +1609,11 @@ def extract_command_metadata(raw_command: str | list[str], *, cwd: str | None = 
  init_cwd_unknown = bool(cwd_unknown or parsed_cwd_bad)
  if isinstance(raw_command, list):
   argv_oversized = sum(len(str(part)) for part in raw_command) > MAX_COMMAND_SCAN_CHARS
-  if (len(raw_command) >= 3 and raw_command[1] in {"-c", "-lc"}
-   and raw_command[0].rsplit("/", 1)[-1] in {"sh", "bash", "zsh", "dash", "ksh"}):
+  if (len(raw_command) >= 3 and raw_command[1] in {"-c", "-lc"} and raw_command[0].rsplit("/", 1)[-1] in {"sh", "bash", "zsh", "dash", "ksh"}):
    sh_base = raw_command[0].rsplit("/", 1)[-1]
    if not _runner_path_is_trusted(raw_command[0], sh_base, effective_cwd=norm_cwd, cwd_unknown=init_cwd_unknown,):
     return {"has_test_cmd": True, "test_clause_count": 1, "has_other_cmd": False, "ambiguous_shell": True, "non_executing_flag": False,
-     "pytest_only_in_heredoc": False, "runner": None, "targets": [], "scope_keys": [], "wrote_test": False, "tree_modified": False,
-     "induced": False,}
+     "pytest_only_in_heredoc": False, "runner": None, "targets": [], "scope_keys": [], "wrote_test": False, "tree_modified": False, "induced": False,}
    return extract_command_metadata(raw_command[2], cwd=norm_cwd, cwd_unknown=init_cwd_unknown, require_cwd_for_scope=require_cwd_for_scope,)
   ck, cr, ctc, ct, csc, cne, cia, cw, _wc, _cu, _ad, _aa = _inspect_clause(raw_command, is_argv=True, working_cwd=norm_cwd,
    cwd_unknown=init_cwd_unknown, require_cwd_for_scope=require_cwd_for_scope,)
@@ -1682,8 +1670,7 @@ def extract_command_metadata(raw_command: str | list[str], *, cwd: str | None = 
  has_other_cmd = "other" in kinds
  ambiguous_shell = bool(oversized or has_other_cmd or inner_ambig or has_unexpanded_redirect or test_clause_count > 1 or clause_after_test
   or (operators & {"|", "||", "&", "("}))
- pytest_only_in_heredoc = (not has_test_cmd and not bool(_TEST_PREFILTER.search(stripped))
-  and any(_TEST_PREFILTER.search(body) for _, body in heredocs))
+ pytest_only_in_heredoc = (not has_test_cmd and not bool(_TEST_PREFILTER.search(stripped)) and any(_TEST_PREFILTER.search(body) for _, body in heredocs))
  written = {path for path in raw_redirects if _is_real_tree_write_target(path)}
  wrote_test = any(_looks_like_test_path(path) for path in written)
  return {"has_test_cmd": has_test_cmd, "test_clause_count": test_clause_count, "has_other_cmd": has_other_cmd,
@@ -1694,8 +1681,7 @@ def extract_command_metadata(raw_command: str | list[str], *, cwd: str | None = 
 def _coerce_command_metadata(raw: Mapping[str, Any] | str | list[str], *, cwd: str | None = None,) -> dict[str, Any]:
  if isinstance(raw, (str, list)):
   return extract_command_metadata(raw, cwd=cwd)
- targets = [str(t) for t in (raw.get("targets") or []) if isinstance(t, str) and _CLEAN_TARGET_RE.match(t)
-  and _looks_like_test_path(t.split("::", 1)[0])]
+ targets = [str(t) for t in (raw.get("targets") or []) if isinstance(t, str) and _CLEAN_TARGET_RE.match(t) and _looks_like_test_path(t.split("::", 1)[0])]
  scopes = [str(s) for s in (raw.get("scope_keys") or []) if isinstance(s, str) and len(s) <= 220]
  runner = raw.get("runner")
  if runner not in {"pytest", "py.test", "test-cache.sh"}:
@@ -1791,8 +1777,7 @@ def _save_resolution_ledger(path: Path, ledger: dict[str, float]) -> None:
   pass
  _prune_stale_resolution_ledgers(path.parent)
 _RESOLVED_LEDGER_PREFIX = "__resolved__:"
-def _apply_ledger_transition(ledger: Mapping[str, float], *, emit_type: str, scope_keys: list[str], now: float | None,
-) -> tuple[dict[str, float], float | None]:
+def _apply_ledger_transition(ledger: Mapping[str, float], *, emit_type: str, scope_keys: list[str], now: float | None,) -> tuple[dict[str, float], float | None]:
  """Compute ``(next_ledger, resolved_after_s)`` without mutating ``ledger``."""
  updated = dict(ledger)
  if now is None or not scope_keys:
@@ -1821,8 +1806,7 @@ def _apply_ledger_transition(ledger: Mapping[str, float], *, emit_type: str, sco
   return updated, resolved
  return updated, None
 def classify_test_command(*, command: str | list[str] | Mapping[str, Any], output: str, exit_code: str, slot: str, home: Path | None = None,
- now: float | None = None, cwd: str | None = None, cache_hit: bool = False, cache_miss: bool | None = None, apply_ledger: bool = True,
-) -> dict[str, Any]:
+ now: float | None = None, cwd: str | None = None, cache_hit: bool = False, cache_miss: bool | None = None, apply_ledger: bool = True,) -> dict[str, Any]:
  """Classify one completed shell invocation for external_signal test outcomes."""
  meta = _coerce_command_metadata(command, cwd=cwd)
  result: dict[str, Any] = {"emit": "none", "kind": None, "suppress_reason": None, "runner": meta["runner"], "passed": None, "failed": None,
@@ -1856,8 +1840,7 @@ def classify_test_command(*, command: str | list[str] | Mapping[str, Any], outpu
   result.pop("_scope_keys", None)
   return result
  if meta["runner"] == "test-cache.sh" and code_int == 0:
-  saw_miss = (cache_miss if cache_miss is not None else bool(_TEST_CACHE_MISS_RE.search(full_clean_head)
-    or _TEST_CACHE_MISS_RE.search(clean_output)))
+  saw_miss = (cache_miss if cache_miss is not None else bool(_TEST_CACHE_MISS_RE.search(full_clean_head) or _TEST_CACHE_MISS_RE.search(clean_output)))
   if not saw_miss:
    counts_probe, sum_probe = _parse_counts(clean_output)
    if sum_probe == 0:
@@ -2177,8 +2160,7 @@ def _is_codex_readonly_identity_lookup(name: Any, args_raw: Any, *, server_hint:
 def _response_created_new_identity(resp: Mapping[str, Any] | None) -> bool:
  if resp is None:
   return False
- return bool(resp.get("_positive_mint") is True or resp.get("_is_new") is True
-  or str(resp.get("_identity_status") or "").strip().lower() == "created")
+ return bool(resp.get("_positive_mint") is True or resp.get("_is_new") is True or str(resp.get("_identity_status") or "").strip().lower() == "created")
 _CODEX_AUTO_INJECT_TOOLS = tuple(sorted(CODEX_REWRITE_SUFFIXES))
 def _codex_governance_call_sent_csid(tool_name: Any, raw_args: Any, *, server_hint: Any = None,) -> tuple[bool, str, bool]:
  """Return ``(is_gov_call, explicit_sent_csid, auto_injects_csid)`` for a Codex MCP call."""
@@ -2224,8 +2206,7 @@ def _codex_governance_call_sent_csid(tool_name: Any, raw_args: Any, *, server_hi
  if not isinstance(args_obj, Mapping):
   return True, "", False
  def _has_proof(m: Mapping[str, Any]) -> bool:
-  return any(isinstance(m.get(pk), str) and bool(m[pk].strip()) or (m.get(pk) is not None and not isinstance(m.get(pk), str))
-   for pk in PROOF_FIELDS)
+  return any(isinstance(m.get(pk), str) and bool(m[pk].strip()) or (m.get(pk) is not None and not isinstance(m.get(pk), str)) for pk in PROOF_FIELDS)
  def _flat(m: Mapping[str, Any]) -> dict[str, Any] | None:
   out = dict(m)
   kw = out.get("kwargs")
@@ -2255,8 +2236,7 @@ def _codex_governance_call_sent_csid(tool_name: Any, raw_args: Any, *, server_hi
    except ValueError:
     return True, outer_csid, False
   inner_flat = _flat(inner_raw) if isinstance(inner_raw, Mapping) else {}
-  inner_csid = (inner_flat["client_session_id"].strip() if isinstance(inner_flat, Mapping)
-   and isinstance(inner_flat.get("client_session_id"), str) else "")
+  inner_csid = (inner_flat["client_session_id"].strip() if isinstance(inner_flat, Mapping) and isinstance(inner_flat.get("client_session_id"), str) else "")
   return True, (inner_csid or outer_csid), False
  auto_inj = bool(matched_tool in _CODEX_AUTO_INJECT_TOOLS and not _has_proof(args_obj) and not _has_proof(flat))
  return True, outer_csid, auto_inj
@@ -2278,9 +2258,10 @@ def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
    if isinstance(decoded, Mapping):
     if (decoded.get("isError") is True or decoded.get("is_error") is True or "Err" in decoded or _binding_json_is_refused(decoded)):
      return ""
-    str_is_direct_app = any(k in decoded for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance"))
-    str_wrapper_keys = (("content", "structuredContent", "output", "result") if str_is_direct_app
-     else ("content", "structuredContent", "output", "result", "text"))
+    str_is_direct_app = any(k in decoded for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance",
+      "credentials_withheld", "archived", "lineage_rejected", "lineage_state", "lineage_disposition", "rebind_refused",
+      "identity_status", "identity_assurance", "resumed",))
+    str_wrapper_keys = (("content", "structuredContent", "output", "result") if str_is_direct_app else ("content", "structuredContent", "output", "result", "text"))
     if any(k in decoded for k in str_wrapper_keys):
      unwrapped_d = _extract_codex_tool_response_text(decoded, _depth + 1)
      return unwrapped_d if unwrapped_d else obj
@@ -2289,7 +2270,8 @@ def _extract_codex_tool_response_text(obj: Any, _depth: int = 0) -> str:
   if (obj.get("isError") is True or obj.get("is_error") is True or "Err" in obj or _binding_json_is_refused(obj)):
    return ""
   is_direct_app = any(k in obj for k in ("agent_uuid", "uuid", "bound_identity", "raw_governance", "refused", "resume_failed",
-    "unbound_reason", "surface_context",))
+    "unbound_reason", "surface_context", "credentials_withheld", "archived", "lineage_rejected", "lineage_state",
+    "lineage_disposition", "rebind_refused", "identity_status", "identity_assurance", "resumed",))
   combined_parts: list[str] = []
   if is_direct_app:
    try:
@@ -2352,8 +2334,7 @@ def _binding_json_is_refused(raw_obj: Mapping[str, Any]) -> bool:
   if str(raw_st or "").strip().lower() in refused_statuses:
    return True
  return False
-def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow_empty_csid: bool = False, tool_hint: str = "",
-) -> dict[str, Any] | None:
+def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow_empty_csid: bool = False, tool_hint: str = "",) -> dict[str, Any] | None:
  if not text:
   return None
  decoded_objs = _extract_top_level_json_dicts(text)
@@ -2363,10 +2344,8 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
   if _binding_json_is_refused(raw_obj):
    return None
   chk_canon = (raw_obj.get("raw_governance") if isinstance(raw_obj.get("raw_governance"), dict) else {})
-  chk_bound_id = (raw_obj.get("bound_identity") if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict)) else {}
-  )
-  chk_canon_bound_id = (chk_canon.get("bound_identity")
-   if (tool_hint == "bind_session" and isinstance(chk_canon.get("bound_identity"), dict)) else {})
+  chk_bound_id = (raw_obj.get("bound_identity") if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict)) else {})
+  chk_canon_bound_id = (chk_canon.get("bound_identity") if (tool_hint == "bind_session" and isinstance(chk_canon.get("bound_identity"), dict)) else {})
   chk_uuids = [v.strip() for v in (raw_obj.get("agent_uuid"), raw_obj.get("uuid"), chk_canon.get("agent_uuid"), chk_canon.get("uuid"),
     chk_bound_id.get("agent_uuid"), chk_bound_id.get("uuid"), chk_canon_bound_id.get("agent_uuid"), chk_canon_bound_id.get("uuid"),)
    if isinstance(v, str) and v.strip()]
@@ -2385,10 +2364,8 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
  csidless_resumed_false = False
  for raw_obj in decoded_objs:
   canon_pre = (raw_obj.get("raw_governance") if isinstance(raw_obj.get("raw_governance"), dict) else {})
-  bound_id_pre = (raw_obj.get("bound_identity") if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict)) else {}
-  )
-  canon_bound_pre = (canon_pre.get("bound_identity") if (tool_hint == "bind_session" and isinstance(canon_pre.get("bound_identity"), dict))
-   else {})
+  bound_id_pre = (raw_obj.get("bound_identity") if (tool_hint == "bind_session" and isinstance(raw_obj.get("bound_identity"), dict)) else {})
+  canon_bound_pre = (canon_pre.get("bound_identity") if (tool_hint == "bind_session" and isinstance(canon_pre.get("bound_identity"), dict)) else {})
   pre_succ = raw_obj.get("success")
   if pre_succ is None:
    pre_succ = canon_pre.get("success", True)
@@ -2402,30 +2379,27 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
    pre_canon_ctx = (canon_pre.get("identity_context") if isinstance(canon_pre.get("identity_context"), dict) else {})
    pre_assur = [d for d in (raw_obj.get("identity_assurance"), canon_pre.get("identity_assurance"), pre_id_ctx.get("identity_assurance"),
      pre_canon_ctx.get("identity_assurance"),) if isinstance(d, dict)]
-   pre_weak = any(d.get("caller_proven") is False or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
-    or str(d.get("tier") or "").strip().lower() == "weak" for d in pre_assur)
+   pre_weak = bool(raw_obj.get("_outer_weak_assurance") is True or any(d.get("caller_proven") is False
+    or str(d.get("proof_origin") or "").strip().lower() == "server_inferred" or str(d.get("tier") or "").strip().lower() == "weak" for d in pre_assur))
    pre_withheld = bool(raw_obj.get("credentials_withheld") or canon_pre.get("credentials_withheld"))
    pre_arch = bool(raw_obj.get("archived") or canon_pre.get("archived") or pre_id_status == "archived")
    pre_created = bool(raw_obj.get("is_new") is True or canon_pre.get("is_new") is True or pre_id_status == "created")
-   pre_res_false = bool((raw_obj.get("resumed") is False or canon_pre.get("resumed") is False) and not pre_created)
+   pre_res_false = bool(raw_obj.get("_outer_resumed_false") is True or ((raw_obj.get("resumed") is False or canon_pre.get("resumed") is False) and not pre_created))
    pre_summary = (raw_obj.get("state_summary") if isinstance(raw_obj.get("state_summary"), dict) else {})
    pre_canon_sum = (canon_pre.get("state_summary") if isinstance(canon_pre.get("state_summary"), dict) else {})
    pre_lin_st = str(raw_obj.get("lineage_state") or canon_pre.get("lineage_state") or pre_summary.get("lineage_state")
-    or pre_canon_sum.get("lineage_state") or raw_obj.get("lineage_disposition") or canon_pre.get("lineage_disposition") or ""
-   ).strip().lower()
+    or pre_canon_sum.get("lineage_state") or raw_obj.get("lineage_disposition") or canon_pre.get("lineage_disposition") or "").strip().lower()
    pre_lin_rej = (pre_lin_st.startswith("rejected") or pre_lin_st in {"denied", "invalid", "failed", "error"} or bool(
      raw_obj.get("lineage_rejected") or canon_pre.get("lineage_rejected")))
    has_pre_signal = bool(any(isinstance(v, str) and _UUID_RE.fullmatch(v.strip()) for v in (raw_obj.get("agent_uuid"), raw_obj.get("uuid"),
       canon_pre.get("agent_uuid"), canon_pre.get("uuid"), bound_id_pre.get("agent_uuid"), bound_id_pre.get("uuid"),
-      canon_bound_pre.get("agent_uuid"), canon_bound_pre.get("uuid"),)) or pre_withheld or pre_arch or pre_res_false or pre_id_status
-    or pre_assur or pre_lin_rej)
+      canon_bound_pre.get("agent_uuid"), canon_bound_pre.get("uuid"),)) or pre_withheld or pre_arch or pre_res_false or pre_id_status or pre_assur or pre_lin_rej)
    if has_pre_signal:
     csidless_non_binding = csidless_non_binding or bool(pre_withheld or pre_arch or pre_res_false)
     csidless_weak = csidless_weak or pre_weak
     csidless_lineage_rej = csidless_lineage_rej or pre_lin_rej
     csidless_archived = csidless_archived or pre_arch
-    csidless_resumed_false = csidless_resumed_false or bool(pre_res_false or raw_obj.get("is_new") is False
-     or canon_pre.get("is_new") is False)
+    csidless_resumed_false = csidless_resumed_false or bool(pre_res_false or raw_obj.get("is_new") is False or canon_pre.get("is_new") is False)
   parsed = _parse_onboard_json_lines(json.dumps(raw_obj), fallback_csid=fallback_csid, allow_bound_identity=(tool_hint == "bind_session"),)
   if parsed is not None:
    parsed_results.append(parsed)
@@ -2447,8 +2421,7 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
      canon_bound_id.get("client_session_id"),) if isinstance(v, str) and v.strip()]
    if exp_c_vals:
     continue
-   has_err = bool(str(raw_obj.get("error") or canon.get("error") or raw_obj.get("lineage_error") or canon.get("lineage_error") or ""
-    ).strip())
+   has_err = bool(str(raw_obj.get("error") or canon.get("error") or raw_obj.get("lineage_error") or canon.get("lineage_error") or "").strip())
    if has_err:
     continue
    id_status = str(raw_obj.get("identity_status") or canon.get("identity_status") or "").strip().lower()
@@ -2457,21 +2430,19 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
    assur_list = [d for d in (raw_obj.get("identity_assurance"), canon.get("identity_assurance"), id_ctx_d.get("identity_assurance"),
      canon_id_ctx_d.get("identity_assurance"),) if isinstance(d, dict)]
    prim_assur = assur_list[0] if assur_list else {}
-   assur_weak = any(d.get("caller_proven") is False or str(d.get("proof_origin") or "").strip().lower() == "server_inferred"
-    or str(d.get("tier") or "").strip().lower() == "weak" for d in assur_list)
+   assur_weak = bool(raw_obj.get("_outer_weak_assurance") is True or any(d.get("caller_proven") is False
+    or str(d.get("proof_origin") or "").strip().lower() == "server_inferred" or str(d.get("tier") or "").strip().lower() == "weak" for d in assur_list))
    creds_withheld = bool(raw_obj.get("credentials_withheld") or canon.get("credentials_withheld"))
    archived_r = bool(raw_obj.get("archived") or canon.get("archived") or id_status == "archived")
    raw_created_r = bool(raw_obj.get("is_new") is True or canon.get("is_new") is True or id_status == "created")
-   resumed_false_r = bool((raw_obj.get("resumed") is False or canon.get("resumed") is False) and not raw_created_r)
+   resumed_false_r = bool(raw_obj.get("_outer_resumed_false") is True or ((raw_obj.get("resumed") is False or canon.get("resumed") is False) and not raw_created_r))
    non_binding_r = bool(creds_withheld or archived_r or resumed_false_r)
    pos_mint_r = bool(not non_binding_r and raw_created_r)
    explicit_unproven_r = bool(non_binding_r or (assur_weak and not pos_mint_r))
-   res_src_r = str(raw_obj.get("session_resolution_source") or canon.get("session_resolution_source") or prim_assur.get("session_source")
-    or "").strip().lower()
+   res_src_r = str(raw_obj.get("session_resolution_source") or canon.get("session_resolution_source") or prim_assur.get("session_source") or "").strip().lower()
    server_proven_r = bool(not non_binding_r and not assur_weak and (any(d.get("caller_proven") is True
       or str(d.get("tier") or "").strip().lower() == "strong" for d in assur_list) or raw_obj.get("rebound") is True
-     or canon.get("rebound") is True or res_src_r in {"continuity_token", "explicit_client_session_id", "explicit_client_session_id_scoped",
-     }))
+     or canon.get("rebound") is True or res_src_r in {"continuity_token", "explicit_client_session_id", "explicit_client_session_id_scoped",}))
    bound_ok_r = bool(not non_binding_r and not assur_weak and (raw_obj.get("bound") is True or canon.get("bound") is True) and not bool(
      raw_obj.get("rebind_refused") or canon.get("rebind_refused")))
    if tool_hint == "bind_session":
@@ -2483,8 +2454,7 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
    if not pos_ok:
     continue
    exp_u_vals = [str(v).strip() for v in (raw_obj.get("agent_uuid"), raw_obj.get("uuid"), canon.get("agent_uuid"), canon.get("uuid"),
-     bound_id.get("agent_uuid"), bound_id.get("uuid"), canon_bound_id.get("agent_uuid"), canon_bound_id.get("uuid"),)
-    if isinstance(v, str) and v.strip()]
+     bound_id.get("agent_uuid"), bound_id.get("uuid"), canon_bound_id.get("agent_uuid"), canon_bound_id.get("uuid"),) if isinstance(v, str) and v.strip()]
    if len(set(exp_u_vals)) > 1:
     return None
    u_val = exp_u_vals[0] if exp_u_vals else ""
@@ -2492,8 +2462,7 @@ def _parse_valid_binding_json_lines(text: str, *, fallback_csid: str = "", allow
     summary_d = (raw_obj.get("state_summary") if isinstance(raw_obj.get("state_summary"), dict) else {})
     canon_summary_d = (canon.get("state_summary") if isinstance(canon.get("state_summary"), dict) else {})
     lineage_st = str(raw_obj.get("lineage_state") or canon.get("lineage_state") or summary_d.get("lineage_state")
-     or canon_summary_d.get("lineage_state") or raw_obj.get("lineage_disposition") or canon.get("lineage_disposition") or ""
-    ).strip().lower()
+     or canon_summary_d.get("lineage_state") or raw_obj.get("lineage_disposition") or canon.get("lineage_disposition") or "").strip().lower()
     lineage_rej = (lineage_st.startswith("rejected") or lineage_st in {"denied", "invalid", "failed", "error"} or bool(
       raw_obj.get("lineage_rejected") or canon.get("lineage_rejected")))
     is_new_v = (raw_obj.get("is_new") if "is_new" in raw_obj else canon.get("is_new"))
@@ -2593,8 +2562,7 @@ _SIBLING_AMBIGUOUS_TAG = "|sibling_ambiguous"
 _EVICTION_TAINT_TAG = "|evicted"
 def _predates_auto_origin_cutoff(evt_ts: float | None, evt_has_subsec: bool, *, is_auto_origin: bool, refusal_cutoff_ts: float | None,
  last_target_bind_ts: float | None, initial_auto_scan: bool = False,) -> bool:
- if (not is_auto_origin or refusal_cutoff_ts is None or (last_target_bind_ts is not None and last_target_bind_ts >= refusal_cutoff_ts)
-  or evt_ts is None):
+ if (not is_auto_origin or refusal_cutoff_ts is None or (last_target_bind_ts is not None and last_target_bind_ts >= refusal_cutoff_ts) or evt_ts is None):
   return False
  if evt_has_subsec:
   return evt_ts < refusal_cutoff_ts
@@ -2662,8 +2630,7 @@ def _apply_slot_binding_event(resp_info: Mapping[str, Any] | None, *, tool: str,
  cand_csid = raw_c.strip() if isinstance(raw_c, str) else ""
  if not _UUID_RE.fullmatch(cand_uuid):
   return False, prior_tainted, prior_seen_uuid, False
- target_pair = (f"{target_agent_uuid}:{target_client_session_id}" if (target_agent_uuid and target_client_session_id) else target_agent_uuid
- )
+ target_pair = (f"{target_agent_uuid}:{target_client_session_id}" if (target_agent_uuid and target_client_session_id) else target_agent_uuid)
  had_eviction_tag = prior_seen_uuid.endswith(_EVICTION_TAINT_TAG)
  stripped_evict = (prior_seen_uuid[: -len(_EVICTION_TAINT_TAG)] if had_eviction_tag else prior_seen_uuid)
  had_sibling_tag = stripped_evict.endswith(_SIBLING_AMBIGUOUS_TAG)
@@ -2673,8 +2640,7 @@ def _apply_slot_binding_event(resp_info: Mapping[str, Any] | None, *, tool: str,
  is_current_sibling = bool(target_agent_uuid and target_client_session_id and cand_uuid == target_agent_uuid and bool(cand_csid)
   and cand_csid != target_client_session_id)
  matches_target = bool(target_agent_uuid and cand_uuid == target_agent_uuid and (not target_client_session_id
-   or cand_csid == target_client_session_id or (not cand_csid and not same_uuid_sibling_taint and not (prior_tainted and had_eviction_tag)))
- )
+   or cand_csid == target_client_session_id or (not cand_csid and not same_uuid_sibling_taint and not (prior_tainted and had_eviction_tag))))
  eff_csid = (cand_csid if cand_csid else (target_client_session_id if matches_target else ""))
  cand_pair = f"{cand_uuid}:{eff_csid}" if target_client_session_id else cand_uuid
  def _tainted_pair(pair: str, *, preserve_eviction: bool = False) -> str:
@@ -2691,13 +2657,11 @@ def _apply_slot_binding_event(resp_info: Mapping[str, Any] | None, *, tool: str,
  is_new = resp_info.get("_is_new")
  non_binding = bool(resp_info.get("_non_binding"))
  explicitly_unproven = bool(resp_info.get("_explicitly_unproven"))
- positive_mint = bool(not non_binding and (is_new is True or resp_info.get("_positive_mint") is True
-   or resp_info.get("_identity_status") == "created"))
+ positive_mint = bool(not non_binding and (is_new is True or resp_info.get("_positive_mint") is True or resp_info.get("_identity_status") == "created"))
  if resp_info.get("_lineage_rejected"):
   if target_agent_uuid and not matches_target:
    return False, True, _tainted_pair(cand_pair, preserve_eviction=True), False
-  if (not prior_tainted and positive_mint and tool in {"onboard", "start_session", "identity"} and (not target_agent_uuid or matches_target)
-  ):
+  if (not prior_tainted and positive_mint and tool in {"onboard", "start_session", "identity"} and (not target_agent_uuid or matches_target)):
    return True, False, cand_pair, True
   return (False, prior_tainted, (_tainted_pair(prior_seen_uuid, preserve_eviction=True) if prior_tainted else base_prior_seen), False,)
  is_fresh_mint = bool(not non_binding and not explicitly_unproven and ((tool in {"onboard", "start_session"} and is_new is not False)
@@ -3006,11 +2970,15 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   offset = previous.get("offset", 0) if same else 0
   if not isinstance(offset, int) or offset < 0 or offset > info.st_size:
    offset, same = 0, False
+  prev_codex_cursor_sha = (str(previous.get("cursor_prefix_sha256") or "") if isinstance(previous.get("cursor_prefix_sha256"), str) else "")
+  if same and offset > 0 and prev_codex_cursor_sha:
+   cur_codex_prefix = _read_range(fd, max(0, offset - 4096), offset)
+   if hashlib.sha256(cur_codex_prefix).hexdigest()[:32] != prev_codex_cursor_sha:
+    offset, same = 0, False
   prev_dis_incomplete = bool(previous.get("disabled_scan_incomplete") is True)
   prev_dis_pending_eof = bool(previous.get("disabled_pending_eof") is True)
   raw_prev_dis_fsize = previous.get("disabled_file_size", 0)
-  prev_dis_fsize = (raw_prev_dis_fsize if isinstance(raw_prev_dis_fsize, int) and not isinstance(raw_prev_dis_fsize, bool)
-   and raw_prev_dis_fsize > 0 else 0)
+  prev_dis_fsize = (raw_prev_dis_fsize if isinstance(raw_prev_dis_fsize, int) and not isinstance(raw_prev_dis_fsize, bool) and raw_prev_dis_fsize > 0 else 0)
   prev_dis_tail_sha = (str(previous.get("disabled_tail_sha256") or "") if isinstance(previous.get("disabled_tail_sha256"), str) else "")
   raw_any_prev_dis = previous.get("disabled_skip_until_offset", 0)
   had_prior_dis = bool(prev_dis_fsize > 0 or prev_dis_incomplete or prev_dis_pending_eof or (isinstance(raw_any_prev_dis, int)
@@ -3023,8 +2991,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
     if hashlib.sha256(same_tail).hexdigest()[:32] != prev_dis_tail_sha:
      offset, same = 0, False
   raw_prev_dis = raw_any_prev_dis if same else 0
-  prev_disabled_skip = (raw_prev_dis
-   if isinstance(raw_prev_dis, int) and not isinstance(raw_prev_dis, bool) and 0 <= raw_prev_dis <= info.st_size else 0)
+  prev_disabled_skip = (raw_prev_dis if isinstance(raw_prev_dis, int) and not isinstance(raw_prev_dis, bool) and 0 <= raw_prev_dis <= info.st_size else 0)
   if prev_dis_pending_eof:
    prev_disabled_skip = max(prev_disabled_skip, info.st_size)
   if not same:
@@ -3051,13 +3018,11 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   raw_cl_start = (previous.get("cold_last_turn_start", 0) if (same and previous.get("cold_gap_scan") is True) else 0)
   cold_last_turn_start = (raw_cl_start if isinstance(raw_cl_start, int) and not isinstance(raw_cl_start, bool) and raw_cl_start >= 0 else 0)
   raw_prev_dis_ts = previous.get("disabled_skip_until_ts")
-  disabled_skip_until_ts: float | None = (float(raw_prev_dis_ts)
-   if isinstance(raw_prev_dis_ts, (int, float)) and not isinstance(raw_prev_dis_ts, bool) else None)
+  disabled_skip_until_ts: float | None = (float(raw_prev_dis_ts) if isinstance(raw_prev_dis_ts, (int, float)) and not isinstance(raw_prev_dis_ts, bool) else None)
   if (same and previous.get("cold_gap_scan") is True and isinstance(previous.get("cold_test_spans"), list)):
    for raw_sp in previous["cold_test_spans"][-32:]:
     if (isinstance(raw_sp, list) and len(raw_sp) == 2 and isinstance(raw_sp[0], int) and not isinstance(raw_sp[0], bool)
-     and isinstance(raw_sp[1], int) and not isinstance(raw_sp[1], bool) and 0 <= raw_sp[0] < raw_sp[1] <= offset
-     and (raw_sp[1] - raw_sp[0]) <= 1024 * 1024):
+     and isinstance(raw_sp[1], int) and not isinstance(raw_sp[1], bool) and 0 <= raw_sp[0] < raw_sp[1] <= offset and (raw_sp[1] - raw_sp[0]) <= 1024 * 1024):
      cold_test_spans.append([raw_sp[0], raw_sp[1]])
   start = max(offset, info.st_size - read_bound)
   data = _read_range(fd, start, info.st_size)
@@ -3084,8 +3049,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   return None
  finally:
   os.close(fd)
- completed = ([str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:] if isinstance(previous.get("completed"), list)
-  else [])
+ completed = ([str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:] if isinstance(previous.get("completed"), list) else [])
  known_turn_ids = ([str(x) for x in previous.get("known_turn_ids", []) if isinstance(x, str) and x][-MAX_TRACKED_TURNS:]
   if same and isinstance(previous.get("known_turn_ids"), list) else [])
  disabled_turn_ids = ([str(x) for x in previous.get("disabled_turn_ids", []) if isinstance(x, str) and x][-MAX_EXCLUDED_TURNS:]
@@ -3110,8 +3074,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
  foreign_tainted = (bool(previous.get("foreign_tainted")) if not identity_changed else False)
  scan_incomplete = bool(same and not identity_changed and previous.get("scan_incomplete") is True)
  raw_prev_bind_ts = (previous.get("last_target_bind_ts") if not identity_changed else None)
- last_target_bind_ts: float | None = (float(raw_prev_bind_ts) if isinstance(raw_prev_bind_ts, (int, float))
-  and not isinstance(raw_prev_bind_ts, bool) else None)
+ last_target_bind_ts: float | None = (float(raw_prev_bind_ts) if isinstance(raw_prev_bind_ts, (int, float)) and not isinstance(raw_prev_bind_ts, bool) else None)
  raw_prev_auto_cut = (previous.get("auto_origin_cmd_cutoff_ts") if not identity_changed else None)
  auto_origin_cmd_cutoff_ts: float | None = (float(raw_prev_auto_cut) if isinstance(raw_prev_auto_cut, (int, float))
   and not isinstance(raw_prev_auto_cut, bool) else None)
@@ -3145,8 +3108,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   if skip_watermark_only or prev_dis_pending_eof:
    dis_inc = bool(is_cgs or not isinstance(cur_off, int) or cur_off < info.st_size)
   else:
-   dis_inc = bool(prev_dis_incomplete and (is_cgs or (disabled_skip_until > 0
-      and (not isinstance(cur_off, int) or cur_off < disabled_skip_until))))
+   dis_inc = bool(prev_dis_incomplete and (is_cgs or (disabled_skip_until > 0 and (not isinstance(cur_off, int) or cur_off < disabled_skip_until))))
   keep_codex_dis_fp = bool(dis_inc or disabled_skip_until > 0)
   st_dict["disabled_scan_incomplete"] = dis_inc
   st_dict["disabled_pending_eof"] = False
@@ -3157,9 +3119,27 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   st_dict.setdefault("pending_codex_gov_calls", pending_codex_gov_calls)
   st_dict.setdefault("auto_origin_cmd_cutoff_ts", auto_origin_cmd_cutoff_ts)
   st_dict.setdefault("incomplete_call_ids", incomplete_call_ids)
+  if "cursor_prefix_sha256" not in st_dict:
+   if same and isinstance(cur_off, int) and cur_off == offset and prev_codex_cursor_sha:
+    st_dict["cursor_prefix_sha256"] = prev_codex_cursor_sha
+   elif isinstance(cur_off, int) and cur_off > 0:
+    sha_fd = _open_trusted_codex_jsonl_fd(transcript_path, home=home)
+    if sha_fd is not None:
+     try:
+      st_dict["cursor_prefix_sha256"] = hashlib.sha256(_read_range(sha_fd, max(0, cur_off - 4096), cur_off)).hexdigest()[:32]
+     except OSError:
+      st_dict["cursor_prefix_sha256"] = ""
+     finally:
+      try:
+       os.close(sha_fd)
+      except OSError:
+       pass
+    else:
+     st_dict["cursor_prefix_sha256"] = ""
+   else:
+    st_dict["cursor_prefix_sha256"] = ""
   return st_dict
- if (last_nl < 0 and not gap_rows and not prior_cold_rows and not (same and previous.get("cold_gap_scan") is True) and not gap_corrupt
-  and gap_scanned_end >= start):
+ if (last_nl < 0 and not gap_rows and not prior_cold_rows and not (same and previous.get("cold_gap_scan") is True) and not gap_corrupt and gap_scanned_end >= start):
   return [], _with_codex_disabled_meta({"schema_version": SCHEMA_VERSION, "inode": info.st_ino, "device": info.st_dev, "offset": start,
    "disabled_skip_until_offset": disabled_skip_until, "disabled_skip_until_ts": disabled_skip_until_ts, "completed": completed,
    "known_turn_ids": known_turn_ids, "excluded_turn_ids": excluded_turn_ids, "disabled_turn_ids": disabled_turn_ids,
@@ -3179,8 +3159,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
  scan_incomplete_dropped = 0
  max_codex_corrupt_offset: int | None = (start - 1) if gap_corrupt else None
  def _on_codex_binding_response(parsed_resp: Mapping[str, Any] | None, tool_name: str, row_payload: Mapping[str, Any], evt_ts: float | None,
-  *, evt_has_subsec: bool = False, allow_activate_turn: bool = True, evt_entry_start: int = 0, legacy_identity_resume: bool = False,
- ) -> None:
+  *, evt_has_subsec: bool = False, allow_activate_turn: bool = True, evt_entry_start: int = 0, legacy_identity_resume: bool = False,) -> None:
   nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, awaiting_post_rebind_turn, awaiting_in_delta_bind, last_target_bind_ts, auto_origin_cmd_cutoff_ts, ever_active_under_target
   if _predates_auto_origin_cutoff(evt_ts, evt_has_subsec, is_auto_origin=is_auto_origin, refusal_cutoff_ts=refusal_cutoff_ts,
    last_target_bind_ts=last_target_bind_ts, initial_auto_scan=initial_codex_auto_scan,):
@@ -3195,8 +3174,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
     cold_test_spans.clear()
     invocations.clear()
     if refusal_cutoff_ts is not None:
-     eff_auto_cut = (refusal_cutoff_ts + 1e-6 if (initial_codex_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts))
-      else refusal_cutoff_ts)
+     eff_auto_cut = (refusal_cutoff_ts + 1e-6 if (initial_codex_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)) else refusal_cutoff_ts)
      auto_origin_cmd_cutoff_ts = (eff_auto_cut if auto_origin_cmd_cutoff_ts is None else max(auto_origin_cmd_cutoff_ts, eff_auto_cut))
     return
   was_tainted = foreign_tainted
@@ -3252,13 +3230,11 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
     for g_obj in _unwrap_json_text_blocks(raw_out_obj):
      g_bi = g_obj.get("bound_identity") if isinstance(g_obj.get("bound_identity"), Mapping) else {}
      g_u = str(g_bi.get("agent_uuid") or g_obj.get("agent_uuid") or "").strip()
-     if g_u and _UUID_RE.fullmatch(g_u) and g_u != target_agent_uuid and (
-      "verdict" in g_obj or "bound_identity" in g_obj or "continuity_health" in g_obj):
+     if g_u and _UUID_RE.fullmatch(g_u) and g_u != target_agent_uuid and ("verdict" in g_obj or "bound_identity" in g_obj or "continuity_health" in g_obj):
       has_foreign_pre_gov = True
       break
    if has_foreign_pre_gov and refusal_cutoff_ts is not None:
-    eff_g_cut = (refusal_cutoff_ts + 1e-6 if (initial_codex_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts))
-     else refusal_cutoff_ts)
+    eff_g_cut = (refusal_cutoff_ts + 1e-6 if (initial_codex_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)) else refusal_cutoff_ts)
     auto_origin_cmd_cutoff_ts = (eff_g_cut if auto_origin_cmd_cutoff_ts is None else max(auto_origin_cmd_cutoff_ts, eff_g_cut))
    return
   if not target_client_session_id or (foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)):
@@ -3345,8 +3321,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
      if cmeta.get("readonly_lookup") == "1" and not _response_created_new_identity(parsed_resp):
       return True, False
      _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts, evt_has_subsec=evt_sub_ri,
-      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset,
-      legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
+      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset, legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
      if parsed_resp is None and gmeta is not None:
       _check_codex_dead_binding_output(raw_out, exp_csid=str(gmeta.get("exp_csid") or ""), auto_match=bool(gmeta.get("auto_match")),
        evt_ts=evt_ts, evt_has_subsec=evt_sub_ri, evt_entry_start=entry_start_offset,)
@@ -3385,8 +3360,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
      if cmeta.get("readonly_lookup") == "1" and not _response_created_new_identity(parsed_resp):
       return True, False
      _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts, evt_has_subsec=evt_sub_mce,
-      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset,
-      legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
+      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset, legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
      if parsed_resp is None and is_g:
       _check_codex_dead_binding_output(res_obj, exp_csid=exp_c, auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),
        evt_ts=evt_ts, evt_has_subsec=evt_sub_mce, evt_entry_start=entry_start_offset,)
@@ -3414,16 +3388,14 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
      if cmeta.get("readonly_lookup") == "1" and not _response_created_new_identity(parsed_resp):
       return True, False
      _on_codex_binding_response(parsed_resp, cmeta["tool"], p_obj, evt_ts, evt_has_subsec=evt_sub_ic,
-      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset,
-      legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
+      allow_activate_turn=allow_activate_turn, evt_entry_start=entry_start_offset, legacy_identity_resume=(cmeta.get("legacy_identity_resume") == "1"),)
      if parsed_resp is None and is_g:
       _check_codex_dead_binding_output(it_obj.get("result"), exp_csid=exp_c, auto_match=bool(
         auto_c and _codex_target_active_for_auto_inject()), evt_ts=evt_ts, evt_has_subsec=evt_sub_ic, evt_entry_start=entry_start_offset,)
      return True, True
     if is_g:
      _check_codex_dead_binding_output(it_obj.get("result") if it_obj.get("result") is not None else it_obj.get("error"), exp_csid=exp_c,
-      auto_match=bool(auto_c and _codex_target_active_for_auto_inject()), evt_ts=evt_ts, evt_has_subsec=evt_sub_ic,
-      evt_entry_start=entry_start_offset,)
+      auto_match=bool(auto_c and _codex_target_active_for_auto_inject()), evt_ts=evt_ts, evt_has_subsec=evt_sub_ic, evt_entry_start=entry_start_offset,)
     if cmeta is not None:
      return True, False
   return False, False
@@ -3546,8 +3518,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
     "completed": completed, "known_turn_ids": known_turn_ids, "excluded_turn_ids": excluded_turn_ids,
     "disabled_turn_ids": disabled_turn_ids, "awaiting_post_rebind_turn": awaiting_post_rebind_turn, "awaiting_in_delta_bind": False,
     "active_in_flight_ids": active_in_flight_ids, "tainted_call_ids": tainted_call_ids, "pending_codex_id_calls": pending_codex_id_calls,
-    "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted,
-    "scan_incomplete": scan_incomplete,})
+    "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted, "scan_incomplete": scan_incomplete,})
   last_turn_idx: int | None = None
   for index in range(len(combined_cold) - 1, -1, -1):
    row = combined_cold[index][2]
@@ -3652,8 +3623,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
     "completed": completed, "known_turn_ids": known_turn_ids, "excluded_turn_ids": excluded_turn_ids,
     "disabled_turn_ids": disabled_turn_ids, "awaiting_post_rebind_turn": awaiting_post_rebind_turn, "awaiting_in_delta_bind": False,
     "active_in_flight_ids": active_in_flight_ids, "tainted_call_ids": tainted_call_ids, "pending_codex_id_calls": pending_codex_id_calls,
-    "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted,
-    "scan_incomplete": scan_incomplete,})
+    "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted, "scan_incomplete": scan_incomplete,})
  else:
   initial_processed_end = offset
   if partial_gap:
@@ -3666,8 +3636,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
      "completed": completed, "known_turn_ids": known_turn_ids, "excluded_turn_ids": excluded_turn_ids,
      "disabled_turn_ids": disabled_turn_ids, "awaiting_post_rebind_turn": awaiting_post_rebind_turn, "awaiting_in_delta_bind": False,
      "active_in_flight_ids": active_in_flight_ids, "tainted_call_ids": tainted_call_ids, "pending_codex_id_calls": pending_codex_id_calls,
-     "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted,
-     "scan_incomplete": scan_incomplete,})
+     "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted, "scan_incomplete": scan_incomplete,})
  seen = set(completed)
  processed_end = initial_processed_end
  loop_hit_deadline = False
@@ -3745,8 +3714,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
       or ((known_turn_ids or excluded_set) and not s_tid))
      if (skip_watermark_only or entry_start < disabled_skip_until or foreign_tainted or turn_blocked
       or (bind_ts is not None and s_ts is not None and s_ts < bind_ts) or (last_target_bind_ts is not None and s_ts is not None
-       and s_ts < last_target_bind_ts) or (auto_origin_cmd_cutoff_ts is not None and s_ts is not None and s_ts < auto_origin_cmd_cutoff_ts)
-     ):
+       and s_ts < last_target_bind_ts) or (auto_origin_cmd_cutoff_ts is not None and s_ts is not None and s_ts < auto_origin_cmd_cutoff_ts)):
       _append_bounded_unique(tainted_call_ids, s_cid, 128)
      elif scan_incomplete:
       _append_bounded_unique(incomplete_call_ids, s_cid, 128)
@@ -3808,10 +3776,8 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
   was_incomplete_start = call_id in incomplete_call_ids
   if was_incomplete_start:
    incomplete_call_ids.remove(call_id)
-  item_started_ts = _parse_entry_timestamp(p.get("started_at_ms") or item.get("started_at_ms") or item.get("started_at")
-   or item.get("created_at"))
-  item_completed_ts = _parse_entry_timestamp(p.get("completed_at_ms") or item.get("completed_at_ms") or item.get("completed_at")
-   or entry.get("timestamp"))
+  item_started_ts = _parse_entry_timestamp(p.get("started_at_ms") or item.get("started_at_ms") or item.get("started_at") or item.get("created_at"))
+  item_completed_ts = _parse_entry_timestamp(p.get("completed_at_ms") or item.get("completed_at_ms") or item.get("completed_at") or entry.get("timestamp"))
   eff_codex_ts = item_started_ts if item_started_ts is not None else item_completed_ts
   if bind_ts is not None and item_started_ts is not None and item_started_ts < bind_ts:
    was_tainted_start = True
@@ -3853,8 +3819,7 @@ def collect_codex_commands(transcript_path: Any, state: Mapping[str, Any] | None
    ever_active_under_target = True
   invocations.append({"command": extract_command_metadata(raw_cmd, cwd=item_cwd, cwd_unknown=item_cwd_bad, require_cwd_for_scope=True,),
    "output": output, "exit_code": exit_code, "cache_hit": cache_hit, "cache_miss": cache_miss, "ts": item_completed_ts,
-   "start_ts": item_started_ts, "cursor_start": entry_start, "cursor_end": entry_end, "call_key": key,
-   "pre_binding_state": pre_binding_snapshot,})
+   "start_ts": item_started_ts, "cursor_start": entry_start, "cursor_end": entry_end, "call_key": key, "pre_binding_state": pre_binding_snapshot,})
  broke_on_deadline = bool(loop_hit_deadline or partial_gap)
  if loop_hit_deadline:
   final_codex_offset = offset if rem_cold_spans else processed_end
@@ -4041,8 +4006,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   prev_agy_dis_inc = bool(previous.get("disabled_scan_incomplete") is True)
   prev_agy_dis_pending_eof = bool(previous.get("disabled_pending_eof") is True)
   raw_prev_agy_fsize = previous.get("disabled_file_size", 0)
-  prev_agy_dis_fsize = (raw_prev_agy_fsize if isinstance(raw_prev_agy_fsize, int) and not isinstance(raw_prev_agy_fsize, bool)
-   and raw_prev_agy_fsize > 0 else 0)
+  prev_agy_dis_fsize = (raw_prev_agy_fsize if isinstance(raw_prev_agy_fsize, int) and not isinstance(raw_prev_agy_fsize, bool) and raw_prev_agy_fsize > 0 else 0)
   prev_agy_dis_sha = (str(previous.get("disabled_tail_sha256") or "") if isinstance(previous.get("disabled_tail_sha256"), str) else "")
   raw_any_prev_agy_dis = previous.get("disabled_skip_until_offset", 0)
   had_prior_agy_dis = bool(prev_agy_dis_fsize > 0 or prev_agy_dis_inc or prev_agy_dis_pending_eof or (isinstance(raw_any_prev_agy_dis, int)
@@ -4071,8 +4035,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   disabled_skip_until = (max(prev_agy_disabled_skip, info.st_size) if skip_watermark_only else prev_agy_disabled_skip)
   if skip_watermark_only or prev_agy_dis_pending_eof:
    agy_dis_fsize = disabled_skip_until
-   agy_dis_sha = (hashlib.sha256(_read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)).hexdigest()[:32]
-    if disabled_skip_until > 0 else "")
+   agy_dis_sha = (hashlib.sha256(_read_range(fd, max(0, disabled_skip_until - 4096), disabled_skip_until)).hexdigest()[:32] if disabled_skip_until > 0 else "")
   elif disabled_skip_until > 0:
    agy_dis_fsize = disabled_skip_until
    agy_dis_sha = (prev_agy_dis_sha if (same and prev_agy_dis_fsize == disabled_skip_until and prev_agy_dis_sha) else hashlib.sha256(
@@ -4116,16 +4079,14 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
    os.close(fd)
   except OSError:
    pass
- completed = ([str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:] if isinstance(previous.get("completed"), list)
-  else [])
+ completed = ([str(x) for x in previous.get("completed", [])][-MAX_COMPLETED_TEST_IDS:] if isinstance(previous.get("completed"), list) else [])
  pending_tasks = ({str(k): _coerce_command_metadata(v) for k, v in previous.get("pending_tasks", {}).items() if isinstance(v, Mapping)}
   if same and not identity_changed and isinstance(previous.get("pending_tasks"), Mapping) else {})
  seen_bound_uuid = (str(previous.get("seen_bound_uuid") or "") if not identity_changed else "")
  foreign_tainted = (bool(previous.get("foreign_tainted")) if not identity_changed else False)
  scan_incomplete = bool(same and not identity_changed and previous.get("scan_incomplete") is True)
  raw_prev_agy_bts = (previous.get("last_target_bind_ts") if not identity_changed else None)
- last_target_bind_ts: float | None = (float(raw_prev_agy_bts) if isinstance(raw_prev_agy_bts, (int, float))
-  and not isinstance(raw_prev_agy_bts, bool) else None)
+ last_target_bind_ts: float | None = (float(raw_prev_agy_bts) if isinstance(raw_prev_agy_bts, (int, float)) and not isinstance(raw_prev_agy_bts, bool) else None)
  raw_prev_agy_auto_cut = (previous.get("auto_origin_cmd_cutoff_ts") if not identity_changed else None)
  agy_auto_origin_cmd_cutoff_ts: float | None = (float(raw_prev_agy_auto_cut) if isinstance(raw_prev_agy_auto_cut, (int, float))
   and not isinstance(raw_prev_agy_auto_cut, bool) else None)
@@ -4161,8 +4122,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   else:
    mat = f"tail:{b_txt}"
   return hashlib.sha256(mat.encode("utf-8")).hexdigest()[:16]
- def _apply_agy_onboard_entry(ent: Mapping[str, Any], ob_meta: Mapping[str, str], *, ent_start: int = 0,
- ) -> tuple[dict[str, Any] | None, bool]:
+ def _apply_agy_onboard_entry(ent: Mapping[str, Any], ob_meta: Mapping[str, str], *, ent_start: int = 0,) -> tuple[dict[str, Any] | None, bool]:
   nonlocal foreign_tainted, scan_incomplete, seen_bound_uuid, last_target_bind_ts, agy_auto_origin_cmd_cutoff_ts, awaiting_in_delta_bind, ever_active_under_target
   is_ro_ob = ob_meta.get("readonly_lookup") == "1"
   is_uuid_ro_ob = ob_meta.get("uuid_only_lookup") == "1"
@@ -4177,8 +4137,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   tool_n = str(ob_meta.get("tool") or "")
   is_rebind = tool_n in {"bind_session", "identity"}
   fb_csid = str(ob_meta.get("requested_csid") or "").strip() if is_rebind else ""
-  resp_info = _extract_valid_agy_binding_response(ent, transcript_path, fallback_csid=fb_csid, allow_empty_csid=is_rebind, tool_hint=tool_n,
-  )
+  resp_info = _extract_valid_agy_binding_response(ent, transcript_path, fallback_csid=fb_csid, allow_empty_csid=is_rebind, tool_hint=tool_n,)
   if is_ro_ob and not _response_created_new_identity(resp_info):
    return None, False
   _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(ent, str(ent.get("content") or ""))
@@ -4190,14 +4149,11 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
     return None, False
    cand_sl_u = str((resp_info or {}).get("uuid") or (resp_info or {}).get("agent_uuid") or "").strip()
    cand_sl_c = str((resp_info or {}).get("client_session_id") or "").strip()
-   if not (target_agent_uuid and cand_sl_u == target_agent_uuid and (not target_client_session_id or cand_sl_c == target_client_session_id)
-   ):
+   if not (target_agent_uuid and cand_sl_u == target_agent_uuid and (not target_client_session_id or cand_sl_c == target_client_session_id)):
     pending_tasks.clear()
     if refusal_cutoff_ts is not None:
-     eff_sl_cut = (refusal_cutoff_ts + 1e-6 if (initial_agy_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts))
-      else refusal_cutoff_ts)
-     agy_auto_origin_cmd_cutoff_ts = (eff_sl_cut if agy_auto_origin_cmd_cutoff_ts is None
-      else max(agy_auto_origin_cmd_cutoff_ts, eff_sl_cut))
+     eff_sl_cut = (refusal_cutoff_ts + 1e-6 if (initial_agy_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)) else refusal_cutoff_ts)
+     agy_auto_origin_cmd_cutoff_ts = (eff_sl_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts, eff_sl_cut))
     return None, False
   was_agy_tainted = foreign_tainted
   was_sl_awaiting = awaiting_in_delta_bind
@@ -4379,8 +4335,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
       elif sl_conf:
        sl_target_batch_id = sl_batch_id
     if (gov_m is not None and sl_resp_info is None and target_client_session_id and not (
-      foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)) and s_ent.get("status") not in {"RUNNING", "ERROR"}
-     and not s_ent.get("error")):
+      foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)) and s_ent.get("status") not in {"RUNNING", "ERROR"} and not s_ent.get("error")):
      dead_sl_objs, _sl_spill_bad = _extract_agy_generic_dead_binding_objs(s_ent, transcript_path)
      if not dead_sl_objs and not _sl_spill_bad and scan_incomplete and not foreign_tainted and not awaiting_in_delta_bind and (max_corrupt_offset is None or s_start > max_corrupt_offset):
       exp_cs_ok, auto_cs_ok, _g_cid_ok, _g_suf_ok = gov_m
@@ -4430,8 +4385,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   if skip_watermark_only or prev_agy_dis_pending_eof:
    dis_inc = bool(is_acgs or not isinstance(cur_off, int) or cur_off < info.st_size)
   else:
-   dis_inc = bool(prev_agy_dis_inc and (is_acgs or (disabled_skip_until > 0
-      and (not isinstance(cur_off, int) or cur_off < disabled_skip_until))))
+   dis_inc = bool(prev_agy_dis_inc and (is_acgs or (disabled_skip_until > 0 and (not isinstance(cur_off, int) or cur_off < disabled_skip_until))))
   keep_agy_dis_fp = bool(dis_inc or disabled_skip_until > 0)
   st_dict["raw_session_id"] = raw_session_id
   st_dict["disabled_scan_incomplete"] = dis_inc
@@ -4543,8 +4497,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
     return [], _with_agy_disabled_meta({"schema_version": SCHEMA_VERSION, "inode": info.st_ino, "device": info.st_dev,
      "offset": prev_offset if same else win_start, "disabled_skip_until_offset": disabled_skip_until, "agy_cold_gap_scan": False,
      "completed": completed, "pending_tasks": pending_tasks, "awaiting_in_delta_bind": awaiting_in_delta_bind,
-     "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted,
-     "scan_incomplete": scan_incomplete,})
+     "last_target_bind_ts": last_target_bind_ts, "seen_bound_uuid": seen_bound_uuid, "foreign_tainted": foreign_tainted, "scan_incomplete": scan_incomplete,})
    if last_nl < 0:
     end = win_start
     complete_bytes = b""
@@ -4599,8 +4552,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   combined_tail = contiguous_gap_suffix + list(all_decoded_with_spans)
   slice_lines = [json.dumps(item[2], separators=(",", ":")).encode("utf-8") for item in contiguous_gap_suffix] + raw_lines
   slice_trunc_start = (contiguous_gap_suffix[0][0] > 0 if contiguous_gap_suffix else (win_start > 0))
-  turn_entries, found_start, _boundary_step, reached_bof, corrupt_or_gapped = (
-   _agy_current_turn_slice_detailed(slice_lines, truncated_at_start=slice_trunc_start))
+  turn_entries, found_start, _boundary_step, reached_bof, corrupt_or_gapped = (_agy_current_turn_slice_detailed(slice_lines, truncated_at_start=slice_trunc_start))
   if turn_entries:
    turn_start_pos = max(0, len(combined_tail) - len(turn_entries))
    decoded_with_spans = list(combined_tail[turn_start_pos:])
@@ -4666,8 +4618,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   first_slice_start = decoded_with_spans[0][0] if decoded_with_spans else end
   combined_pre_candidates = (list(gap_agy_entries) + list(all_decoded_with_spans)
    if (win_start > prev_offset or bool(prior_agy_cold_entries)) else list(all_decoded_with_spans))
-  pre_slice_unread = [item for item in combined_pre_candidates if item[0] < first_slice_start
-   and (not established_cursor or item[1] > prev_offset)]
+  pre_slice_unread = [item for item in combined_pre_candidates if item[0] < first_slice_start and (not established_cursor or item[1] > prev_offset)]
   if pre_slice_unread and not ignore_pre_turn_binds:
    leftover_pre_ob, _lgi, _lps, _les = _scan_agy_binding_slice(list(pre_slice_unread))
    if leftover_pre_ob:
@@ -4875,6 +4826,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
    onboard_resp_info: dict[str, Any] | None = None
    if onboard_meta is not None:
     is_ro_main_ob = onboard_meta.get("readonly_lookup") == "1"
+    is_uuid_ro_main_ob = onboard_meta.get("uuid_only_lookup") == "1"
     if entry.get("status") == "RUNNING":
      if not is_ro_main_ob:
       foreign_tainted = True
@@ -4887,7 +4839,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
      if entry.get("status") != "ERROR" and not entry.get("error"):
       ob_main_sp, ob_main_sp_txt = _read_agy_full_spilled_text(str(entry.get("content") or ""), transcript_path)
      if ob_main_sp and ob_main_sp_txt is None:
-      if not is_ro_main_ob:
+      if not is_uuid_ro_main_ob:
        foreign_tainted = True
        scan_incomplete = True
        target_bind_batch_id = 0
@@ -4897,8 +4849,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
       ob_tool = str(onboard_meta.get("tool") or "")
       is_agy_rebind = ob_tool in {"bind_session", "identity"}
       fb_agy_csid = (str(onboard_meta.get("requested_csid") or "").strip() if is_agy_rebind else "")
-      onboard_resp_info = _extract_valid_agy_binding_response(entry, transcript_path, fallback_csid=fb_agy_csid,
-       allow_empty_csid=is_agy_rebind, tool_hint=ob_tool,)
+      onboard_resp_info = _extract_valid_agy_binding_response(entry, transcript_path, fallback_csid=fb_agy_csid, allow_empty_csid=is_agy_rebind, tool_hint=ob_tool,)
       _ob_st, ob_end_ts = _extract_agy_step_start_and_end_ts(entry, str(entry.get("content") or ""))
       raw_main_ob_iso = _extract_agy_step_timestamp_iso(entry)
       main_ob_has_subsec = ("." in raw_main_ob_iso) or ("," in raw_main_ob_iso)
@@ -4910,15 +4861,12 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
        else:
         cand_m_u = str((onboard_resp_info or {}).get("uuid") or (onboard_resp_info or {}).get("agent_uuid") or "").strip()
         cand_m_c = str((onboard_resp_info or {}).get("client_session_id") or "").strip()
-        if not (target_agent_uuid and cand_m_u == target_agent_uuid
-         and (not target_client_session_id or cand_m_c == target_client_session_id)):
+        if not (target_agent_uuid and cand_m_u == target_agent_uuid and (not target_client_session_id or cand_m_c == target_client_session_id)):
          invocations.clear()
          pending_tasks.clear()
          if refusal_cutoff_ts is not None:
-          eff_m_cut = (refusal_cutoff_ts + 1e-6 if (initial_agy_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts))
-           else refusal_cutoff_ts)
-          agy_auto_origin_cmd_cutoff_ts = (eff_m_cut if agy_auto_origin_cmd_cutoff_ts is None
-           else max(agy_auto_origin_cmd_cutoff_ts, eff_m_cut))
+          eff_m_cut = (refusal_cutoff_ts + 1e-6 if (initial_agy_auto_scan and refusal_cutoff_ts == math.floor(refusal_cutoff_ts)) else refusal_cutoff_ts)
+          agy_auto_origin_cmd_cutoff_ts = (eff_m_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts, eff_m_cut))
          skip_pre_auto_ob = True
       if not skip_pre_auto_ob:
        was_agy_tainted = foreign_tainted
@@ -4946,8 +4894,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
         if max_corrupt_offset is None or abs_start > max_corrupt_offset:
          scan_incomplete = False
    if (gov_meta is not None and onboard_resp_info is None and target_client_session_id and not (
-     foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)) and entry.get("status") not in {"RUNNING", "ERROR"}
-    and not entry.get("error")):
+     foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)) and entry.get("status") not in {"RUNNING", "ERROR"} and not entry.get("error")):
     dead_agy_objs, _agy_spill_bad = _extract_agy_generic_dead_binding_objs(entry, transcript_path)
     if not dead_agy_objs and not _agy_spill_bad and scan_incomplete and not foreign_tainted and not awaiting_in_delta_bind and (max_corrupt_offset is None or abs_start > max_corrupt_offset):
      exp_c_ok, auto_c_ok, _g_cid_ok2, _g_suf_ok2 = gov_meta
@@ -4956,8 +4903,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
      ag_chk_txt = ag_full_txt if (_ag_sp and ag_full_txt is not None) else ag_raw_c
      same_b_ok = bool(target_bind_batch_id > 0 and planner_batch_id == target_bind_batch_id)
      in_m_ok = (exp_c_ok == target_client_session_id) if exp_c_ok else bool(auto_c_ok and obs_inj_main and obs_inj_main == target_client_session_id and not same_b_ok)
-     if _is_positive_target_gov_response(ag_chk_txt, target_agent_uuid=target_agent_uuid, target_csid=target_client_session_id,
-      input_matched_target_csid=in_m_ok,):
+     if _is_positive_target_gov_response(ag_chk_txt, target_agent_uuid=target_agent_uuid, target_csid=target_client_session_id, input_matched_target_csid=in_m_ok,):
       scan_incomplete = False
     if dead_agy_objs:
      try:
@@ -4989,8 +4935,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
    for extra_ag_cut in (last_target_bind_ts, agy_auto_origin_cmd_cutoff_ts):
     if extra_ag_cut is not None:
      effective_cutoff = (extra_ag_cut if effective_cutoff is None else max(effective_cutoff, extra_ag_cut))
-   dispatched_after_in_tx_bind = bool(target_bind_batch_id > 0 and planner_batch_id > target_bind_batch_id
-    and not batch_established_target_bind)
+   dispatched_after_in_tx_bind = bool(target_bind_batch_id > 0 and planner_batch_id > target_bind_batch_id and not batch_established_target_bind)
    start_ts_ok = (not batch_established_target_bind and (effective_cutoff is None
      or (step_start_ts is not None and step_start_ts >= effective_cutoff) or (dispatched_after_in_tx_bind and step_start_ts is None
       and (step_ts is None or step_ts >= effective_cutoff))))
@@ -4999,15 +4944,13 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
    bg_match = _AGY_BG_TASK_RE.match(_strip_agy_step_timestamps(content))
    if bg_match:
     task_id = bg_match.group(1).rstrip(".,;:)")
-    if (skip_watermark_only or batch_planner_start < disabled_skip_until or abs_start < disabled_skip_until
-    ) and task_id.startswith(f"{raw_session_id}/task-"):
+    if (skip_watermark_only or batch_planner_start < disabled_skip_until or abs_start < disabled_skip_until) and task_id.startswith(f"{raw_session_id}/task-"):
      dis_bg_key = hashlib.sha256(f"bg:{task_id}".encode("utf-8")).hexdigest()
      if dis_bg_key not in seen:
       seen.add(dis_bg_key)
       completed.append(dis_bg_key)
     elif (not skip_watermark_only and batch_planner_start >= disabled_skip_until and abs_start >= disabled_skip_until
-     and not foreign_tainted and not scan_incomplete and post_bind_proven and start_ts_ok and task_id.startswith(f"{raw_session_id}/task-")
-    ):
+     and not foreign_tainted and not scan_incomplete and post_bind_proven and start_ts_ok and task_id.startswith(f"{raw_session_id}/task-")):
      bg_meta = dict(cmd_meta)
      if step_start_ts is not None:
       bg_meta["launch_ts"] = step_start_ts
@@ -5114,26 +5057,21 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
    output, exit_code, cache_hit, cache_miss = parsed
    if (not pending_batch and not pending_onboard_batch and not pending_gov_batch and abs_end > processed_end):
     processed_end = abs_end
-   msg_ts = (_parse_entry_timestamp(entry.get("completed_at") or entry.get("created_at") or entry.get("timestamp"))
-    or _extract_agy_sysmsg_timestamp(content))
+   msg_ts = (_parse_entry_timestamp(entry.get("completed_at") or entry.get("created_at") or entry.get("timestamp")) or _extract_agy_sysmsg_timestamp(content))
    bg_cutoff = bind_ts
    for extra_bg_cut in (last_target_bind_ts, agy_auto_origin_cmd_cutoff_ts):
     if extra_bg_cut is not None:
      bg_cutoff = (extra_bg_cut if bg_cutoff is None else max(bg_cutoff, extra_bg_cut))
    bg_launch_ts = cmd_meta.get("launch_ts")
-   bg_launch_ok = bg_cutoff is None or (isinstance(bg_launch_ts, (int, float)) and not isinstance(bg_launch_ts, bool)
-    and float(bg_launch_ts) >= bg_cutoff)
+   bg_launch_ok = bg_cutoff is None or (isinstance(bg_launch_ts, (int, float)) and not isinstance(bg_launch_ts, bool) and float(bg_launch_ts) >= bg_cutoff)
    msg_post_bind = (not awaiting_in_delta_bind or (bind_ts is not None and msg_ts is not None and msg_ts >= bind_ts))
-   if (skip_watermark_only or abs_start < disabled_skip_until or foreign_tainted or scan_incomplete or not msg_post_bind or not bg_launch_ok
-   ):
-    if (scan_incomplete and not skip_watermark_only and abs_start >= disabled_skip_until and not foreign_tainted and msg_post_bind
-     and bg_launch_ok):
+   if (skip_watermark_only or abs_start < disabled_skip_until or foreign_tainted or scan_incomplete or not msg_post_bind or not bg_launch_ok):
+    if (scan_incomplete and not skip_watermark_only and abs_start >= disabled_skip_until and not foreign_tainted and msg_post_bind and bg_launch_ok):
      probe_bg_v = classify_test_command(command=cmd_meta, output=output, exit_code=exit_code, slot="", home=None, apply_ledger=False,)
      if probe_bg_v.get("emit") in ("test_passed", "test_failed") or probe_bg_v.get("kind") is not None:
       agy_scan_incomplete_dropped += 1
     continue
-   if (bind_ts is not None and isinstance(bg_launch_ts, (int, float)) and not isinstance(bg_launch_ts, bool)
-    and float(bg_launch_ts) >= bind_ts):
+   if (bind_ts is not None and isinstance(bg_launch_ts, (int, float)) and not isinstance(bg_launch_ts, bool) and float(bg_launch_ts) >= bind_ts):
     ever_active_under_target = True
    has_open_planner_batch = bool(pending_batch or pending_onboard_batch or pending_gov_batch)
    bg_cursor_start = (min(abs_start, batch_planner_start) if has_open_planner_batch else abs_start)
@@ -5164,8 +5102,7 @@ def collect_agy_commands(payload: Mapping[str, Any], state: Mapping[str, Any] | 
   final_offset = processed_end
  else:
   final_offset = end
- final_cursor_sha = (prev_cursor_sha if (same and final_offset == prev_offset and prev_cursor_sha)
-  else _file_prefix_tail_sha256(transcript_path, final_offset))
+ final_cursor_sha = (prev_cursor_sha if (same and final_offset == prev_offset and prev_cursor_sha) else _file_prefix_tail_sha256(transcript_path, final_offset))
  ret_agy_state: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "inode": info.st_ino, "device": info.st_dev, "offset": final_offset,
   "cursor_prefix_sha256": final_cursor_sha, "disabled_skip_until_offset": disabled_skip_until,
   "agy_cold_gap_scan": bool(rem_agy_cold_spans), "completed": completed[-MAX_COMPLETED_TEST_IDS:], "pending_tasks": pending_tasks,
@@ -5191,15 +5128,18 @@ def _collect_and_classify_unlocked(payload: Mapping[str, Any], slot: str, *, sta
   client_session_id=client_session_id, expected_raw_session_id=raw_expected_sid,)
  if not binding_ok:
   return {"stale_binding": True}
- slot_digest = _slot_hash(f"{host}:{slot}")
+ eff_slot = _canonical_cursor_slot(slot, host)
+ slot_digest = _slot_hash(f"{host}:{eff_slot}")
  identity_digest = _slot_hash(f"{agent_uuid}:{client_session_id}:{bind_tag}")
- had_prior_cursor = bool(state.get("slot_hash") == slot_digest and state.get("identity_hash"))
+ prev_agy_raw_sid = str(state.get("raw_session_id") or "").strip() if host == "agy" else ""
+ agy_raw_sid_switched = bool(host == "agy" and prev_agy_raw_sid and prev_agy_raw_sid != raw_expected_sid)
+ had_prior_cursor = bool(not agy_raw_sid_switched and state.get("slot_hash") == slot_digest and state.get("identity_hash"))
  identity_changed = False
  logged_post_failures = ([str(x) for x in state.get("logged_post_failures", []) if isinstance(x, str) and x][-MAX_LOGGED_POST_FAILURES:]
   if had_prior_cursor and isinstance(state.get("logged_post_failures"), list) else [])
  if not had_prior_cursor:
   clean_state: dict[str, Any] = {}
-  if (state.get("disabled_scan_incomplete") is True or state.get("disabled_pending_eof") is True
+  if not agy_raw_sid_switched and (state.get("disabled_scan_incomplete") is True or state.get("disabled_pending_eof") is True
    or "last_folded_disabled_marker_id" in state or int(state.get("disabled_skip_until_offset", 0) or 0) > 0):
    for dis_k in ("inode", "device", "disabled_skip_until_offset", "disabled_skip_until_ts", "disabled_scan_incomplete",
     "disabled_pending_eof", "disabled_file_size", "disabled_tail_sha256", "last_folded_disabled_marker_id", "disabled_turn_ids",
@@ -5243,13 +5183,11 @@ def _collect_and_classify_unlocked(payload: Mapping[str, Any], slot: str, *, sta
  if host == "codex":
   collected = collect_codex_commands(payload.get("transcript_path"), clean_state, slot=slot, home=home, target_agent_uuid=agent_uuid,
    target_client_session_id=client_session_id, bind_ts=bind_ts, refusal_cutoff_ts=refusal_cutoff_ts, is_auto_origin=is_auto_origin,
-   identity_changed=identity_changed, ignore_pre_turn_binds=ignore_pre_turn_binds, skip_watermark_only=skip_watermark_only,
-   deadline=deadline,)
+   identity_changed=identity_changed, ignore_pre_turn_binds=ignore_pre_turn_binds, skip_watermark_only=skip_watermark_only, deadline=deadline,)
  elif host == "agy":
   collected = collect_agy_commands(payload, clean_state, slot=slot, target_agent_uuid=agent_uuid,
    target_client_session_id=client_session_id, bind_ts=bind_ts, refusal_cutoff_ts=refusal_cutoff_ts, is_auto_origin=is_auto_origin,
-   identity_changed=identity_changed, ignore_pre_turn_binds=ignore_pre_turn_binds, skip_watermark_only=skip_watermark_only,
-   deadline=deadline,)
+   identity_changed=identity_changed, ignore_pre_turn_binds=ignore_pre_turn_binds, skip_watermark_only=skip_watermark_only, deadline=deadline,)
  else:
   return None
  if collected is None:
@@ -5261,14 +5199,13 @@ def _collect_and_classify_unlocked(payload: Mapping[str, Any], slot: str, *, sta
  if skip_watermark_only:
   prior_pt = (clean_state.get("pending_tasks") if isinstance(clean_state.get("pending_tasks"), Mapping) else {})
   if isinstance(next_state.get("pending_tasks"), dict):
-   next_state["pending_tasks"] = {k: dict(prior_pt[k]) for k in next_state["pending_tasks"]
-    if k in prior_pt and isinstance(prior_pt[k], Mapping)}
+   next_state["pending_tasks"] = {k: dict(prior_pt[k]) for k in next_state["pending_tasks"] if k in prior_pt and isinstance(prior_pt[k], Mapping)}
   next_state["slot_hash"] = slot_digest
   next_state["identity_hash"] = identity_digest
   next_state["logged_post_failures"] = logged_post_failures
   next_state["updated_at"] = time.time()
   return {"next_state": next_state}
- ledger_scope = f"{host}:{slot}:{agent_uuid}:{client_session_id}:{bind_tag}"
+ ledger_scope = f"{host}:{eff_slot}:{agent_uuid}:{client_session_id}:{bind_tag}"
  analysis_root = _analysis_dir(home)
  ledger_path = _resolution_ledger_path(analysis_root, ledger_scope)
  initial_ledger = _load_resolution_ledger(ledger_path, now=None)
@@ -5403,8 +5340,7 @@ def build_outcome_body(*, agent_uuid: str, client_session_id: str, host: str, ve
   "verification_source": "external_signal", "detail": {"runner": verdict.get("runner"), "passed": verdict.get("passed"),
    "failed": verdict.get("failed"), "errors": verdict.get("errors"), "failure_kind": verdict.get("kind"),
    "targets": list(verdict.get("targets") or []), "tree_modified_in_command": bool(verdict.get("tree_modified_in_command")),
-   "resolved_after_s": verdict.get("resolved_after_s"), "classifier": CLASSIFIER_VERSION, "host_family": host,
-   "evidence_channel": "host_transcript",},}
+   "resolved_after_s": verdict.get("resolved_after_s"), "classifier": CLASSIFIER_VERSION, "host_family": host, "evidence_channel": "host_transcript",},}
 def _sender_accepts_timeout(fn: Callable[..., Any]) -> bool:
  try:
   sig = inspect.signature(fn)
@@ -5413,8 +5349,7 @@ def _sender_accepts_timeout(fn: Callable[..., Any]) -> bool:
  return "timeout" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
 def _disabled_marker_path(c_path: Path) -> Path:
  return c_path.parent / f"{c_path.name}.disabled"
-def _probe_disabled_transcript_fingerprint(payload: Mapping[str, Any], *, slot: str, host: str, home: Path,
-) -> tuple[int, int, int, str] | None:
+def _probe_disabled_transcript_fingerprint(payload: Mapping[str, Any], *, slot: str, host: str, home: Path,) -> tuple[int, int, int, str] | None:
  """Stat and hash the last <=4 KiB of the trusted transcript without cursor lock."""
  fd: int | None = None
  try:
@@ -5580,8 +5515,7 @@ def _unlink_disabled_sidecar_if_complete(c_path: Path, next_state: Mapping[str, 
    m_path.unlink(missing_ok=True)
  except (OSError, ValueError, TimeoutError):
   pass
-def _fold_disabled_sidecar_into_state(c_path: Path, state: Mapping[str, Any] | None, *, slot_hash: str = "",
-) -> tuple[dict[str, Any], str, bool]:
+def _fold_disabled_sidecar_into_state(c_path: Path, state: Mapping[str, Any] | None, *, slot_hash: str = "",) -> tuple[dict[str, Any], str, bool]:
  """Fold any uncommitted `<cursor>.disabled` marker -> ``(merged_state, marker_id, sidecar_error)``."""
  merged = dict(state or {})
  m_path = _disabled_marker_path(c_path)
@@ -5626,10 +5560,8 @@ def _fold_disabled_sidecar_into_state(c_path: Path, state: Mapping[str, Any] | N
   and not isinstance(m_dev, bool) and isinstance(m_size, int) and not isinstance(m_size, bool) and m_size >= 0)
  prev_known = merged.get("known_turn_ids")
  if isinstance(prev_known, list) and prev_known:
-  dis_tids = ([str(x) for x in merged.get("disabled_turn_ids", []) if isinstance(x, str) and x]
-   if isinstance(merged.get("disabled_turn_ids"), list) else [])
-  exc_tids = ([str(x) for x in merged.get("excluded_turn_ids", []) if isinstance(x, str) and x]
-   if isinstance(merged.get("excluded_turn_ids"), list) else [])
+  dis_tids = ([str(x) for x in merged.get("disabled_turn_ids", []) if isinstance(x, str) and x] if isinstance(merged.get("disabled_turn_ids"), list) else [])
+  exc_tids = ([str(x) for x in merged.get("excluded_turn_ids", []) if isinstance(x, str) and x] if isinstance(merged.get("excluded_turn_ids"), list) else [])
   for ktid in prev_known:
    if isinstance(ktid, str) and ktid:
     _append_bounded_unique(dis_tids, ktid, MAX_EXCLUDED_TURNS)
@@ -5654,8 +5586,7 @@ def _fold_disabled_sidecar_into_state(c_path: Path, state: Mapping[str, Any] | N
   merged["disabled_scan_incomplete"] = True
  prev_inflight = merged.get("active_in_flight_ids")
  if isinstance(prev_inflight, list) and prev_inflight:
-  tainted_list = ([str(x) for x in merged.get("tainted_call_ids", []) if isinstance(x, str) and x]
-   if isinstance(merged.get("tainted_call_ids"), list) else [])
+  tainted_list = ([str(x) for x in merged.get("tainted_call_ids", []) if isinstance(x, str) and x] if isinstance(merged.get("tainted_call_ids"), list) else [])
   for cid in prev_inflight:
    if isinstance(cid, str) and cid:
     _append_bounded_unique(tainted_list, cid, 128)
@@ -5715,7 +5646,8 @@ def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str
   fp = _probe_disabled_transcript_fingerprint(w_payload, slot=slot, host=host, home=resolved_home)
   _write_disabled_sidecar(w_path, fp)
   w_wait = max(0.05, min(_lock_timeout_s(), MAX_LOCK_WAIT_S, deadline - time.monotonic()))
-  slot_digest_for_sidecar = _slot_hash(f"{host}:{slot}")
+  eff_w_slot = _canonical_cursor_slot(slot, host)
+  slot_digest_for_sidecar = _slot_hash(f"{host}:{eff_w_slot}")
   try:
    with _state_lock(w_path, timeout_s=w_wait):
     w_state, w_marker_id, w_sc_err = _fold_disabled_sidecar_into_state(w_path, _read_state(w_path), slot_hash=slot_digest_for_sidecar,)
@@ -5752,7 +5684,8 @@ def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str
   return "skip_session_mismatch"
  path = cursor_path(resolved_home, slot, host)
  lock_wait = max(0.05, min(_lock_timeout_s(), MAX_LOCK_WAIT_S, deadline - time.monotonic()))
- slot_digest_main = _slot_hash(f"{host}:{slot}")
+ eff_main_slot = _canonical_cursor_slot(slot, host)
+ slot_digest_main = _slot_hash(f"{host}:{eff_main_slot}")
  try:
   with _state_lock(path, timeout_s=lock_wait):
    state, consumed_marker_id, sidecar_err = _fold_disabled_sidecar_into_state(path, _read_state(path), slot_hash=slot_digest_main,)
@@ -5807,8 +5740,7 @@ def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str
     if r_idx is not None:
      unposted = to_post[r_idx:]
      if unposted:
-      earliest_unposted, _ev = min(unposted, key=lambda pair: int(pair[0]["cursor_start"]) if isinstance(pair[0].get("cursor_start"), int)
-       else 0,)
+      earliest_unposted, _ev = min(unposted, key=lambda pair: int(pair[0]["cursor_start"]) if isinstance(pair[0].get("cursor_start"), int) else 0,)
       if isinstance(earliest_unposted.get("pre_binding_state"), Mapping):
        st.update(dict(earliest_unposted["pre_binding_state"]))
      unposted_keys = {str(rem_inv[kf]) for rem_inv, _rv in unposted for kf in ("call_key", "extra_call_key") if rem_inv.get(kf)}
@@ -5834,8 +5766,7 @@ def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str
     for idx, (inv, verdict) in enumerate(to_post):
      rollback_from_idx = idx
      scope_keys = list(verdict.pop("_scope_keys", None) or [])
-     cur_ok, _cur_bts, cur_btag, cur_gen = _slot_home_binding_metadata(home=resolved_home, slot=slot, agent_uuid=agent_uuid,
-      client_session_id=client_session_id,)
+     cur_ok, _cur_bts, cur_btag, cur_gen = _slot_home_binding_metadata(home=resolved_home, slot=slot, agent_uuid=agent_uuid, client_session_id=client_session_id,)
      if (not cur_ok or cur_btag != plan["bind_tag"] or cur_gen != plan["home_cache_gen"]):
       stale_mid_delivery = True
       if emitted > 0:
@@ -5856,8 +5787,7 @@ def run(payload_text: str, *, agent_uuid: str, client_session_id: str, slot: str
         _append_withheld_ledger(home=resolved_home, agent_uuid=agent_uuid, host=host, verdict=b_verdict, now=rem_inv.get("ts"),)
       failed_posts += len(to_post) - idx
       break
-     cand_ledger, resolved_s = _apply_ledger_transition(committed_ledger, emit_type=verdict["emit"], scope_keys=scope_keys,
-      now=inv.get("ts"),)
+     cand_ledger, resolved_s = _apply_ledger_transition(committed_ledger, emit_type=verdict["emit"], scope_keys=scope_keys, now=inv.get("ts"),)
      verdict["resolved_after_s"] = resolved_s
      body = build_outcome_body(agent_uuid=agent_uuid, client_session_id=client_session_id, host=host, verdict=verdict,)
      post_idx_rollback: int | None = ((idx + 1) if (idx + 1 < len(to_post)) else None)
