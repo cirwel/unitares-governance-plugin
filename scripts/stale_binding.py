@@ -49,7 +49,11 @@ if _SCRIPTS_DIR not in sys.path:
 
 from _session_cache_io import update_session_cache  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
-from governance_tool_name import governance_tool_suffix, parse_mcp_tool_name  # noqa: E402
+from governance_tool_name import (  # noqa: E402
+    governance_server_aliases,
+    governance_tool_suffix,
+    parse_mcp_tool_name,
+)
 from session_cache import (  # noqa: E402
     CACHE_DIR,
     _cache_path,
@@ -175,7 +179,18 @@ def canonical_inner_tool_name(value: object) -> str:
         raise InvalidCallArgumentsError("tool_name is not a string")
     stripped = value.strip()
     parsed = parse_mcp_tool_name(stripped)
-    name = (parsed[1] if parsed else stripped).casefold()
+    if parsed:
+        name = parsed[1].casefold()
+    else:
+        lower_s = stripped.casefold()
+        name = lower_s
+        if lower_s.startswith("mcp_"):
+            rest = lower_s[4:]
+            for alias in sorted(governance_server_aliases("agy"), key=len, reverse=True):
+                prefix = f"{alias}_"
+                if rest.startswith(prefix) and len(rest) > len(prefix):
+                    name = rest[len(prefix):]
+                    break
     if name.startswith(UPSTREAM_NAME_PREFIX):
         name = name[len(UPSTREAM_NAME_PREFIX):]
     if not name or name.startswith("mcp_") or name != name.strip() or len(name) > 100:

@@ -101,8 +101,8 @@ def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
         filename = CACHE_FILES[kind]
     except KeyError as exc:
         raise ValueError(f"unknown cache kind: {kind}") from exc
-    # Only the session cache is slot-scoped — milestone accumulator is
-    # workspace-level (per the auto-checkin design).
+        # Only the session cache is slot-scoped — milestone accumulator is
+        # workspace-level (per the auto-checkin design).
     safe_slot = _slot_suffix(slot) if kind == "session" else ""
     if safe_slot:
         stem, _, ext = filename.rpartition(".")
@@ -362,33 +362,57 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal payload, result_code
-        prev_uuid=str(existing.get("uuid")or "").strip();prev_csid=str(existing.get("client_session_id")or "").strip();prev_bound_at=existing.get("bound_at");prev_inactive=bool(existing.get("prior_process")is True);prev_hsid=str(existing.get("host_session_id")or "").strip();prev_slot=str(existing.get("slot")or "").strip();req_slot=(slot or "").strip();incoming_has_bound_at="bound_at" in payload;incoming_has_hsid="host_session_id" in payload;incoming_hsid=str(payload.get("host_session_id")or "").strip();has_legacy_slot_collision=bool(not prev_hsid and prev_slot and req_slot and prev_slot!=req_slot and _slot_filename(prev_slot)==_slot_filename(req_slot));has_owner_collision=bool((prev_hsid and incoming_hsid and incoming_hsid!=prev_hsid)or has_legacy_slot_collision)
+        prev_uuid=str(existing.get("uuid")or "").strip()
+        prev_csid=str(existing.get("client_session_id")or "").strip()
+        prev_bound_at=existing.get("bound_at")
+        prev_inactive=bool(existing.get("prior_process")is True)
+        prev_hsid=str(existing.get("host_session_id")or "").strip()
+        prev_slot=str(existing.get("slot")or "").strip()
+        req_slot=(slot or "").strip()
+        incoming_has_bound_at="bound_at" in payload
+        incoming_has_hsid="host_session_id" in payload
+        incoming_hsid=str(payload.get("host_session_id")or "").strip()
+        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and req_slot and prev_slot!=req_slot and _slot_filename(prev_slot)==_slot_filename(req_slot))
+        has_owner_collision=bool((prev_hsid and incoming_hsid and incoming_hsid!=prev_hsid)or has_legacy_slot_collision)
         if(args.merge and has_owner_collision and not prev_inactive and prev_uuid and prev_csid):
-         slot_is_idle=False;check_slot=prev_slot or req_slot
-         if check_slot:
-          try:
-           from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;proof_p=resolve_proof_session_file(check_slot)
-           if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):
-            slot_is_idle=True
-          except Exception:
-           slot_is_idle=False
-         if not slot_is_idle:
-          owner_label=prev_hsid or prev_slot;print(f"session_cache.py: refusing merge onto slot {slot!r} owned by " f"active conversation {owner_label!r}",file=sys.stderr,);result_code=4;return None
+            slot_is_idle=False
+            check_slot=prev_slot or req_slot
+            if check_slot:
+                try:
+                    from _session_lookup import resolve_proof_session_file
+                    from binding_activity import is_idle
+                    proof_p=resolve_proof_session_file(check_slot)
+                    if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):
+                        slot_is_idle=True
+                except Exception:
+                    slot_is_idle=False
+            if not slot_is_idle:
+                owner_label=prev_hsid or prev_slot
+                print(f"session_cache.py: refusing merge onto slot {slot!r} owned by " f"active conversation {owner_label!r}",file=sys.stderr,)
+                result_code=4
+                return None
         if args.merge:
             if has_owner_collision:
-             existing={};prev_uuid="";prev_csid="";prev_bound_at=None;prev_inactive=False;prev_hsid="";prev_slot=""
-            new_u_probe=str(payload.get("uuid")or "").strip();new_c_probe=str(payload.get("client_session_id")or "").strip()
+                existing={}
+                prev_uuid=""
+                prev_csid=""
+                prev_bound_at=None
+                prev_inactive=False
+                prev_hsid=""
+                prev_slot=""
+            new_u_probe=str(payload.get("uuid")or "").strip()
+            new_c_probe=str(payload.get("client_session_id")or "").strip()
             if(not incoming_has_hsid and prev_hsid and((new_u_probe and new_u_probe!=prev_uuid)or(new_c_probe and new_c_probe!=prev_csid))):
-             existing.pop("host_session_id",None)
-            # Auto-migrate v1 legacy tokens during merge: a pre-existing
-            # slot file from before S11/S20 may carry a real continuity_token
-            # at rest. Without this strip, the token-rejection check below
-            # would fire on every merge against such a cache and brick
-            # callers like the post-edit auto-checkin stamp (errors swallowed
-            # via `|| true`). The strip is one-way: we never re-introduce a
-            # legacy token; we only let new writes (whose own continuity_token
-            # is checked below) succeed. Stderr breadcrumb keeps the
-            # migration legible per axiom #14.
+                existing.pop("host_session_id",None)
+                # Auto-migrate v1 legacy tokens during merge: a pre-existing
+                # slot file from before S11/S20 may carry a real continuity_token
+                # at rest. Without this strip, the token-rejection check below
+                # would fire on every merge against such a cache and brick
+                # callers like the post-edit auto-checkin stamp (errors swallowed
+                # via `|| true`). The strip is one-way: we never re-introduce a
+                # legacy token; we only let new writes (whose own continuity_token
+                # is checked below) succeed. Stderr breadcrumb keeps the
+                # migration legible per axiom #14.
             stale_token = existing.get("continuity_token")
             if isinstance(stale_token, str) and stale_token.strip():
                 existing.pop("continuity_token", None)
@@ -430,12 +454,17 @@ def cmd_set(args: argparse.Namespace) -> int:
             return None
 
         if args.stamp:
-            now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or "").strip();new_csid=str(payload.get("client_session_id")or "").strip();identity_changed=bool((new_uuid and new_uuid!=prev_uuid)or(new_csid and new_csid!=prev_csid));restored_from_inactive=bool(prev_inactive and payload.get("prior_process")is not True)
+            now_iso=datetime.now(timezone.utc).isoformat()
+            payload["updated_at"]=now_iso
+            new_uuid=str(payload.get("uuid")or "").strip()
+            new_csid=str(payload.get("client_session_id")or "").strip()
+            identity_changed=bool((new_uuid and new_uuid!=prev_uuid)or(new_csid and new_csid!=prev_csid))
+            restored_from_inactive=bool(prev_inactive and payload.get("prior_process")is not True)
             if not incoming_has_bound_at:
-             if identity_changed or restored_from_inactive:
-              payload["bound_at"]=now_iso
-             elif isinstance(prev_bound_at,str)and prev_bound_at.strip():
-              payload["bound_at"]=prev_bound_at
+                if identity_changed or restored_from_inactive:
+                    payload["bound_at"]=now_iso
+                elif isinstance(prev_bound_at,str)and prev_bound_at.strip():
+                    payload["bound_at"]=prev_bound_at
         return payload
 
     def mirror_error(home_path: Path, exc: Exception) -> None:
@@ -489,46 +518,66 @@ def cmd_clear(args: argparse.Namespace) -> int:
             path.unlink(missing_ok=True)
         return 0
 
-    home_dir=Path.home();home_path=_cache_path("session",home_dir,slot)if slot else None;raw_slot=slot.strip()if isinstance(slot,str)else "";safe_slot=_slot_suffix(raw_slot)if raw_slot else "";prev_hsid="";prev_slot_field=""
+    home_dir = Path.home()
+    home_path = _cache_path("session", home_dir, slot) if slot else None
+    raw_slot = slot.strip() if isinstance(slot, str) else ""
+    safe_slot = _slot_suffix(raw_slot) if raw_slot else ""
+    prev_hsid = ""
+    prev_slot_field = ""
     if raw_slot and safe_slot:
-     for cand_p in(home_path,path):
-      if cand_p is not None and cand_p.exists():
-       rec=_read_json(cand_p);rec_hsid=str(rec.get("host_session_id")or "").strip();rec_slot=str(rec.get("slot")or "").strip()
-       if rec_hsid and _slot_suffix(rec_hsid)==safe_slot:
-        prev_hsid=rec_hsid;prev_slot_field=rec_slot;break
-       if rec_slot and _slot_suffix(rec_slot)==safe_slot and not prev_slot_field:
-        prev_slot_field=rec_slot
-    clear_session_cache(path, home_path=home_path)
+        auth_cand = home_path if (home_path is not None and home_path.exists()) else (path if path.exists() else None)
+        if auth_cand is not None:
+            rec = _read_json(auth_cand)
+            rec_hsid = str(rec.get("host_session_id") or "").strip()
+            rec_slot = str(rec.get("slot") or "").strip()
+            if rec_hsid and _slot_suffix(rec_hsid) == safe_slot:
+                prev_hsid = rec_hsid
+                prev_slot_field = rec_slot
+            elif rec_slot and _slot_suffix(rec_slot) == safe_slot:
+                prev_slot_field = rec_slot
+    cache_owner_conflict = bool(
+        raw_slot
+        and safe_slot
+        and (
+            (prev_hsid and prev_hsid != raw_slot)
+            or (not prev_hsid and prev_slot_field and prev_slot_field != raw_slot)
+        )
+    )
+    if not cache_owner_conflict:
+        clear_session_cache(path, home_path=home_path)
     if raw_slot and safe_slot:
-     cfg_outcomes=os.environ.get("UNITARES_TEST_OUTCOMES_DIR");outcomes_root=(Path(cfg_outcomes).expanduser().resolve()if cfg_outcomes else home_dir/CACHE_DIR/"test-outcomes");existing_owner=prev_hsid or prev_slot_field
-     if raw_slot!=safe_slot:
-      target_keys={raw_slot}
-     elif prev_hsid:
-      target_keys={prev_hsid}
-     elif prev_slot_field and _slot_suffix(prev_slot_field)==safe_slot:
-      target_keys={prev_slot_field}
-     else:
-      target_keys={safe_slot}
-     if not existing_owner or existing_owner in target_keys:
-      try:
-       (home_dir/CACHE_DIR/f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
-      except OSError:
-       pass
-     for cand_s in target_keys:
-      cand_safe=_slot_suffix(cand_s)
-      if cand_safe:
-       inj_digest=hashlib.sha256(cand_s.encode("utf-8")).hexdigest()[:16]
-       try:
-        (home_dir/CACHE_DIR/"agy-pretool-inject"/f"inj-{cand_safe}-{inj_digest}.json").unlink(missing_ok=True)
-       except OSError:
-        pass
-      for host_tag in("codex","agy"):
-       c_digest=hashlib.sha256(f"{host_tag}:{cand_s}".encode("utf-8")).hexdigest()[:32]
-       for c_name in(f"cursor-{c_digest}.json",f"cursor-{c_digest}.json.disabled"):
-        try:
-         (outcomes_root/c_name).unlink(missing_ok=True)
-        except OSError:
-         pass
+        cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
+        outcomes_root = (
+            Path(cfg_outcomes).expanduser().resolve()
+            if cfg_outcomes
+            else home_dir / CACHE_DIR / "test-outcomes"
+        )
+        target_keys = {raw_slot}
+        if not cache_owner_conflict:
+            try:
+                (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+        for cand_s in target_keys:
+            cand_safe = _slot_suffix(cand_s)
+            if cand_safe:
+                inj_digest = hashlib.sha256(cand_s.encode("utf-8")).hexdigest()[:16]
+                try:
+                    (
+                        home_dir
+                        / CACHE_DIR
+                        / "agy-pretool-inject"
+                        / f"inj-{cand_safe}-{inj_digest}.json"
+                    ).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            for host_tag in ("codex", "agy"):
+                c_digest = hashlib.sha256(f"{host_tag}:{cand_s}".encode("utf-8")).hexdigest()[:32]
+                for c_name in (f"cursor-{c_digest}.json", f"cursor-{c_digest}.json.disabled"):
+                    try:
+                        (outcomes_root / c_name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
     return 0
 
 
@@ -583,11 +632,11 @@ def list_session_slots(workspace: Path | str | None = None) -> list[dict[str, An
                 "updated_at": data.get("updated_at"),
                 "path": str(path),
             })
-    # Sort by parsed UTC datetime, not raw ISO string. Mixed-offset
-    # timestamps (e.g., +05:30 vs +00:00) sort incorrectly by string
-    # comparison even though Python's `fromisoformat` normalizes them.
-    # Entries that fail to parse or claim timestamps far in the future
-    # fall back to _MIN_UTC under reverse=True so they don't displace real entries.
+            # Sort by parsed UTC datetime, not raw ISO string. Mixed-offset
+            # timestamps (e.g., +05:30 vs +00:00) sort incorrectly by string
+            # comparison even though Python's `fromisoformat` normalizes them.
+            # Entries that fail to parse or claim timestamps far in the future
+            # fall back to _MIN_UTC under reverse=True so they don't displace real entries.
     _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
     future_ceiling = datetime.now(timezone.utc) + timedelta(minutes=5)
 
@@ -634,10 +683,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-# Per-workspace cap on how many distinct file paths we remember in the
-# milestone accumulator. The accumulator exists so auto-checkin can report a
-# concrete file list; beyond ~20 entries the summary becomes noise and the
-# cache starts growing unbounded in long-running sessions.
+    # Per-workspace cap on how many distinct file paths we remember in the
+    # milestone accumulator. The accumulator exists so auto-checkin can report a
+    # concrete file list; beyond ~20 entries the summary becomes noise and the
+    # cache starts growing unbounded in long-running sessions.
 MILESTONE_FILE_CAP = 20
 
 
