@@ -3194,12 +3194,21 @@ def _inspect_current_turn_agy_onboards_internal(
     turn_subagent_uuids:set[str]=set()
     turn_subagent_csids:set[str]=set()
     turn_subagent_csid_shas:set[str]=set()
+    drv_auth_uuid=""
+    drv_auth_csid=""
     if is_slot_bound_tx and session_id:
         try:
-            from _session_lookup import load_subagent_proof_csid_map
+            from _session_lookup import load_authoritative_session_for_hook,load_subagent_proof_csid_map
+            _drv_rec=load_authoritative_session_for_hook(workspace or Path.cwd(),json.dumps({"conversationId":session_id}))or{}
+            drv_auth_uuid=_strict_str_id(_drv_rec.get("uuid"))
+            drv_auth_csid=_strict_str_id(_drv_rec.get("client_session_id"))
+            _drv_csid_sha=hashlib.sha256(drv_auth_csid.encode("utf-8")).hexdigest()[:32]if drv_auth_csid else ""
             _persisted_sub_map=load_subagent_proof_csid_map(session_id)
-            turn_subagent_csid_shas.update(_persisted_sub_map.keys())
-            turn_subagent_uuids.update(u for u in _persisted_sub_map.values() if u)
+            for _psh,_pu in _persisted_sub_map.items():
+                if(not drv_auth_uuid or _pu!=drv_auth_uuid)and(not _drv_csid_sha or _psh!=_drv_csid_sha):
+                    turn_subagent_csid_shas.add(_psh)
+                    if _pu:
+                        turn_subagent_uuids.add(_pu)
         except Exception:
             pass
     def _has_binding_pending(pm:Mapping[int,Mapping[str,str]],*,include_named_lookup:bool=True)->bool:
@@ -3329,101 +3338,102 @@ def _inspect_current_turn_agy_onboards_internal(
                 if call_meta.get("subagent_mint")=="1":
                     if is_trusted_tx and entry.get("status")not in("RUNNING","ERROR")and not entry.get("error"):
                         _sub_c,_=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid="",allow_bound_identity=False)
-                        if _sub_c is not None and not _sub_c.get("_non_binding"):
+                        if _sub_c is not None and not _sub_c.get("_non_binding")and _sub_c.get("_positive_mint")is True and _sub_c.get("_is_new")is not False and _sub_c.get("_resumed")is not True:
                             _su=_strict_str_id(_sub_c.get("uuid"))
                             _sc=_strict_str_id(_sub_c.get("client_session_id"))
-                            if _su:
+                            _known_drv_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd,_ in candidates))if u}
+                            _known_drv_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd,_ in candidates))if c}
+                            if _su and _sc and _su not in _known_drv_u and _sc not in _known_drv_c:
                                 turn_subagent_uuids.add(_su)
-                            if _sc:
                                 turn_subagent_csids.add(_sc)
                                 turn_subagent_csid_shas.add(hashlib.sha256(_sc.encode("utf-8")).hexdigest()[:32])
-                            if is_slot_bound_tx and session_id and _su and _sc:
-                                try:
-                                    from _session_lookup import record_subagent_session_proof
-                                    record_subagent_session_proof(session_id,_sc,_su)
-                                except Exception:
-                                    pass
-                    continue
-                tool_kind=call_meta.get("tool")
-                is_ro_cand=call_meta.get("readonly_lookup")=="1"
-                is_uuid_ro=call_meta.get("uuid_only_lookup")=="1"
-                needs_slot_bound=tool_kind=="bind_session" or(tool_kind=="identity" and call_meta.get("legacy_identity_resume")!="1")
-                if entry.get("status") == "RUNNING":
-                    if not is_uuid_ro:
-                        batch_discontinuity=True
-                elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
-                    pass
+                                if is_slot_bound_tx and session_id:
+                                    try:
+                                        from _session_lookup import record_subagent_session_proof
+                                        record_subagent_session_proof(session_id,_sc,_su)
+                                    except Exception:
+                                        pass
                 else:
-                    raw_ob_content=str(entry.get("content") or "")
-                    ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(
-                        raw_ob_content,transcript_path_used
-                    )
-                    ob_contradictory=False
-                    if ob_is_spilled and ob_spilled_text is None:
+                    tool_kind=call_meta.get("tool")
+                    is_ro_cand=call_meta.get("readonly_lookup")=="1"
+                    is_uuid_ro=call_meta.get("uuid_only_lookup")=="1"
+                    needs_slot_bound=tool_kind=="bind_session" or(tool_kind=="identity" and call_meta.get("legacy_identity_resume")!="1")
+                    if entry.get("status") == "RUNNING":
                         if not is_uuid_ro:
                             batch_discontinuity=True
-                        candidate=None
+                    elif not is_trusted_tx or (needs_slot_bound and not is_slot_bound_tx):
+                        pass
                     else:
-                        is_trusted_bind=tool_kind=="bind_session" and is_slot_bound_tx
-                        req_csid_ob=(
-                            _strict_str_id(call_meta.get("requested_csid"))
-                            if tool_kind in("bind_session","identity")
-                            else ""
+                        raw_ob_content=str(entry.get("content") or "")
+                        ob_is_spilled, ob_spilled_text = _read_agy_full_spilled_text(
+                            raw_ob_content,transcript_path_used
                         )
-                        fb_csid=req_csid_ob if is_trusted_bind else ""
-                        candidate, ob_contradictory = _extract_onboard_response_from_generic_detailed(
-                            entry,
-                            transcript_path_used,
-                            fallback_csid=fb_csid,
-                            allow_bound_identity=is_trusted_bind,
-                        )
-                        if req_csid_ob and candidate is not None:
-                            cand_c_ob=_strict_str_id(candidate.get("client_session_id"))
-                            if cand_c_ob and cand_c_ob!=req_csid_ob and not(tool_kind=="identity" and _is_proven_identity_csid_canonicalization(_strict_str_id(candidate.get("uuid")),cand_c_ob,server_proven=bool(candidate.get("_server_proven_identity")),positive_mint=bool(candidate.get("_positive_mint")))):
-                                ob_contradictory=True
-                                candidate=None
-                        if ob_contradictory and not is_uuid_ro:
-                            batch_discontinuity=True
-                            saw_contradictory_onboard=True
-                    if is_ro_cand and not (
-                        candidate is not None and candidate.get("_positive_mint") is True
-                    ):
-                        candidate=None
-                    if candidate is not None:
-                        _cu_chk=_strict_str_id(candidate.get("uuid"))
-                        _cc_chk=_strict_str_id(candidate.get("client_session_id"))
-                        _rc_chk=_strict_str_id(call_meta.get("requested_csid"))
-                        if (
-                            (_cu_chk and _cu_chk in turn_subagent_uuids)
-                            or (_cc_chk and (_cc_chk in turn_subagent_csids or hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
-                            or (_rc_chk and (_rc_chk in turn_subagent_csids or hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
+                        ob_contradictory=False
+                        if ob_is_spilled and ob_spilled_text is None:
+                            if not is_uuid_ro:
+                                batch_discontinuity=True
+                            candidate=None
+                        else:
+                            is_trusted_bind=tool_kind=="bind_session" and is_slot_bound_tx
+                            req_csid_ob=(
+                                _strict_str_id(call_meta.get("requested_csid"))
+                                if tool_kind in("bind_session","identity")
+                                else ""
+                            )
+                            fb_csid=req_csid_ob if is_trusted_bind else ""
+                            candidate, ob_contradictory = _extract_onboard_response_from_generic_detailed(
+                                entry,
+                                transcript_path_used,
+                                fallback_csid=fb_csid,
+                                allow_bound_identity=is_trusted_bind,
+                            )
+                            if req_csid_ob and candidate is not None:
+                                cand_c_ob=_strict_str_id(candidate.get("client_session_id"))
+                                if cand_c_ob and cand_c_ob!=req_csid_ob and not(tool_kind=="identity" and _is_proven_identity_csid_canonicalization(_strict_str_id(candidate.get("uuid")),cand_c_ob,server_proven=bool(candidate.get("_server_proven_identity")),positive_mint=bool(candidate.get("_positive_mint")))):
+                                    ob_contradictory=True
+                                    candidate=None
+                            if ob_contradictory and not is_uuid_ro:
+                                batch_discontinuity=True
+                                saw_contradictory_onboard=True
+                        if is_ro_cand and not (
+                            candidate is not None and candidate.get("_positive_mint") is True
                         ):
                             candidate=None
-                    if candidate is not None:
-                        candidate["_trusted_transcript"]=is_trusted_tx
-                        candidate["_slot_bound_transcript"]=is_slot_bound_tx
-                        candidate["_turn_seq"]=turn_seq
-                        candidate["_batch_id"]=planner_batch_id
-                        candidate["_turn_refusal_steps"]=refusal_steps
-                        candidates.append((candidate, call_meta))
-                        active_csid_dirty=True
-                        if (
-                            not candidate.get("_non_binding")
-                            and not candidate.get("_explicitly_unproven")
+                        if candidate is not None:
+                            _cu_chk=_strict_str_id(candidate.get("uuid"))
+                            _cc_chk=_strict_str_id(candidate.get("client_session_id"))
+                            _rc_chk=_strict_str_id(call_meta.get("requested_csid"))
+                            if (
+                                (_cu_chk and _cu_chk in turn_subagent_uuids)
+                                or (_cc_chk and (_cc_chk in turn_subagent_csids or hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
+                                or (_rc_chk and (_rc_chk in turn_subagent_csids or hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
+                            ):
+                                candidate=None
+                        if candidate is not None:
+                            candidate["_trusted_transcript"]=is_trusted_tx
+                            candidate["_slot_bound_transcript"]=is_slot_bound_tx
+                            candidate["_turn_seq"]=turn_seq
+                            candidate["_batch_id"]=planner_batch_id
+                            candidate["_turn_refusal_steps"]=refusal_steps
+                            candidates.append((candidate, call_meta))
+                            active_csid_dirty=True
+                            if (
+                                not candidate.get("_non_binding")
+                                and not candidate.get("_explicitly_unproven")
+                            ):
+                                has_live_slot_so_far=True
+                        elif (
+                            not (ob_is_spilled and ob_spilled_text is None)
+                            and not ob_contradictory
+                            and not is_ro_cand
                         ):
-                            has_live_slot_so_far=True
-                    elif (
-                        not (ob_is_spilled and ob_spilled_text is None)
-                        and not ob_contradictory
-                        and not is_ro_cand
-                    ):
-                        failed_attempts.append(
-                            {
-                                "call_id": call_meta.get("call_id", ""),
-                                "tool": call_meta.get("tool", ""),
-                                "step_index": entry.get("step_index"),
-                            }
-                        )
+                            failed_attempts.append(
+                                {
+                                    "call_id": call_meta.get("call_id", ""),
+                                    "tool": call_meta.get("tool", ""),
+                                    "step_index": entry.get("step_index"),
+                                }
+                            )
                 if not pending_meta and not pending_gov_calls:
                     prev_batch_step = None
             generic_idx += 1

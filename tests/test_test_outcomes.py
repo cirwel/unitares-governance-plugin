@@ -5552,3 +5552,36 @@ def test_round70_live_slot_mint_proofs_multi_rep_identity_and_output_prefix_evid
     fcntl.flock(lfd3,fcntl.LOCK_UN)
     os.close(lfd3)
   assert _run_sc('clear','session',F_WS,str(tmp_path),'--slot',rc_s,env=he).returncode==0 and not rc_cp.exists()
+  rot_s=_s('r73-real-bs')
+  _seed(tmp_path,rot_s,ti)
+  ev_rbs={K_SI:rot_s,K_TU:'tu-rbs',K_TN:'mcp__unitares-governance__bind_session',K_TI:{K_CS:CSID_B},K_TR:{'content':[_txt_blk({'bound':True,K_AU:UUID,'agent_id':'Test_Agent','display_name':'TestAgent'})]}}
+  _run_hook(H_PG,'--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_rbs))
+  _run_hook(H_PI,'--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_rbs))
+  assert _usess(tmp_path,rot_s)[K_CS]==CSID_B
+  assert _dec_host('codex',rot_s,tmp_path,'mcp__unitares-governance__store_finding',{K_CS:CSID_B,'summary':'ok'}) is None
+  assert _cls('pytest tests/test_fl.py -q',tmp_path,P_WS,FAIL1,'1','cdx:r73:fk')['kind']=='failure'
+  mr_s2=_s('r73-mask-ref')
+  ev_mr2={K_SI:mr_s2,K_TU:'tu-mr2',K_TN:CDX_START,K_TI:_fn(),K_TR:{'content':[_txt_blk({'success':True,'status':'ok','raw_governance':{'status':'rebind_refused',K_AU:UUID_B,K_CS:CSID_B}})]}}
+  _run_hook(H_PG,'--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_mr2))
+  _run_hook(H_PI,'--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_mr2))
+  assert not _ucache(tmp_path,mr_s2).exists()
+  ba_s=_u4('e7300001')
+  (bab,bat)=_agy_tr(tmp_path,monkeypatch,ba_s)
+  _agy_app(bat,1,'par',_agy_plan(2,_agy_tc(AGY_START,_fn(reason='subagent'),'sm-p'),_agy_tc(AGY_START,_fn(),'dm-p')),_agy_gen(3,_new_bind(UUID_B,CSID_B),t1),_agy_gen(4,_new_bind(UUID,CSID),t1),*_agy_id_cg(5,_fn(reason='subagent'),'sr-f',{'success':True,'uuid':UUID,K_CS:CSID,'is_new':False,'resumed':True},t2))
+  assert _recover_status(_agy_pay(ba_s,bab),tmp_path,ba_s)==REC_OK and _usess(tmp_path,ba_s)['uuid']==UUID
+  assert sl.lookup_subagent_session_proof(_jd({K_CI:ba_s}),CSID) is None
+  pr_cp=_cpath(tmp_path,'r73-prune-lk','codex')
+  pr_cp.parent.mkdir(parents=True,exist_ok=True)
+  _wt_0600(pr_cp,'{}')
+  old_pr=time.time()-(to.CURSOR_RETENTION_S+3600.0)
+  os.utime(pr_cp,(old_pr,old_pr))
+  lfd4=os.open(str(to._cursor_state_lock_path(pr_cp)),os.O_CREAT|os.O_RDWR,0o600)
+  try:
+    fcntl.flock(lfd4,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    to._prune_stale_cursor_files(pr_cp.parent)
+    assert pr_cp.exists()
+  finally:
+    fcntl.flock(lfd4,fcntl.LOCK_UN)
+    os.close(lfd4)
+  to._prune_stale_cursor_files(pr_cp.parent)
+  assert not pr_cp.exists()

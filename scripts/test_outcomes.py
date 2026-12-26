@@ -1926,7 +1926,7 @@ def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,ex
       result.pop('_scope_keys',None)
       return result
   scope_keys=list(meta['scope_keys'])
-  result['kind']='regression' if is_failed else 'pass'
+  result['kind']='failure' if is_failed else 'pass'
   result['emit']='test_failed' if is_failed else 'test_passed'
   if apply_ledger:
     result.pop('_scope_keys',None)
@@ -4557,10 +4557,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if ob_meta.get('subagent_mint')=='1':
       if ent.get('status') not in {'RUNNING','ERROR'} and(not ent.get('error')):
         sub_m=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)
-        if sub_m is not None and(not sub_m.get('_non_binding')):
+        if sub_m is not None and(not sub_m.get('_non_binding')) and sub_m.get('_positive_mint') is True and sub_m.get('_is_new') is not False and sub_m.get('_resumed') is not True:
           sm_sha=_csid_sha(str(sub_m.get('client_session_id') or ''))
           sm_u=str(sub_m.get('uuid') or '').strip()
-          if sm_sha and sm_u and(not target_agent_uuid or sm_u!=target_agent_uuid) and(not target_client_session_id or sm_sha!=_csid_sha(target_client_session_id)):
+          if sm_sha and sm_u and(not target_agent_uuid or sm_u!=target_agent_uuid) and(not target_client_session_id or sm_sha!=_csid_sha(target_client_session_id)) and(not seen_bound_uuid or not seen_bound_uuid.startswith(f'{sm_u}:')):
             subagent_agy_map[sm_sha]=sm_u
       return True
     if not subagent_agy_map:
@@ -6327,7 +6327,18 @@ def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None)->None:
             continue
           ttl_s=3600.0 if is_tmp else CURSOR_RETENTION_S
           if cur_now-float(st.st_mtime)>=ttl_s:
-            os.unlink(dent.path)
+            if is_tmp:
+              os.unlink(dent.path)
+            else:
+              p_cur=Path(dent.path)
+              lk_cm=_disabled_sidecar_lock(p_cur,timeout_s=0.02) if name.endswith('.disabled') else _state_lock(p_cur,timeout_s=0.02)
+              try:
+                with lk_cm:
+                  st2=os.lstat(p_cur)
+                  if stat.S_ISREG(st2.st_mode) and st2.st_uid==uid and cur_now-float(st2.st_mtime)>=ttl_s:
+                    os.unlink(p_cur)
+              except(TimeoutError,OSError):
+                continue
         except OSError:
           continue
   except OSError:

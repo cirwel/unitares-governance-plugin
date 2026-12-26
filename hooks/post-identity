@@ -376,10 +376,13 @@ def _scan_outer_env(d_env):
         or bool(d_env.get("rebind_refused") or c_env.get("rebind_refused"))
         or isinstance(d_env.get("unbound_reason"), dict)
         or isinstance(c_env.get("unbound_reason"), dict)
-        or bool(str(surf_e.get("resume_rejected_reason") or csurf_e.get("resume_rejected_reason") or "").strip())
-        or st_o in ("unbound", "archived")
-        or str(d_env.get("status") or c_env.get("status") or "").strip().lower() in ("rebind_refused", "duplicate_mint_refused", "refused", "error")
-        or bool(str(d_env.get("error") or c_env.get("error") or d_env.get("error_code") or c_env.get("error_code") or "").strip())
+        or bool(str(surf_e.get("resume_rejected_reason") or "").strip())
+        or bool(str(csurf_e.get("resume_rejected_reason") or "").strip())
+        or st_eo in ("unbound", "archived")
+        or st_ec in ("unbound", "archived")
+        or str(d_env.get("status") or "").strip().lower() in ("rebind_refused", "duplicate_mint_refused", "refused", "error")
+        or str(c_env.get("status") or "").strip().lower() in ("rebind_refused", "duplicate_mint_refused", "refused", "error")
+        or any(bool(str(v or "").strip()) for v in (d_env.get("error"), c_env.get("error"), d_env.get("error_code"), c_env.get("error_code")))
     ):
         _skip("outer_envelope_failed")
     for s_e, k_e in (
@@ -834,8 +837,7 @@ if (
     and (
         _slot_is_server_rejected
         or not _cached_csid
-        or (_req_csid == _cached_csid)
-        or (bool(_req_csid) and _server_proven_identity)
+        or bool(_req_csid)
     )
 ):
     _resolved_csid = _req_csid
