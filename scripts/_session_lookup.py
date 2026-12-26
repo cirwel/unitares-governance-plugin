@@ -449,17 +449,13 @@ def _raw_nonconflicting_hook_slot(stdin_payload:str)->str:
 
 def _envelope_dict_failed(d:dict[str,Any])->bool:
     surf=d.get('surface_context') if isinstance(d.get('surface_context'),dict) else {}
-    summ=d.get('state_summary') if isinstance(d.get('state_summary'),dict) else {}
-    if d.get('isError') is True or d.get('is_error') is True or d.get('success') is False or(d.get('refused') is True) or(d.get('resume_failed') is True) or('Err' in d) or d.get('credentials_withheld') or d.get('archived') or d.get('lineage_rejected') or(d.get('bound') is False) or(d.get('rebound') is False) or d.get('rebind_refused') or isinstance(d.get('unbound_reason'),dict) or bool(str(surf.get('resume_rejected_reason') or '').strip()):
+    if d.get('isError') is True or d.get('is_error') is True or d.get('success') is False or(d.get('refused') is True) or(d.get('resume_failed') is True) or('Err' in d) or d.get('credentials_withheld') or d.get('archived') or(d.get('bound') is False) or(d.get('rebound') is False) or d.get('rebind_refused') or isinstance(d.get('unbound_reason'),dict) or bool(str(surf.get('resume_rejected_reason') or '').strip()):
         return True
     if str(d.get('identity_status') or '').strip().lower() in('unbound','archived'):
         return True
     if str(d.get('status') or '').strip().lower() in('rebind_refused','duplicate_mint_refused','refused','error'):
         return True
-    if str(d.get('error') or d.get('error_code') or d.get('lineage_error') or '').strip():
-        return True
-    lin_st=str(d.get('lineage_state') or summ.get('lineage_state') or d.get('lineage_disposition') or '').strip().lower()
-    return lin_st.startswith('rejected') or lin_st in('denied','invalid','failed','error')
+    return bool(str(d.get('error') or d.get('error_code') or d.get('lineage_error') or '').strip())
 
 def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
     """Return ``(client_session_id, uuid)`` from a positive subagent mint response."""
@@ -582,8 +578,9 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
         if not isinstance(k,str) or len(k)!=32 or(not isinstance(rec,dict)):
             continue
         ts_v,u_v=(rec.get('ts'),rec.get('uuid'))
+        k_v='co_resident' if rec.get('kind')=='co_resident' else 'child'
         if isinstance(ts_v,(int,float)) and(not isinstance(ts_v,bool)) and(-5.0<=now-float(ts_v)<_SUBAGENT_PROOF_TTL_S) and isinstance(u_v,str) and u_v.strip():
-            out[k]={'ts':float(ts_v),'uuid':u_v.strip()}
+            out[k]={'ts':float(ts_v),'uuid':u_v.strip(),'kind':k_v}
     return out
 
 def _acquire_subagent_lock(lock_path:Path,timeout_s:float=0.5)->Optional[int]:
@@ -701,10 +698,11 @@ def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
     except OSError:
         return
 
-def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:str)->bool:
-    """Record a hashed ``spawn_reason='subagent'`` proof for shared-``session_id`` calls."""
+def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
+    """Record a hashed live-slot child or co-resident mint proof for shared-``session_id`` calls."""
     csid_clean=(client_session_id or '').strip()
     uuid_clean=(agent_uuid or '').strip()
+    norm_kind='co_resident' if kind=='co_resident' else 'child'
     path=_subagent_proof_ledger_path(raw_slot)
     if path is None or not csid_clean or(not uuid_clean):
         return False
@@ -724,7 +722,7 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         if lock_fd is None:
             return False
         entries=_load_subagent_proof_entries(path,now)
-        entries[csid_sha]={'ts':now,'uuid':uuid_clean}
+        entries[csid_sha]={'ts':now,'uuid':uuid_clean,'kind':norm_kind}
         ok=_write_subagent_proof_entries_unlocked(path,entries)
     except OSError:
         return False
@@ -735,59 +733,72 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
     return ok
 
 def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
-    """Return recorded subagent ``uuid`` if ``client_session_id`` was minted on this exact slot."""
+    """Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot."""
     csid_clean=(client_session_id or '').strip()
     path=_subagent_proof_ledger_path(_raw_nonconflicting_hook_slot(stdin_payload))
-    if path is None or not csid_clean:
+    if path is None or not csid_clean or(not path.parent.exists()) or path.parent.is_symlink():
         return None
     digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
-    now=time.time()
-    entries=_load_subagent_proof_entries(path,now)
-    rec=entries.get(digest)
-    if not rec:
-        return None
-    found_uuid=str(rec['uuid'])
     lock_fd:Optional[int]=None
     try:
-        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=0.1)
-        if lock_fd is not None:
-            cur=_load_subagent_proof_entries(path,now)
-            if digest in cur and str(cur[digest].get('uuid') or '')==found_uuid:
-                cur[digest]={'ts':now,'uuid':found_uuid}
-                _write_subagent_proof_entries_unlocked(path,cur)
+        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=0.5)
+        if lock_fd is None:
+            return None
+        now=time.time()
+        cur=_load_subagent_proof_entries(path,now)
+        rec=cur.get(digest)
+        if not rec:
+            return None
+        found_uuid=str(rec.get('uuid') or '').strip()
+        if not found_uuid:
+            return None
+        cur[digest]={'ts':now,'uuid':found_uuid,'kind':'co_resident' if rec.get('kind')=='co_resident' else 'child'}
+        _write_subagent_proof_entries_unlocked(path,cur)
+        return found_uuid
     except OSError:
-        pass
+        return None
     finally:
         _release_subagent_lock(lock_fd)
-    return found_uuid
 
 def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:
-    """Return active ``{csid_sha32: recorded_uuid}`` proofs minted as subagents on ``raw_slot``."""
+    """Return active ``{csid_sha32: recorded_uuid}`` child proofs minted on ``raw_slot``."""
     path=_subagent_proof_ledger_path(raw_slot,home=home)
     if path is None:
         return {}
-    return {k:str(v['uuid']) for(k,v) in _load_subagent_proof_entries(path,time.time()).items()}
+    return {k:str(v['uuid']) for(k,v) in _load_subagent_proof_entries(path,time.time()).items() if v.get('kind','child')=='child'}
 
 def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:
     """Return active 32-hex ``client_session_id`` digests minted as subagents on ``raw_slot``."""
     return set(load_subagent_proof_csid_map(raw_slot,home=home).keys())
 
-def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->None:
+def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool:
     """Remove ``raw_slot`` subagent proofs while holding the persistent ``.lock`` sidecar."""
     path=_subagent_proof_ledger_path(raw_slot,home=home)
-    if path is None or not path.parent.is_dir() or path.parent.is_symlink():
-        return
+    if path is None:
+        return True
+    parent=path.parent
+    try:
+        pst=os.lstat(parent)
+    except(FileNotFoundError,NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    if stat.S_ISLNK(pst.st_mode) or(not stat.S_ISDIR(pst.st_mode)):
+        return False
     lock_fd:Optional[int]=None
     try:
-        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'))
+        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=2.0)
         if lock_fd is None:
-            return
+            return False
         path.unlink(missing_ok=True)
+        if os.path.lexists(path):
+            return False
     except OSError:
-        return
+        return False
     finally:
         _release_subagent_lock(lock_fd)
-    _prune_stale_subagent_proof_files(path.parent,time.time())
+    _prune_stale_subagent_proof_files(parent,time.time())
+    return True
 
 
 def _cli() -> int:

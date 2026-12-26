@@ -164,6 +164,24 @@ def _insp_agy(payload,**kw):
     return she._inspect_current_turn_agy_onboards_internal(payload,**kw)
 
 def _rec_inj(slot:str,call_id:str,tool:str='sync_state',csid:str=CSID,**kw):
+    if 'turn_fp' not in kw and 'last_step' not in kw and call_id:
+        app_d=os.environ.get('ANTIGRAVITY_APP_DATA_DIR','')
+        tp=Path(app_d)/'brain'/slot/'.system_generated'/'logs'/'transcript.jsonl' if app_d else None
+        if tp is not None and tp.is_file():
+            raw_ls=tp.read_bytes().splitlines()
+            tfp=she._compute_agy_turn_fp_from_lines(raw_ls,truncated_at_start=False,transcript_path=str(tp))
+            if tfp:
+                kw['turn_fp']=tfp
+            for r_ln in reversed(raw_ls):
+                try:
+                    ent=json.loads(r_ln)
+                except Exception:
+                    continue
+                if isinstance(ent,dict) and ent.get('type')=='PLANNER_RESPONSE' and isinstance(ent.get('step_index'),int):
+                    tcs=ent.get('tool_calls') or[]
+                    if any(isinstance(tc,dict) and(tc.get('id')==call_id or tc.get('toolUseId')==call_id) for tc in tcs):
+                        kw['last_step']=ent['step_index']
+                        break
     return she.record_agy_pretool_injection(slot,call_id=call_id,tool=tool,csid=csid,**kw)
 
 def _cdx_cmd(call_id:str,command,thread_id:str=SLOT,timestamp:str|None=None,*,turn_id:str|None=None,status:str='completed',code:int|None=0,output:str=PASS1)->dict:
@@ -3683,7 +3701,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path,monkeypa
     bl=_p_ts(tl)
     assert bl is not None
     (s12,s4)=_agy_tr(tmp_path,monkeypatch,ss)
-    _rec_inj(ss,'s-early')
+    _rec_inj(ss,'s-early',last_step=2)
     _agy_app(s4,1,'subsec',*_agy_sync_cg(2,{},'s-early',_dead_bind(),te),*_agy_pyt(4,'subsec_agy','c-ok',t5))
     sa=_col_agb(s12,ss,bind_ts=bl,refusal_cutoff_ts=bl)
     assert sa is not None and[x['command']['targets'] for x in sa[0]]==_t('subsec_agy')
@@ -3840,7 +3858,7 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path,monkey
     assert _run_ob(tmp_path,cs,name='a',mtype='antigravity',harness='agy',host_session_id=cu)['status']=='slot_collision'
     eu=_s('r44-uuid-only-bind')
     (ev_b,ev_t)=_agy_tr(tmp_path,monkeypatch,eu)
-    _rec_inj(eu,'s-ev')
+    _rec_inj(eu,'s-ev',last_step=2)
     _agy_app(ev_t,1,'ev',*_agy_sync_cg(2,{},'s-ev',rj,t4),*_agy_bind_cg(4,{},'bs-u',_bound_ok(),t5),*_agy_pyt(6,'after_uuid_only','c-ev',t5))
     ec=_col_agb(ev_b,eu,bind_ts=_p_ts(ti))
     assert ec is not None and ec[1]['foreign_tainted'] is True and(ec[0]==[])
@@ -5331,7 +5349,7 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
     _setenv(monkeypatch,'UNITARES_OPERATOR_TOKEN','op-token')
     rb_s=_u4('e6900001')
     (rbb,rbt)=_agy_boot(tmp_path,monkeypatch,rb_s,ti,extra=_hs(rb_s))
-    _rec_inj(rb_s,'sy-rb1')
+    _rec_inj(rb_s,'sy-rb1',last_step=1)
     _agy_app(rbt,0,'rb',_agy_plan(1,_agy_tc(AGY_BIND,_cs()),_agy_tc(AGY_SYNC,{'response_text':'x'},cid='sy-rb1')),_agy_gen(2,_jd({'success':True,'uuid':UUID,'bound':True}),t23),_agy_gen(3,_jd(_dead_bind()),t24))
     _agy_rec_eq(rb_s,rbb,tmp_path,'committed')
     assert _usess(tmp_path,rb_s).get('prior_process') is True and _usess(tmp_path,rb_s).get('prior_process_reason')==SRV_REJ
@@ -5379,3 +5397,79 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
     os.utime(lk_fp,(old_ck,old_ck))
     to._prune_stale_cursor_files(lk_cp.parent)
     assert not lk_cp.exists() and lk_fp.exists()
+
+def test_round70_live_slot_mint_proofs_multi_rep_identity_and_output_prefix_evidence(tmp_path:Path,monkeypatch:pytest.MonkeyPatch)->None:
+    _env_cd(tmp_path,monkeypatch)
+    (_nd,ti,t1,t2,t3)=_times(60,45,30,15)
+    he=_henv(tmp_path)
+    assert sl.extract_subagent_mint_proof({'content':[_txt_blk({'success':True,'agent_uuid':UUID_B,'client_session_id':CSID_B,'is_new':True,'lineage_state':'rejected_cross_role'})]})==(CSID_B,UUID_B)
+    for idx_m,(sr_m,exp_child) in enumerate([('dispatch',True),('dialectic_reviewer',True),('explicit',False),('compaction',False),(None,False)]):
+        ms=_s(f'r70-mint-{idx_m}')
+        _seed(tmp_path,ms,ti)
+        mu=_u4(f'f700000{idx_m}')
+        mc=f'agent-r70-{idx_m}'
+        minp=_fn(UUID) if sr_m is None else _fn(UUID,sr_m)
+        ev_m={'session_id':ms,'tool_use_id':f'tu-r70-{idx_m}','tool_name':CDX_START,'tool_input':minp,'tool_response':{'content':[_txt_blk({'success':True,'agent_uuid':mu,'client_session_id':mc,'is_new':True,'lineage_state':'rejected_cross_role'})]}}
+        assert _run_hook('pre-governance-call','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_m)).returncode==0
+        assert _run_hook('post-identity','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_m)).returncode==0
+        assert _usess(tmp_path,ms)['uuid']==UUID and _usess(tmp_path,ms)['client_session_id']==CSID
+        d_sf=_dec_host('codex',ms,tmp_path,'mcp__unitares-governance__store_finding',{'client_session_id':mc,'summary':'ok'})
+        assert d_sf is None
+        cmap=sl.load_subagent_proof_csid_map(ms,home=tmp_path)
+        assert(to._csid_sha(mc) in cmap)==exp_child
+    mr_s=_s('r70-multirep')
+    for idx_r,bad_resp in enumerate([
+        {'structuredContent':{'success':True,'uuid':UUID,'client_session_id':CSID,'is_new':True},'content':[_txt_blk({'success':True,'uuid':UUID,'client_session_id':CSID_B,'is_new':True})]},
+        {'content':[_txt_blk({'success':True,'uuid':UUID,'client_session_id':CSID,'is_new':True}),_txt_blk({'success':False,'error':'boom'})]},
+    ]):
+        ev_r={'session_id':mr_s,'tool_use_id':f'tu-mr-{idx_r}','tool_name':CDX_START,'tool_input':_fn(),'tool_response':bad_resp}
+        _run_hook('pre-governance-call','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_r))
+        _run_hook('post-identity','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_r))
+        assert not _ucache(tmp_path,mr_s).exists()
+    rb_s=_s('r70-rebind-mismatch')
+    _seed(tmp_path,rb_s,ti)
+    ev_rb={'session_id':rb_s,'tool_use_id':'tu-rb-mis','tool_name':'mcp__unitares-governance__bind_session','tool_input':{'client_session_id':CSID},'tool_response':{'content':[_txt_blk({'success':True,'bound':True,'uuid':UUID,'client_session_id':CSID_B})]}}
+    _run_hook('pre-governance-call','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_rb))
+    _run_hook('post-identity','--host','codex',env=he,cwd=tmp_path,inp=_jd(ev_rb))
+    assert _usess(tmp_path,rb_s)['client_session_id']==CSID
+    cl_s=_s('r70-clear-lock')
+    _seed(tmp_path,cl_s,ti)
+    assert sl.record_subagent_session_proof(cl_s,CSID_B,UUID_B)
+    cl_lp=sl._subagent_proof_ledger_path(cl_s,home=tmp_path)
+    import fcntl
+    lfd=os.open(str(cl_lp.with_suffix('.lock')),os.O_CREAT|os.O_RDWR,0o600)
+    try:
+        fcntl.flock(lfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        assert sl.lookup_subagent_session_proof(_jd({'session_id':cl_s}),CSID_B) is None
+        c_fail=_run_sc('clear','session','--workspace',str(tmp_path),'--slot',cl_s,env=he)
+        assert c_fail.returncode==1
+    finally:
+        fcntl.flock(lfd,fcntl.LOCK_UN)
+        os.close(lfd)
+    c_ok=_run_sc('clear','session','--workspace',str(tmp_path),'--slot',cl_s,env=he)
+    assert c_ok.returncode==0 and sl.lookup_subagent_session_proof(_jd({'session_id':cl_s}),CSID_B) is None
+    uc_s=_s('r70-uncorr-rec')
+    (uc_b,uc_t)=_agy_boot(tmp_path,monkeypatch,uc_s,ti,extra=_hs(uc_s))
+    she.record_agy_pretool_injection(uc_s,call_id='reused-cid',tool='sync_state',csid=CSID)
+    _agy_app(uc_t,1,'turn',*_agy_sync_cg(2,{},'reused-cid',_dead_bind(),t1),*_agy_pyt(4,'uncorr_ok','c-uc',t2))
+    assert _recover_status(_agy_pay(uc_s,uc_b),tmp_path,uc_s)!=REC_OK
+    assert _usess(tmp_path,uc_s).get('prior_process') is not True
+    uc_posts=_run_agy_sent(uc_b,uc_s,tmp_path)
+    _assert_t(uc_posts,'uncorr_ok')
+    amb_out='=== 1 failed in 0.10s ===\n'+('verbose log line\n'*1400)+'=== 1 passed in 0.10s ===\n'
+    for ec_a in('0','1'):
+        res_a=_cls('pytest tests/test_amb.py -q',tmp_path,'/workspace',amb_out,ec_a,'cdx:r70:amb')
+        assert res_a['kind']=='ambiguous_output' and res_a['emit']=='none'
+    cdx_amb=_cdx_boot(tmp_path,_s('r70-cdx-amb'),'r70_amb.jsonl',ti)
+    _append(cdx_amb,*_cdx_head(_s('r70-cdx-amb'),'t-amb'),_cdx_pyt('ca-1','t-amb','amb_cdx',_s('r70-cdx-amb'),t1,output=amb_out))
+    cdx_posts:list[dict]=[]
+    assert _run_cdx(cdx_amb,_s('r70-cdx-amb'),tmp_path,posts=cdx_posts)==S_WH and cdx_posts==[]
+    ag_amb=_s('r70-agy-amb')
+    (ab_d,ab_t)=_agy_boot(tmp_path,monkeypatch,ag_amb,ti)
+    sp_f=ab_t.parent.parent/'steps'/'99'/'output.txt'
+    sp_f.parent.mkdir(parents=True,exist_ok=True)
+    _wt_0600(sp_f,'Command exited with code 0.\n\nCommand output:\n'+('=== 1 failed in 0.10s ===\n'+('pad line\n'*6000)+'=== 1 passed in 0.10s ===\n'))
+    sp_msg=f"Created At: {t3}\nCompleted At: {t3}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{sp_f}.\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.10s\n"
+    _agy_app(ab_t,1,'go',_agy_run_step(2,_pyt('amb_sp'),'c-sp'),_agy_gen(3,sp_msg,t3))
+    ag_posts:list[dict]=[]
+    assert _run_agy(ab_d,ag_amb,tmp_path,posts=ag_posts)==S_WH and ag_posts==[]

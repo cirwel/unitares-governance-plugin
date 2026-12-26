@@ -1844,7 +1844,7 @@ def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,ex
         return result
     ro=output or ''
     fch=_ANSI_ESCAPE_RE.sub('',ro[:4096])
-    co=_ANSI_ESCAPE_RE.sub('',ro[-MAX_OUTPUT_TAIL_CHARS:])
+    co=_ANSI_ESCAPE_RE.sub('',_compact_test_output_preserving_evidence(ro))
     sch=cache_hit or bool(_TEST_CACHE_HIT_RE.search(fch) or _TEST_CACHE_HIT_RE.search(co))
     if sch:
         result['suppress_reason']='test_cache_hit'
@@ -2976,6 +2976,67 @@ def _codex_raw_command_passes_prefilter(raw_cmd:Any)->str|list[str]|None:
             return list(raw_cmd)
     return None
 
+def _compact_test_output_preserving_evidence(text:str)->str:
+    if len(text)<=MAX_OUTPUT_TAIL_CHARS:
+        return text
+    cut=max(0,len(text)-(MAX_OUTPUT_TAIL_CHARS-1024))
+    nl=text.find('\n',cut)
+    if 0<=nl<len(text)-1:
+        split_at=nl+1
+    elif nl==len(text)-1:
+        pnl=text.rfind('\n',0,nl)
+        split_at=pnl+1 if pnl>=0 else 0
+    else:
+        pnl=text.rfind('\n',0,cut)
+        split_at=pnl+1 if pnl>=0 else 0
+    if split_at<=0:
+        c1=_ANSI_ESCAPE_RE.sub('',text[:MAX_HEREDOC_INPUT_CHARS])
+        ev1:list[str]=[]
+        for ms in _SUMMARY.finditer(c1):
+            ev1.append(ms.group(0).strip()[:240])
+            if len(ev1)>=4:
+                break
+        for mf in _PYTEST_FAILURE_EVIDENCE.finditer(c1):
+            ls=c1.rfind('\n',0,mf.start())+1
+            le=c1.find('\n',mf.end())
+            ev1.append(c1[ls:len(c1) if le<0 else le].strip()[:240])
+            if len(ev1)>=6:
+                break
+        h1='\n'.join(ev1)+'\n' if ev1 else ''
+        return h1+text[-(MAX_OUTPUT_TAIL_CHARS-len(h1)):]
+    pre=text[:split_at]
+    tail=text[split_at:]
+    ev:list[str]=[]
+    pos=0
+    lim=min(len(pre),8*1024*1024)
+    while pos<lim and len(ev)<6:
+        end=min(lim,pos+262144)
+        if end<lim:
+            cnl=pre.rfind('\n',pos,end)
+            if cnl>=pos:
+                end=cnl+1
+        chk=_ANSI_ESCAPE_RE.sub('',pre[pos:end])
+        for ms in _SUMMARY.finditer(chk):
+            ev.append(ms.group(0).strip()[:240])
+            if len(ev)>=6:
+                break
+        if len(ev)<6:
+            for mf in _PYTEST_FAILURE_EVIDENCE.finditer(chk):
+                ls=chk.rfind('\n',0,mf.start())+1
+                le=chk.find('\n',mf.end())
+                ln=chk[ls:len(chk) if le<0 else le].strip()[:240]
+                if ln not in ev:
+                    ev.append(ln)
+                if len(ev)>=6:
+                    break
+        pos=end
+    if len(pre)>lim and len(ev)<6:
+        ev.append('FAILED overflow::unscanned_output_prefix')
+    if not ev:
+        return text[-MAX_OUTPUT_TAIL_CHARS:]
+    hdr='\n'.join(ev)+'\n'
+    return hdr+tail if len(hdr)+len(tail)<=MAX_OUTPUT_TAIL_CHARS else hdr+tail[-(MAX_OUTPUT_TAIL_CHARS-len(hdr)):]
+
 def _codex_command_output_and_cache_flags(item:Mapping[str,Any])->tuple[str,bool,bool]:
     agg=item.get('aggregated_output')
     if isinstance(agg,str) and agg:
@@ -2986,7 +3047,7 @@ def _codex_command_output_and_cache_flags(item:Mapping[str,Any])->tuple[str,bool
     hc=_ANSI_ESCAPE_RE.sub('',full[:8192])
     hit=bool(_TEST_CACHE_HIT_RE.search(hc))
     miss=bool(_TEST_CACHE_MISS_RE.search(hc))
-    return(full[-MAX_OUTPUT_TAIL_CHARS:],hit,miss)
+    return(_compact_test_output_preserving_evidence(full),hit,miss)
 
 def _append_bounded_unique(seq:list[str],item:str,cap:int)->None:
     if item in seq:
@@ -4194,6 +4255,22 @@ def _read_agy_spilled_head_and_tail(header_text:str,transcript_path:str)->tuple[
         try:
             size=os.lseek(fd,0,os.SEEK_END)
             os.lseek(fd,0,os.SEEK_SET)
+            if size<=8*1024*1024:
+                chunks:list[bytes]=[]
+                rem_b=size
+                while rem_b>0:
+                    blk=os.read(fd,min(rem_b,262144))
+                    if not blk:
+                        break
+                    chunks.append(blk)
+                    rem_b-=len(blk)
+                full_raw=b''.join(chunks)
+                head_s=full_raw[:SPILLED_HEAD_BYTES].decode('utf-8',errors='replace')
+                full_s=full_raw.decode('utf-8',errors='replace')
+                if '\n\nCommand output:\n' in full_s:
+                    (sp_h,sp_sep,sp_b)=full_s.partition('\n\nCommand output:\n')
+                    return(head_s,sp_h+sp_sep+_compact_test_output_preserving_evidence(sp_b))
+                return(head_s,_compact_test_output_preserving_evidence(full_s))
             head_raw=os.read(fd,min(size,SPILLED_HEAD_BYTES))
             start=max(0,size-SPILLED_TAIL_BYTES)
             os.lseek(fd,start,os.SEEK_SET)
@@ -4203,7 +4280,7 @@ def _read_agy_spilled_head_and_tail(header_text:str,transcript_path:str)->tuple[
                 os.close(fd)
             except OSError:
                 pass
-        return(head_raw.decode('utf-8',errors='replace'),tail_raw.decode('utf-8',errors='replace'))
+        return(head_raw.decode('utf-8',errors='replace'),'FAILED overflow::unscanned_output_prefix\n'+tail_raw.decode('utf-8',errors='replace'))
     except OSError:
         return('','')
 
@@ -4240,7 +4317,7 @@ def _parse_agy_output_and_exit_code(entry:Mapping[str,Any],content:str,transcrip
         combined=sp
     cache_hit=bool(_TEST_CACHE_HIT_RE.search(hp1))
     cache_miss=bool(_TEST_CACHE_MISS_RE.search(hp1))
-    return(combined[-MAX_OUTPUT_TAIL_CHARS:],exit_code,cache_hit,cache_miss)
+    return(_compact_test_output_preserving_evidence(combined),exit_code,cache_hit,cache_miss)
 
 def _extract_authenticated_agy_task_completion(content:str,slot:str)->tuple[str,str]|None:
     inner=_unwrap_agy_system_message_strict(content)

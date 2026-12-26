@@ -2928,20 +2928,23 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
             rec_tfp=_strict_str_id(rec.get("turn_fp"))
             if tfp_clean and rec_tfp and rec_tfp!=tfp_clean:
                 continue
-            if not tfp_clean or not rec_tfp:
-                raw_c_ls=rec.get("last_step")
-                c_rec_ls=(raw_c_ls if isinstance(raw_c_ls,int)and not isinstance(raw_c_ls,bool)else None)
-                if c_rec_ls is not None:
-                    if planner_step is None or generic_step is None:
-                        continue
+            has_turn_corr=bool(tfp_clean and rec_tfp and rec_tfp==tfp_clean)
+            raw_c_ls=rec.get("last_step")
+            c_rec_ls=(raw_c_ls if isinstance(raw_c_ls,int)and not isinstance(raw_c_ls,bool)else None)
+            has_step_corr=False
+            if c_rec_ls is not None:
+                if planner_step is not None and generic_step is not None:
                     if prev_logged_step is not None:
                         c_step_ok=(c_rec_ls==prev_logged_step)or(planner_step<=c_rec_ls<=generic_step-1)
                     else:
                         c_step_ok=(planner_step-1)<=c_rec_ls<=(generic_step-1)
                     if not c_step_ok:
                         continue
-                elif not tfp_clean and rec_tfp and rec.get("pinned")is not True and(planner_step is not None or generic_step is not None):
+                    has_step_corr=True
+                elif not has_turn_corr:
                     continue
+            if not(has_turn_corr or has_step_corr):
+                continue
             consumed_indices.add(r_idx)
             if matched_out is not None:
                 matched_out.append(dict(rec))

@@ -615,6 +615,7 @@ def cmd_clear(args: argparse.Namespace) -> int:
         home_path=home_path,
         owner_guard=_locked_owner_guard if (raw_slot and safe_slot) else None,
     )
+    sub_proofs_cleared = True
     if raw_slot and safe_slot:
         cfg_outcomes=os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
         outcomes_root = (
@@ -646,9 +647,11 @@ def cmd_clear(args: argparse.Namespace) -> int:
         try:
             from _session_lookup import clear_subagent_session_proofs
 
-            clear_subagent_session_proofs(raw_slot, home=home_dir)
+            sub_proofs_cleared = bool(
+                clear_subagent_session_proofs(raw_slot, home=home_dir)
+            )
         except Exception:
-            pass
+            sub_proofs_cleared = False
         for host_tag in ("codex","agy"):
             c_digest=hashlib.sha256(f"{host_tag}:{raw_slot}".encode("utf-8")).hexdigest()[:32]
             for c_name in (f"cursor-{c_digest}.json",f"cursor-{c_digest}.json.disabled"):
@@ -663,6 +666,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
         print(
             f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': "
             f"sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",
+            file=sys.stderr,
+        )
+        return 1
+    if not sub_proofs_cleared:
+        print(
+            f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",
             file=sys.stderr,
         )
         return 1

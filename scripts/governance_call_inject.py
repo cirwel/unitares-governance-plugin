@@ -1007,7 +1007,10 @@ def _handle_agy_mint_call(
     eff_mint_pre=_flatten_proof_input(mint_args)
     mint_is_sub = bool(
         isinstance(eff_mint_pre,dict)
-        and str(eff_mint_pre.get("spawn_reason") or "").strip().lower() == "subagent"
+        and (
+            str(eff_mint_pre.get("spawn_reason") or "").strip().lower() in DELIBERATE_SPAWN_REASONS
+            or bool(str(eff_mint_pre.get("parent_agent_id") or "").strip())
+        )
     )
     mismatch = _foreign_slot_proof_reason(
         mint_args if proof_check_args is None else proof_check_args,
@@ -1734,7 +1737,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             updated["client_session_id"] = sid
             injected_sid=sid
             changed = True
-    if not has_caller_proof and obs_slot:
+    if not has_caller_proof and obs_slot and (obs_turn_fp or obs_last_step is not None):
         try:
             try:
                 from stop_hook_event import record_agy_pretool_injection
@@ -2214,7 +2217,8 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             gw_can_inj=_gateway_target_injectable(tool_input) and (host!="codex" or suffix in CODEX_REWRITE_SUFFIXES)
             gw_allow_sub = (
                 gw_target_c not in ANCHORED_MINT_SUFFIXES
-                or str(gw_merged_c.get("spawn_reason") or "").strip().lower() == "subagent"
+                or str(gw_merged_c.get("spawn_reason") or "").strip().lower() in DELIBERATE_SPAWN_REASONS
+                or bool(str(gw_merged_c.get("parent_agent_id") or "").strip())
             )
             gw_mismatch = (
                 None
@@ -2252,7 +2256,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         suffix not in ANCHORED_MINT_SUFFIXES
         or (
             isinstance(direct_flat_pre,dict)
-            and str(direct_flat_pre.get("spawn_reason") or "").strip().lower() == "subagent"
+            and (
+                str(direct_flat_pre.get("spawn_reason") or "").strip().lower() in DELIBERATE_SPAWN_REASONS
+                or bool(str(direct_flat_pre.get("parent_agent_id") or "").strip())
+            )
         )
     )
     mismatch = (
