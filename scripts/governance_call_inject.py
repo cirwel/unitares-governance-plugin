@@ -1047,7 +1047,7 @@ def _merge_agy_gateway_inner_args(
         inner_flat = dict(inner_args)
     if outer_flat is None or inner_flat is None:
         return None
-    for field in ("client_session_id", "continuity_token", "agent_uuid"):
+    for field in PROOF_FIELDS:
         v_outer = outer_flat.get(field)
         v_inner = inner_flat.get(field)
         has_outer = v_outer is not None and not (
@@ -1064,13 +1064,17 @@ def _merge_agy_gateway_inner_args(
             ):
                 return None
     merged = dict(inner_flat)
-    outer_csid = outer_flat.get("client_session_id")
-    if (
-        "client_session_id" not in merged
-        and outer_csid is not None
-        and not (isinstance(outer_csid, str) and not outer_csid.strip())
-    ):
-        merged["client_session_id"] = outer_csid
+    for field in PROOF_FIELDS:
+        v_outer = outer_flat.get(field)
+        v_merged = merged.get(field)
+        has_outer = v_outer is not None and not (
+            isinstance(v_outer, str) and not v_outer.strip()
+        )
+        has_merged = v_merged is not None and not (
+            isinstance(v_merged, str) and not v_merged.strip()
+        )
+        if has_outer and not has_merged:
+            merged[field] = v_outer
     return merged
 
 

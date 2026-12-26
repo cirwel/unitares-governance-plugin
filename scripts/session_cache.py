@@ -58,6 +58,7 @@ from _session_cache_io import (  # noqa: E402
     reserve_session_cache_snapshot,
     update_session_cache,
 )
+from _session_lookup import _slot_filename  # noqa: E402
 
 CACHE_DIR = ".unitares"
 CACHE_FILES = {
@@ -519,8 +520,43 @@ def cmd_clear(args: argparse.Namespace) -> int:
             path.unlink(missing_ok=True)
         return 0
 
-    home_path = _cache_path("session", Path.home(), slot) if slot else None
+    home_dir = Path.home()
+    home_path = _cache_path("session", home_dir, slot) if slot else None
+    prev_hsid = ""
+    if slot:
+        for cand_p in (home_path, path):
+            if cand_p is not None and cand_p.exists():
+                prev_hsid = str(_read_json(cand_p).get("host_session_id") or "").strip()
+                if prev_hsid:
+                    break
     clear_session_cache(path, home_path=home_path)
+    if slot:
+        safe_slot = _slot_suffix(slot)
+        cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
+        outcomes_root = (
+            Path(cfg_outcomes).expanduser().resolve()
+            if cfg_outcomes
+            else home_dir / CACHE_DIR / "test-outcomes"
+        )
+        for cand_s in {s for s in (slot.strip(), safe_slot, prev_hsid) if s}:
+            cand_safe = _slot_suffix(cand_s)
+            if cand_safe:
+                inj_digest = hashlib.sha256(cand_s.encode("utf-8")).hexdigest()[:16]
+                for sidecar in (
+                    home_dir / CACHE_DIR / "agy-pretool-inject" / f"inj-{cand_safe}-{inj_digest}.json",
+                    home_dir / CACHE_DIR / f".agy-turn-mint-{cand_safe}.json",
+                ):
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            for host_tag in ("codex", "agy"):
+                c_digest = hashlib.sha256(f"{host_tag}:{cand_s}".encode("utf-8")).hexdigest()[:32]
+                for c_name in (f"cursor-{c_digest}.json", f"cursor-{c_digest}.json.disabled"):
+                    try:
+                        (outcomes_root / c_name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
     return 0
 
 
