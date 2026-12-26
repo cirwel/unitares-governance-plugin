@@ -5264,5 +5264,48 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
     _run_hook('pre-governance-call','--host','codex',env=ue,cwd=tmp_path,inp=_jd(ae),check=True)
     _run_hook('post-checkin','--host','codex',env=ue,cwd=tmp_path,inp=_jd({**ae,'tool_response':_jd([{'type':'text','text':_jd({'success':True,'agent_uuid':UUID_B})}])}),check=True)
     assert json.loads(_run_sc('get','milestone','--workspace',str(tmp_path),'--slot',cs,env=ue).stdout)['edit_count']==1
-    for af in('pytest @args.txt','./scripts/dev/test-cache.sh -- @args.txt','pytest -- @args.txt','pytest -k @args.txt tests/test_ok.py'):
+    for af in('pytest @args.txt','./scripts/dev/test-cache.sh -- @args.txt','pytest -- @args.txt','pytest -k @args.txt tests/test_ok.py','pytest tests/ --cov-fail-under=85; > /dev/null','> /dev/null; pytest tests/test_ok.py'):
         assert _cls(af,tmp_path)['emit']=='none'
+    import identity_sidecar as isc
+    sc_sl='sidecar.r68'
+    _sc_ok('set','session','--workspace',str(tmp_path),'--slot',sc_sl,'--json',_jd(_srec('sidecar_r68',host_session_id=sc_sl,bound_at=ti,cache_bound_at=ti)),env=ue)
+    sid_st=isc.IdentitySidecar(server_url=DEAD_URL,workspace=tmp_path,agent_name='sc-ag',model_type='codex',default_slot=sc_sl)
+    assert sid_st.update_cache_from_identity_response(sc_sl,{'success':True,'uuid':UUID,'client_session_id':CSID})=='updated'
+    sc_c1=_usess(tmp_path,'sidecar_r68')
+    assert sc_c1['host_session_id']==sc_sl and sc_c1['bound_at']==ti and sc_c1['cache_bound_at']==ti
+    assert sid_st.update_cache_from_identity_response(sc_sl,{'success':True,'uuid':UUID,'client_session_id':CSID_B})=='updated'
+    sc_c2=_usess(tmp_path,'sidecar_r68')
+    assert sc_c2['host_session_id']==sc_sl and sc_c2['client_session_id']==CSID_B and sc_c2['bound_at']!=ti
+    _sc_ok('bump-edit','--workspace',str(tmp_path),'--slot',cs,'--file-path','u_own.py',env=ue)
+    uo={'session_id':cs,'tool_use_id':'tu-own-uuid','tool_name':CDX_SYNC,'tool_input':{'agent_uuid':UUID,'response_text':'ok'}}
+    _run_hook('pre-governance-call','--host','codex',env=ue,cwd=tmp_path,inp=_jd(uo),check=True)
+    _run_hook('post-checkin','--host','codex',env=ue,cwd=tmp_path,inp=_jd({**uo,'tool_response':_mcp_txt({'success':True})}),check=True)
+    assert json.loads(_run_sc('get','milestone','--workspace',str(tmp_path),'--slot',cs,env=ue).stdout)['edit_count']==0
+    _sc_ok('bump-edit','--workspace',str(tmp_path),'--slot',cs,'--file-path','u_sub.py',env=ue)
+    us={'session_id':cs,'agent_id':'sub-own','tool_use_id':'tu-sub-own-uuid','tool_name':CDX_SYNC,'tool_input':{'agent_uuid':UUID,'response_text':'sub'}}
+    _run_hook('pre-governance-call','--host','codex',env=ue,cwd=tmp_path,inp=_jd(us),check=True)
+    _run_hook('post-checkin','--host','codex',env=ue,cwd=tmp_path,inp=_jd({**us,'tool_response':_mcp_txt({'success':True})}),check=True)
+    assert json.loads(_run_sc('get','milestone','--workspace',str(tmp_path),'--slot',cs,env=ue).stdout)['edit_count']==1
+    cf_env={'client_session_id':CSID,'result':_nb_b()}
+    assert sl.extract_subagent_mint_proof(cf_env) is None
+    assert she._parse_onboard_json_lines_detailed(_jd(cf_env))==(None,True)
+    ro_cf=_mcp_sc({'agent_uuid':UUID_B,'is_new':False},_nb_b())
+    assert she._parse_onboard_json_lines_detailed(_jd(ro_cf))==(None,True)
+    assert _p_bind_lines(_jd(ro_cf)) is None
+    us_s=_u4('e6800001')
+    (usb,ust)=_agy_boot(tmp_path,monkeypatch,us_s,ti,extra=_hs(us_s))
+    _agy_app(ust,0,'u',_agy_run_step(1,_pyt('nosep'),'ns1'),_agy_gen(2,'Command exited with code 0.\n1 passed in 0.1s\n'),_agy_run_step(3,_pyt('badspill'),'bs1'),_agy_gen(4,f"The tool's output was truncated due to being too long. You can find the full output in a file at file://{usb}/.system_generated/steps/4/output.txt.\n\nHere is a preview:\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"))
+    assert _run_agy(usb,us_s,tmp_path)==S_NONE
+    pt_s=_u4('e6800002')
+    (ptb,ptt)=_agy_boot(tmp_path,monkeypatch,pt_s,ti,extra=_hs(pt_s))
+    _agy_app(ptt,0,'pt',*_agy_start_cg(1,_fn(),'pt-m1',_jd(_new_bind()),t23))
+    assert _run_agy(ptb,pt_s,tmp_path)==S_NONE
+    assert _run_agy(ptb,pt_s,tmp_path)==S_NONE
+    _append(ptt,_agy_run_step(3,_pyt('after_empty_stop'),'pt-c1'),_agy_gen(4,f'Completed At: {t24}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n'))
+    assert _targets(_run_agy_sent(ptb,pt_s,tmp_path))==[_tf('after_empty_stop')]
+    rc_s=_u4('e6800003')
+    (rcb,rct)=_agy_boot(tmp_path,monkeypatch,rc_s,extra=_hs(rc_s))
+    _agy_app(rct,0,'same',_agy_run_step(1,_pyt('rerun_id'),'dup-id'),_agy_gen(2,PASS_CMD_OUT))
+    assert _targets(_run_agy_sent(rcb,rc_s,tmp_path))==[_tf('rerun_id')]
+    _agy_app(rct,3,'same',_agy_run_step(4,_pyt('rerun_id'),'dup-id'),_agy_gen(5,PASS_CMD_OUT))
+    assert _targets(_run_agy_sent(rcb,rc_s,tmp_path))==[_tf('rerun_id')]

@@ -969,6 +969,9 @@ class IdentitySidecar:
                 decision = "refused_no_session_id"
                 return None
             decision = "updated"
+            prev_csid = str(existing.get("client_session_id") or "").strip()
+            new_csid = str(sid or prev_csid).strip()
+            now_ts = _now_iso()
             payload: dict[str, Any] = {
                 "server_url": self.server_url,
                 "agent_name": self.agent_name,
@@ -979,7 +982,7 @@ class IdentitySidecar:
                 or canonical.get("agent_id")
                 or canonical.get("resolved_agent_id")
                 or existing.get("agent_id", ""),
-                "client_session_id": sid or existing.get("client_session_id", ""),
+                "client_session_id": new_csid,
                 "session_resolution_source": parsed.get("session_resolution_source")
                 or canonical.get("session_resolution_source")
                 or existing.get("session_resolution_source", ""),
@@ -987,12 +990,23 @@ class IdentitySidecar:
                 or canonical.get("display_name")
                 or existing.get("display_name", ""),
                 "schema_version": 2,
-                "updated_at": _now_iso(),
+                "updated_at": now_ts,
             }
-            # Same identity, so who minted it and which process owns it stay.
-            for key in ("onboard_origin", "onboard_origin_basis", "prior_process"):
+            # Same identity, so who minted it, which host session owns it, and
+            # its bind timestamps stay (rotating client_session_id stamps bound_at).
+            for key in ("onboard_origin", "onboard_origin_basis", "prior_process", "host_session_id"):
                 if key in existing:
                     payload[key] = existing[key]
+            if new_csid and prev_csid and new_csid != prev_csid:
+                payload["bound_at"] = now_ts
+                payload["cache_bound_at"] = now_ts
+            else:
+                for key in ("bound_at", "cache_bound_at"):
+                    if key in existing:
+                        payload[key] = existing[key]
+                if new_csid and not prev_csid and "bound_at" not in payload:
+                    payload["bound_at"] = now_ts
+                    payload.setdefault("cache_bound_at", now_ts)
             return payload
 
         _authoritative, committed = _update_cache_transaction(

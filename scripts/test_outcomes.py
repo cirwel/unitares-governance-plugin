@@ -649,6 +649,7 @@ def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str
     buf:list[str]=[]
     token_started=False
     token_had_quote=False
+    clause_had_redirect=False
     in_single=False
     in_double=False
     idx=0
@@ -663,14 +664,15 @@ def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str
             token_had_quote=False
 
     def flush_clause()->None:
-        nonlocal current_clause
+        nonlocal current_clause,clause_had_redirect
         flush_token()
-        if current_clause:
+        if current_clause or clause_had_redirect:
             if clauses and pending_seq_ops:
                 operators.update(pending_seq_ops)
             pending_seq_ops.clear()
-            clauses.append(current_clause)
+            clauses.append(current_clause if current_clause else['__redir_only__'])
             current_clause=[]
+            clause_had_redirect=False
 
     def read_redirect_word(pos:int)->tuple[str,int]:
         nonlocal has_cmd_subst,has_var_expansion
@@ -825,6 +827,7 @@ def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str
             else:
                 (op_str,op_len)=(ch,1)
             idx+=op_len
+            clause_had_redirect=True
             (target_word,idx)=read_redirect_word(idx)
             is_dup_fd=op_str=='>&' and(target_word=='-' or target_word.isdigit())
             if(op_str in {'>','>>','>|','<>'} or has_amp_prefix or(op_str=='>&' and(not is_dup_fd))) and target_word:
@@ -2365,6 +2368,8 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
     extra_csids:set[str]=set()
     saw_bad_id_type=False
     csidless_non_binding=False
+    csidless_pos_mint=False
+    csidless_not_new=False
     csidless_weak=False
     csidless_lineage_rej=False
     csidless_archived=False
@@ -2411,6 +2416,8 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
             has_pre_signal=bool(any((isinstance(v,str) and _UUID_RE.fullmatch(v.strip()) for v in(raw_obj.get('agent_uuid'),raw_obj.get('uuid'),canon_pre.get('agent_uuid'),canon_pre.get('uuid'),bound_id_pre.get('agent_uuid'),bound_id_pre.get('uuid'),canon_bound_pre.get('agent_uuid'),canon_bound_pre.get('uuid')))) or pre_withheld or pre_arch or pre_res_false or pre_id_status or pre_assur or pre_lin_rej)
             if has_pre_signal:
                 csidless_non_binding=csidless_non_binding or bool(pre_withheld or pre_arch or pre_res_false)
+                csidless_pos_mint=csidless_pos_mint or bool(pre_created and not(pre_withheld or pre_arch or pre_res_false))
+                csidless_not_new=csidless_not_new or bool(raw_obj.get('is_new') is False or canon_pre.get('is_new') is False or raw_obj.get('resumed') is True or canon_pre.get('resumed') is True or pre_id_status=='resumed')
                 csidless_weak=csidless_weak or pre_weak
                 csidless_lineage_rej=csidless_lineage_rej or pre_lin_rej
                 csidless_archived=csidless_archived or pre_arch
@@ -2487,6 +2494,12 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
     for alt in parsed_results[1:]:
         if alt['uuid']!=chosen_res['uuid']:
             return None
+        ch_cr=bool(chosen_res.get('_positive_mint') or chosen_res.get('_is_new') is True or chosen_res.get('_identity_status')=='created')
+        al_cr=bool(alt.get('_positive_mint') or alt.get('_is_new') is True or alt.get('_identity_status')=='created')
+        ch_nn=bool(chosen_res.get('_is_new') is False or chosen_res.get('_identity_status')=='resumed')
+        al_nn=bool(alt.get('_is_new') is False or alt.get('_identity_status')=='resumed')
+        if(ch_cr and al_nn) or(al_cr and ch_nn):
+            return None
         alt_csid=str(alt.get('client_session_id') or '').strip()
         if chosen_csid and alt_csid and(alt_csid!=chosen_csid):
             return None
@@ -2523,8 +2536,11 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
             chosen_res['_identity_status']='archived'
         elif chosen_res.get('_identity_status')=='created':
             chosen_res['_identity_status']=''
+    if(csidless_not_new and bool(chosen_res.get('_positive_mint') or chosen_res.get('_is_new') is True or chosen_res.get('_identity_status')=='created')) or(csidless_pos_mint and bool(chosen_res.get('_is_new') is False or chosen_res.get('_identity_status')=='resumed')):
+        return None
     if csidless_resumed_false and chosen_res.get('_is_new') is not False:
         chosen_res['_is_new']=False
+        chosen_res['_positive_mint']=False
     if csidless_weak:
         if not chosen_res.get('_positive_mint'):
             chosen_res['_explicitly_unproven']=True
@@ -4190,31 +4206,35 @@ def _read_agy_spilled_head_and_tail(header_text:str,transcript_path:str)->tuple[
 
 def _parse_agy_output_and_exit_code(entry:Mapping[str,Any],content:str,transcript_path:str)->tuple[str,str,bool,bool]|None:
     (header_part,sep,stdout_part)=content.partition('\n\nCommand output:\n')
-    header_only=header_part if sep else content
-    hdr_probe=header_part if sep else _strip_agy_step_timestamps(content)[:256]
-    hdr_match=_AGY_HEADER_EXIT_CODE_RE.search(hdr_probe)
+    if not sep:
+        return None
+    hdr_match=_AGY_HEADER_EXIT_CODE_RE.search(header_part)
     raw_ec=entry.get('exit_code')
     if isinstance(raw_ec,int) and(not isinstance(raw_ec,bool)):
         exit_code=str(raw_ec)
         if hdr_match and hdr_match.group(1)!=exit_code:
             return None
-    elif raw_ec is not None:
+    elif raw_ec is not None or not hdr_match:
         return None
     else:
-        match=hdr_match or _AGY_HEADER_EXIT_CODE_RE.search(header_only)
-        if not match:
-            return None
-        exit_code=match.group(1)
-    (spilled_head,spilled_tail)=_read_agy_spilled_head_and_tail(header_only,transcript_path)
-    body=stdout_part if sep else content
+        exit_code=hdr_match.group(1)
+    stripped_hdr=_strip_agy_step_timestamps(header_part)
+    is_spilled=bool(_AGY_TRUNCATION_SPILL_RE.match(stripped_hdr) or stripped_hdr.lstrip().startswith("The tool's output was truncated"))
+    (spilled_head,spilled_tail)=_read_agy_spilled_head_and_tail(header_part,transcript_path) if is_spilled else('','')
+    if is_spilled and(not spilled_tail):
+        return None
     if spilled_tail:
+        if '\n\nCommand output:\n' in spilled_head:
+            sp_hdr_m=_AGY_HEADER_EXIT_CODE_RE.search(spilled_head.partition('\n\nCommand output:\n')[0])
+            if sp_hdr_m and sp_hdr_m.group(1)!=exit_code:
+                return None
         spilled_body=spilled_tail.partition('\n\nCommand output:\n')[2] if '\n\nCommand output:\n' in spilled_tail else spilled_tail
         spilled_head_body=spilled_head.partition('\n\nCommand output:\n')[2] if '\n\nCommand output:\n' in spilled_head else spilled_head
         head_probe=_ANSI_ESCAPE_RE.sub('',spilled_head_body)
         combined=spilled_body
     else:
-        head_probe=_ANSI_ESCAPE_RE.sub('',body[:4096])
-        combined=body
+        head_probe=_ANSI_ESCAPE_RE.sub('',stdout_part[:4096])
+        combined=stdout_part
     cache_hit=bool(_TEST_CACHE_HIT_RE.search(head_probe))
     cache_miss=bool(_TEST_CACHE_MISS_RE.search(head_probe))
     return(combined[-MAX_OUTPUT_TAIL_CHARS:],exit_code,cache_hit,cache_miss)
@@ -4795,6 +4815,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         if 'last_folded_disabled_marker_id' in previous:
             st_dict['last_folded_disabled_marker_id']=previous['last_folded_disabled_marker_id']
         st_dict.setdefault('auto_origin_cmd_cutoff_ts',agy_auto_origin_cmd_cutoff_ts)
+        st_dict.setdefault('post_in_tx_bind',bool(prior_in_tx_bind and(not st_dict.get('foreign_tainted'))))
         st_dict.setdefault('turn_noid_occ',dict(list(turn_noid_occ.items())[-64:]))
         st_dict.setdefault('turn_noid_fp',cur_noid_tfp)
         st_dict.setdefault('agy_user_turn_ord',agy_user_turn_ord)
@@ -5397,7 +5418,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             extra_key=''
             step_ts_sig=f"{entry.get('created_at') or ''}|{_extract_agy_step_timestamp_iso(entry)}"
             if isinstance(raw_call_id,str) and raw_call_id:
-                rot_sig=f'g:id:{raw_call_id}:{main_turn_prompt_hash}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}'
+                id_occ_key=f'id:{raw_call_id}:{main_turn_prompt_hash}:u{agy_user_turn_ord}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}'
+                id_occ=turn_noid_occ.get(id_occ_key,0)+1
+                turn_noid_occ[id_occ_key]=id_occ
+                rot_sig=f'g:{id_occ_key}:{id_occ}'
                 pos_sig=f'g:pos:{info.st_dev}:{info.st_ino}:{abs_start}:{generic_idx}:{raw_call_id}:{meta_hash}:{content_hash}:{step_ts_sig}'
                 rot_k=hashlib.sha256(rot_sig.encode('utf-8')).hexdigest()
                 pos_k=hashlib.sha256(pos_sig.encode('utf-8')).hexdigest()

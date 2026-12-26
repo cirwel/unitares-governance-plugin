@@ -464,10 +464,26 @@ def _envelope_dict_failed(d:dict[str,Any])->bool:
 def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
     """Return ``(client_session_id, uuid)`` from a positive subagent mint response."""
     resp=tool_response
+    env_uuids:set[str]=set()
+    env_csids:set[str]=set()
+    def _collect_env_ids(d_env:dict[str,Any])->bool:
+        c_env=d_env.get('raw_governance') if isinstance(d_env.get('raw_governance'),dict) else {}
+        if _envelope_dict_failed(d_env) or _envelope_dict_failed(c_env):
+            return False
+        for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id')):
+            if k_e in s_e and s_e[k_e] is not None and(not isinstance(s_e[k_e],str)):
+                return False
+        for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid')):
+            if isinstance(u_e,str) and u_e.strip():
+                env_uuids.add(u_e.strip())
+        for cs_e in(d_env.get('client_session_id'),c_env.get('client_session_id')):
+            if isinstance(cs_e,str) and cs_e.strip():
+                env_csids.add(cs_e.strip())
+        return True
     for _ in range(3):
         if not isinstance(resp,dict):
             break
-        if _envelope_dict_failed(resp):
+        if not _collect_env_ids(resp):
             return None
         if 'result' in resp and 'success' not in resp and isinstance(resp.get('result'),(dict,list)):
             resp=resp['result']
@@ -476,7 +492,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
             resp=resp['Ok']
             continue
         break
-    if isinstance(resp,dict) and _envelope_dict_failed(resp):
+    if isinstance(resp,dict) and not _collect_env_ids(resp):
         return None
     candidates:list[dict[str,Any]]=[]
     if isinstance(resp,dict) and isinstance(resp.get('structuredContent'),dict) and('success' not in resp):
@@ -536,6 +552,8 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         if pair is not None and cur_pair!=pair:
             return None
         pair=cur_pair
+    if pair is None or any(c!=pair[0] for c in env_csids) or any(u!=pair[1] for u in env_uuids):
+        return None
     return pair
 
 def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:

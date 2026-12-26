@@ -1565,7 +1565,7 @@ def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
                 return items
             return[{**d,**inherited_outer}for d in items]
         has_wrapper_children=any(k in val for k in("structuredContent","content","result","output","text","Ok","Err",))
-        is_direct_app=any(k in val for k in("agent_uuid","uuid","bound_identity","raw_governance","refused","resume_failed","unbound_reason","surface_context",))or("error_code" in val and not has_wrapper_children)
+        is_direct_app=any(k in val for k in("agent_uuid","uuid","client_session_id","bound_identity","raw_governance","refused","resume_failed","unbound_reason","surface_context",))or("error_code" in val and not has_wrapper_children)
         combined_sub:list[dict[str,Any]]=[val]if is_direct_app else[]
         if isinstance(val.get("structuredContent"),(dict,list,str)):
             combined_sub.extend(_unwrap_json_text_blocks(val["structuredContent"],_depth+1))
@@ -2118,6 +2118,7 @@ def _parse_onboard_json_lines_detailed(
     saw_malformed_positive=False
     saw_malformed_id_type=False
     csidless_positive_mint=False
+    csidless_claims_not_new=False
     csidless_non_binding=False
     csidless_weak_assurance=False
     csidless_lineage_rejected=False
@@ -2223,6 +2224,7 @@ def _parse_onboard_json_lines_detailed(
         if not has_valid_uuid or not csid_val:
             if has_gov_identity_signal:
                 csidless_positive_mint=csidless_positive_mint or bool(has_valid_uuid and raw_is_created and not non_binding_resp)
+                csidless_claims_not_new=csidless_claims_not_new or claims_not_new
                 csidless_non_binding=csidless_non_binding or non_binding_resp
                 csidless_weak_assurance=(csidless_weak_assurance or assurance_explicitly_weak)
                 csidless_lineage_rejected=(csidless_lineage_rejected or lineage_rejected)
@@ -2266,6 +2268,12 @@ def _parse_onboard_json_lines_detailed(
     for other in parsed_candidates[1:]:
         if other["uuid"]!=first["uuid"] or other["client_session_id"]!=first["client_session_id"]:
             return None,True
+        first_cr=bool(first.get("_positive_mint") or first.get("_is_new") is True or first.get("_identity_status")=="created")
+        other_cr=bool(other.get("_positive_mint") or other.get("_is_new") is True or other.get("_identity_status")=="created")
+        first_nn=bool(first.get("_is_new") is False or first.get("_identity_status")=="resumed")
+        other_nn=bool(other.get("_is_new") is False or other.get("_identity_status")=="resumed")
+        if (first_cr and other_nn) or (other_cr and first_nn):
+            return None,True
         first["_lineage_rejected"]=bool(first.get("_lineage_rejected") or other.get("_lineage_rejected"))
         first["_non_binding"]=bool(first.get("_non_binding") or other.get("_non_binding"))
         first["_explicitly_unproven"]=bool(first.get("_explicitly_unproven") or other.get("_explicitly_unproven"))
@@ -2294,8 +2302,11 @@ def _parse_onboard_json_lines_detailed(
             first["_identity_status"]="archived"
         elif first.get("_identity_status")=="created":
             first["_identity_status"]=""
+    if (csidless_claims_not_new and bool(first.get("_positive_mint") or first.get("_is_new") is True or first.get("_identity_status")=="created")) or (csidless_positive_mint and bool(first.get("_is_new") is False or first.get("_identity_status")=="resumed")):
+        return None,True
     if csidless_resumed_false and first.get("_is_new") is not False:
         first["_is_new"]=False
+        first["_positive_mint"]=False
     if csidless_weak_assurance:
         if not first.get("_positive_mint"):
             first["_explicitly_unproven"]=True

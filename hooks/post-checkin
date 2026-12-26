@@ -327,7 +327,15 @@ if proof_ok:
             and isinstance(sup_t, str)
             and sup_t.strip() == expected_tok
         )
-        if not matched_tok_only and (
+        matched_uuid_only = bool(
+            not is_subagent
+            and exp_u
+            and hu
+            and isinstance(sup_u, str)
+            and sup_u.strip() == exp_u
+            and not ha
+        )
+        if not (matched_tok_only or matched_uuid_only) and (
             any(_non_empty_pf(flat_input, k)[0] for k in PROOF_FIELDS)
             or (isinstance(raw_input, dict) and _nested_kwargs_has_proof_key(raw_input))
         ):

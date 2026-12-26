@@ -491,6 +491,7 @@ def _will_auto_inject():
 
 used_cached_csid = False
 matched_cached_token = False
+matched_cached_uuid = False
 if existing_usable and isinstance(effective_args, dict):
     outer_ok = True
     if suffix == "use_tool":
@@ -506,9 +507,17 @@ if existing_usable and isinstance(effective_args, dict):
             and isinstance(tv_ck, str)
             and tv_ck.strip() == cached_token
         )
+        hu_ck, uv_ck = _non_empty(effective_args, "agent_uuid")
+        matched_cached_uuid = bool(
+            not is_subagent
+            and cached_uuid
+            and hu_ck
+            and isinstance(uv_ck, str)
+            and uv_ck.strip() == cached_uuid
+        )
 
 if kind == "checkin" and existing_usable:
-    if not (used_cached_csid or matched_cached_token):
+    if not (used_cached_csid or matched_cached_token or matched_cached_uuid):
         kind = ""
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
