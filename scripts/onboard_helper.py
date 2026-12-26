@@ -448,9 +448,7 @@ def run_onboard(
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
     raw_req_candidate = (raw_host_session_id or host_session_id or "").strip()
-    if len(raw_req_candidate) > 256 or any(
-        ord(ch) < 32 or ord(ch) == 127 for ch in raw_req_candidate
-    ):
+    if len(raw_req_candidate) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_req_candidate):
         clean_req_hsid = ""
     else:
         clean_req_hsid = raw_req_candidate
@@ -459,46 +457,42 @@ def run_onboard(
     def _is_active_slot_collision(cur_cache: Any) -> str:
         if not isinstance(cur_cache, dict):
             return ""
+        if (cur_cache.get("prior_process") is True or not str(cur_cache.get("uuid") or "").strip()
+            or not str(cur_cache.get("client_session_id") or "").strip()):
+            return ""
         cur_hsid = str(cur_cache.get("host_session_id") or "").strip()
-        if (
-            not cur_hsid
-            or cur_cache.get("prior_process") is True
-            or not str(cur_cache.get("uuid") or "").strip()
-            or not str(cur_cache.get("client_session_id") or "").strip()
-        ):
-            return ""
-        if clean_req_hsid:
-            if cur_hsid == clean_req_hsid:
+        cur_slot = str(cur_cache.get("slot") or "").strip()
+        req_slot = (slot or "").strip()
+        if cur_hsid:
+            if clean_req_hsid:
+                if cur_hsid == clean_req_hsid:
+                    return ""
+            elif not (has_hook_harness and not force_new):
                 return ""
-        elif not (has_hook_harness and not force_new):
+            owner_id = cur_hsid
+        elif (cur_slot and req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot)):
+            owner_id = cur_slot
+        else:
             return ""
-        if slot:
+        check_slot = cur_slot or req_slot
+        if check_slot:
             try:
                 from _session_lookup import resolve_proof_session_file
                 from binding_activity import is_idle
 
-                proof_p = resolve_proof_session_file(slot)
-                if proof_p is not None and is_idle(
-                    proof_p,
-                    slot,
-                    str(cur_cache.get("uuid") or "").strip(),
-                    str(cur_cache.get("client_session_id") or "").strip(),
-                ):
+                proof_p = resolve_proof_session_file(check_slot)
+                if proof_p is not None and is_idle(proof_p, check_slot, str(cur_cache.get("uuid") or "").strip(),
+                    str(cur_cache.get("client_session_id") or "").strip(),):
                     return ""
             except Exception:
                 pass
-        return cur_hsid
+        return owner_id
 
     if native_cache_io and (clean_req_hsid or (has_hook_harness and not force_new)):
-        peek_cache, _ = _update_cache_transaction(
-            workspace, lambda _cur: None, slot
-        )
+        peek_cache, _ = _update_cache_transaction(workspace, lambda _cur: None, slot)
         colliding_hsid = _is_active_slot_collision(peek_cache)
         if colliding_hsid:
-            return {
-                "status": "slot_collision",
-                "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
-            }
+            return {"status": "slot_collision", "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",}
 
     initial_generation: CacheGenerationToken | None = None
     if native_cache_io:
@@ -508,10 +502,7 @@ def run_onboard(
 
     colliding_hsid = _is_active_slot_collision(cache)
     if colliding_hsid:
-        return {
-            "status": "slot_collision",
-            "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
-        }
+        return {"status": "slot_collision", "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",}
 
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT
@@ -598,10 +589,7 @@ def run_onboard(
     new_cache["cache_bound_at"] = now_iso
     if clean_req_hsid:
         new_cache["host_session_id"] = clean_req_hsid
-    if parsed.get("is_new") is not False and effective_origin not in {
-        HARNESS_BACKSTOP_ORIGIN,
-        ORCHESTRATED_RESUME_ORIGIN,
-    }:
+    if parsed.get("is_new") is not False and effective_origin not in {HARNESS_BACKSTOP_ORIGIN, ORCHESTRATED_RESUME_ORIGIN,}:
         new_cache["bound_at"] = now_iso
     if origin_str:
         # Cache only what the server reports, not what this helper requested.
@@ -640,9 +628,7 @@ def run_onboard(
         }
     post_tx_collision = _is_active_slot_collision(new_cache)
     if post_tx_collision:
-        return {
-            "status": "slot_collision",
-            "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
+        return {"status": "slot_collision", "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
         }
 
     result = {
@@ -737,11 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory the host session resumes from (the vendor's project "
              "directory). Declared with --host-harness.",
     )
-    parser.add_argument(
-        "--raw-host-session-id",
-        default="",
-        help="Unsanitized raw vendor session ID for local slot-collision isolation.",
-    )
+    parser.add_argument("--raw-host-session-id", default="", help="Unsanitized raw vendor session ID for local slot-collision isolation.",)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
 

@@ -860,14 +860,9 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
  ut_slot=f"{SLOT}-r14-untaint"
  _seed_home_slot_cache(tmp_path,ut_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  ut_tr=_codex_rollout_path(tmp_path,"rollout-r14-untaint.jsonl")
- _append(ut_tr, {"type":"session_meta","payload":{"id":ut_slot,"cwd":"/workspace"}}, {"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ut"}},
-  {"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","started_at_ms":t1_ms,"completed_at_ms":t1_ms,"item":{"id":"a-before-b","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_before_b.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"}}},
-  {"type":"event_msg","timestamp":t2_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t2_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":foreign_uuid,"client_session_id":"agent-b","is_new":True})}}},
-  {"type":"event_msg","timestamp":t3_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t3_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":False})}}},
-  {"type": "event_msg", "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
+ _append(ut_tr, {"type":"session_meta","payload":{"id":ut_slot,"cwd":"/workspace"}}, {"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ut"}}, {"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","started_at_ms":t1_ms,"completed_at_ms":t1_ms,"item":{"id":"a-before-b","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_before_b.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"}}}, {"type":"event_msg","timestamp":t2_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t2_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":foreign_uuid,"client_session_id":"agent-b","is_new":True})}}}, {"type":"event_msg","timestamp":t3_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t3_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":False})}}}, {"type": "event_msg", "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
     "started_at_ms": t2_ms + 1000,  # started under B (< t3_ms)!
-    "completed_at_ms": t4_ms, "item": {"id":"b-inflight","type":"CommandExecution","status":"completed","command":"pytest tests/test_b_inflight.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},},}, {"type": "event_msg",
-   "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
+    "completed_at_ms": t4_ms, "item": {"id":"b-inflight","type":"CommandExecution","status":"completed","command":"pytest tests/test_b_inflight.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},},}, {"type": "event_msg", "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
     "started_at_ms": t3_ms,  # started at/after A restoration (>= t3_ms)!
     "completed_at_ms": t4_ms, "item": {"id":"a-after-restore","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_after_restore.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},},},)
  ut_posts:list[dict]=[]
@@ -4383,3 +4378,74 @@ def test_round51_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  subprocess.run([sys.executable,str(repo_root/"scripts"/"session_cache.py"),"set","session","--workspace",str(tmp_path),"--slot",tk_slot,"--merge","--stamp"],input=json.dumps({"uuid":uuid_b,"client_session_id":csid_b,"host_session_id":"takeover+51","slot":tk_slot,"schema_version":2,"continuity_token":""}),text=True,check=True)
  tk_after=json.loads((tmp_path/".unitares"/to._slot_filename(tk_slot)).read_text(encoding="utf-8"))
  assert tk_after.get("prior_process") is not True and "onboard_origin" not in tk_after and tk_after["host_session_id"]=="takeover+51"
+def test_round52_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import governance_call_inject as gci
+ import onboard_helper as oh
+ import stop_hook_event as she
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-5252-4252-8252-525252525252"
+ csid_b="agent-b5252"
+ leg_cache={"slot":"session.52","uuid":UUID,"client_session_id":CSID,"schema_version":2}
+ leg_writes:list[dict]=[]
+ leg_res=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="b",model_type="codex",workspace=tmp_path,slot="session+52",read_cache=lambda _w,_s=None:dict(leg_cache),write_cache=lambda _w,d,_s=None:leg_writes.append(d),post_json=lambda *_a:{"result":{"success":True,"uuid":uuid_b,"agent_id":"b","client_session_id":csid_b,"is_new":True}})
+ assert leg_res["status"]=="slot_collision" and leg_writes==[]
+ c_dot="conv.5252"
+ c_und="conv_5252"
+ dotb,dott=_trusted_agy_paths(tmp_path,monkeypatch,c_dot)
+ undb,undt=_trusted_agy_paths(tmp_path,monkeypatch,c_und)
+ _append(dott,{"step_index":1,"type":"USER_INPUT","user_input":"d"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"dc1","name":"run_command","args":{"CommandLine":"pytest tests/test_disabled_dot.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t0_iso}\nCompleted At: {t0_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ _append(undt,{"step_index":1,"type":"USER_INPUT","user_input":"u"})
+ _seed_home_slot_cache(tmp_path,c_und,uuid=UUID,csid=CSID,extra={"host_session_id":c_dot})
+ monkeypatch.setenv("UNITARES_TEST_OUTCOMES","off")
+ assert to.run(json.dumps({"conversationId":c_dot,"artifactDirectoryPath":str(dotb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=c_und,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path)=="skip_disabled"
+ monkeypatch.setenv("UNITARES_TEST_OUTCOMES","on")
+ _seed_home_slot_cache(tmp_path,c_und,uuid=uuid_b,csid=csid_b,extra={"host_session_id":c_und})
+ assert to.run(json.dumps({"conversationId":c_und,"artifactDirectoryPath":str(undb),"workspacePaths":["/workspace"]}),agent_uuid=uuid_b,client_session_id=csid_b,slot=c_und,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda *_a:"ok")=="skip_nothing_new"
+ _seed_home_slot_cache(tmp_path,c_und,uuid=UUID,csid=CSID,extra={"host_session_id":c_dot})
+ dot_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":c_dot,"artifactDirectoryPath":str(dotb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=c_und,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(dot_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert dot_posts==[]
+ rn_slot=f"{SLOT}-r52-run-name"
+ rnb,rnt=_trusted_agy_paths(tmp_path,monkeypatch,rn_slot)
+ _seed_home_slot_cache(tmp_path,rn_slot,uuid=UUID,csid=CSID)
+ _append(rnt,{"step_index":1,"type":"USER_INPUT","user_input":"rn"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"idn","name":"mcp_unitares-governance_identity","args":{"name":"NewName"}}]},{"step_index":3,"type":"GENERIC","status":"RUNNING","content":""},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"crn","name":"run_command","args":{"CommandLine":"pytest tests/test_after_running_name.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ assert she._inspect_current_turn_agy_onboards_internal({"conversationId":rn_slot,"artifactDirectoryPath":str(rnb)}).corrupt_or_gapped is True
+ rn_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":rn_slot,"artifactDirectoryPath":str(rnb),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=rn_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rn_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert rn_posts==[]
+ kw2_slot=f"{SLOT}-r52-kw2-sub"
+ _seed_home_slot_cache(tmp_path,kw2_slot,uuid=UUID,csid=CSID)
+ kw2_tr=_codex_rollout_path(tmp_path,"rollout-r52-kw2.jsonl")
+ kw2_cmd=_codex_cmd("kw2-c","pytest tests/test_after_kw2_sub.py -q",code=0,output="1 passed in 0.1s\n",thread_id=kw2_slot,timestamp=t2_iso)
+ kw2_cmd["payload"]["turn_id"]="t-kw2"
+ _append(kw2_tr,{"type":"session_meta","payload":{"id":kw2_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-kw2"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":kw2_slot,"turn_id":"t-kw2","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"kwargs":{"kwargs":{"spawn_reason":"subagent","force_new":True}}},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"is_new":True})}}},kw2_cmd)
+ kw2_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":kw2_slot,"transcript_path":str(kw2_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=kw2_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(kw2_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in kw2_posts]==[["tests/test_after_kw2_sub.py"]]
+ rt_slot=f"{SLOT}-r52-retry-intx"
+ rtb,rtt=_trusted_agy_paths(tmp_path,monkeypatch,rt_slot)
+ _seed_home_slot_cache(tmp_path,rt_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ _append(rtt,{"step_index":1,"type":"USER_INPUT","user_input":"rt"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"m-rt","name":"mcp_unitares-governance_start_session","args":{"force_new":True}}]},{"step_index":3,"type":"GENERIC","status":"DONE","completed_at":t0_iso,"content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"c-rt","name":"run_command","args":{"CommandLine":"pytest tests/test_retry_intx.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Completed At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ rt_pay=json.dumps({"conversationId":rt_slot,"artifactDirectoryPath":str(rtb),"workspacePaths":["/workspace"]})
+ rt_posts:list[dict]=[]
+ assert to.run(rt_pay,agent_uuid=UUID,client_session_id=CSID,slot=rt_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda *_a:"retryable_failure")=="post_failed"
+ assert to.run(rt_pay,agent_uuid=UUID,client_session_id=CSID,slot=rt_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rt_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in rt_posts]==[["tests/test_retry_intx.py"]]
+ cx_gw_bad={"session_id":kw2_slot,"tool_name":"mcp__unitares-governance__use_tool","tool_input":{"tool_name":"sync_state","arguments":{"client_session_id":csid_b}}}
+ assert gci._decide("codex",cx_gw_bad,json.dumps(cx_gw_bad))["hookSpecificOutput"]["permissionDecision"]=="deny"
+ cx_gw_ok={"session_id":kw2_slot,"tool_name":"mcp__unitares-governance__use_tool","tool_input":{"tool_name":"sync_state","arguments":{}}}
+ assert gci._decide("codex",cx_gw_ok,json.dumps(cx_gw_ok)) is None
+ monkeypatch.delenv("UNITARES_OPERATOR_TOKEN",raising=False)
+ monkeypatch.setenv("XDG_CONFIG_HOME",str(tmp_path/"empty-xdg"))
+ cfg_sec=tmp_path/".config"/"cirwel"/"secrets.env"
+ cfg_sec.parent.mkdir(parents=True,exist_ok=True)
+ cfg_sec.write_text("UNITARES_OPERATOR_TOKEN=cfg-fallback-tok\n",encoding="utf-8")
+ os.chmod(cfg_sec,0o600)
+ assert to.resolve_operator_token(tmp_path)=="cfg-fallback-tok"

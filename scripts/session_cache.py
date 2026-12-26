@@ -366,57 +366,44 @@ def cmd_set(args: argparse.Namespace) -> int:
         prev_bound_at = existing.get("bound_at")
         prev_inactive = bool(existing.get("prior_process") is True)
         prev_hsid = str(existing.get("host_session_id") or "").strip()
+        prev_slot = str(existing.get("slot") or "").strip()
+        req_slot = (slot or "").strip()
         incoming_has_bound_at = "bound_at" in payload
         incoming_has_hsid = "host_session_id" in payload
         incoming_hsid = str(payload.get("host_session_id") or "").strip()
-        if (
-            args.merge
-            and prev_hsid
-            and not prev_inactive
-            and prev_uuid
-            and prev_csid
-            and incoming_hsid
-            and incoming_hsid != prev_hsid
-        ):
+        has_legacy_slot_collision = bool(not prev_hsid and prev_slot and req_slot and prev_slot != req_slot
+            and _slot_filename(prev_slot) == _slot_filename(req_slot))
+        has_owner_collision = bool((prev_hsid and incoming_hsid and incoming_hsid != prev_hsid) or has_legacy_slot_collision)
+        if (args.merge and has_owner_collision and not prev_inactive and prev_uuid and prev_csid):
             slot_is_idle = False
-            if slot:
+            check_slot = prev_slot or req_slot
+            if check_slot:
                 try:
                     from _session_lookup import resolve_proof_session_file
                     from binding_activity import is_idle
 
-                    proof_p = resolve_proof_session_file(slot)
-                    if proof_p is not None and is_idle(
-                        proof_p, slot, prev_uuid, prev_csid
-                    ):
+                    proof_p = resolve_proof_session_file(check_slot)
+                    if proof_p is not None and is_idle(proof_p, check_slot, prev_uuid, prev_csid):
                         slot_is_idle = True
                 except Exception:
                     slot_is_idle = False
             if not slot_is_idle:
-                print(
-                    f"session_cache.py: refusing merge onto slot {slot!r} owned by "
-                    f"active conversation {prev_hsid!r}",
-                    file=sys.stderr,
-                )
+                owner_label = prev_hsid or prev_slot
+                print(f"session_cache.py: refusing merge onto slot {slot!r} owned by " f"active conversation {owner_label!r}", file=sys.stderr,)
                 result_code = 4
                 return None
         if args.merge:
-            if prev_hsid and incoming_hsid and incoming_hsid != prev_hsid:
+            if has_owner_collision:
                 existing = {}
                 prev_uuid = ""
                 prev_csid = ""
                 prev_bound_at = None
                 prev_inactive = False
                 prev_hsid = ""
+                prev_slot = ""
             new_u_probe = str(payload.get("uuid") or "").strip()
             new_c_probe = str(payload.get("client_session_id") or "").strip()
-            if (
-                not incoming_has_hsid
-                and prev_hsid
-                and (
-                    (new_u_probe and new_u_probe != prev_uuid)
-                    or (new_c_probe and new_c_probe != prev_csid)
-                )
-            ):
+            if (not incoming_has_hsid and prev_hsid and ((new_u_probe and new_u_probe != prev_uuid) or (new_c_probe and new_c_probe != prev_csid))):
                 existing.pop("host_session_id", None)
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
             # slot file from before S11/S20 may carry a real continuity_token
@@ -472,13 +459,8 @@ def cmd_set(args: argparse.Namespace) -> int:
             payload["updated_at"] = now_iso
             new_uuid = str(payload.get("uuid") or "").strip()
             new_csid = str(payload.get("client_session_id") or "").strip()
-            identity_changed = bool(
-                (new_uuid and new_uuid != prev_uuid)
-                or (new_csid and new_csid != prev_csid)
-            )
-            restored_from_inactive = bool(
-                prev_inactive and payload.get("prior_process") is not True
-            )
+            identity_changed = bool((new_uuid and new_uuid != prev_uuid) or (new_csid and new_csid != prev_csid))
+            restored_from_inactive = bool(prev_inactive and payload.get("prior_process") is not True)
             if not incoming_has_bound_at:
                 if identity_changed or restored_from_inactive:
                     payload["bound_at"] = now_iso
