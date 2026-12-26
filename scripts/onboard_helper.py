@@ -463,6 +463,7 @@ def run_onboard(
         cur_hsid = str(cur_cache.get("host_session_id") or "").strip()
         cur_slot = str(cur_cache.get("slot") or "").strip()
         req_slot = (slot or "").strip()
+        is_agy_harness = (host_harness or "").strip().casefold() in ("antigravity", "agy")
         if cur_hsid:
             if clean_req_hsid:
                 if cur_hsid == clean_req_hsid:
@@ -470,7 +471,12 @@ def run_onboard(
             elif not (has_hook_harness and not force_new):
                 return ""
             owner_id = cur_hsid
-        elif (cur_slot and req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot)):
+        elif cur_slot and (
+            (clean_req_hsid and cur_slot != clean_req_hsid)
+            or (is_agy_harness and ("_" in cur_slot or len(cur_slot) >= 64))
+            or (not clean_req_hsid and has_hook_harness and not force_new)
+            or (req_slot and cur_slot != req_slot and _slot_filename(cur_slot) == _slot_filename(req_slot))
+        ):
             owner_id = cur_slot
         else:
             return ""

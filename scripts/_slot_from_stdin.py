@@ -49,13 +49,16 @@ def slot_from_payload(payload: str) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    sid = data.get("session_id")
-    if isinstance(sid, str) and sid.strip():
-        return _safe_slot(sid.strip())
-
-    cid = data.get("conversationId")
-    if isinstance(cid, str) and cid.strip():
-        return _safe_slot(cid.strip())
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    if sid:
+        return _safe_slot(sid)
+    if cid:
+        return _safe_slot(cid)
 
     for field in ("thread_id", "conversation_id", "transcript_path"):
         value = data.get(field)
@@ -107,14 +110,21 @@ def host_session_id_from_payload(payload: str) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    for field in ("session_id", "conversationId"):
-        value = data.get(field)
-        if isinstance(value, str) and value.strip():
-            value = value.strip()
-            if (len(value) <= 128 and value[0].isalnum()
-                    and set(value) <= _HOST_SESSION_ID_CHARS):
-                return value
-            return ""
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    value = sid or cid
+    if value:
+        if (
+            len(value) <= 128
+            and value[0].isalnum()
+            and set(value) <= _HOST_SESSION_ID_CHARS
+        ):
+            return value
+        return ""
     return ""
 
 

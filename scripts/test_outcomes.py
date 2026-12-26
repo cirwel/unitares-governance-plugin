@@ -2283,16 +2283,33 @@ def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:An
     if flat is None:
         return True,"",False
     outer_csid=(flat["client_session_id"].strip()if isinstance(flat.get("client_session_id"),str)else "")
-    if matched_tool=="use_tool":
-        inner_raw=flat.get("arguments")if "arguments" in flat else flat.get("args")
-        if isinstance(inner_raw,str)and inner_raw.strip():
+    if matched_tool == "use_tool":
+        inner_raw = flat.get("arguments") if "arguments" in flat else flat.get("args")
+        if isinstance(inner_raw, str) and inner_raw.strip():
             try:
-                inner_raw=json.loads(inner_raw)
+                inner_raw = json.loads(inner_raw)
             except ValueError:
-                return True,outer_csid,False
-        inner_flat=_flat(inner_raw)if isinstance(inner_raw,Mapping)else{}
-        inner_csid=(inner_flat["client_session_id"].strip()if isinstance(inner_flat,Mapping)and isinstance(inner_flat.get("client_session_id"),str)else "")
-        return True,(inner_csid or outer_csid),False
+                return True, "", False
+        elif isinstance(inner_raw, str):
+            inner_raw = {}
+        inner_flat = (
+            _flat(inner_raw)
+            if isinstance(inner_raw, Mapping)
+            else ({} if inner_raw is None else None)
+        )
+        if inner_flat is None:
+            return True, "", False
+        inner_csid = (
+            inner_flat["client_session_id"].strip()
+            if isinstance(inner_flat.get("client_session_id"), str)
+            else ""
+        )
+        if outer_csid and inner_csid and outer_csid != inner_csid:
+            return True, "", False
+        inner_has_csid_key = (
+            isinstance(inner_raw, Mapping) and "client_session_id" in inner_raw
+        ) or ("client_session_id" in inner_flat)
+        return True, (inner_csid if inner_has_csid_key else outer_csid), False
     auto_inj=bool(matched_tool in _CODEX_AUTO_INJECT_TOOLS and not _has_proof(args_obj)and not _has_proof(flat))
     return True,outer_csid,auto_inj
 
@@ -2639,15 +2656,46 @@ def _pair_csid_token(val: str) -> str:
         return clean[7:]
     return _csid_sha(clean)
 
-def _file_prefix_tail_sha256(transcript_path:str,end_offset:int)->str:
-    if end_offset<=0 or not transcript_path:
+_MAX_PREFIX_HASH_BYTES = 64 * 1024 * 1024
+
+
+def _fd_prefix_sha256(fd: int, end_offset: int) -> str:
+    if end_offset <= 0:
         return ""
-    fd=_open_regular_transcript_fd(transcript_path,check_write_bits=True)
+    hasher = hashlib.sha256()
+    saw_bytes = False
+    if end_offset <= _MAX_PREFIX_HASH_BYTES:
+        pos = 0
+        while pos < end_offset:
+            step = min(65536, end_offset - pos)
+            chunk = _read_range(fd, pos, pos + step)
+            if not chunk:
+                break
+            saw_bytes = True
+            hasher.update(chunk)
+            pos += len(chunk)
+            if len(chunk) < step:
+                break
+    else:
+        win = min(end_offset, 4 * 1024 * 1024)
+        head = _read_range(fd, 0, win)
+        tail = _read_range(fd, max(0, end_offset - win), end_offset)
+        if head or tail:
+            saw_bytes = True
+            hasher.update(head)
+            hasher.update(f":{end_offset}:".encode("ascii"))
+            hasher.update(tail)
+    return hasher.hexdigest()[:32] if saw_bytes else ""
+
+
+def _file_prefix_tail_sha256(transcript_path: str, end_offset: int) -> str:
+    if end_offset <= 0 or not transcript_path:
+        return ""
+    fd = _open_regular_transcript_fd(transcript_path, check_write_bits=True)
     if fd is None:
         return ""
     try:
-        chunk=_read_range(fd,max(0,end_offset-4096),end_offset)
-        return hashlib.sha256(chunk).hexdigest()[:32]if chunk else ""
+        return _fd_prefix_sha256(fd, end_offset)
     except OSError:
         return ""
     finally:
@@ -3041,8 +3089,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             offset,same=0,False
         prev_codex_cursor_sha=(str(previous.get("cursor_prefix_sha256")or "")if isinstance(previous.get("cursor_prefix_sha256"),str)else "")
         if same and offset>0 and prev_codex_cursor_sha:
-            cur_codex_prefix=_read_range(fd,max(0,offset-4096),offset)
-            if hashlib.sha256(cur_codex_prefix).hexdigest()[:32]!=prev_codex_cursor_sha:
+            if _fd_prefix_sha256(fd,offset)!=prev_codex_cursor_sha:
                 offset,same=0,False
         prev_dis_incomplete=bool(previous.get("disabled_scan_incomplete")is True)
         prev_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
@@ -3055,8 +3102,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             if info.st_size<prev_dis_fsize:
                 offset,same=0,False
             else:
-                same_tail=_read_range(fd,max(0,prev_dis_fsize-4096),prev_dis_fsize)
-                if hashlib.sha256(same_tail).hexdigest()[:32]!=prev_dis_tail_sha:
+                if _fd_prefix_sha256(fd,prev_dis_fsize)!=prev_dis_tail_sha:
                     offset,same=0,False
         raw_prev_dis=raw_any_prev_dis if same else 0
         prev_disabled_skip=(raw_prev_dis if isinstance(raw_prev_dis,int)and not isinstance(raw_prev_dis,bool)and 0<=raw_prev_dis<=info.st_size else 0)
@@ -3065,8 +3111,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         if not same:
             rot_prefix_matched=False
             if(prev_dis_fsize>0 and prev_dis_tail_sha and info.st_size>=prev_dis_fsize):
-                rot_tail=_read_range(fd,max(0,prev_dis_fsize-4096),prev_dis_fsize)
-                if hashlib.sha256(rot_tail).hexdigest()[:32]==prev_dis_tail_sha:
+                if _fd_prefix_sha256(fd,prev_dis_fsize)==prev_dis_tail_sha:
                     prev_disabled_skip=max(prev_disabled_skip,prev_dis_fsize)
                     rot_prefix_matched=True
             if not rot_prefix_matched and had_prior_dis:
@@ -3074,10 +3119,10 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         disabled_skip_until=(max(prev_disabled_skip,info.st_size)if skip_watermark_only else prev_disabled_skip)
         if skip_watermark_only or prev_dis_pending_eof:
             disabled_file_size=disabled_skip_until
-            disabled_tail_sha256=(hashlib.sha256(_read_range(fd,max(0,disabled_skip_until-4096),disabled_skip_until)).hexdigest()[:32]if disabled_skip_until>0 else "")
+            disabled_tail_sha256=(_fd_prefix_sha256(fd,disabled_skip_until)if disabled_skip_until>0 else "")
         elif disabled_skip_until>0:
             disabled_file_size=disabled_skip_until
-            disabled_tail_sha256=(prev_dis_tail_sha if(same and prev_dis_fsize==disabled_skip_until and prev_dis_tail_sha)else hashlib.sha256(_read_range(fd,max(0,disabled_skip_until-4096),disabled_skip_until)).hexdigest()[:32])
+            disabled_tail_sha256=(prev_dis_tail_sha if(same and prev_dis_fsize==disabled_skip_until and prev_dis_tail_sha)else _fd_prefix_sha256(fd,disabled_skip_until))
         else:
             disabled_file_size=prev_dis_fsize if prev_dis_incomplete else 0
             disabled_tail_sha256=prev_dis_tail_sha if prev_dis_incomplete else ""
@@ -3189,7 +3234,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
                 sha_fd=_open_trusted_codex_jsonl_fd(transcript_path,home=home)
                 if sha_fd is not None:
                     try:
-                        st_dict["cursor_prefix_sha256"]=hashlib.sha256(_read_range(sha_fd,max(0,cur_off-4096),cur_off)).hexdigest()[:32]
+                        st_dict["cursor_prefix_sha256"]=_fd_prefix_sha256(sha_fd,cur_off)
                     except OSError:
                         st_dict["cursor_prefix_sha256"]=""
                     finally:
@@ -4032,8 +4077,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             prev_offset,same=0,False
         prev_cursor_sha=(str(previous.get("cursor_prefix_sha256")or "")if isinstance(previous.get("cursor_prefix_sha256"),str)else "")
         if same and prev_offset>0 and prev_cursor_sha:
-            cur_prefix_chunk=_read_range(fd,max(0,prev_offset-4096),prev_offset)
-            if hashlib.sha256(cur_prefix_chunk).hexdigest()[:32]!=prev_cursor_sha:
+            if _fd_prefix_sha256(fd,prev_offset)!=prev_cursor_sha:
                 prev_offset,same=0,False
         prev_agy_dis_inc=bool(previous.get("disabled_scan_incomplete")is True)
         prev_agy_dis_pending_eof=bool(previous.get("disabled_pending_eof")is True)
@@ -4046,8 +4090,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             if info.st_size<prev_agy_dis_fsize:
                 prev_offset,same=0,False
             else:
-                same_agy_tail=_read_range(fd,max(0,prev_agy_dis_fsize-4096),prev_agy_dis_fsize)
-                if hashlib.sha256(same_agy_tail).hexdigest()[:32]!=prev_agy_dis_sha:
+                if _fd_prefix_sha256(fd,prev_agy_dis_fsize)!=prev_agy_dis_sha:
                     prev_offset,same=0,False
         raw_prev_agy_dis=raw_any_prev_agy_dis if same else 0
         prev_agy_disabled_skip=(raw_prev_agy_dis if isinstance(raw_prev_agy_dis,int)and not isinstance(raw_prev_agy_dis,bool)and 0<=raw_prev_agy_dis<=info.st_size else 0)
@@ -4056,8 +4099,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         if not same:
             rot_agy_prefix_matched=False
             if(prev_agy_dis_fsize>0 and prev_agy_dis_sha and info.st_size>=prev_agy_dis_fsize):
-                rot_agy_tail=_read_range(fd,max(0,prev_agy_dis_fsize-4096),prev_agy_dis_fsize)
-                if hashlib.sha256(rot_agy_tail).hexdigest()[:32]==prev_agy_dis_sha:
+                if _fd_prefix_sha256(fd,prev_agy_dis_fsize)==prev_agy_dis_sha:
                     prev_agy_disabled_skip=max(prev_agy_disabled_skip,prev_agy_dis_fsize)
                     rot_agy_prefix_matched=True
             if not rot_agy_prefix_matched and had_prior_agy_dis:
@@ -4065,10 +4107,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         disabled_skip_until=(max(prev_agy_disabled_skip,info.st_size)if skip_watermark_only else prev_agy_disabled_skip)
         if skip_watermark_only or prev_agy_dis_pending_eof:
             agy_dis_fsize=disabled_skip_until
-            agy_dis_sha=(hashlib.sha256(_read_range(fd,max(0,disabled_skip_until-4096),disabled_skip_until)).hexdigest()[:32]if disabled_skip_until>0 else "")
+            agy_dis_sha=(_fd_prefix_sha256(fd,disabled_skip_until)if disabled_skip_until>0 else "")
         elif disabled_skip_until>0:
             agy_dis_fsize=disabled_skip_until
-            agy_dis_sha=(prev_agy_dis_sha if(same and prev_agy_dis_fsize==disabled_skip_until and prev_agy_dis_sha)else hashlib.sha256(_read_range(fd,max(0,disabled_skip_until-4096),disabled_skip_until)).hexdigest()[:32])
+            agy_dis_sha=(prev_agy_dis_sha if(same and prev_agy_dis_fsize==disabled_skip_until and prev_agy_dis_sha)else _fd_prefix_sha256(fd,disabled_skip_until))
         else:
             agy_dis_fsize=prev_agy_dis_fsize if prev_agy_dis_inc else 0
             agy_dis_sha=prev_agy_dis_sha if prev_agy_dis_inc else ""
@@ -5376,8 +5418,7 @@ def _recompute_prefix_sha_for_rewind(payload:Mapping[str,Any],*,slot:str,host:st
                     break
         if fd is None:
             return ""
-        chunk=_read_range(fd,max(0,offset-4096),offset)
-        return hashlib.sha256(chunk).hexdigest()[:32]if chunk else ""
+        return _fd_prefix_sha256(fd,offset)
     except OSError:
         return ""
     finally:
@@ -5410,7 +5451,7 @@ def _probe_disabled_transcript_fingerprint(payload:Mapping[str,Any],*,slot:str,h
         if fd is None:
             return None
         st=os.fstat(fd)
-        tail_sha=(hashlib.sha256(_read_range(fd,max(0,st.st_size-4096),st.st_size)).hexdigest()[:32]if st.st_size>0 else "")
+        tail_sha=(_fd_prefix_sha256(fd,st.st_size)if st.st_size>0 else "")
         return(st.st_ino,st.st_dev,st.st_size,tail_sha)
     except OSError:
         return None

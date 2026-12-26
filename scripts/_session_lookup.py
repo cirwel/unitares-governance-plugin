@@ -260,9 +260,10 @@ def _legacy_owner_ambiguous(data: dict[str, Any], stdin_payload: str) -> bool:
     try:
         parsed = json.loads(stdin_payload) if stdin_payload else None
         if isinstance(parsed, dict):
-            has_sid = isinstance(parsed.get("session_id"), str) and bool(parsed["session_id"].strip())
-            has_cid = isinstance(parsed.get("conversationId"), str) and bool(parsed["conversationId"].strip())
-            uses_agy_cid = has_cid and not has_sid
+            has_cid = isinstance(parsed.get("conversationId"), str) and bool(
+                parsed["conversationId"].strip()
+            )
+            uses_agy_cid = has_cid
     except Exception:
         uses_agy_cid = False
     if not uses_agy_cid:

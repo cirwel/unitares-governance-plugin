@@ -563,6 +563,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 pass
         inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
         try:
+            (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}-{inj_digest}.json").unlink(
+                missing_ok=True
+            )
+        except OSError:
+            pass
+        try:
             (
                 home_dir
                 / CACHE_DIR
@@ -579,9 +585,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
     if conflict_owner:
+        safe_owner = "".join(
+            ch if 32 <= ord(ch) < 127 else "?" for ch in str(conflict_owner)[:128]
+        )
         print(
             f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': "
-            f"sanitized cache is owned by '{conflict_owner}' (pass --slot '{conflict_owner}')",
+            f"sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",
             file=sys.stderr,
         )
         return 1
@@ -633,13 +642,8 @@ def list_session_slots(workspace: Path | str | None = None) -> list[dict[str, An
             uuid = data.get("uuid") or data.get("agent_uuid")
             if not isinstance(uuid, str) or not _UUID_PATTERN.fullmatch(uuid):
                 continue
-            display_slot = slot
-            if slot is not None:
-                raw_owner = str(data.get("host_session_id") or data.get("slot") or "").strip()
-                if raw_owner and _slot_suffix(raw_owner) == slot:
-                    display_slot = raw_owner
             entries.append({
-                "slot": display_slot,
+                "slot": slot,
                 "parent_agent_id": uuid,
                 "updated_at": data.get("updated_at"),
                 "path": str(path),

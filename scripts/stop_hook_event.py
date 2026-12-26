@@ -294,6 +294,10 @@ def normalize_claude(payload: Mapping[str, Any]) -> StopHookEvent:
 
 
 def normalize_codex(payload: Mapping[str, Any]) -> StopHookEvent:
+    if _has_conflicting_agy_slot_ids(payload):
+        raise StopHookPayloadError(
+            "Codex Stop payload carries conflicting session_id and conversationId"
+        )
     message = payload.get("last_assistant_message") or ""
     if not isinstance(message, str):
         raise StopHookPayloadError("Codex Stop payload last_assistant_message must be a string or null")
@@ -1484,13 +1488,33 @@ def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
         inner_flat=(_flatten_onboard_tool_args(inner_raw)if isinstance(inner_raw,dict)else({}if inner_raw is None else None))
         if inner_flat is None:
             return True,"",False
-        inner_csid=_strict_str_id(inner_flat.get("client_session_id"))
-        if outer_csid and inner_csid and outer_csid!=inner_csid:
-            return True,"",False
-        target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get("tool_name"))
-        raw_nested=unwrapped_args.get("arguments")
-        auto_injects=bool("kwargs" not in unwrapped_args and "args" not in unwrapped_args and target_tool in _AGY_AUTO_INJECT_TOOLS and not _mapping_has_agy_proof_field(unwrapped_args)and not _mapping_has_agy_proof_field(flat)and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and not _mapping_has_agy_proof_field(raw_nested)and not _mapping_has_agy_proof_field(inner_flat))))
-        return True,(inner_csid or outer_csid),auto_injects
+        inner_csid = _strict_str_id(inner_flat.get("client_session_id"))
+        if outer_csid and inner_csid and outer_csid != inner_csid:
+            return True, "", False
+        inner_has_csid_key = (
+            isinstance(inner_raw, dict) and "client_session_id" in inner_raw
+        ) or ("client_session_id" in inner_flat)
+        eff_sent_csid = inner_csid if inner_has_csid_key else outer_csid
+        target_tool = _normalize_agy_gateway_tool_name(unwrapped_args.get("tool_name"))
+        raw_nested = unwrapped_args.get("arguments")
+        auto_injects = bool(
+            "kwargs" not in unwrapped_args
+            and "args" not in unwrapped_args
+            and not inner_has_csid_key
+            and target_tool in _AGY_AUTO_INJECT_TOOLS
+            and not _mapping_has_agy_proof_field(unwrapped_args)
+            and not _mapping_has_agy_proof_field(flat)
+            and (
+                raw_nested is None
+                or (
+                    isinstance(raw_nested, dict)
+                    and inner_flat is not None
+                    and not _mapping_has_agy_proof_field(raw_nested)
+                    and not _mapping_has_agy_proof_field(inner_flat)
+                )
+            )
+        )
+        return True, eff_sent_csid, auto_injects
     auto_injects=bool(tool in _AGY_AUTO_INJECT_TOOLS and not _mapping_has_agy_proof_field(unwrapped_args)and not _mapping_has_agy_proof_field(flat))
     return True,outer_csid,auto_injects
 
@@ -2297,8 +2321,10 @@ def _extract_onboard_response_from_generic(
 
 
 def _agy_turn_mint_marker_path(slot: str) -> Path:
-    safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)[:64]
-    return Path.home() / ".unitares" / f".agy-turn-mint-{safe}.json"
+    slot_clean = (slot or "").strip()
+    safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot_clean)[:64]
+    digest = hashlib.sha256(slot_clean.encode("utf-8")).hexdigest()[:16]
+    return Path.home() / ".unitares" / f".agy-turn-mint-{safe}-{digest}.json"
 _AGY_PRETOOL_INJECT_TTL_S=7*86400.0
 _AGY_PRETOOL_INJECT_PINNED_TTL_S=30*86400.0
 _AGY_PRETOOL_INJECT_SWEEP_IDLE_S=_AGY_PRETOOL_INJECT_TTL_S
@@ -3671,14 +3697,15 @@ def _recover_agy_identity_with_status(
     refusal_steps = info.refusal_steps
     truncated_without_start = info.truncated_without_start
     corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write
+    marker_key = raw_conv_id or slot_clean
     if corrupt_or_gapped:
         if info.unreadable_tail:
-            clear_agy_turn_mint_marker(slot_clean)
+            clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
         if truncated_without_start:
             return _RECOVER_INCONCLUSIVE
-        clear_agy_turn_mint_marker(slot_clean)
+        clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_NONE
 
     try:
@@ -3795,11 +3822,11 @@ def _recover_agy_identity_with_status(
     if (committed and chosen is not None and chosen.get("prior_process") is True and truncated_without_start and bool(candidates)):
         return _RECOVER_INCONCLUSIVE
     if committed or matched_existing:
-        clear_agy_turn_mint_marker(slot_clean)
+        clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_COMMITTED
     if chosen is not None or truncated_without_start:
         return _RECOVER_INCONCLUSIVE
-    clear_agy_turn_mint_marker(slot_clean)
+    clear_agy_turn_mint_marker(marker_key)
     return _RECOVER_NONE
 
 

@@ -744,11 +744,13 @@ def _agy_claim_turn_mint_guard(
     if not slot:
         return ""
 
+    raw_marker_id = str(data.get("conversationId") or data.get("session_id") or "").strip() or slot
     if _agy_turn_mint_marker_path is not None:
-        marker_path = _agy_turn_mint_marker_path(slot)
+        marker_path = _agy_turn_mint_marker_path(raw_marker_id)
     else:
-        safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)[:64]
-        marker_path = Path.home() / ".unitares" / f".agy-turn-mint-{safe}.json"
+        safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_marker_id)[:64]
+        digest = hashlib.sha256(raw_marker_id.encode("utf-8")).hexdigest()[:16]
+        marker_path = Path.home() / ".unitares" / f".agy-turn-mint-{safe}-{digest}.json"
 
     tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
     call_id = str(tool_call.get("id") or "").strip()
@@ -1905,7 +1907,12 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    return not _has_flattened_proof_field(nested)
+    nested_flat = _flatten_proof_input(nested)
+    if nested_flat is None:
+        return False
+    if "client_session_id" in nested or "client_session_id" in nested_flat:
+        return False
+    return not _has_proof_field(nested) and not _has_proof_field(nested_flat)
 
 
     # One budget for the whole proof scan: each node visited costs one, and each
