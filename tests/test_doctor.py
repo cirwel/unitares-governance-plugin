@@ -388,3 +388,18 @@ def test_doctor_cli_json_exit_code(tmp_path: Path, capsys):
     assert rc in (0, 1)
     if Path("/usr/bin/python3").is_file() and os.access("/usr/bin/python3", os.X_OK):
         assert rc == 0
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("/mcp", ""),
+        ("/mcp/", ""),
+        ("/mcp/full", ""),
+        ("/mcp/full/", ""),
+        ("/mcp/progressive/", ""),
+        ("/prefix/mcp/full/", "/prefix"),
+    ],
+)
+def test_strip_mcp_suffix_handles_mode_paths(raw: str, expected: str):
+    assert doctor._strip_mcp_suffix(raw) == expected

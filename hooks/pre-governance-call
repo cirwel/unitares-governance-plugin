@@ -62,7 +62,8 @@ fi
 #   `used_cached_csid` always come from the exact same atomic read;
 # - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
 # - suppresses `kind = "identity"` on subagents (`agent_id` or
-#   `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
+#   `UNITARES_ORCHESTRATED_SUBAGENT=1`), and suppresses `kind = "checkin"` on
+#   Codex subagents while keeping `kind = "checkin"` on Claude;
 # - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
 #   and `server_rejected` unparented `force_new` / `spawn_reason` guards.
 PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
@@ -90,6 +91,8 @@ INJECT_SUFFIXES = frozenset({
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
+    "outcome_event", "record_result",
+    "search_shared_memory",
     "list_tools", "describe_tool", "health_check",
 })
 DELIBERATE_SPAWN_REASONS = frozenset({
@@ -277,7 +280,8 @@ spawn_reason_pre = (
 
 kind = ""
 if suffix in ("process_agent_update", "sync_state"):
-    kind = "checkin"
+    if not (host == "codex" and is_subagent):
+        kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
     if not is_subagent and spawn_reason_pre != "subagent":
         kind = "identity"
@@ -305,6 +309,26 @@ existing_usable = (
     and bool(cached_uuid)
     and bool(cached_csid)
 )
+
+# On Codex, wrapped check-in calls (`kwargs` present) skip auto-injection, so
+# never reserve the driver slot's check-in/milestone snapshot unless top-level
+# `client_session_id` explicitly matches the bound driver slot.
+if (
+    kind == "checkin"
+    and host == "codex"
+    and (
+        raw_dict is None
+        or (
+            "kwargs" in raw_dict
+            and not (
+                cached_csid
+                and isinstance(raw_dict.get("client_session_id"), str)
+                and raw_dict.get("client_session_id").strip() == cached_csid
+            )
+        )
+    )
+):
+    kind = ""
 
 # On a bound live slot, bare `use_tool(tool_name="identity", arguments={})` must
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
@@ -425,12 +449,24 @@ def _args_match_slot(mapping):
     return True, False
 
 def _will_auto_inject():
-    if raw_dict is None:
+    if (host == "codex" and is_subagent) or raw_dict is None:
         return False
     if suffix not in INJECT_SUFFIXES:
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
+    if host == "codex":
+        if "kwargs" in raw_dict:
+            return False
+        if suffix == "search_shared_memory" and "action" in raw_dict:
+            act = raw_dict.get("action")
+            if not isinstance(act, str) or act.strip().casefold() != "search":
+                return False
+        if suffix in ("outcome_event", "record_result") and "session_id" in raw_dict:
+            sv = raw_dict.get("session_id")
+            if sv is not None and sv != "":
+                if not isinstance(sv, str) or not cached_csid or sv != cached_csid:
+                    return False
     if _has_proof_field(raw_dict):
         return False
     if suffix == "use_tool":
@@ -448,7 +484,7 @@ def _will_auto_inject():
     return True
 
 used_cached_csid = False
-if existing_usable and isinstance(effective_args, dict):
+if existing_usable and not (host == "codex" and is_subagent) and isinstance(effective_args, dict):
     outer_ok = True
     if suffix == "use_tool":
         outer_ok, _ = _args_match_slot(flat_input)

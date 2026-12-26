@@ -61,8 +61,10 @@ Contract:
 - Claude emits hookSpecificOutput.updatedInput without a permission decision,
   so its normal permission flow is unchanged. Codex requires
   permissionDecision="allow" whenever updatedInput is returned. Codex rewrites
-  only anchored lifecycle, check-in, and read-only diagnostic calls; admin-
-  capable tools keep their normal permission flow and require explicit proof.
+  only anchored lifecycle, session check-in/outcome telemetry, read-only
+  diagnostics, and single-action shared-memory search calls; admin-capable and
+  durable shared-memory write tools keep their normal permission flow and
+  require explicit proof.
 - Denies, for Claude's bundled server only (matched by its tool-name
   prefix), any call whose input names a proof field anywhere (injected or
   agent-supplied, as a key, a value, text, or inside a string holding JSON)
@@ -269,14 +271,20 @@ INJECT_SUFFIXES = frozenset({
 })
 
 # Codex can only apply updatedInput by also allowing the tool call. Keep that
-# implicit approval narrowly scoped to lifecycle/check-in and read-only
-# diagnostics. Administrative and multi-action tools must carry identity
-# explicitly so their normal permission flow remains intact. Shared-memory
-# writes (knowledge, leave_note, store_finding, update_finding) stay out for
-# the same reason: rewriting them would pre-approve a durable write.
+# implicit approval narrowly scoped to per-session trajectory/calibration
+# telemetry (process_agent_update, sync_state, outcome_event, record_result),
+# read-only diagnostics, and single-action shared-memory search
+# (search_shared_memory, which appends a knowledge_read audit row rather than a
+# finding). Administrative and multi-action tools must carry identity
+# explicitly so their normal permission flow remains intact. Cross-agent
+# shared-memory writes (knowledge, leave_note, store_finding, update_finding)
+# stay out because they mutate shared federation state rather than the caller's
+# own session trajectory.
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",
     "get_governance_metrics", "check_working_state",
+    "outcome_event", "record_result",
+    "search_shared_memory",
     "list_tools", "describe_tool", "health_check",
 })
 
@@ -290,8 +298,9 @@ IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
 # Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
-# ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/, so the hook can see the
-# transport it uses. Other aliases are registered elsewhere and stay unchecked.
+# ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/full/, so the hook can see
+# the transport it uses. Other aliases are registered elsewhere and stay
+# unchecked.
 BUNDLED_CLAUDE_SERVER_ALIAS = "plugin_unitares-governance_unitares-governance"
 BUNDLED_CLAUDE_DEFAULT_SERVER_URL = "http://localhost:8767"
 # spawn_reason values that declare a deliberate new identity inside an already
@@ -343,7 +352,13 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
     return sess
 
 
-def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") -> str:
+def _duplicate_mint_reason(
+    tool_input: dict,
+    raw: str,
+    *,
+    host: str = "claude",
+    is_codex_subagent: bool = False,
+) -> str:
     """Why a force_new mint would split an already bound process, or "".
 
     A slot whose cache already names an identity belongs to one process. A
@@ -369,6 +384,15 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     if not uuid or not csid:
         return ""
     origin = str(sess.get("onboard_origin") or "").strip() or "unknown"
+    if is_codex_subagent:
+        return (
+            f"The parent Codex slot is already bound to governance as agent_uuid {uuid} "
+            f"(onboard_origin={origin}). An undeclared force_new call from a subagent "
+            "cannot reuse or overwrite the parent slot without explicit lineage. "
+            "Declare the child session with "
+            f'start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="subagent") '
+            'or start_session(force_new=true, spawn_reason="subagent").'
+        )
     if host == "codex":
         rewritten = ", ".join(sorted(CODEX_REWRITE_SUFFIXES))
         injection_note = (
@@ -391,7 +415,11 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
 
 
 def _proofless_identity_reason(
-    tool_input: dict, raw: str, *, binding: dict | None = None
+    tool_input: dict,
+    raw: str,
+    *,
+    binding: dict | None = None,
+    is_codex_subagent: bool = False,
 ) -> str:
     """Why bare identity() would silently replace this process's binding."""
     if _has_proof_field(tool_input):
@@ -406,6 +434,14 @@ def _proofless_identity_reason(
     csid = str(sess.get("client_session_id") or "").strip()
     if not uuid or not csid:
         return ""
+    if is_codex_subagent:
+        return (
+            f"The parent Codex slot is already bound to governance as agent_uuid {uuid}. "
+            "Bare identity() has no read-only meaning: the server treats it as "
+            "force_new=true. Onboard a child session first with "
+            f'start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="subagent") '
+            "and pass this subagent's own client_session_id."
+        )
     return (
         f"This process is already bound to governance as agent_uuid {uuid}. "
         "Bare identity() has no read-only meaning: the server treats it as "
@@ -1349,6 +1385,71 @@ def _has_proof_field(tool_input: dict) -> bool:
     return False
 
 
+def _is_host_subagent_event(data: dict) -> bool:
+    """True when the host hook payload marks a subagent sharing the driver slot."""
+    return (
+        bool(str(data.get("agent_id") or "").strip())
+        or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+    )
+
+
+def _inspect_nested_kwargs(tool_input: dict) -> tuple[bool, bool]:
+    """Return (has_nonempty_or_invalid_kwargs, nested_force_new).
+
+    Direct HTTP MCP schemas for identity/start_session discard kwargs, while
+    stdio/progressive gateways can flatten kwargs. Never trust proof or lineage
+    declarations hidden inside kwargs, but still detect nested force_new=true
+    so wrapped duplicate mints are denied. Empty kwargs={} is harmless on Claude.
+    """
+    if "kwargs" not in tool_input:
+        return False, False
+    has_nonempty = False
+    nested_force_new = False
+    layer: object = tool_input
+    for _ in range(2):
+        if not isinstance(layer, dict) or "kwargs" not in layer:
+            return has_nonempty, nested_force_new
+        inner = layer["kwargs"]
+        if isinstance(inner, str):
+            try:
+                inner = json.loads(inner)
+            except Exception:
+                return True, nested_force_new
+        if not isinstance(inner, dict):
+            return True, nested_force_new
+        non_kw = {k: v for k, v in inner.items() if k != "kwargs"}
+        if non_kw:
+            has_nonempty = True
+            if _truthy(non_kw.get("force_new")):
+                nested_force_new = True
+        layer = inner
+    if isinstance(layer, dict) and "kwargs" in layer:
+        return True, nested_force_new
+    return has_nonempty, nested_force_new
+
+
+def _codex_has_unsafe_rewrite_override(
+    suffix: str, tool_input: dict, *, cached_csid: str = ""
+) -> bool:
+    """True when a Codex call carries wrapper/override fields unsafe to pre-approve."""
+    if "kwargs" in tool_input:
+        return True
+    if suffix == "search_shared_memory" and "action" in tool_input:
+        action = tool_input.get("action")
+        if not isinstance(action, str) or action.strip().casefold() != "search":
+            return True
+    if suffix in {"outcome_event", "record_result"} and "session_id" in tool_input:
+        explicit_sid = tool_input.get("session_id")
+        if explicit_sid is not None and explicit_sid != "":
+            if (
+                not isinstance(explicit_sid, str)
+                or not cached_csid
+                or explicit_sid != cached_csid
+            ):
+                return True
+    return False
+
+
 def _env_anchor() -> str:
     orchestrated = os.environ.get("UNITARES_ORCHESTRATED", "").strip().lower()
     if orchestrated not in {"1", "true", "yes", "on"}:
@@ -1626,7 +1727,7 @@ def _bundled_transport_is_secure() -> bool:
     """Whether Claude's bundled server URL, as .mcp.json expands it, is safe."""
     url = os.environ.get("UNITARES_SERVER_URL") or BUNDLED_CLAUDE_DEFAULT_SERVER_URL
     try:
-        return is_secure_governance_url(f"{url}/mcp/")
+        return is_secure_governance_url(f"{url}/mcp/full/")
     except Exception:
         return False
 
@@ -1652,6 +1753,15 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in ANCHORED_MINT_SUFFIXES
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
+        return None
+    # On Codex, recognized subagent hook events skip parent-slot injection and
+    # foreign-proof rejection on INJECT_SUFFIXES so child sessions keep their
+    # own proof without pre-approval, while keeping bare-identity and
+    # unparented-force_new guards active on mint/identity suffixes. Claude
+    # intentionally preserves its existing driver-slot contract (see Known
+    # residual above and docs/adapters.md on Claude's agent_id field).
+    is_codex_subagent = host == "codex" and _is_host_subagent_event(data)
+    if is_codex_subagent and suffix in INJECT_SUFFIXES:
         return None
     if (
         host == "codex"
@@ -1685,36 +1795,71 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
-        duplicate = _proofless_identity_reason(tool_input, raw)
+        duplicate = _proofless_identity_reason(
+            tool_input, raw, is_codex_subagent=is_codex_subagent
+        )
         if duplicate:
-            return _deny_output(duplicate)
+            return _deny_output(duplicate, host=host)
         return None
 
     updated = dict(tool_input)
     changed = False
 
-    can_auto_inject = suffix in INJECT_SUFFIXES and (
-        host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
+    try:
+        from _session_lookup import load_usable_session_for_hook
+
+        cached_sess = load_usable_session_for_hook(Path.cwd(), raw) or {}
+    except Exception:
+        cached_sess = {}
+    raw_sid = cached_sess.get("client_session_id")
+    cached_sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+
+    codex_unsafe_override = host == "codex" and _codex_has_unsafe_rewrite_override(
+        suffix, tool_input, cached_csid=cached_sid
     )
-    mismatch = _foreign_slot_proof_reason(
-        tool_input, raw, auto_inject=can_auto_inject
+    can_auto_inject = (
+        suffix in INJECT_SUFFIXES
+        and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+        and not codex_unsafe_override
     )
-    if mismatch:
-        return _deny_output(mismatch)
+    if not is_codex_subagent:
+        mismatch = _foreign_slot_proof_reason(
+            tool_input,
+            raw,
+            auto_inject=can_auto_inject,
+            binding=cached_sess,
+        )
+        if mismatch:
+            return _deny_output(mismatch)
+
+    if codex_unsafe_override and suffix not in ANCHORED_MINT_SUFFIXES:
+        return None
 
     if suffix in ANCHORED_MINT_SUFFIXES:
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
         # should resume through that anchor just like the Stop hook's lazy
-        # onboarding path. The exception is intentionally narrow: if the agent
-        # explicitly names force_new or any proof field, pass the call through.
-        anchor = _env_anchor()
-        if not anchor and not _has_proof_field(tool_input):
-            duplicate = _duplicate_mint_reason(tool_input, raw, host=host)
+        # onboarding path. Direct HTTP MCP schemas drop kwargs on start_session,
+        # so never trust proof or lineage fields supplied only inside kwargs,
+        # while still treating nested force_new=true as a duplicate-mint attempt.
+        has_nonempty_kwargs, nested_force_new = _inspect_nested_kwargs(tool_input)
+        mint_check_input = (
+            {**tool_input, "force_new": True} if nested_force_new else tool_input
+        )
+        anchor = "" if is_codex_subagent else _env_anchor()
+        if (not anchor or has_nonempty_kwargs) and not _has_proof_field(tool_input):
+            duplicate = _duplicate_mint_reason(
+                mint_check_input,
+                raw,
+                host=host,
+                is_codex_subagent=is_codex_subagent,
+            )
             if duplicate:
-                return _deny_output(duplicate)
+                return _deny_output(duplicate, host=host)
         if (
             anchor
+            and not has_nonempty_kwargs
+            and not (host == "codex" and "kwargs" in tool_input)
             and not _truthy(tool_input.get("force_new"))
             and not _has_proof_field(tool_input)
             and not tool_input.get("parent_agent_id")
@@ -1731,11 +1876,13 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             return None
         return _hook_output(updated, host)
 
-    # Tag normalization runs independently of identity injection: it applies
-    # whenever a tag-bearing knowledge call carries a `tags` list, regardless
-    # of cache state or proof fields. Failures are swallowed and the partial
-    # edit discarded so the identity path below is never affected.
-    if suffix in TAG_BEARING_SUFFIXES:
+    # Tag normalization runs independently of identity injection on hosts whose
+    # PreToolUse rewrite does not also pre-approve the call. On Codex, any
+    # updatedInput requires permissionDecision="allow", so search calls are
+    # never rewritten for tag formatting alone (preserving Codex's permission
+    # prompt on unbound searches and keeping punctuation-only filters intact
+    # for server validation).
+    if host != "codex" and suffix in TAG_BEARING_SUFFIXES:
         try:
             if normalize_call_tags(updated):
                 changed = True
@@ -1754,16 +1901,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # caller declared no identity intent of its own. A present proof field
     # means explicit caller intent always wins — skip injection, but still
     # honor any tag normalization above.
-    if not _has_proof_field(tool_input):
-        try:
-            from _session_lookup import load_usable_session_for_hook
-            sess = load_usable_session_for_hook(Path.cwd(), raw)
-        except Exception:
-            sess = None
-        sid = (sess or {}).get("client_session_id")
-        if isinstance(sid, str) and sid.strip():
-            updated["client_session_id"] = sid.strip()
-            changed = True
+    if not _has_proof_field(tool_input) and cached_sid:
+        updated["client_session_id"] = cached_sid
+        changed = True
 
     if not changed:
         return None
