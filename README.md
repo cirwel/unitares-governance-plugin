@@ -228,7 +228,7 @@ outcomes have their own records; a turn ending is not evidence that a task is
 complete. Supply confidence only for a genuine forecast. If a response asks
 for recovery, follow its stated next step. For continuity problems, use
 `identity(client_session_id=...)`; for server problems, use `health_check`,
-which returns only a status summary until the session is bound.
+which returns a status summary to callers without diagnostic access.
 
 ## What runs automatically
 
