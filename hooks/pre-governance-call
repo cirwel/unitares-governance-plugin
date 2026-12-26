@@ -430,24 +430,18 @@ def _args_match_slot(mapping):
     if not isinstance(mapping, dict):
         return False, False
     hu, uv = _non_empty(mapping, "agent_uuid")
-    if "agent_uuid" in mapping and not hu:
-        return False, False
     if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
         return False, False
     ht, tv = _non_empty(mapping, "continuity_token")
-    if "continuity_token" in mapping and not ht:
-        return False, False
     if ht and (not cached_token or not isinstance(tv, str) or tv.strip() != cached_token):
         return False, False
     hc, cv = _non_empty(mapping, "client_session_id")
-    if "client_session_id" in mapping and not hc:
-        return False, False
     if hc:
         if not isinstance(cv, str) or cv.strip() != cached_csid:
             return False, False
         return True, True
     ha, _ = _non_empty(mapping, "agent_id")
-    if "agent_id" in mapping or ha:
+    if ha:
         return False, False
     return True, False
 

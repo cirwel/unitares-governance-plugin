@@ -2168,7 +2168,7 @@ def _parse_onboard_json_lines_detailed(
             extra_csids.add(raw_csid)
         used_fallback_csid=False
         fb_clean=_strict_str_id(fallback_csid)
-        requested_csid_mismatch=bool(allow_bound_identity and fb_clean and raw_csid and raw_csid!=fb_clean)
+        requested_csid_mismatch=bool(fb_clean and raw_csid and raw_csid!=fb_clean)
         if raw_csid:
             csid_val=raw_csid
         elif fb_clean and(resp.get("bound")is True or canonical.get("bound")is True):
@@ -3297,17 +3297,23 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate=None
                     else:
                         is_trusted_bind=tool_kind=="bind_session" and is_slot_bound_tx
-                        fb_csid = (
+                        req_csid_ob=(
                             _strict_str_id(call_meta.get("requested_csid"))
-                            if is_trusted_bind
+                            if tool_kind in("bind_session","identity")
                             else ""
                         )
+                        fb_csid=req_csid_ob if is_trusted_bind else ""
                         candidate, ob_contradictory = _extract_onboard_response_from_generic_detailed(
                             entry,
                             transcript_path_used,
                             fallback_csid=fb_csid,
                             allow_bound_identity=is_trusted_bind,
                         )
+                        if req_csid_ob and candidate is not None:
+                            cand_c_ob=_strict_str_id(candidate.get("client_session_id"))
+                            if cand_c_ob and cand_c_ob!=req_csid_ob:
+                                ob_contradictory=True
+                                candidate=None
                         if ob_contradictory and not is_uuid_ro:
                             batch_discontinuity=True
                             saw_contradictory_onboard=True
@@ -3638,6 +3644,9 @@ def resolve_agy_turn_candidates(
                 else:
                     proven_mint_after_eviction=True
         tool_name=_strict_str_id(meta.get("tool"))
+        req_meta_csid=_strict_str_id(meta.get("requested_csid")) if tool_name in("bind_session","identity") else ""
+        if req_meta_csid and cand_csid!=req_meta_csid:
+            continue
         if tool_name=="bind_session" and not is_slot_bound_cand:
             continue
         if(tool_name=="identity" and meta.get("legacy_identity_resume")!="1" and not is_slot_bound_cand):

@@ -632,12 +632,16 @@ def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Opti
     rec=_load_subagent_proof_entries(path,time.time()).get(digest)
     return str(rec['uuid']) if rec else None
 
-def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:
-    """Return active 32-hex ``client_session_id`` digests minted as subagents on ``raw_slot``."""
+def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:
+    """Return active ``{csid_sha32: recorded_uuid}`` proofs minted as subagents on ``raw_slot``."""
     path=_subagent_proof_ledger_path(raw_slot,home=home)
     if path is None:
-        return set()
-    return set(_load_subagent_proof_entries(path,time.time()).keys())
+        return {}
+    return {k:str(v['uuid']) for(k,v) in _load_subagent_proof_entries(path,time.time()).items()}
+
+def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:
+    """Return active 32-hex ``client_session_id`` digests minted as subagents on ``raw_slot``."""
+    return set(load_subagent_proof_csid_map(raw_slot,home=home).keys())
 
 def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->None:
     """Remove ``raw_slot`` subagent proofs while holding the persistent ``.lock`` sidecar."""

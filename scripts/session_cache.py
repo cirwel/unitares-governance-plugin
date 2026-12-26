@@ -390,14 +390,44 @@ def cmd_set(args: argparse.Namespace) -> int:
         eff_incoming_owner = (
             prev_hsid if same_owner_sanitized_stamp else (incoming_hsid or req_slot)
         )
+        same_identity_pre_sanitized_upgrade = bool(
+            not changes_identity
+            and prev_uuid
+            and prev_csid
+            and new_u_probe == prev_uuid
+            and new_c_probe == prev_csid
+            and prev_slot == _slot_suffix(incoming_hsid)
+        )
+        legacy_hsid_mismatch = False
+        if (
+            not prev_hsid
+            and prev_slot
+            and incoming_hsid
+            and incoming_hsid != prev_slot
+            and not same_identity_pre_sanitized_upgrade
+        ):
+            legacy_hsid_mismatch = True
+            if prev_uuid:
+                try:
+                    from _session_lookup import _has_matching_agy_pending_notice
+
+                    if _has_matching_agy_pending_notice(incoming_hsid, prev_slot, prev_uuid):
+                        legacy_hsid_mismatch = False
+                except Exception:
+                    pass
         has_legacy_slot_collision = bool(
             not prev_hsid
             and prev_slot
-            and req_slot
-            and prev_slot != req_slot
-            and (not incoming_hsid or incoming_hsid != prev_slot)
-            and _slot_filename(prev_slot) == _slot_filename(req_slot)
-            and (changes_identity or (args.merge and req_slot != _slot_suffix(prev_slot)))
+            and (
+                legacy_hsid_mismatch
+                or (
+                    not incoming_hsid
+                    and req_slot
+                    and prev_slot != req_slot
+                    and _slot_filename(prev_slot) == _slot_filename(req_slot)
+                    and (changes_identity or (args.merge and req_slot != _slot_suffix(prev_slot)))
+                )
+            )
         )
         has_owner_collision = bool(
             (prev_hsid and eff_incoming_owner and eff_incoming_owner!=prev_hsid)
