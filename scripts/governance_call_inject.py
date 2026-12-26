@@ -633,6 +633,20 @@ def agy_pre_tool_use_matcher() -> str:
 _AGY_TURN_MINT_TTL_S = 1800.0
 
 
+def _flatten_proof_input(tool_input: dict) -> dict | None:
+    """Flatten ``kwargs`` containers for identity-proof inspection; None on malformed ``kwargs``."""
+    if "kwargs" not in tool_input:
+        return tool_input
+    try:
+        try:
+            from stop_hook_event import _flatten_onboard_tool_args
+        except ModuleNotFoundError:
+            from scripts.stop_hook_event import _flatten_onboard_tool_args
+        return _flatten_onboard_tool_args(tool_input)
+    except Exception:
+        return None
+
+
 def _has_slot_bound_proof(tool_input: dict) -> bool:
     """True if the caller supplied a real session proof (client_session_id/continuity_token)."""
     for field in SLOT_BOUND_PROOF_FIELDS:
@@ -642,6 +656,17 @@ def _has_slot_bound_proof(tool_input: dict) -> bool:
         if isinstance(value, str) and not value.strip():
             continue
         return True
+    if "kwargs" in tool_input:
+        flat = _flatten_proof_input(tool_input)
+        if flat is None:
+            return True
+        for field in SLOT_BOUND_PROOF_FIELDS:
+            value = flat.get(field)
+            if value is None:
+                continue
+            if isinstance(value, str) and not value.strip():
+                continue
+            return True
     return False
 
 
@@ -1650,8 +1675,10 @@ def _agy_effective_binding_with_meta(
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
     """Refuse explicit slot-bound proof when an incomplete turn leaves ownership unresolved."""
+    flat = _flatten_proof_input(tool_input)
+    inspect_map = flat if isinstance(flat, dict) else tool_input
     for field in SLOT_BOUND_PROOF_FIELDS:
-        value = tool_input.get(field)
+        value = inspect_map.get(field)
         if value is None or (isinstance(value, str) and not value.strip()):
             continue
         uuid = str(binding.get("uuid") or "").strip()
@@ -1996,10 +2023,15 @@ def _decide_agy(data: dict, raw: str) -> dict:
             updated = dict(tool_input)
 
     injected_sid = ""
-    has_caller_proof = _has_proof_field(tool_input) or (
+    has_caller_proof = _has_flattened_proof_field(tool_input) or (
         suffix in GATEWAY_SUFFIXES
-        and isinstance(gw_parsed_inner_args, dict)
-        and _has_proof_field(gw_parsed_inner_args)
+        and (
+            not _gateway_target_injectable(tool_input)
+            or (
+                isinstance(gw_parsed_inner_args, dict)
+                and _has_flattened_proof_field(gw_parsed_inner_args)
+            )
+        )
     )
     if not has_caller_proof and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
@@ -2048,6 +2080,18 @@ def _has_proof_field(tool_input: dict) -> bool:
     return False
 
 
+def _has_flattened_proof_field(tool_input: dict) -> bool:
+    """True if ``tool_input`` or any nested ``kwargs`` layer declares an identity proof field."""
+    if _has_proof_field(tool_input):
+        return True
+    if "kwargs" not in tool_input:
+        return False
+    flat = _flatten_proof_input(tool_input)
+    if flat is None:
+        return True
+    return _has_proof_field(flat)
+
+
 def _env_anchor() -> str:
     orchestrated = os.environ.get("UNITARES_ORCHESTRATED", "").strip().lower()
     if orchestrated not in {"1", "true", "yes", "on"}:
@@ -2079,10 +2123,12 @@ def _foreign_slot_proof_reason(
             session = {}
     if not session:
         return None
+    flat_input = _flatten_proof_input(tool_input)
+    inspect_input = flat_input if isinstance(flat_input, dict) else tool_input
     uuid = str(session.get("uuid") or "").strip()
     csid = str(session.get("client_session_id") or "").strip()
     for field in SLOT_BOUND_PROOF_FIELDS:
-        value = tool_input.get(field)
+        value = inspect_input.get(field)
         if value is None or (isinstance(value, str) and not value.strip()):
             continue
         expected = session.get(field)
@@ -2184,7 +2230,9 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     bypassed through the gateway) and its nested arguments declare no
     identity of their own.
     """
-    if "kwargs" in tool_input:
+    if "kwargs" in tool_input or "args" in tool_input:
+        return False
+    if _has_flattened_proof_field(tool_input):
         return False
     target_raw = tool_input.get("tool_name")
     if not isinstance(target_raw, str):
@@ -2197,7 +2245,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    return not _has_proof_field(nested)
+    return not _has_flattened_proof_field(nested)
 
 
 # One budget for the whole proof scan: each node visited costs one, and each
@@ -2549,7 +2597,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # caller declared no identity intent of its own. A present proof field
     # means explicit caller intent always wins — skip injection, but still
     # honor any tag normalization above.
-    if not _has_proof_field(tool_input):
+    if not _has_flattened_proof_field(tool_input) and (
+        suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input)
+    ):
         try:
             from _session_lookup import load_usable_session_for_hook
             sess = load_usable_session_for_hook(Path.cwd(), raw)

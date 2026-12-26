@@ -211,14 +211,21 @@ def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
             data = json.load(f)
     except Exception:
         return ""
+    data_slot = str(data.get("slot") or "").strip() if isinstance(data, dict) else ""
     if (
         not isinstance(data, dict)
-        or data.get("slot") != slot
+        or not data_slot
+        or _slot_filename(data_slot) != _slot_filename(slot)
         or data.get("schema_version") != 2
         or data.get("prior_process") is True
     ):
         return ""
-    if not _has_host_session_id_mismatch(data, stdin_payload):
+    raw_in_sid = _raw_vendor_session_id(stdin_payload)
+    cached_hsid = str(data.get("host_session_id") or "").strip()
+    has_mismatch = _has_host_session_id_mismatch(data, stdin_payload) or (
+        not cached_hsid and bool(raw_in_sid) and data_slot != slot
+    )
+    if not has_mismatch:
         return ""
     uuid = str(data.get("uuid") or "").strip()
     csid = str(data.get("client_session_id") or "").strip()
@@ -227,11 +234,11 @@ def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
     try:
         from binding_activity import is_idle
 
-        if is_idle(path, slot, uuid, csid):
+        if is_idle(path, data_slot, uuid, csid):
             return ""
     except Exception:
         pass
-    return str(data.get("host_session_id") or "").strip()
+    return cached_hsid or data_slot
 
 
 def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str, Any]:
@@ -277,7 +284,16 @@ def load_authoritative_session_for_hook(
         return {}
     if not isinstance(data, dict):
         return {}
-    if data.get("slot") != slot or data.get("schema_version") != 2:
+    data_slot = str(data.get("slot") or "").strip()
+    raw_in_sid = _raw_vendor_session_id(stdin_payload)
+    cached_hsid = str(data.get("host_session_id") or "").strip()
+    slot_matches = data_slot == slot or (
+        bool(data_slot)
+        and _slot_filename(data_slot) == _slot_filename(slot)
+        and bool(cached_hsid)
+        and cached_hsid == raw_in_sid
+    )
+    if not slot_matches or data.get("schema_version") != 2:
         return {}
     if _has_host_session_id_mismatch(data, stdin_payload):
         return {}

@@ -1506,12 +1506,17 @@ def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, 
         inner_raw = _unwrap_agy_arg_string(
             flat.get("arguments") if "arguments" in flat else flat.get("args")
         )
-        inner_flat = _flatten_onboard_tool_args(inner_raw) if isinstance(inner_raw, dict) else {}
+        inner_flat = (
+            _flatten_onboard_tool_args(inner_raw)
+            if isinstance(inner_raw, dict)
+            else ({} if inner_raw is None else None)
+        )
         inner_csid = _strict_str_id((inner_flat or {}).get("client_session_id"))
         target_tool = _normalize_agy_gateway_tool_name(unwrapped_args.get("tool_name"))
         raw_nested = unwrapped_args.get("arguments")
         auto_injects = bool(
             "kwargs" not in unwrapped_args
+            and "args" not in unwrapped_args
             and target_tool in _AGY_AUTO_INJECT_TOOLS
             and not _mapping_has_agy_proof_field(unwrapped_args)
             and not _mapping_has_agy_proof_field(flat)
@@ -1519,7 +1524,9 @@ def _agy_governance_call_sent_csid(call: Mapping[str, Any]) -> tuple[bool, str, 
                 raw_nested is None
                 or (
                     isinstance(raw_nested, dict)
+                    and inner_flat is not None
                     and not _mapping_has_agy_proof_field(raw_nested)
+                    and not _mapping_has_agy_proof_field(inner_flat)
                 )
             )
         )
@@ -3180,7 +3187,11 @@ def record_agy_pretool_injection(
         if cid_clean:
             kept_cid: list[dict[str, Any]] = []
             for r in records:
-                if _strict_str_id(r.get("call_id")) == cid_clean:
+                if (
+                    _strict_str_id(r.get("call_id")) == cid_clean
+                    and _strict_str_id(r.get("tool")).casefold() == tool_clean
+                    and _strict_str_id(r.get("turn_fp")) == tfp_clean
+                ):
                     if r.get("pinned") is True:
                         pin_clean = True
                 else:
@@ -3304,7 +3315,22 @@ def pin_agy_pretool_injection(slot: str, rec: Mapping[str, Any]) -> None:
             if not isinstance(item, dict):
                 continue
             if target_cid:
-                if _strict_str_id(item.get("call_id")) == target_cid:
+                if (
+                    _strict_str_id(item.get("call_id")) == target_cid
+                    and (
+                        not target_tool
+                        or _strict_str_id(item.get("tool")).casefold() == target_tool
+                    )
+                    and (
+                        not target_tfp
+                        or not _strict_str_id(item.get("turn_fp"))
+                        or _strict_str_id(item.get("turn_fp")) == target_tfp
+                    )
+                    and (
+                        not target_csid
+                        or _strict_str_id(item.get("csid")) == target_csid
+                    )
+                ):
                     item["pinned"] = True
                     changed = True
                     break

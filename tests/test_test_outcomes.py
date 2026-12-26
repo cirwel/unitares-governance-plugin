@@ -28,16 +28,7 @@ def codex_transcript(tmp_path: Path) -> Path:
  path=_codex_rollout_path(tmp_path,"rollout.jsonl")
  _append(path,{"type":"session_meta","payload":{"id":SLOT}},{"type":"event_msg","payload":{"type":"task_started"}})
  return path
-def _codex_cmd(
- call_id: str,
- command,
- *,
- status:str="completed",
- code:int|None=0,
- output:str="",
- thread_id:str=SLOT,
- timestamp:str|None=None,
-) -> dict:
+def _codex_cmd(call_id: str, command, *, status:str="completed", code:int|None=0, output:str="", thread_id:str=SLOT, timestamp:str|None=None,) -> dict:
  row:dict={"type":"event_msg","payload":{"type":"item_completed","thread_id":thread_id,"item":{"id":call_id,"type":"CommandExecution","status":status,"command":command,"cwd":"/workspace","exit_code":code,"aggregated_output":output}}}
  if timestamp is not None:
   row["timestamp"]=timestamp
@@ -49,15 +40,7 @@ def _trusted_agy_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slot: st
  transcript.parent.mkdir(parents=True,exist_ok=True)
  monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR",str(app_dir))
  return brain_slot,transcript
-def _seed_home_slot_cache(
- home: Path,
- slot:str=SLOT,
- *,
- uuid:str=UUID,
- csid:str=CSID,
- bound_at:str|None=None,
- extra:dict|None=None,
-) -> Path:
+def _seed_home_slot_cache(home: Path, slot:str=SLOT, *, uuid:str=UUID, csid:str=CSID, bound_at:str|None=None, extra:dict|None=None,) -> Path:
  from _session_lookup import _slot_filename  # noqa: E402
  cache_file=home/".unitares"/_slot_filename(slot)
  cache_file.parent.mkdir(parents=True,exist_ok=True)
@@ -69,9 +52,7 @@ def _seed_home_slot_cache(
  cache_file.write_text(json.dumps(payload),encoding="utf-8")
  os.chmod(cache_file,0o600)
  return cache_file
-def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(
- tmp_path: Path,
-):
+def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(tmp_path: Path,):
  v_heredoc=to.classify_test_command(command="cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF",output="",exit_code="0",slot="codex:s1:u1",home=tmp_path,now=1000.0)
  assert v_heredoc["emit"]=="none"
  assert v_heredoc["kind"]=="not_a_test_run"
@@ -109,9 +90,7 @@ def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nest
  v_multi_pytest=to.classify_test_command(command="pytest tests/test_a.py && pytest tests/test_b.py",output="1 failed in 0.10s\n",exit_code="1",slot="codex:multi:u1",home=tmp_path,now=3000.0)
  assert v_multi_pytest["emit"]=="none"
  assert v_multi_pytest["kind"]=="ambiguous_compound"
-def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.delenv("UNITARES_OPERATOR_TOKEN",raising=False)
  xdg=tmp_path/"xdg"
  fallback_file=xdg/"unitares"/"secrets.env"
@@ -130,9 +109,7 @@ def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(
   verdict=to.classify_test_command(command=cmd,output="1 passed in 0.05s\n",exit_code="0",slot="codex:sec",home=tmp_path)
   assert verdict["targets"]==[]
   assert "secret_test.py" not in json.dumps(verdict)
-def test_codex_rebind_mid_turn_and_cross_turn_isolation(
- codex_transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_codex_rebind_mid_turn_and_cross_turn_isolation(codex_transcript: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-secret-token")
  _seed_home_slot_cache(tmp_path,SLOT)
  _append(codex_transcript,_codex_cmd("c1","pytest tests/test_a.py -q",code=0,output="2 passed in 0.1s\n"))
@@ -151,9 +128,7 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(
  assert len(delivered)==2
  assert delivered[1]["agent_uuid"]==new_uuid
  assert delivered[1]["detail"]["targets"]==["tests/test_b.py"]
-def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  brain_slot,transcript=_trusted_agy_paths(tmp_path,monkeypatch)
  _append(transcript,{"step_index":1,"type":"USER_INPUT","content":"start"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":'"pytest tests/test_pre_block.py -q"'}}]},{"step_index":3,"type":"GENERIC","status":"DONE","exit_code":1,"content":"Command exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n"},{"step_index":4,"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>Stop hook blocked termination: finish tests</SYSTEM_MESSAGE>"},{"step_index":5,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":'"pytest tests/test_post_block.py -q"'}}]},{"step_index":6,"type":"GENERIC","status":"DONE","exit_code":0,"content":"Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n"},{"step_index":7,"type":"PLANNER_RESPONSE","content":"done"})
@@ -163,9 +138,7 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(
  inv_ok,_=to.collect_agy_commands(payload_dict,st_exp,slot=SLOT,deadline=time.monotonic()+5.0)
  assert len(inv_ok)==1
  assert inv_ok[0]["command"]["targets"]==["tests/test_post_block.py"]
-def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_bg_rollback(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_bg_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  brain_slot,transcript=_trusted_agy_paths(tmp_path,monkeypatch)
  steps_dir=brain_slot/".system_generated"/"steps"/"502"
@@ -255,9 +228,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path: Path):
  finally:
   server.shutdown()
   server.server_close()
-def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
- tmp_path: Path,
-):
+def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(tmp_path: Path,):
  for cmd in ("pytest --ignore='>' --client-secret secret_test.py tests/test_ok.py",'pytest --ignore=">" --client-secret secret_test.py tests/test_ok.py',"pytest --cov --client-secret secret_test.py tests/test_ok.py","pytest --maxfail --client-secret secret_test.py tests/test_ok.py"):
   v=to.classify_test_command(command=cmd,output="1 passed in 0.05s\n",exit_code="0",slot="codex:r7:sec",home=tmp_path)
   assert v["targets"]==[],f"leaked targets for {cmd}: {v}"
@@ -280,9 +251,7 @@ def test_round7_quote_aware_redirects_cov_flag_runner_trust_and_composite_scope(
  v_resolved=to.classify_test_command(command="pytest tests/test_b.py tests/test_a.py -q",output="2 passed in 0.10s\n",exit_code="0",slot="codex:r7:scope",home=tmp_path,cwd="/workspace/repo-a",now=5030.0)
  assert v_resolved["emit"]=="test_passed"
  assert v_resolved["resolved_after_s"]==pytest.approx(30.0)
-def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  brain_slot,transcript=_trusted_agy_paths(tmp_path,monkeypatch)
  steps_dir=brain_slot/".system_generated"/"steps"/"12"
@@ -308,9 +277,7 @@ def test_round7_agy_spilled_dedup_precursor_planner_guard_and_in_turn_rebind(
  _append(transcript,{"step_index":20,"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\n\nCommand output:\n4 passed in 0.10s\n"})
  assert (to.run(json.dumps(payload_dict),agent_uuid=uuid2,client_session_id=csid2,slot=SLOT,server_url="http://localhost:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(delivered.append(b),True)[1])=="skip_nothing_new")
  assert len(delivered)==1
-def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  from _session_lookup import _slot_filename  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-secret-token")
@@ -381,9 +348,7 @@ def test_round7_codex_turn_id_filtering_prebind_ts_and_post_failure_rollback(
  _append(transcript,late_a,late_no_tid)
  assert (to.run(payload,agent_uuid=uuid2,client_session_id=csid2,slot=SLOT,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(delivered.append(b),True)[1])=="skip_nothing_new")
  assert len(delivered)==2
-def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_most_once_post(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_most_once_post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  for fake_py in ('python3 -c"print(\'1 passed in 0.1s\')" -m pytest tests/test_fake.py','python -Buc"print(\'1 passed in 0.1s\')" -m pytest',"python3 -mhttp.server -m pytest"):
   v=to.classify_test_command(command=fake_py,output="1 passed in 0.1s\n",exit_code="0",slot="codex:r8:py",home=tmp_path)
@@ -433,9 +398,7 @@ def test_round8_python_c_attached_pytest_addopts_cap_ledger_stepless_agy_and_at_
  assert (to.run(cap_payload,agent_uuid=UUID,client_session_id=CSID,slot=SLOT,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(seen_targets.append(b["detail"]["targets"]),"permanent_failure")[1])=="post_failed")
  assert seen_targets==[["tests/test_perm.py"]]
  assert (to.run(cap_payload,agent_uuid=UUID,client_session_id=CSID,slot=SLOT,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,_b:"ok")=="skip_nothing_new")
-def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_multicall_and_transport(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_multicall_and_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import http.client
  from datetime import datetime, timedelta, timezone
  from _session_lookup import _slot_filename  # noqa: E402
@@ -493,12 +456,7 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
  rebind_iso=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
  inc_cache.write_text(json.dumps({"uuid":UUID,"client_session_id":CSID,"slot":inc_slot,"schema_version":2,"binding_incarnation":"inc-2","rebind_seq":2,"bound_at":rebind_iso}),encoding="utf-8")
  os.chmod(inc_cache,0o600)
- stale_after_prior = _codex_cmd(
-  "inc-stale",
-  "pytest tests/test_stale_inc.py -q",
-  code=0,
-  output="1 passed in 0.1s\n",
-  thread_id=inc_slot,
+ stale_after_prior = _codex_cmd("inc-stale", "pytest tests/test_stale_inc.py -q", code=0, output="1 passed in 0.1s\n", thread_id=inc_slot,
   timestamp=t2_iso,  # < rebind_iso!
  )
  stale_after_prior["payload"]["turn_id"]="turn-a"
@@ -508,9 +466,7 @@ def test_round9_agy_real_recovery_incarnation_rebind_wrapper_trust_stepless_mult
  assert not to._is_provable_pre_send_connect_error(http.client.RemoteDisconnected("closed"))
  assert not to._is_provable_pre_send_connect_error(ConnectionResetError("reset"))
  assert to._is_provable_pre_send_connect_error(ConnectionRefusedError("refused"))
-def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429_retry(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import urllib.error
  from datetime import datetime, timedelta, timezone
  from _session_cache_io import clear_session_cache, replace_session_cache  # noqa: E402
@@ -539,9 +495,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
  proof_payload=json.dumps({"session_id":proof_slot,"transcript_path":str(proof_tr)})
  proof_posts:list[dict]=[]
  assert (to.run(proof_payload,agent_uuid=UUID,client_session_id=CSID,slot=proof_slot,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(proof_posts.append(b),"ok")[1])=="skip_stale_binding")
- for bad_cache in (
-  {"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":2,"prior_process":True},
-  {"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":1},
+ for bad_cache in ({"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":2,"prior_process":True}, {"uuid":UUID,"client_session_id":CSID,"slot":proof_slot,"schema_version":1},
   {"uuid":UUID,"client_session_id":"wrong-csid","slot":proof_slot,"schema_version":2},
   {"uuid":UUID,"client_session_id":CSID,"schema_version":2},  # missing embedded slot!
  ):
@@ -672,9 +626,7 @@ def test_round10_home_proof_same_uuid_identity_dup_mint_runner_whitelist_and_429
  assert hit_b2 is False
  assert len(em2)==1
  assert em2[0][1]["targets"]==["tests/test_b2.py"]
-def test_round11_all_eleven_review_findings_end_to_end(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round11_all_eleven_review_findings_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  monkeypatch.setenv("HOME",str(tmp_path))
@@ -739,9 +691,7 @@ def test_round11_all_eleven_review_findings_end_to_end(
  _append(ag_tr,{"step_index":15,"type":"USER_INPUT","content":"next turn still tainted"},{"step_index":16,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_after_rej_t2.py -q"}}]},{"step_index":17,"type":"GENERIC","status":"DONE","completed_at":t3,"content":"Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
  assert (to.run(ag_payload,agent_uuid=UUID,client_session_id=CSID,slot=ag_slot,server_url="http://localhost:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(ag_posts.append(b),"ok")[1])=="skip_nothing_new")
  assert len(ag_posts)==1
-def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_selector_order(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_selector_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  from _session_cache_io import clear_session_cache, replace_session_cache  # noqa: E402
  from _session_lookup import _slot_filename  # noqa: E402
@@ -820,9 +770,7 @@ def test_round12_cooperative_deadline_rollback_snapshot_csid_bg_launch_ts_and_se
  assert (to.run(ag12_payload,agent_uuid=UUID,client_session_id=CSID,slot=ag12_slot,server_url="http://localhost:8767",host="agy",home=tmp_path,sender=lambda _u,_t,_b:"retryable_failure")=="post_failed")
  assert (to.run(ag12_payload,agent_uuid=UUID,client_session_id=CSID,slot=ag12_slot,server_url="http://localhost:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(ag12_posts.append(b),"ok")[1])=="sent")
  assert [p["detail"]["targets"] for p in ag12_posts]==[["tests/test_valid_before_dup.py"]]
-def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refused_rebinds(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refused_rebinds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
  monkeypatch.setenv("HOME",str(tmp_path))
@@ -889,9 +837,7 @@ def test_round13_real_codex_rollout_file_uri_started_at_ms_provenance_and_refuse
   vp=to.classify_test_command(command=pass_cmd,output="1 passed in 0.1s\n",exit_code="0",slot=scope_slot,home=tmp_path,cwd="/workspace",now=7010.0)
   assert vp["emit"]=="test_passed"
   assert vp["resolved_after_s"] is None
-def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py_and_addopts(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py_and_addopts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -915,38 +861,16 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
  ut_slot=f"{SLOT}-r14-untaint"
  _seed_home_slot_cache(tmp_path,ut_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  ut_tr=_codex_rollout_path(tmp_path,"rollout-r14-untaint.jsonl")
- _append(
-  ut_tr,
-  {"type":"session_meta","payload":{"id":ut_slot,"cwd":"/workspace"}},
-  {"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ut"}},
+ _append(ut_tr, {"type":"session_meta","payload":{"id":ut_slot,"cwd":"/workspace"}}, {"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ut"}},
   {"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","started_at_ms":t1_ms,"completed_at_ms":t1_ms,"item":{"id":"a-before-b","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_before_b.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"}}},
   {"type":"event_msg","timestamp":t2_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t2_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":foreign_uuid,"client_session_id":"agent-b","is_new":True})}}},
   {"type":"event_msg","timestamp":t3_iso,"payload":{"type":"item_completed","thread_id":ut_slot,"turn_id":"t-ut","completed_at_ms":t3_ms,"item":{"type":"McpToolCall","server":"unitares-governance","tool":"bind_session","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":False})}}},
-  {
-   "type": "event_msg",
-   "timestamp": t4_iso,
-   "payload": {
-    "type": "item_completed",
-    "thread_id": ut_slot,
-    "turn_id": "t-ut",
+  {"type": "event_msg", "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
     "started_at_ms": t2_ms + 1000,  # started under B (< t3_ms)!
-    "completed_at_ms": t4_ms,
-    "item": {"id":"b-inflight","type":"CommandExecution","status":"completed","command":"pytest tests/test_b_inflight.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},
-   },
-  },
-  {
-   "type": "event_msg",
-   "timestamp": t4_iso,
-   "payload": {
-    "type": "item_completed",
-    "thread_id": ut_slot,
-    "turn_id": "t-ut",
+    "completed_at_ms": t4_ms, "item": {"id":"b-inflight","type":"CommandExecution","status":"completed","command":"pytest tests/test_b_inflight.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},},}, {"type": "event_msg",
+   "timestamp": t4_iso, "payload": {"type": "item_completed", "thread_id": ut_slot, "turn_id": "t-ut",
     "started_at_ms": t3_ms,  # started at/after A restoration (>= t3_ms)!
-    "completed_at_ms": t4_ms,
-    "item": {"id":"a-after-restore","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_after_restore.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},
-   },
-  },
- )
+    "completed_at_ms": t4_ms, "item": {"id":"a-after-restore","type":"CommandExecution","status":"completed","command":"pytest tests/test_a_after_restore.py -q","cwd":"file:///workspace","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"},},},)
  ut_posts:list[dict]=[]
  assert (to.run(json.dumps({"session_id":ut_slot,"transcript_path":str(ut_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=ut_slot,server_url="http://localhost:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(ut_posts.append(b),"ok")[1])=="sent")
  assert [p["detail"]["targets"] for p in ut_posts]==[["tests/test_a_before_b.py"],["tests/test_a_after_restore.py"]]
@@ -1023,9 +947,7 @@ def test_round14_untaint_cutoff_truncated_codex_spilled_refused_bind_isolated_py
  iso_proc=subprocess.run(["python3","-I",str(PLUGIN_ROOT/"scripts"/"test_outcomes.py"),"--host","codex","--uuid",UUID,"--client-session-id",CSID,"--slot","iso-slot"],env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"HOME":str(tmp_path),"PYTHONPATH":str(poison_dir),"UNITARES_OPERATOR_TOKEN":"op-token"},input="{}",capture_output=True,text=True,check=False)
  assert iso_proc.returncode==0
  assert not pwn_marker.exists()
-def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_unknown_flags(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_unknown_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -1099,9 +1021,7 @@ def test_round15_bind_session_omitted_csid_gap_bind_scan_subshells_cd_vars_and_u
  for bad_shell_cmd in ("cd /tmp && (cd /) && python3 -m pytest tests/test_a.py","(cd /tmp && pytest tests/test_a.py)",'cd "$TMPDIR/demo" && python3 -m pytest tests/test_a.py','cd "$TMPDIR/demo" && .venv/bin/pytest tests/test_a.py',"cd /tm*/demo && python3 -m pytest tests/test_a.py","cd /tm*/demo && .venv/bin/pytest tests/test_a.py","pytest --something-unrecognized tests/test_a.py","python3 -m pytest --something-unrecognized tests/test_a.py"):
   v_sh=to.classify_test_command(command=bad_shell_cmd,output="1 passed in 0.1s\n",exit_code="0",slot="codex:r15:sh",home=tmp_path,cwd="/workspace")
   assert v_sh["emit"]=="none",f"falsely emitted {bad_shell_cmd}: {v_sh}"
-def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and_doctest_scope(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and_doctest_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -1196,9 +1116,7 @@ def test_round16_codex_gap_response_item_spilled_dot_error_bind_semicolon_cd_and
  v_no_dt=to.classify_test_command(command="pytest tests/test_dt.py -q",output="1 passed in 0.1s\n",exit_code="0",slot="codex:r16:dt",home=tmp_path,cwd="/workspace",now=9010.0)
  assert v_no_dt["emit"]=="test_passed"
  assert v_no_dt["resolved_after_s"] is None
-def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_bash_s(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_bash_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -1283,9 +1201,7 @@ def test_round17_empty_csid_binds_strict_fallback_use_tool_item_started_gap_and_
  assert st_cor2["scan_incomplete"] is True
  v_bash_s=to.classify_test_command(command="bash -s scripts/dev/test-cache.sh <<'EOF'\necho '1 failed in 0.1s'\nexit 1\nEOF",output="1 failed in 0.1s\n",exit_code="1",slot="codex:r17:bashs",home=tmp_path,cwd="/workspace")
  assert v_bash_s["emit"]=="none"
-def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt_window_and_timeout_scope(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt_window_and_timeout_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -1341,9 +1257,7 @@ def test_round18_unbound_rejected_lineage_identity_force_new_external_cd_corrupt
   vp_t=to.classify_test_command(command=pass_t,output="1 passed in 0.1s\n",exit_code="0",slot=sl_t,home=tmp_path,cwd="/workspace",now=9510.0)
   assert vp_t["emit"]=="test_passed"
   assert vp_t["resolved_after_s"] is None
-def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_spill_trust_builtin_set_identity_mint_and_dedup(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_spill_trust_builtin_set_identity_mint_and_dedup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stale_binding as sb  # noqa: E402
@@ -1449,9 +1363,7 @@ def test_round19_env_append_uv_zdotdir_corrupt_preblock_server_rejected_proof_sp
  guard_payload={"conversationId":ag_fb_slot,"artifactDirectoryPath":str(ag_fb_brain),"toolCall":{"id":"ss-2","name":"mcp_unitares-governance_start_session"},"stepIdx":4}
  denial=gci._agy_claim_turn_mint_guard(guard_payload,json.dumps(guard_payload),kind="force_new")
  assert denial==""
-def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt_order_gap_step_codex_large_turn_and_redirects(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt_order_gap_step_codex_large_turn_and_redirects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stale_binding as sb  # noqa: E402
@@ -1550,9 +1462,7 @@ def test_round20_unproven_identity_secrets_env_uv_with_bare_identity_agy_corrupt
  assert [x["command"]["targets"] for x in inv_b1]==[["tests/test_early_in_big_turn.py"]]
  inv_cold_big,_=to.collect_codex_commands(str(big_tr),{},slot=big_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,read_bound=1024)
  assert [x["command"]["targets"] for x in inv_cold_big]==[["tests/test_early_in_big_turn.py"]]
-def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_interrupted_onboard_and_malformed_cache(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_interrupted_onboard_and_malformed_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stale_binding as sb  # noqa: E402
@@ -1628,9 +1538,7 @@ def test_round21_real_mint_weak_assurance_env_uv_comment_cd_deadline_offset_inte
  inv_int,st_int=to.collect_agy_commands({"conversationId":ag_int_slot,"artifactDirectoryPath":str(ag_int_brain),"workspacePaths":["/workspace"]},{"schema_version":to.SCHEMA_VERSION,"inode":ag_int_tr.stat().st_ino,"device":ag_int_tr.stat().st_dev,"offset":ag_int_p0},slot=ag_int_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
  assert inv_int==[]
  assert st_int["foreign_tainted"] is True
-def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_is_new_disabled_watermark_large_agy_and_set_noexec(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_is_new_disabled_watermark_large_agy_and_set_noexec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -1722,9 +1630,7 @@ def test_round22_identity_created_resumed_false_untrusted_identity_weak_omitted_
  inv_mc2,st_mc2=to.collect_codex_commands(str(mc_tr),st_mc1,slot=mc_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,read_bound=512)
  assert [x["command"]["targets"] for x in inv_mc2]==[["tests/test_mc_big.py"]]
  assert st_mc2["cold_gap_scan"] is False
-def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_cold_gap_test_spans_agy_large_tail_consistency_var_redirect_rejected_coincidental_mint_and_started_at_ms(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_cold_gap_test_spans_agy_large_tail_consistency_var_redirect_rejected_coincidental_mint_and_started_at_ms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stale_binding as sb  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -1823,9 +1729,7 @@ def test_round23_server_rejected_replay_and_weak_successor_disabled_bg_tasks_col
  _append(ms_tr,{"type":"session_meta","payload":{"id":ms_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ms-1"}},{"type":"event_msg","payload":{"type":"item_started","thread_id":ms_slot,"turn_id":"t-ms-1","started_at_ms":t1_ms,"item":{"id":"call-pre-bind-ms","type":"CommandExecution","command":"pytest tests/test_pre_bind_ms.py -q"}}},{"type":"event_msg","payload":{"type":"item_completed","thread_id":ms_slot,"turn_id":"t-ms-1","completed_at_ms":t4_ms,"item":{"id":"call-pre-bind-ms","type":"CommandExecution","command":"pytest tests/test_pre_bind_ms.py -q","status":"completed","exit_code":0,"aggregated_output":"1 passed in 0.1s\n"}}})
  inv_ms,_=to.collect_codex_commands(str(ms_tr),{},slot=ms_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,bind_ts=t2_dt.timestamp())
  assert inv_ms==[]
-def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_rebind_eviction_order_agy_partial_gap_malformed_csid_xdist_scopes_pkg_env_and_comment_newlines(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_rebind_eviction_order_agy_partial_gap_malformed_csid_xdist_scopes_pkg_env_and_comment_newlines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stale_binding as sb  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -1919,9 +1823,7 @@ def test_round24_untrusted_tx_and_bound_identity_disabled_deadline_and_inflight_
  assert v_comment_nl["emit"]=="test_passed"
  v_uncond_nl=to.classify_test_command(command="cd /workspace\npytest tests/test_a.py -q\n",output="1 passed in 0.1s\n",exit_code="0",slot="codex:r24:uncondnl",home=tmp_path,cwd="/other")
  assert v_uncond_nl["emit"]=="none"
-def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_progress_addopts_append_runner_scopes_mint_guard_readonly_lookup_umask_and_bad_bound_at(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_progress_addopts_append_runner_scopes_mint_guard_readonly_lookup_umask_and_bad_bound_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -2006,9 +1908,7 @@ def test_round25_unbound_in_turn_eviction_agy_overflow_taint_codex_gap_deadline_
  seen_runner_scopes=[tuple(to.extract_command_metadata(rf,cwd="/workspace")["scope_keys"]) for rf in runner_forms]
  assert all(len(sk)==1 for sk in seen_runner_scopes)
  assert len(set(seen_runner_scopes))==len(runner_forms)
-def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_uri_ws_and_readonly_agy_lookup_outcomes(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_uri_ws_and_readonly_agy_lookup_outcomes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import stop_hook_event as she  # noqa: E402
  monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
@@ -2050,9 +1950,7 @@ def test_round26_disabled_bind_turn_exclusion_Scoped_eviction_self_refusal_file_
  inv_ro,st_ro=to.collect_agy_commands({"conversationId":ro_out_slot,"artifactDirectoryPath":str(ro_out_brain),"workspacePaths":["/workspace"]},{},slot=ro_out_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
  assert [x["command"]["targets"] for x in inv_ro]==[["tests/test_with_ro_lookup.py"]]
  assert st_ro["foreign_tainted"] is False
-def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_noninjected_eviction_scope_live_cache_inturn_eviction_nocallid_superseded_baseline_checkins_off_watermark_and_exit5(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_noninjected_eviction_scope_live_cache_inturn_eviction_nocallid_superseded_baseline_checkins_off_watermark_and_exit5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stale_binding as sb  # noqa: E402
@@ -2142,9 +2040,7 @@ def test_round27_codex_server_aliases_post_eviction_ts_across_all_branches_nonin
  assert v_exit5["emit"]=="none"
  assert v_exit5["kind"]=="no_run"
  assert v_exit5["suppress_reason"]=="pytest_no_tests_collected"
-def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switch_eviction_sibling_ambiguity_sticky_truncated_eviction_and_legacy_rejected_mint(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switch_eviction_sibling_ambiguity_sticky_truncated_eviction_and_legacy_rejected_mint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stale_binding as sb  # noqa: E402
@@ -2247,9 +2143,7 @@ def test_round28_stop_block_refusal_replay_disabled_rotation_dedup_lineage_switc
  assert res_leg_mint is not None
  assert res_leg_mint["uuid"]==uuid_b
  assert res_leg_mint["prior_process"] is False
-def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_cold_span_disabled_sidecar_and_deadline_rotation_old_explicit_refusal_multiline_refusal_partial_eof_and_var_flag(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_cold_span_disabled_sidecar_and_deadline_rotation_old_explicit_refusal_multiline_refusal_partial_eof_and_var_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  from contextlib import contextmanager
  import governance_call_inject as gci  # noqa: E402
@@ -2362,9 +2256,7 @@ def test_round29_agy_rejected_mint_guidance_same_batch_refusal_agy_oversized_col
  for var_flag_cmd in ('flag=--collect-only; pytest "$flag" tests/test_a.py',"pytest $EXTRA_FLAGS tests/test_a.py",'pytest --junitxml="$OUT" tests/test_a.py'):
   v_vf=to.classify_test_command(command=var_flag_cmd,output="ERROR collecting tests/test_a.py\n1 error in 0.1s\n",exit_code="2",slot="codex:r29:varflag",home=tmp_path,cwd="/workspace")
   assert v_vf["emit"]=="none",f"falsely emitted {var_flag_cmd}: {v_vf}"
-def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_eviction_multiline_pretty_json_foreign_server_hint_inturn_eviction_lineage_and_linear_perf(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_eviction_multiline_pretty_json_foreign_server_hint_inturn_eviction_lineage_and_linear_perf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import time as _time
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
@@ -2463,9 +2355,7 @@ def test_round30_first_stop_sidecar_unprobed_sidecar_unproven_identity_after_evi
  assert len(pf_info.candidates)==1
  assert pf_info.refusal_steps==()
  assert elapsed_pf<0.8
-def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_marker_generation_race_serialized_mcp_blocks_open_turn_disabled_late_completion_rejected_lineage_reason_and_failure_linear_perf(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_marker_generation_race_serialized_mcp_blocks_open_turn_disabled_late_completion_rejected_lineage_reason_and_failure_linear_perf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import time as _time
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
@@ -2577,9 +2467,7 @@ def test_round31_auto_onboard_cache_bound_at_same_session_eviction_rebind_gap_ma
  assert len(fl_info.candidates)==1
  assert fl_info.refusal_steps==()
  assert elapsed_fl<0.8
-def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_lineage_append_only_sidecar_parallel_batch_refusal_retryable_post_after_optout_repeated_pkg_opts_and_unsafe_mode_stop_fallback(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_lineage_append_only_sidecar_parallel_batch_refusal_retryable_post_after_optout_repeated_pkg_opts_and_unsafe_mode_stop_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
@@ -2702,9 +2590,7 @@ def test_round32_failed_mcp_envelopes_rejected_identity_eviction_turn1_eviction_
   assert she._recover_agy_identity_with_status(um_payload,workspace=um_ws,slot=um_slot)==she._RECOVER_NONE
  finally:
   um_tr.chmod(0o600)
-def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadline_hold_truncated_eviction_mint_deny_undated_refusal_backstop_codex_rewrite_list_shared_gid_and_sidecar_trimming(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadline_hold_truncated_eviction_mint_deny_undated_refusal_backstop_codex_rewrite_list_shared_gid_and_sidecar_trimming(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -2791,8 +2677,7 @@ def test_round33_gap_rejection_retention_mixed_codex_mcp_refusal_agy_gov_deadlin
   assert (to.run(trim_payload,slot=trim_slot,agent_uuid=UUID,client_session_id=CSID,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path)=="skip_disabled")
  assert not to._disabled_marker_path(trim_cpath).exists()
 def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_rejected_successor_re_eviction_truncated_rejected_cache_mint_deny_conflicting_structured_content_codex_rewrite_import_and_expected_failure_induced(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import shutil
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
@@ -2885,8 +2770,7 @@ def test_round34_unreadable_sidecar_fail_closed_agy_rotation_workspace_change_re
   v_ind=to.classify_test_command(command=ind_cmd,output="FAILED tests/test_demo.py::test_x - assert 0\n1 failed in 0.1s\n",exit_code="1",slot="codex:r34:induced",home=tmp_path,cwd="/workspace")
   assert v_ind["emit"]=="none" and v_ind["kind"]=="induced"
 def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_stepless_gov_batch_cache_bound_at_refusal_cutoff_conflicting_identities_wrapped_argv_induced_pending_bare_identity_zsh_path_and_multi_summary_nonzero(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
  import stop_hook_event as she  # noqa: E402
@@ -2947,8 +2831,7 @@ def test_round35_legacy_identity_csid_rotation_bare_identity_trunc_guard_steples
  v_multi_nz=to.classify_test_command(command="pytest -s --cov-fail-under=90 tests/test_meta.py",output="1 failed in 0.02s\n5 passed in 0.40s\n",exit_code="1",slot="codex:r35:multinz",home=tmp_path,cwd="/workspace")
  assert v_multi_nz["emit"]=="none" and v_multi_nz["kind"]=="ambiguous_output"
 def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_eviction_taint_rotated_incomplete_disabled_oversized_error_envelope_bound_identity_csid_regex_perf_quoted_token_comments_and_codex_symlink(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import time
  import governance_call_inject as gci  # type: ignore
@@ -3046,8 +2929,7 @@ def test_round36_codex_multi_repr_conflict_idle_eviction_commit_foreign_lineage_
  assert sym_fd is not None
  os.close(sym_fd)
 def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_spill_precedence_disabled_renumber_and_stepless_shift_pending_recovery_mint_idle_eviction_guard_unscoped_idle_refusal_and_wrapped_argv_var_redirect(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  import stale_binding as sb  # type: ignore
@@ -3145,8 +3027,7 @@ def test_round37_conflicting_csid_empty_fallback_truncated_failure_envelope_and_
  for argv_redir_cmd in (["env","bash","-c","OUT=tests/test_x.py; pytest tests/test_a.py 2>$OUT"],["env","OUT=tests/test_x.py","bash","-c","pytest tests/test_a.py 2>$OUT"]):
   v_ar=to.classify_test_command(command=argv_redir_cmd,output="1 passed in 0.1s\n",exit_code="0",slot="codex:r37:argv-redir",home=tmp_path,cwd="/workspace")
   assert v_ar["emit"]=="none",f"falsely emitted {argv_redir_cmd}: {v_ar}"
-def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_contradictory_assurance_order_explicit_rejection_under_foreign_taint_same_pair_fallback_bind_cutoff_and_repeated_post_enable_test(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_contradictory_assurance_order_explicit_rejection_under_foreign_taint_same_pair_fallback_bind_cutoff_and_repeated_post_enable_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
@@ -3247,8 +3128,7 @@ def test_round38_idless_pending_batch_handoff_ordinary_file_uri_spilled_refusal_
  assert (to.run(rep7_payload,slot=rep7_slot,agent_uuid=UUID,client_session_id=CSID,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rep7_posts.append(b),"ok")[1])=="sent")
  assert len(rep7_posts)==1 and rep7_posts[0]["detail"]["targets"]==["tests/test_rep.py"]
 def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_session_proof_successful_search_quoting_refusal_older_rotation_cutoff_and_replay_idempotence_unreadable_onboard_spill_and_same_batch_live_reconfirm(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  import stale_binding as sb  # type: ignore
@@ -3338,9 +3218,7 @@ def test_round39_cross_host_identity_mint_inplace_disabled_rewrite_evicted_bind_
  sb7_res,sb7_matched=she.resolve_agy_turn_candidates(sb7_info.candidates,current={"uuid":UUID,"client_session_id":CSID,"prior_process":False,"slot":sb7_slot,"bound_at":t0_iso},inherited=False,slot=sb7_slot,refusal_steps=sb7_info.refusal_steps)
  assert sb7_res is None and sb7_matched is True
  assert host_anchor
-def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_step_gap_recovery_ambiguous_workspaces_readonly_gov_spill_and_withheld_ledger_rotation(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_step_gap_recovery_ambiguous_workspaces_readonly_gov_spill_and_withheld_ledger_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
  import os
  import governance_call_inject as gci  # type: ignore
  from _session_lookup import _extract_slot  # type: ignore
@@ -3404,8 +3282,7 @@ def test_round40_partial_eof_pretool_pytest_ini_output_dest_sanitized_agy_slot_s
   to._append_withheld_ledger(home=tmp_path,agent_uuid=UUID,host="codex",verdict={"runner":"pytest","kind":"ambiguous_compound","suppress_reason":f"r-{idx_w}","targets":[]})
  assert w_path.exists() and Path(f"{w_path}.1").exists()
 def test_round41_unreadable_onboard_spill_taint_same_second_rejection_replay_csidless_repr_conflict_idle_rebind_activation_samesize_rewrite_fp_multiline_quote_heredoc_pretool_inject_receipt_and_dotted_disabled_probe(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+ tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from contextlib import contextmanager
  from datetime import datetime, timedelta, timezone
  import binding_activity as ba  # noqa: E402
@@ -3547,9 +3424,7 @@ def test_round41_unreadable_onboard_spill_taint_same_second_rejection_replay_csi
  dot_posts:list[dict]=[]
  assert (to.run(dot_payload,slot=canon_dot_slot,agent_uuid=UUID,client_session_id=CSID,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(dot_posts.append(b),"ok")[1])=="sent")
  assert [p["detail"]["targets"] for p in dot_posts]==[["tests/test_en_dot.py"]]
-def test_round42_running_bg_launch_state_file_sweeps_pinned_refusal_receipt_interleaved_bg_retry_parallel_prebind_wrapped_use_tool_suffix_stepless_turn_isolation_and_subsecond_refusal_ordering(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round42_running_bg_launch_state_file_sweeps_pinned_refusal_receipt_interleaved_bg_retry_parallel_prebind_wrapped_use_tool_suffix_stepless_turn_isolation_and_subsecond_refusal_ordering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import time as _time
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
@@ -3670,9 +3545,7 @@ def test_round42_running_bg_launch_state_file_sweeps_pinned_refusal_receipt_inte
  _append(sub_cdx_tr,{"type":"session_meta","payload":{"id":sub_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-sub"}},{"type":"event_msg","timestamp":t1_early_sub,"payload":{"type":"item_completed","thread_id":sub_slot,"turn_id":"t-sub","item":{"type":"McpToolCall","server":"unitares-governance","tool":"sync_state","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"refused":True,"surface_context":{"resume_rejected_reason":"stable_session_id_rejected"},"reason":"no_such_agent"})}}},c_sub_ok)
  sub_cdx_invs,sub_cdx_st=to.collect_codex_commands(str(sub_cdx_tr),{},slot=sub_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,refusal_cutoff_ts=bind_late_ts)
  assert sub_cdx_st["foreign_tainted"] is False and [x["command"]["targets"] for x in sub_cdx_invs]==[["tests/test_subsec_cdx.py"]]
-def test_round43_receipt_store_atomic_sweep_and_byte_cap_cross_slot_collision_cold_undated_resume_rollover_turn_fp_stepless_outcome_turn_fp_rotation_call_id_dedup_and_kwargs_gateway_args(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round43_receipt_store_atomic_sweep_and_byte_cap_cross_slot_collision_cold_undated_resume_rollover_turn_fp_stepless_outcome_turn_fp_rotation_call_id_dedup_and_kwargs_gateway_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import time as _time
  from datetime import datetime, timedelta, timezone
  import governance_call_inject as gci  # noqa: E402
@@ -3792,9 +3665,7 @@ def test_round43_receipt_store_atomic_sweep_and_byte_cap_cross_slot_collision_co
  kw_mint_call={"conversationId":kw_slot,"artifactDirectoryPath":str(kw_b),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"kwargs":{"tool_name":"start_session","arguments":{"force_new":True,"parent_agent_id":UUID,"spawn_reason":"explicit"}}}}}
  assert gci._decide_agy(kw_mint_call,json.dumps(kw_mint_call))["decision"]=="allow"
  assert host_anchor and uuid_b
-def test_round44_stop_block_and_wakeup_turn_fp_oversized_gap_tail_shared_slot_collision_lookup_uuid_only_eviction_readonly_identity_parallel_handoff_order_call_id_receipt_scope_and_delayed_codex_rebind(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round44_stop_block_and_wakeup_turn_fp_oversized_gap_tail_shared_slot_collision_lookup_uuid_only_eviction_readonly_identity_parallel_handoff_order_call_id_receipt_scope_and_delayed_codex_rebind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  from datetime import datetime, timedelta, timezone
  import _session_lookup as sl  # noqa: E402
  import governance_call_inject as gci  # noqa: E402
@@ -3885,9 +3756,7 @@ def test_round44_stop_block_and_wakeup_turn_fp_oversized_gap_tail_shared_slot_co
  dc_posts:list[dict]=[]
  assert to.run(json.dumps({"session_id":dc_slot,"transcript_path":str(dc_tr)}),slot=dc_slot,agent_uuid=uuid_b,client_session_id=csid_b,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(dc_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in dc_posts]==[["tests/test_post_rebind_ok.py"]]
-def test_round45_ansi_c_quoting_hash_token_lock_retention_kwargs_foreign_proof_namespaced_gateway_handoff_reused_agy_call_ids_codex_readonly_lookup_and_collision_gen_preservation(
- tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_round45_ansi_c_quoting_hash_token_lock_retention_kwargs_foreign_proof_namespaced_gateway_handoff_reused_agy_call_ids_codex_readonly_lookup_and_collision_gen_preservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
  import time as _time
  from datetime import datetime, timedelta, timezone
  import _session_cache_io as scio  # noqa: E402
@@ -3976,7 +3845,6 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  t3_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
  uuid_b="bbbbbbbb-2222-4222-8222-222222222222"
  csid_b="agent-bbbb2222"
- # 1. Codex #1: session+123 vs session_123 slot collision in both directions
  raw_plus=json.dumps({"conversationId":"session+123"})
  slot_plus=sl._extract_slot(raw_plus)
  assert slot_plus=="session_123"
@@ -3990,7 +3858,6 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  res_first=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="ex",model_type="antigravity",workspace=tmp_path,slot=slot_rev,host_harness="antigravity",host_session_id=host_session_id_from_payload(raw_rev_plus),raw_host_session_id=raw_vendor_session_id_from_payload(raw_rev_plus),post_json=lambda _u,p,*_a:(sent_reqs.append(p),{"result":{"success":True,"uuid":UUID,"agent_id":"a","client_session_id":CSID,"is_new":True}})[1])
  assert res_first["status"]=="ok" and "host_session" not in sent_reqs[0]["arguments"]
  assert oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="ex",model_type="antigravity",workspace=tmp_path,slot=slot_rev,host_harness="antigravity",host_session_id=slot_rev)["status"]=="slot_collision"
- # 2. Codex #2: Wrapped multi-block MCP content refusal
  wr_slot=f"{SLOT}-r46-wrap-ref"
  _seed_home_slot_cache(tmp_path,wr_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  wr_b,wr_t=_trusted_agy_paths(tmp_path,monkeypatch,wr_slot)
@@ -3998,13 +3865,11 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  _append(wr_t,{"step_index":1,"type":"USER_INPUT","user_input":"wr"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"wr-s","name":"mcp_unitares-governance_sync_state","args":{"client_session_id":CSID}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\n"+json.dumps(wrapped_refusal)},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"wr-c","name":"run_command","args":{"CommandLine":"pytest tests/test_after_wrapped_refusal.py -q"}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
  wr_invs,wr_st=to.collect_agy_commands({"conversationId":wr_slot,"artifactDirectoryPath":str(wr_b),"workspacePaths":["/workspace"]},{},slot=wr_slot,target_agent_uuid=UUID,target_client_session_id=CSID,bind_ts=to._parse_entry_timestamp(t0_iso))
  assert wr_invs==[] and wr_st["foreign_tainted"] is True
- # 3. Codex #3: Pre-binding test before two undated identity(resume=True) responses for different CSIDs of same UUID
  pb_slot=f"{SLOT}-r46-prebind-two-csids"
  pb_b,pb_t=_trusted_agy_paths(tmp_path,monkeypatch,pb_slot)
  _append(pb_t,{"step_index":1,"type":"USER_INPUT","user_input":"pb"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-c0","name":"run_command","args":{"CommandLine":"pytest tests/test_pre_first_bind.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"},{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-i1","name":"mcp_unitares-governance_identity","args":{"client_session_id":"agent-earlier-csid","resume":True}}]},{"step_index":5,"type":"GENERIC","status":"DONE","content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":"agent-earlier-csid","identity_assurance":{"tier":"strong","caller_proven":True}})},{"step_index":6,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-i2","name":"mcp_unitares-governance_identity","args":{"client_session_id":CSID,"resume":True}}]},{"step_index":7,"type":"GENERIC","status":"DONE","content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"identity_assurance":{"tier":"strong","caller_proven":True}})},{"step_index":8,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"pb-c1","name":"run_command","args":{"CommandLine":"pytest tests/test_post_second_bind.py -q"}}]},{"step_index":9,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
  pb_invs,_=to.collect_agy_commands({"conversationId":pb_slot,"artifactDirectoryPath":str(pb_b),"workspacePaths":["/workspace"]},{},slot=pb_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
  assert [x["command"]["targets"] for x in pb_invs]==[["tests/test_post_second_bind.py"]]
- # 4. Codex #4: ID-less Antigravity command deduplicated across step renumbering (both in-place and os.replace)
  rn_slot=f"{SLOT}-r46-renumber"
  rn_b,rn_t=_trusted_agy_paths(tmp_path,monkeypatch,rn_slot)
  rn_rows_1=[{"step_index":1,"type":"USER_INPUT","user_input":"rn"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_renum.py -q"}}]},{"step_index":3,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}]
@@ -4020,7 +3885,6 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  os.replace(rn_tmp,rn_t)
  rn_i3,_=to.collect_agy_commands({"conversationId":rn_slot,"artifactDirectoryPath":str(rn_b),"workspacePaths":["/workspace"]},rn_st2,slot=rn_slot,target_agent_uuid=UUID,target_client_session_id=CSID)
  assert rn_i3==[]
- # 5. Codex #5: kwargs.arguments="{}" retains JSON string serialization on gateway rewrite
  monkeypatch.setenv("UNITARES_ORCHESTRATED","1")
  monkeypatch.setenv("UNITARES_CLIENT_SESSION_ID","agent:/thread-r46")
  monkeypatch.setenv("UNITARES_ORCHESTRATED_OWNER_PID",str(os.getpid()))
@@ -4036,10 +3900,8 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  monkeypatch.delenv("UNITARES_CLIENT_SESSION_ID",raising=False)
  monkeypatch.delenv("UNITARES_ORCHESTRATED_OWNER_PID",raising=False)
  monkeypatch.delenv("UNITARES_HOOK_HOST_PID",raising=False)
- # 6. Codex #6: pytest -o python_files=test_good.py emits test_passed
  v_pyfiles=to.classify_test_command(command="pytest -o python_files=test_good.py",output="1 passed in 0.1s\n",exit_code="0",slot="codex:r46:pyfiles",home=tmp_path,cwd="/workspace")
  assert v_pyfiles["emit"]=="test_passed"
- # 7. Claude #1: scan_incomplete writes withheld ledger + recovers after positive target gov response
  rec_slot=f"{SLOT}-r46-recover-inc"
  _seed_home_slot_cache(tmp_path,rec_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  rec_tr=_codex_rollout_path(tmp_path,"rollout-r46-rec.jsonl")
@@ -4059,7 +3921,6 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  _append(rec_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-r2"}},{"type":"event_msg","timestamp":t2_iso,"payload":{"type":"item_completed","thread_id":rec_slot,"turn_id":"t-r2","item":{"type":"McpToolCall","server":"unitares-governance","tool":"sync_state","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"verdict":"proceed"})}}},c_ok)
  assert to.run(json.dumps({"session_id":rec_slot,"transcript_path":str(rec_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=rec_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rec_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in rec_posts]==[["tests/test_recovered_inc.py"]]
- # 8. Claude #2: Harness auto-onboard replacement identity B not permanently tainted by pre-cutoff mint A
  hb_slot=f"{SLOT}-r46-harness-repl"
  _seed_home_slot_cache(tmp_path,hb_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t2_iso,"onboard_origin":"harness_backstop"})
  hb_b,hb_t=_trusted_agy_paths(tmp_path,monkeypatch,hb_slot)
@@ -4069,7 +3930,6 @@ def test_round46_all_nine_review_findings(tmp_path: Path, monkeypatch: pytest.Mo
  _append(hb_t,{"step_index":6,"type":"USER_INPUT","user_input":"t2"},{"step_index":7,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"hb-c","name":"run_command","args":{"CommandLine":"pytest tests/test_under_harness_b.py -q"}}]},{"step_index":8,"type":"GENERIC","status":"DONE","content":f"Created At: {t3_iso}\nCompleted At: {t3_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
  assert to.run(json.dumps({"conversationId":hb_slot,"artifactDirectoryPath":str(hb_b),"workspacePaths":["/workspace"]}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(hb_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in hb_posts]==[["tests/test_under_harness_b.py"]]
- # 9. Claude #3: Fixed shard lock pool + non-blocking timeout
  lock_dir=tmp_path/"agy-locks"
  lock_dir.mkdir(mode=0o700)
  for idx in range(25):
@@ -4101,7 +3961,6 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  t4_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
  uuid_b="bbbbbbbb-7777-4777-8777-777777777777"
  csid_b="agent-b777"
- # 1a. Claude #1: Pre-cutoff bind for TARGET identity ("uuid" key) preserves collected tests
  own_slot=f"{SLOT}-r47-own-pre"
  _seed_home_slot_cache(tmp_path,own_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"orchestrated_resume"})
  own_tr=_codex_rollout_path(tmp_path,"rollout-r47-own.jsonl")
@@ -4118,7 +3977,6 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  ago_posts:list[dict]=[]
  assert to.run(json.dumps({"conversationId":ag_own_slot,"artifactDirectoryPath":str(ago_b),"workspacePaths":["/workspace"]}),agent_uuid=UUID,client_session_id=CSID,slot=ag_own_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(ago_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in ago_posts]==[["tests/test_agy_own_pre.py"]]
- # 1b. Codex #1: Test run under foreign A before harness auto-onboard cutoff is NEVER attributed to B, while post-cutoff Turn 2 test under B IS delivered
  rep_slot=f"{SLOT}-r47-rep"
  _seed_home_slot_cache(tmp_path,rep_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
  rep_tr=_codex_rollout_path(tmp_path,"rollout-r47-rep.jsonl")
@@ -4133,7 +3991,6 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  _append(rep_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-rep2"}},rep_cb)
  assert to.run(json.dumps({"session_id":rep_slot,"transcript_path":str(rep_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=rep_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(rep_posts.append(b),"ok")[1])=="sent"
  assert [(p["agent_uuid"],p["detail"]["targets"]) for p in rep_posts]==[(uuid_b,["tests/test_under_b_after_cutoff.py"])]
- # 2, 4, 6 & Claude #2: list_tools without agent_uuid does NOT clear scan_incomplete; paired item_started+item_completed records withheld with suppress_reason+dropped_commands; immediate next row sync_state DOES recover
  inc_slot=f"{SLOT}-r47-inc"
  _seed_home_slot_cache(tmp_path,inc_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  inc_tr=_codex_rollout_path(tmp_path,"rollout-r47-inc.jsonl")
@@ -4158,7 +4015,6 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  _append(inc_tr,imm_sync,imm_cmd)
  assert to.run(json.dumps({"session_id":inc_slot,"transcript_path":str(inc_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=inc_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(inc_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in inc_posts]==[["tests/test_immediate_after_corrupt.py"]]
- # 3. Codex #3: Antigravity PreToolUse denies namespaced start_session(force_new=True) through use_tool on bound slot
  gwn_slot=f"{SLOT}-r47-gwn"
  _seed_home_slot_cache(tmp_path,gwn_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  gwn_b,gwn_t=_trusted_agy_paths(tmp_path,monkeypatch,gwn_slot)
@@ -4168,7 +4024,6 @@ def test_round47_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
   assert gci._decide_agy(gwn_in,json.dumps(gwn_in))["decision"]=="deny"
   gwn_kw={"conversationId":gwn_slot,"artifactDirectoryPath":str(gwn_b),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"kwargs":{"kwargs":{"tool_name":ns_name,"arguments":{"force_new":True}}}}}}
   assert gci._decide_agy(gwn_kw,json.dumps(gwn_kw))["decision"]=="deny"
- # 5. Codex #5: Delayed unrelated test result does not erase newer unresolved failure in resolution ledger
  led_scope="codex:r47:delayed"
  v_f100=to.classify_test_command(command="pytest tests/test_x.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=led_scope,home=tmp_path,cwd="/workspace",now=100.0)
  assert v_f100["emit"]=="test_failed"
@@ -4195,7 +4050,6 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  csid_b="agent-b888"
  uuid_c="cccccccc-8888-4888-8888-888888888888"
  csid_c="agent-c888"
- # 1. Codex #1: PreToolUse, post-identity, and session_cache --merge all reject active colliding slot owner
  col_slot="session_123"
  _seed_home_slot_cache(tmp_path,col_slot,uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session.123"})
  repo_root=Path(__file__).resolve().parents[1]
@@ -4206,14 +4060,12 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  subprocess.run(["/bin/bash",str(repo_root/"hooks"/"post-identity"),"--host","codex"],input=json.dumps(post_in),text=True,capture_output=True,cwd=str(tmp_path),env={**os.environ,"HOME":str(tmp_path)},check=True)
  saved_col=json.loads((tmp_path/".unitares"/to._slot_filename(col_slot)).read_text(encoding="utf-8"))
  assert saved_col["uuid"]==UUID and saved_col["host_session_id"]=="session.123"
- # 2. Codex #2: Mixed kwargs gateway call (tool_name outside kwargs, arguments inside kwargs) hits duplicate-mint guard
  mx_slot=f"{SLOT}-r48-mixed"
  _seed_home_slot_cache(tmp_path,mx_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  mxb,mxt=_trusted_agy_paths(tmp_path,monkeypatch,mx_slot)
  _append(mxt,{"step_index":1,"type":"USER_INPUT","user_input":"mx"})
  mx_in={"conversationId":mx_slot,"artifactDirectoryPath":str(mxb),"toolCall":{"name":"mcp_unitares-governance_use_tool","args":{"tool_name":"start_session","kwargs":{"arguments":{"force_new":True}}}}}
  assert gci._decide_agy(mx_in,json.dumps(mx_in))["decision"]=="deny"
- # 3. Codex #3 & Claude #3: Multiple historical bindings AND failed bind before auto-onboard cutoff
  mh_slot=f"{SLOT}-r48-multi-hist"
  _seed_home_slot_cache(tmp_path,mh_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
  mh_tr=_codex_rollout_path(tmp_path,"rollout-r48-mh.jsonl")
@@ -4234,7 +4086,6 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  fb_posts:list[dict]=[]
  assert to.run(json.dumps({"session_id":fb_slot,"transcript_path":str(fb_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=fb_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(fb_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in fb_posts]==[["tests/test_before_failed_bind.py"]]
- # 4. Codex #4: Delayed failure does not overwrite newer failure timestamp for same scope
  df_scope="codex:r48:delayed-fail"
  assert to.classify_test_command(command="pytest tests/test_df.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=df_scope,home=tmp_path,cwd="/workspace",now=100.0)["emit"]=="test_failed"
  assert to.classify_test_command(command="pytest tests/test_df.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=df_scope,home=tmp_path,cwd="/workspace",now=90.0)["emit"]=="test_failed"
@@ -4242,7 +4093,6 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  assert v_df95["emit"]=="test_passed" and v_df95["resolved_after_s"] is None
  v_df110=to.classify_test_command(command="pytest tests/test_df.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=df_scope,home=tmp_path,cwd="/workspace",now=110.0)
  assert v_df110["emit"]=="test_passed" and v_df110["resolved_after_s"]==10.0
- # 5. Claude #1 & #2: identity(name="X") returning identity_status="created" mints/taints + string force_new="true"
  assert gci._identity_call_mints_without_proof({"name":"X"}) is True
  nm_slot=f"{SLOT}-r48-name-mint"
  nm_ws=tmp_path/"nm_ws"
@@ -4258,7 +4108,6 @@ def test_round48_all_eight_review_findings(tmp_path: Path, monkeypatch: pytest.M
  _append(cnm_tr,{"type":"session_meta","payload":{"id":cnm_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-cnm"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":cnm_slot,"turn_id":"t-cnm","item":{"type":"McpToolCall","server":"unitares-governance","tool":"identity","arguments":{"name":"X","force_new":"true"},"status":"completed","result":json.dumps({"success":True,"agent_uuid":uuid_b,"client_session_id":csid_b,"identity_status":"created"})}}},cnm_c1)
  cnm_invs,cnm_st=to.collect_codex_commands(str(cnm_tr),{},slot=cnm_slot,home=tmp_path,target_agent_uuid=UUID,target_client_session_id=CSID,bind_ts=to._parse_entry_timestamp(t0_iso))
  assert cnm_invs==[] and cnm_st["foreign_tainted"] is True
- # 6. Claude #4: Stale cursor files swept after retention window while preserving locks
  cdir=tmp_path/".unitares"/to.CURSOR_DIRNAME
  cdir.mkdir(parents=True,exist_ok=True)
  stale_cur=cdir/"cursor-stale123.json"
@@ -4289,7 +4138,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  uuid_b="bbbbbbbb-9999-4999-8999-999999999999"
  csid_b="agent-b999"
  repo_root=Path(__file__).resolve().parents[1]
- # 1. Codex #1: Antigravity denies direct bind_session on colliding slot while allowing owning conversation
  bs_slot="session_123"
  _seed_home_slot_cache(tmp_path,bs_slot,uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session.123"})
  bsb,bst=_trusted_agy_paths(tmp_path,monkeypatch,"session+123")
@@ -4300,7 +4148,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  _append(own_t,{"step_index":1,"type":"USER_INPUT","user_input":"bs-own"})
  bs_own={"conversationId":"session.123","artifactDirectoryPath":str(own_b),"toolCall":{"name":"mcp_unitares-governance_bind_session","args":{"client_session_id":"agent-new-csid"}}}
  assert gci._decide_agy(bs_own,json.dumps(bs_own))["decision"]=="allow"
- # 2. Codex #2: Same-batch identity reconfirmation does NOT mask genuine server rejection with PreToolUse receipt
  sb_slot=f"{SLOT}-r49-samebatch"
  sb_ws=tmp_path/"sb_ws"
  sb_ws.mkdir()
@@ -4313,7 +4160,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  assert she._recover_agy_identity_with_status({"conversationId":sb_slot,"artifactDirectoryPath":str(sbb)},workspace=sb_ws,slot=sb_slot)==she._RECOVER_COMMITTED
  nxt_sy={"conversationId":sb_slot,"artifactDirectoryPath":str(sbb),"toolCall":{"id":"sy-next","name":"mcp_unitares-governance_sync_state","args":{}}}
  assert "overwrite" not in gci._decide_agy(nxt_sy,json.dumps(nxt_sy))
- # 3. Codex #3: Concurrent onboarding winner from colliding conversation returns slot_collision instead of winner UUID
  conc_slot="session_conc"
  def _racier_post(_u,_p,*_a):
   w_res=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="a",model_type="antigravity",workspace=tmp_path,slot=conc_slot,host_harness="antigravity",host_session_id="session.conc",post_json=lambda *_x:{"result":{"success":True,"uuid":UUID,"agent_id":"a","client_session_id":CSID,"is_new":True}})
@@ -4321,7 +4167,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
   return {"result":{"success":True,"uuid":uuid_b,"agent_id":"b","client_session_id":csid_b,"is_new":True}}
  conc_res=oh.run_onboard(server_url="http://127.0.0.1:9",agent_name="b",model_type="antigravity",workspace=tmp_path,slot=conc_slot,host_harness="antigravity",host_session_id="session_conc",post_json=_racier_post)
  assert conc_res["status"]=="slot_collision" and "uuid" not in conc_res
- # 4. Codex #4: Intervening unchanged Stop preserves cursor_prefix_sha256 so same-size rewrite is detected
  rw_slot=f"{SLOT}-r49-rw"
  _seed_home_slot_cache(tmp_path,rw_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
  rwb,rwt=_trusted_agy_paths(tmp_path,monkeypatch,rw_slot)
@@ -4336,7 +4181,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  rwt.write_text("\n".join(json.dumps(x) for x in row_b)+"\n",encoding="utf-8")
  assert to.run(rw_payload,agent_uuid=UUID,client_session_id=CSID,slot=rw_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rw_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in rw_posts]==[["tests/test_rw_a.py"],["tests/test_rw_b.py"]]
- # 5. Codex #5: Historical target bind followed by historical foreign bind before orchestrated resume
  ht_slot=f"{SLOT}-r49-hist-tf"
  _seed_home_slot_cache(tmp_path,ht_slot,uuid=UUID,csid=CSID,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"orchestrated_resume"})
  ht_tr=_codex_rollout_path(tmp_path,"rollout-r49-ht.jsonl")
@@ -4348,7 +4192,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  _append(ht_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-ht2"}},ht_c2)
  assert to.run(json.dumps({"session_id":ht_slot,"transcript_path":str(ht_tr)}),agent_uuid=UUID,client_session_id=CSID,slot=ht_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(ht_posts.append(b),"ok")[1])=="sent"
  assert [p["detail"]["targets"] for p in ht_posts]==[["tests/test_post_resume_ok.py"]]
- # 6. Codex #6: Delayed failure before an already-resolved pass does not generate phantom second resolution
  ph_scope="codex:r49:phantom"
  assert to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=ph_scope,home=tmp_path,cwd="/workspace",now=100.0)["emit"]=="test_failed"
  v_ph110=to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=ph_scope,home=tmp_path,cwd="/workspace",now=110.0)
@@ -4356,7 +4199,6 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  assert to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 failed in 0.1s\n",exit_code="1",slot=ph_scope,home=tmp_path,cwd="/workspace",now=90.0)["emit"]=="test_failed"
  v_ph120=to.classify_test_command(command="pytest tests/test_ph.py -q",output="1 passed in 0.1s\n",exit_code="0",slot=ph_scope,home=tmp_path,cwd="/workspace",now=120.0)
  assert v_ph120["resolved_after_s"] is None
- # 7. Claude #1-4: _slot_from_stdin --raw-host-session-id, tag norm on colliding slot, and sharded cursor locks
  raw_cli=subprocess.run([sys.executable,str(repo_root/"scripts"/"_slot_from_stdin.py"),"--raw-host-session-id"],input=json.dumps({"session_id":"session+123"}),text=True,capture_output=True,check=True)
  assert raw_cli.stdout.strip()=="session+123"
  tag_coll={"session_id":bs_slot,"tool_name":"mcp__unitares-governance__store_finding","tool_input":{"summary":"s","tags":["Upper_Tag"]}}
@@ -4364,3 +4206,99 @@ def test_round49_all_ten_review_findings(tmp_path: Path, monkeypatch: pytest.Mon
  assert tag_dec is not None and tag_dec["hookSpecificOutput"]["updatedInput"]["tags"]==["upper-tag"] and "client_session_id" not in tag_dec["hookSpecificOutput"]["updatedInput"]
  c_root=tmp_path/".unitares"/to.CURSOR_DIRNAME
  assert all(not p.name.endswith(".json.lock") for p in c_root.iterdir())
+def test_round50_all_seven_review_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ from datetime import datetime, timedelta, timezone
+ import governance_call_inject as gci
+ import stop_hook_event as she
+ from _session_lookup import colliding_slot_owner_for_hook, load_usable_session_for_hook
+ monkeypatch.setenv("HOME",str(tmp_path))
+ monkeypatch.setenv("UNITARES_OPERATOR_TOKEN","op-token")
+ monkeypatch.setenv("UNITARES_HOOK_HOST_PID",str(os.getpid()))
+ now_dt=datetime.now(timezone.utc).replace(microsecond=0)
+ t0_iso=(now_dt-timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t1_iso=(now_dt-timedelta(seconds=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t2_iso=(now_dt-timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t3_iso=(now_dt-timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ t4_iso=(now_dt-timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ uuid_b="bbbbbbbb-5050-4050-8050-505050505050"
+ csid_b="agent-b5050"
+ hb_c_slot=f"{SLOT}-r50-hb-codex"
+ _seed_home_slot_cache(tmp_path,hb_c_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
+ hb_c_tr=_codex_rollout_path(tmp_path,"rollout-r50-hbc.jsonl")
+ hb_t2_cmd=_codex_cmd("hbc-t2","pytest tests/test_prior_u_turn2.py -q",code=0,output="1 passed in 0.1s\n",thread_id=hb_c_slot,timestamp=t2_iso)
+ hb_t2_cmd["payload"]["turn_id"]="t-hb2"
+ _append(hb_c_tr,{"type":"session_meta","payload":{"id":hb_c_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-hb1"}},{"type":"event_msg","timestamp":t0_iso,"payload":{"type":"item_completed","thread_id":hb_c_slot,"turn_id":"t-hb1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})}}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-hb2"}},{"type":"event_msg","timestamp":t1_iso,"payload":{"type":"item_completed","thread_id":hb_c_slot,"turn_id":"t-hb2","item":{"type":"McpToolCall","server":"unitares-governance","tool":"sync_state","arguments":{"client_session_id":CSID},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"verdict":"proceed"})}}},hb_t2_cmd)
+ hbc_posts:list[dict]=[]
+ assert to.run(json.dumps({"session_id":hb_c_slot,"transcript_path":str(hb_c_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_c_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(hbc_posts.append(b),"ok")[1])=="skip_nothing_new"
+ hb_t3_cmd=_codex_cmd("hbc-t3","pytest tests/test_new_v_turn3.py -q",code=0,output="1 passed in 0.1s\n",thread_id=hb_c_slot,timestamp=t4_iso)
+ hb_t3_cmd["payload"]["turn_id"]="t-hb3"
+ _append(hb_c_tr,{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-hb3"}},hb_t3_cmd)
+ assert to.run(json.dumps({"session_id":hb_c_slot,"transcript_path":str(hb_c_tr)}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_c_slot,server_url="http://127.0.0.1:8767",host="codex",home=tmp_path,sender=lambda _u,_t,b:(hbc_posts.append(b),"ok")[1])=="sent"
+ assert [(p["agent_uuid"],p["detail"]["targets"],p["detail"]["evidence_channel"]) for p in hbc_posts]==[(uuid_b,["tests/test_new_v_turn3.py"],"host_transcript")]
+ hb_a_slot=f"{SLOT}-r50-hb-agy"
+ _seed_home_slot_cache(tmp_path,hb_a_slot,uuid=uuid_b,csid=csid_b,bound_at=None,extra={"cache_bound_at":t3_iso,"onboard_origin":"harness_backstop"})
+ hbab,hbat=_trusted_agy_paths(tmp_path,monkeypatch,hb_a_slot)
+ _append(hbat,{"step_index":1,"type":"USER_INPUT","user_input":"t1"},{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"m1","name":"mcp_unitares-governance_start_session","args":{"force_new":True}}]},{"step_index":3,"type":"GENERIC","status":"DONE","completed_at":t0_iso,"content":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})},{"step_index":4,"type":"USER_INPUT","user_input":"t2"},{"step_index":5,"type":"PLANNER_RESPONSE","tool_calls":[{"id":"c-u","name":"run_command","args":{"CommandLine":"pytest tests/test_agy_u_turn2.py -q"}}]},{"step_index":6,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ hba_posts:list[dict]=[]
+ assert to.run(json.dumps({"conversationId":hb_a_slot,"artifactDirectoryPath":str(hbab),"workspacePaths":["/workspace"]}),agent_uuid=uuid_b,client_session_id=csid_b,slot=hb_a_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(hba_posts.append(b),"ok")[1])=="skip_nothing_new"
+ pg_slot=f"{SLOT}-r50-pg-cut"
+ pg_tr=_codex_rollout_path(tmp_path,"rollout-r50-pg.jsonl")
+ pg_cmd=_codex_cmd("pg-c1","pytest tests/test_pg_foreign.py -q",code=0,output="1 passed in 0.1s\n",thread_id=pg_slot,timestamp=t2_iso)
+ pg_cmd["payload"]["turn_id"]="t-pg1"
+ pad_row={"type":"event_msg","payload":{"type":"agent_message","text":"x"*1100}}
+ _append(pg_tr,{"type":"session_meta","payload":{"id":pg_slot,"cwd":"/workspace"}},{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-pg1"}},{"type":"event_msg","timestamp":t0_iso,"payload":{"type":"item_completed","thread_id":pg_slot,"turn_id":"t-pg1","item":{"type":"McpToolCall","server":"unitares-governance","tool":"start_session","arguments":{"force_new":True},"status":"completed","result":json.dumps({"success":True,"agent_uuid":UUID,"client_session_id":CSID,"is_new":True})}}},pad_row,pad_row,pg_cmd)
+ monkeypatch.setattr(to,"MAX_GAP_BIND_SCAN_BYTES",1000)
+ for ig_flag in (False,True):
+  inv1,st1=to.collect_codex_commands(str(pg_tr),{},slot=pg_slot,home=tmp_path,target_agent_uuid=uuid_b,target_client_session_id=csid_b,refusal_cutoff_ts=to._parse_entry_timestamp(t3_iso),is_auto_origin=True,ignore_pre_turn_binds=ig_flag,read_bound=1000)
+  assert inv1==[] and st1.get("cold_gap_scan") is True
+  inv2,st2=to.collect_codex_commands(str(pg_tr),st1,slot=pg_slot,home=tmp_path,target_agent_uuid=uuid_b,target_client_session_id=csid_b,refusal_cutoff_ts=to._parse_entry_timestamp(t3_iso),is_auto_origin=True,ignore_pre_turn_binds=ig_flag,read_bound=1000)
+  assert inv2==[] and st2.get("cold_gap_scan") is False
+ _seed_home_slot_cache(tmp_path,"session_123",uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"session_123"})
+ assert colliding_slot_owner_for_hook(json.dumps({"session_id":"session.123"}))=="session_123"
+ bs_raw_sid={"session_id":"session.123","tool_name":"mcp__unitares-governance__bind_session","tool_input":{"client_session_id":CSID}}
+ assert gci._decide("claude",bs_raw_sid,json.dumps(bs_raw_sid))["hookSpecificOutput"]["permissionDecision"]=="deny"
+ _seed_home_slot_cache(tmp_path,"owner_dot",uuid=UUID,csid=CSID,bound_at=t0_iso,extra={"host_session_id":"owner.dot"})
+ assert load_usable_session_for_hook(tmp_path,json.dumps({"session_id":"owner.dot"}))["uuid"]==UUID
+ assert colliding_slot_owner_for_hook(json.dumps({"session_id":"owner+dot"}))=="owner.dot"
+ gw_slot=f"{SLOT}-r50-gw"
+ _seed_home_slot_cache(tmp_path,gw_slot,uuid=UUID,csid=CSID,bound_at=t0_iso)
+ gwb,gwt=_trusted_agy_paths(tmp_path,monkeypatch,gw_slot)
+ _append(gwt,{"step_index":1,"type":"USER_INPUT","user_input":"gw"})
+ gw_agy={"conversationId":gw_slot,"artifactDirectoryPath":str(gwb),"toolCall":{"id":"gw-kw","name":"mcp_unitares-governance_use_tool","args":{"tool_name":"check_working_state","arguments":{"kwargs":{"agent_uuid":uuid_b}}}}}
+ assert "overwrite" not in gci._decide_agy(gw_agy,json.dumps(gw_agy))
+ gw_cl={"session_id":gw_slot,"tool_name":"mcp__unitares-governance__use_tool","tool_input":{"tool_name":"check_working_state","arguments":{"kwargs":{"agent_uuid":uuid_b}}}}
+ assert gci._decide("claude",gw_cl,json.dumps(gw_cl)) is None
+ rot_slot=f"{SLOT}-r50-rot"
+ _seed_home_slot_cache(tmp_path,rot_slot,uuid=UUID,csid=CSID)
+ rotb,rott=_trusted_agy_paths(tmp_path,monkeypatch,rot_slot)
+ noid_pl={"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"pytest tests/test_noid.py -q"}}]}
+ noid_g={"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"}
+ _append(rott,{"step_index":1,"type":"USER_INPUT","user_input":"rot"},{**noid_pl,"step_index":2},{**noid_g,"step_index":3})
+ rot_posts:list[dict]=[]
+ rot_pay=json.dumps({"conversationId":rot_slot,"artifactDirectoryPath":str(rotb),"workspacePaths":["/workspace"]})
+ assert to.run(rot_pay,agent_uuid=UUID,client_session_id=CSID,slot=rot_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rot_posts.append(b),"ok")[1])=="sent"
+ _append(rott,{**noid_pl,"step_index":4},{**noid_g,"step_index":5})
+ assert to.run(rot_pay,agent_uuid=UUID,client_session_id=CSID,slot=rot_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rot_posts.append(b),"ok")[1])=="sent"
+ assert len(rot_posts)==2
+ rot_tmp0=rott.parent/"transcript.jsonl.rot0"
+ rot_tmp0.write_text(rott.read_text(encoding="utf-8"),encoding="utf-8")
+ os.chmod(rot_tmp0,0o600)
+ rot_tmp0.replace(rott)
+ assert to.run(rot_pay,agent_uuid=UUID,client_session_id=CSID,slot=rot_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rot_posts.append(b),"ok")[1])=="skip_nothing_new"
+ assert len(rot_posts)==2
+ id_pl={"type":"PLANNER_RESPONSE","tool_calls":[{"id":"dup-id","name":"run_command","args":{"CommandLine":"pytest tests/test_id_rot.py -q"}}]}
+ _append(rott,{**id_pl,"step_index":6},{"step_index":7,"type":"GENERIC","status":"DONE","content":f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ assert to.run(rot_pay,agent_uuid=UUID,client_session_id=CSID,slot=rot_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rot_posts.append(b),"ok")[1])=="sent"
+ saved_lines=rott.read_text(encoding="utf-8")
+ rot_tmp=rott.parent/"transcript.jsonl.rot"
+ rot_tmp.write_text(saved_lines,encoding="utf-8")
+ os.chmod(rot_tmp,0o600)
+ rot_tmp.replace(rott)
+ _append(rott,{**id_pl,"step_index":8},{"step_index":9,"type":"GENERIC","status":"DONE","content":f"Created At: {t2_iso}\nCompleted At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"})
+ assert to.run(rot_pay,agent_uuid=UUID,client_session_id=CSID,slot=rot_slot,server_url="http://127.0.0.1:8767",host="agy",home=tmp_path,sender=lambda _u,_t,b:(rot_posts.append(b),"ok")[1])=="sent"
+ assert [p["detail"]["targets"] for p in rot_posts]==[["tests/test_noid.py"],["tests/test_noid.py"],["tests/test_id_rot.py"],["tests/test_id_rot.py"]]
+ pin_slot=f"{SLOT}-r50-pin"
+ she.record_agy_pretool_injection(pin_slot,call_id="call_1",tool="sync_state",csid=CSID,turn_fp="tfp-1",pinned=True)
+ she.record_agy_pretool_injection(pin_slot,call_id="call_1",tool="sync_state",csid=csid_b,turn_fp="tfp-2",pinned=False)
+ pin_recs=she.load_agy_pretool_injections(pin_slot)
+ assert [(r["turn_fp"],r["csid"],bool(r.get("pinned"))) for r in pin_recs]==[("tfp-1",CSID,True),("tfp-2",csid_b,False)]
