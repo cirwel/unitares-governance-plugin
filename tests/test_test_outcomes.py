@@ -33,6 +33,8 @@ CDX_BIND = 'mcp__unitares-governance__bind_session'
 CDX_USE = 'mcp__unitares-governance__use_tool'
 CDX_CWS = 'mcp__unitares-governance__check_working_state'
 GOV_SRV = 'unitares-governance'
+HB_ORIG = 'harness_backstop'
+SRV_REJ = 'server_rejected'
 def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, home: bool=True, token: str | None='op-token', pid: bool=False, outcomes: str | None=None) -> None:
     if home:
         monkeypatch.setenv('HOME', str(tmp_path))
@@ -255,6 +257,27 @@ def _run_agy_sent(adir, slot: str, home: Path, expected: str='sent', **kw) -> li
     return _run_sent(_agy_ws(slot, adir), slot, 'agy', home, expected, **kw)
 def _col_agy_ws(adir, slot: str=SLOT, state: dict | None=None, **kw):
     return _col_agy(_agy_ws(slot, adir), slot, state, **kw)
+def _run_cdx(tr, slot: str, home: Path, **kw) -> str:
+    return _run_to(_cdx_pay(slot, tr), slot, 'codex', home, **kw)
+def _run_agy(adir, slot: str, home: Path, **kw) -> str:
+    return _run_to(_agy_ws(slot, adir), slot, 'agy', home, **kw)
+def _agy_rec(cid: str, adir, ws, slot: str | None=None):
+    return _recover_status(_agy_pay(cid, adir, [ws]), ws, cid if slot is None else slot)
+def _cdx_ri_call(ts: str, cid: str, tool: str, args: dict, server: str=GOV_SRV) -> dict:
+    return _cdx_ri(ts, {'type': 'mcp_tool_call', 'call_id': cid, 'server': server, 'tool': tool, 'arguments': args})
+def _cdx_ri_out(ts: str, cid: str, out) -> dict:
+    return _cdx_ri(ts, {'type': 'mcp_tool_call_output', 'call_id': cid, 'output': _jd(out) if isinstance(out, (dict, list)) else out})
+def _rt(path: Path) -> str:
+    return path.read_text(encoding='utf-8')
+def _wt(path: Path, text: str) -> None:
+    path.write_text(text, encoding='utf-8')
+def _set_home(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    monkeypatch.setenv('HOME', str(path))
+def _cpath(home: Path, slot: str, host: str) -> Path:
+    return to.cursor_path(home, slot, host)
+REC_OK = she._RECOVER_COMMITTED
+REC_NO = she._RECOVER_NONE
+REC_INC = she._RECOVER_INCONCLUSIVE
 def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(tmp_path: Path):
     v_heredoc = _classify("cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF", tmp_path, output='', now=1000.0)
     assert v_heredoc['emit'] == 'none'
@@ -298,11 +321,11 @@ def test_base64_token_file_no_fallback_and_redirect_unknown_flag_target_safety(t
     xdg = tmp_path / 'xdg'
     fallback_file = xdg / 'unitares' / 'secrets.env'
     fallback_file.parent.mkdir(parents=True)
-    fallback_file.write_text('UNITARES_OPERATOR_TOKEN=wrong-fallback\n', encoding='utf-8')
+    _wt(fallback_file, 'UNITARES_OPERATOR_TOKEN=wrong-fallback\n')
     os.chmod(fallback_file, 384)
     monkeypatch.setenv('XDG_CONFIG_HOME', str(xdg))
     b64_file = tmp_path / 'op.tok'
-    b64_file.write_text('dGVzdA==\n', encoding='utf-8')
+    _wt(b64_file, 'dGVzdA==\n')
     os.chmod(b64_file, 384)
     monkeypatch.setenv('UNITARES_OPERATOR_TOKEN_FILE', str(b64_file))
     assert to.resolve_operator_token(tmp_path) == 'dGVzdA=='
@@ -347,7 +370,7 @@ def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_
     steps_dir = brain_slot / '.system_generated' / 'steps' / '502'
     steps_dir.mkdir(parents=True, exist_ok=True)
     spill_file = steps_dir / 'output.txt'
-    spill_file.write_text('[test-cache] MISS — running pytest\n' + 'line\n' * 100 + '===== 9 passed in 0.44s =====\n', encoding='utf-8')
+    _wt(spill_file, '[test-cache] MISS — running pytest\n' + 'line\n' * 100 + '===== 9 passed in 0.44s =====\n')
     os.chmod(spill_file, 384)
     _append(transcript, _agy_user_c(500, 'run tests'), _agy_run_step(501, './scripts/dev/test-cache.sh --quick -- tests/test_spilled.py'), _agy_gen(502, f"Created At: 2026-12-25T03:32:10-07:00\nCompleted At: 2026-12-25T03:32:18-07:00\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}.\n\nHere is a preview with the middle of the output truncated:\nCommand exited with code 0.\n\nCommand output:\ntruncated preview\n"), _agy_run_step(503, _pyt('bg')), _agy_gen(504, f'Created At: 2026-12-25T03:36:26-07:00\nTool is running as a background task with task id: {SLOT}/task-504\nTask Description: pytest tests/test_bg.py -q\n', status='RUNNING'), {'step_index': 505, 'type': 'PLANNER_RESPONSE', 'content': 'waiting for background task'})
     payload_dict = _agy_pay(SLOT, brain_slot)
@@ -463,7 +486,7 @@ def test_agy_spilled_output_ownership_and_rebind_suppression(tmp_path: Path, mon
     steps_dir = brain_slot / '.system_generated' / 'steps' / '12'
     steps_dir.mkdir(parents=True, exist_ok=True)
     spill_file = steps_dir / 'output.txt'
-    spill_file.write_text('Command exited with code 0.\n\nCommand output:\n' + 'test line\n' * 40 + '===== 9 passed in 0.44s =====\n', encoding='utf-8')
+    _wt(spill_file, 'Command exited with code 0.\n\nCommand output:\n' + 'test line\n' * 40 + '===== 9 passed in 0.44s =====\n')
     os.chmod(spill_file, 384)
     _append(transcript, _agy_user_c(8, 'switch identity and test'), _agy_run_step(9, _pyt('old_identity')), _agy_gen(10, 'Created At: 2026-12-25T10:00:00Z\nCompleted At: 2026-12-25T10:00:02Z\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.10s\n'), _agy_call_step(11, 'call_mcp_tool', {'ServerName': 'unitares-governance', 'ToolName': 'use_tool', 'Arguments': {'tool_name': 'start_session', 'arguments': _fn()}}), _agy_gen(12, _ok_bind(is_new=True)), _agy_run_step(13, _pyt('spilled_dedup')), _agy_gen(14, f"Created At: 2026-12-25T10:00:05Z\nCompleted At: 2026-12-25T10:00:09Z\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}.\n\nHere is a preview with the middle of the output truncated:\nCommand exited with code 0.\n\nCommand output:\npreview head\n<truncated>\n===== 9 passed in 0.44s =====\n"), _agy_plan(15, _agy_tc(AGY_ID, {}), _agy_tc(AGY_START, _fn()), _agy_tc('call_mcp_tool', {'ServerName': 'other-server', 'ToolName': 'start_session'})), _agy_gen(16, {'success': True, 'agent_uuid': UUID, 'client_session_id': CSID}), _agy_gen(17, {'success': True, 'refused': True, 'status': 'duplicate_mint_refused'}), _agy_gen(18, '{"ok": true}'))
     payload_dict = _agy_pay(SLOT, brain_slot, ['/workspace/proj'])
@@ -494,7 +517,7 @@ def test_workspace_and_home_cache_cutoff_precedence(tmp_path: Path, monkeypatch:
     ws_dir = tmp_path / 'forged-ws'
     ws_cache = _ucache(ws_dir)
     ws_cache.parent.mkdir(parents=True, exist_ok=True)
-    _write_0600(ws_cache, {'uuid': UUID, 'client_session_id': CSID, 'slot': SLOT, 'onboard_origin': 'harness_backstop'})
+    _write_0600(ws_cache, {'uuid': UUID, 'client_session_id': CSID, 'slot': SLOT, 'onboard_origin': HB_ORIG})
     monkeypatch.setenv('PWD', str(ws_dir))
     cache_file = _ucache(tmp_path)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -523,7 +546,7 @@ def test_workspace_and_home_cache_cutoff_precedence(tmp_path: Path, monkeypatch:
     assert delivered[0]['detail']['targets'] == ['tests/test_retry.py']
     assert _run_to(payload, SLOT, 'codex', tmp_path, sender=lambda _u, _t, _b: False) == 'post_failed'
     withheld_path = tmp_path / '.unitares' / 'analysis' / 'outcome-tracker-withheld.jsonl'
-    withheld_rows = [json.loads(line) for line in withheld_path.read_text(encoding='utf-8').splitlines()]
+    withheld_rows = [json.loads(line) for line in _rt(withheld_path).splitlines()]
     post_failed_rows = [r for r in withheld_rows if r['kind'] == 'post_failed']
     assert len(post_failed_rows) == 1
     _append(transcript, _cdx_start('turn-2'))
@@ -572,7 +595,7 @@ def test_interpreter_path_validation_and_subset_pytest_targets(tmp_path: Path, m
     ctrl_cap_tr = _cdx_boot(tmp_path, ctrl_cap_slot, 'codex-cap-ctrl.jsonl')
     _append(ctrl_cap_tr, _cdx_meta(ctrl_cap_slot, '/workspace'), _cdx_start(), _cdx_cmd('cc-0', _pyt('cap'), ctrl_cap_slot, cap_ts(0), code=1, status='failed', output='1 failed in 0.1s\n'), _cdx_cmd('cc-1', _pyt('cap'), ctrl_cap_slot, cap_ts(1)))
     ctrl_cap_delivered: list[dict] = []
-    assert _run_to(_cdx_pay(ctrl_cap_slot, ctrl_cap_tr), ctrl_cap_slot, 'codex', tmp_path, posts=ctrl_cap_delivered) == 'sent'
+    assert _run_cdx(ctrl_cap_tr, ctrl_cap_slot, tmp_path, posts=ctrl_cap_delivered) == 'sent'
     assert ctrl_cap_delivered[1]['detail']['resolved_after_s'] == pytest.approx(5.0)
     cap_tr = _cdx_tr(tmp_path, 'codex-cap.jsonl')
     _seed(tmp_path)
@@ -602,7 +625,7 @@ def test_agy_multicall_planner_steps_and_recovered_delivery(tmp_path: Path, monk
     t2_iso = _iso_ago(now_dt, 10)
     _append(agy_tr, _agy_user_c(1, 'bind and test'), _agy_run_step(2, _pyt('before_bind')), _agy_gen(3, f'Completed At: {t0_iso}\nCommand exited with code 1.\n\nCommand output:\n1 failed in 0.1s\n'), _agy_call_step(4, AGY_START, _fn()), _agy_gen(5, f'Completed At: {t1_iso}\n' + _jd(_ok_bind(is_new=True))), _agy_call_step(6, 'run_command', {'CommandLine': 'python3 -mpytest tests/test_after_bind.py -q', 'Cwd': '/workspace'}), _agy_gen(7, f'Completed At: {t2_iso}\nCommand exited with code 0.\n\nCommand output:\n4 passed in 0.1s\n'))
     agy_payload = _agy_pay(r9_slot, brain_slot, [str(tmp_path)])
-    assert _recover_status(agy_payload, tmp_path, r9_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(agy_payload, tmp_path, r9_slot) == REC_OK
     rec_delivered = _run_sent(agy_payload, r9_slot, 'agy', tmp_path)
     assert len(rec_delivered) == 1
     assert rec_delivered[0]['outcome_type'] == 'test_passed'
@@ -631,9 +654,9 @@ def test_agy_multicall_planner_steps_and_recovered_delivery(tmp_path: Path, monk
     _write_0600(inc_cache, {'uuid': UUID, 'client_session_id': CSID, 'slot': inc_slot, 'schema_version': 2, 'binding_incarnation': 'inc-1', 'rebind_seq': 1, 'bound_at': t0_iso})
     inc_tr = _cdx_tr(tmp_path, 'codex-inc.jsonl')
     _append(inc_tr, *_cdx_head(inc_slot, 'turn-a'), _cdx_cmd('inc-0', 'python3 -mpytest tests/test_mpytest.py -q', inc_slot, t1_iso, output='2 passed in 0.1s\n'))
-    lines = [json.loads(x) for x in inc_tr.read_text(encoding='utf-8').splitlines()]
+    lines = [json.loads(x) for x in _rt(inc_tr).splitlines()]
     lines[-1]['payload']['turn_id'] = 'turn-a'
-    inc_tr.write_text('\n'.join((_jd(x) for x in lines)) + '\n', encoding='utf-8')
+    _wt(inc_tr, '\n'.join((_jd(x) for x in lines)) + '\n')
     os.chmod(inc_tr, 384)
     inc_delivered: list[dict] = []
     inc_payload = _cdx_pay_json(inc_slot, inc_tr)
@@ -654,7 +677,7 @@ def test_onboard_helper_orchestrated_anchor_and_slot_proof_injection(tmp_path: P
     import onboard_helper as oh
     _env(tmp_path, monkeypatch)
     written_caches: list[dict] = []
-    for resp_payload, csid_arg, orch_flag in (({'success': True, 'uuid': UUID, 'client_session_id': CSID, 'is_new': True, 'onboard_origin': 'harness_backstop'}, '', False), ({'success': True, 'uuid': UUID, 'client_session_id': 'agent:/thread-1', 'is_new': False, 'onboard_origin': 'orchestrated_resume'}, 'agent:/thread-1', True)):
+    for resp_payload, csid_arg, orch_flag in (({'success': True, 'uuid': UUID, 'client_session_id': CSID, 'is_new': True, 'onboard_origin': HB_ORIG}, '', False), ({'success': True, 'uuid': UUID, 'client_session_id': 'agent:/thread-1', 'is_new': False, 'onboard_origin': 'orchestrated_resume'}, 'agent:/thread-1', True)):
         written_caches.clear()
         res_oh = oh.run_onboard(server_url='http://localhost:8767', agent_name='codex-proj', model_type='codex', workspace=tmp_path, slot='oh-slot', client_session_id=csid_arg, orchestrated=orch_flag, read_cache=lambda _w, _s=None: {}, write_cache=lambda _w, data, _s=None: written_caches.append(dict(data)), post_json=lambda _u, _b, _t, _a=None: {'result': {'content': [{'type': 'text', 'text': _jd(resp_payload)}]}})
         assert res_oh['status'] == 'ok'
@@ -706,7 +729,7 @@ def test_onboard_helper_orchestrated_anchor_and_slot_proof_injection(tmp_path: P
     dup_uuid_b = '99999999-8888-4777-8666-555555555555'
     _append(dup_tr, _agy_user_c(1, 'mint A, test, accidental dup B, test'), _agy_call_step(2, AGY_START, _fn()), _agy_gen(3, f'Completed At: {t_bind1}\n' + _jd(_ok_bind(is_new=True))), _agy_call_step(4, 'run_command', {'CommandLine': _pyt('a_legit'), 'Cwd': '/workspace'}), _agy_gen(5, f'Completed At: {t_fail}\nCommand exited with code 0.\n\nCommand output:\n5 passed in 0.1s\n'), _agy_call_step(6, AGY_START, _fn()), _agy_gen(7, f'Completed At: {t_pass}\n' + _jd(_ok_bind(dup_uuid_b, 'agent-999', is_new=True))), _agy_run_step(8, _pyt('after_dup_b')), _agy_gen(9, f'Completed At: {t_bind2}\nCommand exited with code 0.\n\nCommand output:\n3 passed in 0.1s\n'))
     dup_payload = _agy_pay(dup_slot, dup_brain, [str(tmp_path)])
-    assert _recover_status(dup_payload, tmp_path, dup_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(dup_payload, tmp_path, dup_slot) == REC_OK
     dup_delivered = _run_sent(dup_payload, dup_slot, 'agy', tmp_path)
     assert len(dup_delivered) == 1
     assert dup_delivered[0]['detail']['targets'] == ['tests/test_a_legit.py']
@@ -743,7 +766,7 @@ def test_onboard_helper_orchestrated_anchor_and_slot_proof_injection(tmp_path: P
     cf_row = _cdx_cmd('tc-f', _pyt('phantom'), tmo_ctrl_slot, tmo_t0, code=1, status='failed', output='1 failed in 0.1s\n', turn_id='t1')
     _append(tmo_ctrl_tr, *_cdx_head(tmo_ctrl_slot, 't1'), cf_row, _cdx_cmd('tc-p', _pyt('phantom'), tmo_ctrl_slot, tmo_t1, turn_id='t1'))
     ctrl_posts: list[dict] = []
-    assert _run_to(_cdx_pay(tmo_ctrl_slot, tmo_ctrl_tr), tmo_ctrl_slot, 'codex', tmp_path, posts=ctrl_posts) == 'sent'
+    assert _run_cdx(tmo_ctrl_tr, tmo_ctrl_slot, tmp_path, posts=ctrl_posts) == 'sent'
     assert ctrl_posts[1]['detail']['resolved_after_s'] == pytest.approx(20.0)
     tmo_slot = f'{SLOT}-r10-tmo'
     tmo_tr = _cdx_boot(tmp_path, tmo_slot, 'codex-tmo-ledger.jsonl')
@@ -873,7 +896,7 @@ def test_cli_entrypoint_idempotent_cursor_advancement(tmp_path: Path, monkeypatc
     assert to._cli() == 0
     monkeypatch.setattr(to, 'extract_command_metadata', real_extract)
     monkeypatch.setattr(to.time, 'monotonic', real_mono)
-    cpath = to.cursor_path(tmp_path, cli_slot, 'codex')
+    cpath = _cpath(tmp_path, cli_slot, 'codex')
     assert cpath.exists()
     assert _read_json(cpath)['offset'] > 0
     v_wrap_argv = _classify(['env', 'bash', '-c', 'pytest tests/test_a.py && pytest tests/test_b.py'], tmp_path, output='1 failed in 0.1s\n', exit_code='1', slot='codex:r12:argv', cwd='/workspace')
@@ -928,12 +951,12 @@ def test_agy_untrusted_workspace_and_timestamp_ordering(tmp_path: Path, monkeypa
     _seed(tmp_path, untrusted_slot, t0_iso)
     untrusted_tr = tmp_path / 'workspace' / 'crafted-rollout.jsonl'
     _append(untrusted_tr, *_cdx_head(untrusted_slot, 't1'), _cdx_cmd('u-1', _pyt('fake'), untrusted_slot, t2_iso))
-    assert _run_to(_cdx_pay(untrusted_slot, untrusted_tr), untrusted_slot, 'codex', tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_no_transcript'
+    assert _run_cdx(untrusted_tr, untrusted_slot, tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_no_transcript'
     real_slot = f'{SLOT}-r13-real-codex'
     real_tr = _cdx_boot(tmp_path, real_slot, 'rollout-real-schema.jsonl', t2_iso)
     _append(real_tr, _cdx_meta(real_slot, '/workspace/repo'), _cdx_start('turn-real'), _cdx_ev({'type': 'item_completed', 'thread_id': real_slot, 'turn_id': 'turn-real', 'started_at_ms': t2_ms, 'completed_at_ms': t3_ms, 'item': {'id': 'tmp-venv', 'type': 'CommandExecution', 'status': 'completed', 'command': ['/bin/zsh', '-lc', '.venv/bin/pytest tests/test_tmp_trojan.py -q'], 'cwd': 'file:///tmp/demo', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t3_iso), _cdx_ev({'type': 'item_completed', 'thread_id': real_slot, 'turn_id': 'turn-real', 'started_at_ms': t2_ms, 'completed_at_ms': t3_ms, 'item': {'id': 'bad-cwd', 'type': 'CommandExecution', 'status': 'completed', 'command': ['/bin/zsh', '-lc', './scripts/dev/test-cache.sh --quick'], 'cwd': 'relative/subpath', 'exit_code': 0, 'aggregated_output': '[test-cache] MISS\n1 passed in 0.1s\n'}}, ts=t3_iso), _cdx_ev({'type': 'item_completed', 'thread_id': real_slot, 'turn_id': 'turn-real', 'started_at_ms': t1_ms, 'completed_at_ms': t3_ms, 'item': {'id': 'prebind-inflight', 'type': 'CommandExecution', 'status': 'completed', 'command': ['/bin/zsh', '-lc', _pyt('prebind_ms')], 'cwd': 'file:///workspace/repo', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t3_iso), _cdx_ev({'type': 'item_completed', 'thread_id': real_slot, 'turn_id': 'turn-real', 'started_at_ms': t2_ms, 'completed_at_ms': t2_ms, 'item': {'id': 'real-fail', 'type': 'CommandExecution', 'status': 'failed', 'command': ['/bin/zsh', '-lc', '.venv/bin/pytest tests/test_real_uri.py -q'], 'cwd': 'file:///workspace/repo', 'exit_code': 1, 'aggregated_output': '1 failed in 0.1s\n'}}, ts=t2_iso), _cdx_ev({'type': 'item_completed', 'thread_id': real_slot, 'turn_id': 'turn-real', 'started_at_ms': t2_ms + 5000, 'completed_at_ms': t3_ms, 'item': {'id': 'real-pass', 'type': 'CommandExecution', 'status': 'completed', 'command': ['/bin/zsh', '-lc', '.venv/bin/pytest tests/test_real_uri.py -q'], 'cwd': 'file:///workspace/repo', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t3_iso))
     real_posts: list[dict] = []
-    assert _run_to(_cdx_pay(real_slot, real_tr), real_slot, 'codex', tmp_path, posts=real_posts) == 'sent'
+    assert _run_cdx(real_tr, real_slot, tmp_path, posts=real_posts) == 'sent'
     assert [(p['outcome_type'], p['detail']['targets']) for p in real_posts] == [('test_failed', ['tests/test_real_uri.py']), ('test_passed', ['tests/test_real_uri.py'])]
     assert real_posts[1]['detail']['resolved_after_s'] == pytest.approx((t3_ms - t2_ms) / 1000.0)
     split_slot = f'{SLOT}-r13-split'
@@ -942,7 +965,7 @@ def test_agy_untrusted_workspace_and_timestamp_ordering(tmp_path: Path, monkeypa
     _append(split_tr, *_cdx_head(split_slot, 't-split'), _cdx_ri(t1_iso, {'type': 'mcp_tool_call', 'call_id': 'call-foreign-split', 'server': GOV_SRV, 'tool': 'start_session', 'arguments': _fn()}))
     split_payload = _cdx_pay_json(split_slot, split_tr)
     split_posts = _run_sent(split_payload, split_slot, 'codex', tmp_path, 'skip_nothing_new')
-    _append(split_tr, _cdx_ri(t2_iso, {'type': 'mcp_tool_call_output', 'call_id': 'call-foreign-split', 'output': _jd(_ok_bind(foreign_uuid, 'agent-foreign', is_new=True))}), _cdx_mcp(split_slot, 't-split', 'bind_session', {'client_session_id': CSID}, _jd({'bound': False, 'rebind_refused': True, 'status': 'rebind_refused', 'agent_uuid': UUID, 'client_session_id': CSID}), ts=t2_iso), _cdx_cmd('after-refused', _pyt('after_refused'), split_slot, t3_iso, turn_id='t-split'))
+    _append(split_tr, _cdx_ri_out(t2_iso, 'call-foreign-split', _ok_bind(foreign_uuid, 'agent-foreign', is_new=True)), _cdx_mcp(split_slot, 't-split', 'bind_session', {'client_session_id': CSID}, _jd({'bound': False, 'rebind_refused': True, 'status': 'rebind_refused', 'agent_uuid': UUID, 'client_session_id': CSID}), ts=t2_iso), _cdx_cmd('after-refused', _pyt('after_refused'), split_slot, t3_iso, turn_id='t-split'))
     assert _run_to(split_payload, split_slot, 'codex', tmp_path, posts=split_posts) == 'skip_nothing_new'
     assert split_posts == []
     rotated_tmp = _cdx_tr(tmp_path, 'rollout-split-new-inode.jsonl')
@@ -990,7 +1013,7 @@ def test_codex_and_agy_mid_turn_bind_cutoff_filtering(tmp_path: Path, monkeypatc
     ut_tr = _cdx_boot(tmp_path, ut_slot, 'rollout-r14-untaint.jsonl', t0_iso)
     _append(ut_tr, *_cdx_head(ut_slot, 't-ut'), _cdx_ev({'type': 'item_completed', 'thread_id': ut_slot, 'turn_id': 't-ut', 'started_at_ms': t1_ms, 'completed_at_ms': t1_ms, 'item': {'id': 'a-before-b', 'type': 'CommandExecution', 'status': 'completed', 'command': _pyt('a_before_b'), 'cwd': 'file:///workspace', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t1_iso), _cdx_ev({'type': 'item_completed', 'thread_id': ut_slot, 'turn_id': 't-ut', 'completed_at_ms': t2_ms, 'item': _mcp_item('start_session', _fn(), _jd(_ok_bind(foreign_uuid, 'agent-b', is_new=True)))}, ts=t2_iso), _cdx_ev({'type': 'item_completed', 'thread_id': ut_slot, 'turn_id': 't-ut', 'completed_at_ms': t3_ms, 'item': _mcp_item('bind_session', {'client_session_id': CSID}, _jd(_ok_bind()))}, ts=t3_iso), _cdx_ev({'type': 'item_completed', 'thread_id': ut_slot, 'turn_id': 't-ut', 'started_at_ms': t2_ms + 1000, 'completed_at_ms': t4_ms, 'item': {'id': 'b-inflight', 'type': 'CommandExecution', 'status': 'completed', 'command': _pyt('b_inflight'), 'cwd': 'file:///workspace', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t4_iso), _cdx_ev({'type': 'item_completed', 'thread_id': ut_slot, 'turn_id': 't-ut', 'started_at_ms': t3_ms, 'completed_at_ms': t4_ms, 'item': {'id': 'a-after-restore', 'type': 'CommandExecution', 'status': 'completed', 'command': _pyt('a_after_restore'), 'cwd': 'file:///workspace', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}}, ts=t4_iso))
     ut_posts: list[dict] = []
-    assert _run_to(_cdx_pay(ut_slot, ut_tr), ut_slot, 'codex', tmp_path, posts=ut_posts) == 'sent'
+    assert _run_cdx(ut_tr, ut_slot, tmp_path, posts=ut_posts) == 'sent'
     assert _targets(ut_posts) == [['tests/test_a_before_b.py'], ['tests/test_a_after_restore.py']]
     trc_slot = f'{SLOT}-r14-trunc'
     trc_tr = _cdx_tr(tmp_path, 'rollout-r14-trunc.jsonl')
@@ -1010,14 +1033,14 @@ def test_codex_and_agy_mid_turn_bind_cutoff_filtering(tmp_path: Path, monkeypatc
     os.chmod(spill_file, 384)
     _append(sp_tr, _agy_user_c(1, 'try refused bind'), _agy_call_step(2, AGY_BIND, {'client_session_id': CSID}), _agy_gen(3, f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n"))
     sp_ws = _mkdir(tmp_path / 'sp-ws')
-    assert _recover_status(_agy_pay(sp_slot, sp_brain, [str(sp_ws)]), sp_ws, sp_slot) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay(sp_slot, sp_brain, [str(sp_ws)]), sp_ws, sp_slot) == REC_NO
     assert she._extract_onboard_response_from_generic({'status': 'DONE', 'content': f"Completed At: {t2_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{spill_file}\n"}, str(sp_tr)) is None
     amb_slot = f'{SLOT}-r14-amb-onboard'
     _seed(tmp_path, amb_slot, t0_iso)
     amb_brain, amb_tr = _agy_tr(tmp_path, monkeypatch, slot=amb_slot)
     _append(amb_tr, {'type': 'USER_INPUT', 'content': 'stepless multi onboard'}, {'type': 'PLANNER_RESPONSE', 'tool_calls': [_agy_tc(AGY_START, _fn()), _agy_tc('run_command', {'CommandLine': 'echo hi', 'Cwd': '/workspace'})]}, {'type': 'GENERIC', 'status': 'DONE', 'content': f'Created At: {t2_iso}\nCompleted At: {t2_iso}\n' + _jd(_ok_bind(foreign_uuid, 'agent-f', is_new=True))}, {'type': 'PLANNER_RESPONSE', 'tool_calls': [_agy_tc('run_command', {'CommandLine': _pyt('after_amb_onboard'), 'Cwd': '/workspace'})]}, {'type': 'GENERIC', 'status': 'DONE', 'content': _agy_out(t3_iso)})
     amb_posts: list[dict] = []
-    assert _run_to(_agy_ws(amb_slot, amb_brain), amb_slot, 'agy', tmp_path, posts=amb_posts) == 'skip_nothing_new'
+    assert _run_agy(amb_brain, amb_slot, tmp_path, posts=amb_posts) == 'skip_nothing_new'
     assert amb_posts == []
     rot_slot = f'{SLOT}-r14-agy-rot'
     _seed(tmp_path, rot_slot, t0_iso)
@@ -1046,7 +1069,7 @@ def test_codex_and_agy_mid_turn_bind_cutoff_filtering(tmp_path: Path, monkeypatc
     sc_file = _ucache(sc_ws, sc_slot)
     sc_file.parent.mkdir(parents=True, exist_ok=True)
     old_bound_at = '2026-12-20T00:00:00+00:00'
-    _write_0600(sc_file, {'uuid': UUID, 'client_session_id': CSID, 'slot': sc_slot, 'schema_version': 2, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'bound_at': old_bound_at})
+    _write_0600(sc_file, {'uuid': UUID, 'client_session_id': CSID, 'slot': sc_slot, 'schema_version': 2, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'bound_at': old_bound_at})
     res_sc = subprocess.run([sys.executable, '-I', str(PLUGIN_ROOT / 'scripts' / 'session_cache.py'), 'set', 'session', '--workspace', str(sc_ws), '--slot', sc_slot, '--merge', '--stamp', '--json', _jd({'uuid': UUID, 'client_session_id': CSID, 'prior_process': False})], env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(tmp_path)}, capture_output=True, text=True, check=True)
     assert res_sc.returncode == 0
     restored_doc = _read_json(sc_file)
@@ -1074,15 +1097,15 @@ def test_foreign_bind_session_suppresses_prior_and_tainted_commands(tmp_path: Pa
     t_after_f = _cdx_cmd('bs-f1', _pyt('under_foreign_bind'), bs_slot, t2_iso, turn_id='t-bs')
     _append(bs_tr, *_cdx_head(bs_slot, 't-bs'), _cdx_mcp(bs_slot, 't-bs', 'bind_session', {'agent_uuid': foreign_uuid, 'client_session_id': 'agent-foreign-csid'}, _jd({'success': True, 'bound': True, 'agent_uuid': foreign_uuid}), ts=t1_iso), t_after_f, _cdx_mcp(bs_slot, 't-bs', 'bind_session', {'agent_uuid': UUID, 'client_session_id': CSID}, _jd({'success': True, 'bound': True, 'agent_uuid': UUID}), ts=t2_iso), _cdx_cmd('bs-a2', _pyt('after_target_rebind'), bs_slot, t3_iso, output='2 passed in 0.1s\n', turn_id='t-bs'))
     bs_posts: list[dict] = []
-    assert _run_to(_cdx_pay(bs_slot, bs_tr), bs_slot, 'codex', tmp_path, posts=bs_posts) == 'sent'
+    assert _run_cdx(bs_tr, bs_slot, tmp_path, posts=bs_posts) == 'sent'
     assert _targets(bs_posts) == [['tests/test_after_target_rebind.py']]
     hb_slot = f'{SLOT}-r15-hb-restored'
-    _seed(tmp_path, hb_slot, t2_iso, extra={'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, hb_slot, t2_iso, extra={'onboard_origin': HB_ORIG})
     hb_tr = _cdx_tr(tmp_path, 'rollout-r15-hb.jsonl')
     old_hb_cmd = _cdx_cmd('hb-old', _pyt('hb_before_restore'), hb_slot, t1_iso, turn_id='t-hb')
     _append(hb_tr, *_cdx_head(hb_slot, 't-hb'), old_hb_cmd, _cdx_cmd('hb-new', _pyt('hb_after_restore'), hb_slot, t3_iso, turn_id='t-hb'))
     hb_posts: list[dict] = []
-    assert _run_to(_cdx_pay(hb_slot, hb_tr), hb_slot, 'codex', tmp_path, posts=hb_posts) == 'sent'
+    assert _run_cdx(hb_tr, hb_slot, tmp_path, posts=hb_posts) == 'sent'
     assert _targets(hb_posts) == [['tests/test_hb_after_restore.py']]
     clean_gap_slot = f'{SLOT}-r15-clean-gap'
     clean_gap_tr = _cdx_tr(tmp_path, 'rollout-r15-clean-gap.jsonl')
@@ -1152,17 +1175,17 @@ def test_codex_foreign_cutoff_and_turn_boundary_isolation(tmp_path: Path, monkey
     assert len(inv_ig2) == 1
     assert inv_ig2[0]['command']['targets'] == ['tests/test_recovered_turn.py']
     res_hb_slot = f'{SLOT}-r16-resumed-hb'
-    res_hb_tr = _cdx_boot(tmp_path, res_hb_slot, 'rollout-r16-resumed-hb.jsonl', extra={'onboard_origin': 'harness_backstop'})
+    res_hb_tr = _cdx_boot(tmp_path, res_hb_slot, 'rollout-r16-resumed-hb.jsonl', extra={'onboard_origin': HB_ORIG})
     _append(res_hb_tr, *_cdx_head(res_hb_slot, 't-ancient'), _cdx_mcp(res_hb_slot, 't-ancient', 'start_session', _fn(), _jd(_ok_bind(foreign_uuid, 'agent-ancient', is_new=True)), ts=t0_iso), _cdx_start('t-cur'), _cdx_cmd('rhb-cur', _pyt('resumed_hb_cur'), res_hb_slot, t3_iso, turn_id='t-cur'))
     rhb_posts: list[dict] = []
-    assert _run_to(_cdx_pay(res_hb_slot, res_hb_tr), res_hb_slot, 'codex', tmp_path, posts=rhb_posts) == 'sent'
+    assert _run_cdx(res_hb_tr, res_hb_slot, tmp_path, posts=rhb_posts) == 'sent'
     assert _targets(rhb_posts) == [['tests/test_resumed_hb_cur.py']]
     trb_slot = f'{SLOT}-r16-trunc-rebind'
     trb_tr = _cdx_boot(tmp_path, trb_slot, 'rollout-r16-trunc-rebind.jsonl')
     _append(trb_tr, *_cdx_head(trb_slot, 't-1'))
-    assert _run_to(_cdx_pay(trb_slot, trb_tr), trb_slot, 'codex', tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
+    assert _run_cdx(trb_tr, trb_slot, tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
     _append(trb_tr, _cdx_start('t-2'), _cdx_ev({'type': 'agent_message', 'text': 'z' * 3000}), _cdx_cmd('trb-a', _pyt('owner_a_trunc'), trb_slot, turn_id='t-2'))
-    inv_trb, _ = _col_cdx(str(trb_tr), trb_slot, _read_json(to.cursor_path(tmp_path, trb_slot, 'codex')), home=tmp_path, target_agent_uuid=foreign_uuid, target_client_session_id='agent-b-new', identity_changed=True, read_bound=1024)
+    inv_trb, _ = _col_cdx(str(trb_tr), trb_slot, _read_json(_cpath(tmp_path, trb_slot, 'codex')), home=tmp_path, target_agent_uuid=foreign_uuid, target_client_session_id='agent-b-new', identity_changed=True, read_bound=1024)
     assert inv_trb == []
     err_slot = f'{SLOT}-r16-err-bind'
     err_brain, err_tr = _agy_tr(tmp_path, monkeypatch, slot=err_slot)
@@ -1183,7 +1206,7 @@ def test_codex_foreign_cutoff_and_turn_boundary_isolation(tmp_path: Path, monkey
     os.chmod(dot_spill, 384)
     _append(dot_tr, _agy_user_c(1, 'spilled mint with period'), _agy_call_step(2, AGY_START, _fn()), _agy_gen(3, f"Created At: {t1_iso}\nCompleted At: {t1_iso}\nThe tool's output was truncated due to being too long. You can find the full output in a file at file://{dot_spill}.\n"), _agy_call_step(4, 'run_command', {'CommandLine': _pyt('after_dot_spill'), 'Cwd': '/workspace'}), _agy_out_step(5, t2_iso))
     dot_posts: list[dict] = []
-    assert _run_to(_agy_ws(dot_slot, dot_brain), dot_slot, 'agy', tmp_path, posts=dot_posts) == 'skip_nothing_new'
+    assert _run_agy(dot_brain, dot_slot, tmp_path, posts=dot_posts) == 'skip_nothing_new'
     assert dot_posts == []
     for bad_cd_semi in ('cd /tmp; cd /nonexistent; python3 -m pytest tests/test_a.py', 'cd /tmp; cd /workspace; .venv/bin/pytest tests/test_a.py'):
         v_semi = _classify(bad_cd_semi, tmp_path, slot='codex:r16:semi', cwd='/workspace')
@@ -1201,13 +1224,13 @@ def test_codex_and_agy_driver_onboard_meta_attribution(tmp_path: Path, monkeypat
     c_under_b = _cdx_cmd('nc-b', _pyt('under_b_nocsid'), nc_slot, t2_iso, turn_id='t-nc')
     _append(nc_tr, *_cdx_head(nc_slot, 't-nc'), _cdx_mcp(nc_slot, 't-nc', 'bind_session', {'agent_uuid': foreign_uuid}, _jd({'success': True, 'bound': True, 'agent_uuid': foreign_uuid}), ts=t1_iso), c_under_b, _cdx_mcp(nc_slot, 't-nc', 'bind_session', {'continuity_token': 'v1.tok-a'}, _jd({'success': True, 'bound': True, 'agent_uuid': UUID}), ts=t2_iso), _cdx_cmd('nc-a', _pyt('under_a_token'), nc_slot, t3_iso, output='2 passed in 0.1s\n', turn_id='t-nc'))
     nc_posts: list[dict] = []
-    assert _run_to(_cdx_pay(nc_slot, nc_tr), nc_slot, 'codex', tmp_path, posts=nc_posts) == 'sent'
+    assert _run_cdx(nc_tr, nc_slot, tmp_path, posts=nc_posts) == 'sent'
     assert _targets(nc_posts) == [['tests/test_under_a_token.py']]
     ag_nc_slot = f'{SLOT}-r17-agy-nocsid'
     _seed(tmp_path, ag_nc_slot, t0_iso)
     ag_nc_brain, ag_nc_tr = _agy_tr(tmp_path, monkeypatch, slot=ag_nc_slot)
     _append(ag_nc_tr, _agy_user_c(1, 'bind foreign no csid'), _agy_call_step(2, AGY_BIND, {'agent_uuid': foreign_uuid}), _agy_gen(3, f'Created At: {t1_iso}\nCompleted At: {t1_iso}\n' + _jd({'success': True, 'bound': True, 'agent_uuid': foreign_uuid})), _agy_call_step(4, 'run_command', {'CommandLine': _pyt('agy_nocsid_b'), 'Cwd': '/workspace'}), _agy_out_step(5, t2_iso))
-    assert _run_to(_agy_ws(ag_nc_slot, ag_nc_brain), ag_nc_slot, 'agy', tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
+    assert _run_agy(ag_nc_brain, ag_nc_slot, tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
     ag_run_slot = f'{SLOT}-r17-agy-running-ob'
     _seed(tmp_path, ag_run_slot, t0_iso)
     ag_run_brain, ag_run_tr = _agy_tr(tmp_path, monkeypatch, slot=ag_run_slot)
@@ -1224,13 +1247,13 @@ def test_codex_and_agy_driver_onboard_meta_attribution(tmp_path: Path, monkeypat
     res_live, _ = _res_agy([(fb_cand, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'schema_version': 2, 'slot': SLOT}, inherited=False)
     assert res_live is None
     monkeypatch.delenv('UNITARES_HOOK_HOST_PID', raising=False)
-    res_no_pid, _ = _res_agy([(fb_cand, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': '', 'schema_version': 2, 'slot': SLOT}, inherited=True)
+    res_no_pid, _ = _res_agy([(fb_cand, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': '', 'schema_version': 2, 'slot': SLOT}, inherited=True)
     assert res_no_pid is None
     monkeypatch.setenv('UNITARES_HOOK_HOST_PID', str(os.getpid()))
     cur_host_anchor = sb.current_host_process_anchor()
     assert cur_host_anchor.startswith(f'pid:{os.getpid()}:')
     fb_cand_post = {**fb_cand, '_step_bound_at': '2026-12-20T00:00:10Z'}
-    res_rej, _ = _res_agy([(fb_cand_post, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': cur_host_anchor, 'rejected_at': '2026-12-20T00:00:00Z', 'schema_version': 2, 'slot': SLOT}, inherited=True)
+    res_rej, _ = _res_agy([(fb_cand_post, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': cur_host_anchor, 'rejected_at': '2026-12-20T00:00:00Z', 'schema_version': 2, 'slot': SLOT}, inherited=True)
     assert res_rej is not None
     assert res_rej['client_session_id'] == 'agent-fb-csid'
     assert res_rej['prior_process'] is False
@@ -1273,12 +1296,12 @@ def test_rejected_identity_response_does_not_untaint_slot(tmp_path: Path, monkey
     id_fn_slot = f'{SLOT}-r18-id-fn'
     id_fn_tr = _cdx_boot(tmp_path, id_fn_slot, 'rollout-r18-id-fn.jsonl', t0_iso)
     _append(id_fn_tr, *_cdx_head(id_fn_slot, 't-fn'), _cdx_mcp(id_fn_slot, 't-fn', 'identity', _fn(), _jd({'success': True, 'agent_uuid': foreign_uuid, 'client_session_id': 'agent-fn-b', 'identity_status': 'created', 'resumed': False}), ts=t1_iso), _cdx_mcp(id_fn_slot, 't-fn', 'bind_session', {'client_session_id': 'agent-sibling-csid'}, _jd({'success': True, 'agent_uuid': UUID}), ts=t2_iso), _cdx_cmd('id-fn-c1', _pyt('after_id_fn'), id_fn_slot, t3_iso, turn_id='t-fn'))
-    assert _run_to(_cdx_pay(id_fn_slot, id_fn_tr), id_fn_slot, 'codex', tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
+    assert _run_cdx(id_fn_tr, id_fn_slot, tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
     ag_fn_slot = f'{SLOT}-r18-agy-idfn'
     _seed(tmp_path, ag_fn_slot, t0_iso)
     ag_fn_brain, ag_fn_tr = _agy_tr(tmp_path, monkeypatch, slot=ag_fn_slot)
     _append(ag_fn_tr, _agy_user_c(1, 'force_new identity and ERROR test step'), _agy_call_step(2, 'run_command', {'CommandLine': _pyt('agy_error_step'), 'Cwd': '/workspace'}), _agy_out_step(3, t1_iso, status='ERROR'), _agy_call_step(4, AGY_ID, _fn()), _agy_gen(5, f'Created At: {t2_iso}\nCompleted At: {t2_iso}\n' + _jd({'success': True, 'agent_uuid': foreign_uuid, 'client_session_id': 'agent-fn-agy', 'identity_status': 'created', 'resumed': False})), _agy_call_step(6, 'run_command', {'CommandLine': _pyt('after_agy_idfn'), 'Cwd': '/workspace'}), _agy_out_step(7, t3_iso))
-    assert _run_to(_agy_ws(ag_fn_slot, ag_fn_brain), ag_fn_slot, 'agy', tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
+    assert _run_agy(ag_fn_brain, ag_fn_slot, tmp_path, sender=lambda *_a, **_kw: 'ok') == 'skip_nothing_new'
     cw_slot = f'{SLOT}-r18-corrupt-win'
     cw_tr = _cdx_tr(tmp_path, 'rollout-r18-corrupt-win.jsonl')
     _append(cw_tr, *_cdx_head(cw_slot, 't-cw'))
@@ -1323,7 +1346,7 @@ def test_agy_pre_invocation_offset_and_untrusted_command_rejection(tmp_path: Pat
     monkeypatch.setenv('UNITARES_HOOK_HOST_PID', str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     assert host_anchor.startswith(f'pid:{os.getpid()}:')
-    rej_state = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': '2026-12-20T00:00:00Z', 'schema_version': 2, 'slot': SLOT}
+    rej_state = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': '2026-12-20T00:00:00Z', 'schema_version': 2, 'slot': SLOT}
     weak_id_cand = _parse_ob(_jd({'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'resumed': True, 'session_resolution_source': 'explicit_client_session_id', 'identity_assurance': {'caller_proven': False, 'tier': 'weak'}}))
     assert weak_id_cand is not None
     res_weak, _ = _res_agy([(weak_id_cand, {'tool': 'identity'})], SLOT, current=rej_state, inherited=True)
@@ -1352,7 +1375,7 @@ def test_agy_pre_invocation_offset_and_untrusted_command_rejection(tmp_path: Pat
     sp_dir = sp_brain / '.system_generated' / 'steps' / '2'
     sp_dir.mkdir(parents=True, exist_ok=True)
     real_spill = sp_dir / 'real.txt'
-    real_spill.write_text(_jd(_ok_bind(is_new=True)) + '\n', encoding='utf-8')
+    _wt(real_spill, _jd(_ok_bind(is_new=True)) + '\n')
     real_spill.chmod(384)
     sym_spill = sp_dir / 'output.txt'
     sym_spill.symlink_to(real_spill)
@@ -1392,7 +1415,7 @@ def test_agy_pre_invocation_offset_and_untrusted_command_rejection(tmp_path: Pat
     denial = gci._agy_claim_turn_mint_guard(guard_payload, _jd(guard_payload), kind='force_new')
     assert denial == ''
 def test_operator_token_secret_file_permissions_and_codex_csid_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     now_dt = datetime.now(timezone.utc).replace(microsecond=0)
     t1_iso = _iso_ago(now_dt, 40)
     t2_iso = _iso_ago(now_dt, 20)
@@ -1405,13 +1428,13 @@ def test_operator_token_secret_file_permissions_and_codex_csid_match(tmp_path: P
     monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
     cirwel_sec = tmp_path / '.config' / 'cirwel' / 'secrets.env'
     cirwel_sec.parent.mkdir(parents=True, exist_ok=True)
-    cirwel_sec.write_text('export UNITARES_OPERATOR_TOKEN=cirwel-legacy-tok\n', encoding='utf-8')
+    _wt(cirwel_sec, 'export UNITARES_OPERATOR_TOKEN=cirwel-legacy-tok\n')
     cirwel_sec.chmod(384)
     assert to.resolve_operator_token(home=tmp_path) == 'cirwel-legacy-tok'
     monkeypatch.setenv('UNITARES_SECRETS_ENV', '/dev/null')
     assert to.resolve_operator_token(home=tmp_path) == ''
     custom_sec = tmp_path / 'custom-secrets.env'
-    custom_sec.write_text('UNITARES_OPERATOR_TOKEN=custom-env-tok\n', encoding='utf-8')
+    _wt(custom_sec, 'UNITARES_OPERATOR_TOKEN=custom-env-tok\n')
     custom_sec.chmod(384)
     monkeypatch.setenv('UNITARES_SECRETS_ENV', str(custom_sec))
     assert to.resolve_operator_token(home=tmp_path) == 'custom-env-tok'
@@ -1439,7 +1462,7 @@ def test_operator_token_secret_file_permissions_and_codex_csid_match(tmp_path: P
     monkeypatch.setenv('UNITARES_HOOK_HOST_PID', str(os.getpid()))
     host_anchor = sb.current_host_process_anchor()
     pre_rej_slot = f'{SLOT}-r20-pre-rej'
-    _seed(tmp_path, pre_rej_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor})
+    _seed(tmp_path, pre_rej_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor})
     pre_rej_brain, pre_rej_tr = _agy_tr(tmp_path, monkeypatch, pre_rej_slot)
     _append(pre_rej_tr, _agy_user(1, 'try weak identity'), _agy_call_step(2, AGY_ID, {'agent_uuid': UUID}, 'id-w'), _agy_gen(3, unproven_explicit_resp))
     pre_payload = _agy_pay(pre_rej_slot, pre_rej_brain)
@@ -1514,7 +1537,7 @@ def test_server_minted_onboard_response_updates_slot_lineage(tmp_path: Path, mon
     inv_dl1, st_dl1 = _col_cdx(str(dl_tr), dl_slot, st_dl0, home=tmp_path, read_bound=1024, deadline=50.0, bound=True)
     monkeypatch.undo()
     monkeypatch.setenv('UNITARES_OPERATOR_TOKEN', 'op-token')
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     assert inv_dl1 == []
     assert st_dl1['offset'] == st_dl0['offset']
     inv_dl2, st_dl2 = _col_cdx(str(dl_tr), dl_slot, st_dl1, home=tmp_path, read_bound=1024, bound=True)
@@ -1524,7 +1547,7 @@ def test_server_minted_onboard_response_updates_slot_lineage(tmp_path: Path, mon
     host_anchor = sb.current_host_process_anchor()
     fb_cand = _parse_ob(_jd({'success': True, 'bound': True, 'agent_uuid': UUID}), fallback_csid='agent-fb-trunc')
     assert fb_cand is not None
-    res_fb_trunc, _ = _res_agy([(fb_cand, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}, inherited=True, truncated_without_start=True)
+    res_fb_trunc, _ = _res_agy([(fb_cand, {'tool': 'bind_session'})], SLOT, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}, inherited=True, truncated_without_start=True)
     assert res_fb_trunc is None
     untr_tx = tmp_path / 'untrusted_ws_transcript.jsonl'
     _append(untr_tx, _agy_user_c(1, 'hi'), _agy_call_step(2, AGY_ID, {}, 'bi-1'), _agy_gen(3, {'success': True, 'agent_uuid': foreign_uuid, 'client_session_id': 'agent-forged', 'identity_status': 'created'}))
@@ -1635,7 +1658,7 @@ def test_weak_readonly_success_cannot_clear_foreign_taint(tmp_path: Path, monkey
     t3_iso = t3_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     t4_iso = t4_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     foreign_uuid = '99999999-1111-4222-8333-999999999999'
-    rej_base = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}
+    rej_base = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}
     weak_succ = _parse_ob(_jd({'success': True, 'agent_uuid': foreign_uuid, 'client_session_id': 'agent-weak-succ', 'identity_assurance': {'caller_proven': False, 'tier': 'weak'}}))
     assert weak_succ is not None
     res_ws, _ = _res_agy([(weak_succ, {'tool': 'start_session', 'parent_agent_id': UUID, 'spawn_reason': 'explicit'})], SLOT, current=rej_base, inherited=True)
@@ -1741,7 +1764,7 @@ def test_forged_workspace_transcript_and_deadline_rollback(tmp_path: Path, monke
     _append(dis_dl_tr, _cdx_start('t-on-2'), _cdx_ev(_cdx_item(dis_dl_slot, 't-dis-1', {'id': 'dis-inflight-1', 'type': 'CommandExecution', 'command': _pyt('dis_inflight'), 'status': 'completed', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'})), c_late_no_start, _cdx_cmd('on-after-1', _pyt('enabled_after'), dis_dl_slot, t3_iso, turn_id='t-on-2'))
     inv_after_en, _ = _col_cdx(str(dis_dl_tr), dis_dl_slot, st_dis1, home=tmp_path, skip_watermark_only=False, read_bound=512, bound=True)
     assert _cmd_targets(inv_after_en) == [['tests/test_enabled_after.py']]
-    rej_cur = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t2_iso, 'schema_version': 2, 'slot': SLOT}
+    rej_cur = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t2_iso, 'schema_version': 2, 'slot': SLOT}
     pre_evict_bind = she._extract_onboard_response_from_generic({'status': 'DONE', 'completed_at': t1_iso, 'content': _jd({'success': True, 'bound': True, 'agent_uuid': UUID})}, fallback_csid=CSID)
     assert pre_evict_bind is not None
     pre_evict_bind['_trusted_transcript'] = True
@@ -1754,7 +1777,7 @@ def test_forged_workspace_transcript_and_deadline_rollback(tmp_path: Path, monke
     _ev_brain, ev_tr = _agy_tr(tmp_path, monkeypatch, ev_slot)
     _append(ev_tr, _agy_user(1, 'go'), _agy_call_step(2, AGY_BIND, {'client_session_id': CSID}, 'b1'), _agy_gen(3, {'success': True, 'bound': True, 'agent_uuid': UUID}, t3_iso), *_agy_cg(4, AGY_SYNC, {}, 's1', _dead_bind(), t3_iso))
     _rec_inj(ev_slot, 's1')
-    ev_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(ev_slot, _ev_brain))
+    ev_info = _insp_agy(_agy_pay(ev_slot, _ev_brain))
     assert len(ev_info.candidates) == 1
     assert ev_info.candidates[0][0].get('_superseded_by_in_turn_eviction') is True
     assert _res_agy(ev_info.candidates, ev_slot, current={**rej_cur, 'slot': ev_slot}, inherited=True)[0] is None
@@ -1805,18 +1828,18 @@ def test_agy_unbounded_eviction_and_retry_mint_recovery(tmp_path: Path, monkeypa
     assert _decide_agy(first_mint_call) == {'decision': 'allow'}
     _append(ub_tr, _agy_user(1, 'start'), *_agy_cg(2, AGY_START, _fn(), 'm-a', _ok_bind(is_new=True), t1_iso), *_agy_cg(4, AGY_SYNC, {}, 's-a', _dead_bind(), t1_iso))
     _rec_inj(ub_ev_slot, 's-a')
-    info_mid = she._inspect_current_turn_agy_onboards_internal(ub_payload)
+    info_mid = _insp_agy(ub_payload)
     assert _res_agy(info_mid.candidates, ub_ev_slot, current={})[0] is None
     retry_call = {**ub_payload, 'toolCall': _agy_tc(AGY_START, _fn(), 'm-b')}
     assert _decide_agy(retry_call) == {'decision': 'allow'}
     _append(ub_tr, _agy_call_step(6, AGY_START, _fn(), 'm-b'), _agy_gen(7, _ok_bind(uuid_b, 'agent-b-new', is_new=True), t2_iso))
-    info_after = she._inspect_current_turn_agy_onboards_internal(ub_payload)
+    info_after = _insp_agy(ub_payload)
     chosen_b, _ = _res_agy(info_after.candidates, ub_ev_slot, current={})
     assert chosen_b is not None and chosen_b['uuid'] == uuid_b and (chosen_b['client_session_id'] == 'agent-b-new')
     ro_slot = f'{SLOT}-r25-ro-lookup'
     ro_brain, ro_tr = _agy_boot(tmp_path, monkeypatch, ro_slot)
     _append(ro_tr, _agy_user(1, 'parallel lookup + sync'), _agy_plan(2, _agy_tc(AGY_ID, {'name': 'peer-agent'}, 'ro-1'), _agy_tc(AGY_SYNC, {'summary': 'ok'}, 'sy-1')))
-    ro_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(ro_slot, ro_brain), require_slot_bound=True)
+    ro_info = _insp_agy(_agy_pay(ro_slot, ro_brain), require_slot_bound=True)
     assert ro_info.corrupt_or_gapped is False
     ro_sync_payload = _agy_tc_pay(ro_slot, ro_brain, AGY_SYNC, {'summary': 'ok'})
     ro_dec = _decide_agy(ro_sync_payload)
@@ -1863,7 +1886,7 @@ def test_agy_unbounded_eviction_and_retry_mint_recovery(tmp_path: Path, monkeypa
     _ip, st_p1 = _col_cdx_tr(prog_tr, prog_slot, tmp_path, read_bound=512, deadline=50.0, bound=True)
     monkeypatch.undo()
     monkeypatch.setenv('UNITARES_OPERATOR_TOKEN', 'op-token')
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     assert st_p1['offset'] > 0
     for addopts_append_cmd in ('PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py', 'export PYTEST_ADDOPTS+=--collect-only && pytest tests/test_a.py', 'env PYTEST_ADDOPTS+=--collect-only pytest tests/test_a.py'):
         v_app = _classify(addopts_append_cmd, tmp_path, output='ERROR collecting tests/test_a.py\n1 error in 0.1s\n', exit_code='2', slot='codex:r25:addopts', cwd='/workspace')
@@ -1890,7 +1913,7 @@ def test_delayed_background_completion_and_eviction_cutoff(tmp_path: Path, monke
     sc_ev_slot = f'{SLOT}-r26-scoped-ev'
     sc_brain, sc_tr = _agy_tr(tmp_path, monkeypatch, sc_ev_slot)
     _append(sc_tr, _agy_user(1, 'go'), *_agy_cg(2, AGY_START, _fn(), 'm1', _ok_bind(is_new=True), t1_iso), *_agy_cg(4, AGY_SYNC, {'client_session_id': 'agent-unrelated-other'}, 's-other', _dead_bind(), t1_iso), _agy_call_step(6, AGY_SYNC, {}, 's-outage'), _agy_gen(7, {'error': 'stable_session_id_rejected', 'reason': 'lookup_unavailable'}, t2_iso))
-    sc_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(sc_ev_slot, sc_brain))
+    sc_info = _insp_agy(_agy_pay(sc_ev_slot, sc_brain))
     assert len(sc_info.candidates) == 1
     assert not sc_info.candidates[0][0].get('_superseded_by_in_turn_eviction')
     sc_chosen, _ = _res_agy(sc_info.candidates, sc_ev_slot, current={})
@@ -1898,7 +1921,7 @@ def test_delayed_background_completion_and_eviction_cutoff(tmp_path: Path, monke
     uri_ws = _mkdir(tmp_path / 'uri_workspace')
     uri_tx = uri_ws / 'forged_uri_tx.jsonl'
     _append(uri_tx, _agy_user_c(1, 'hi'), _agy_call_step(2, AGY_START, _fn(), 'u1'), _agy_gen(3, _ok_bind(other_uuid, 'agent-uri-forged', is_new=True)))
-    uri_info = she._inspect_current_turn_agy_onboards_internal({'conversationId': 'conv-uri-ws', 'transcriptPath': str(uri_tx), 'workspacePaths': [f'file://{uri_ws}']})
+    uri_info = _insp_agy({'conversationId': 'conv-uri-ws', 'transcriptPath': str(uri_tx), 'workspacePaths': [f'file://{uri_ws}']})
     assert uri_info.candidates == []
     ro_out_slot = f'{SLOT}-r26-ro-out'
     ro_out_brain, ro_out_tr = _agy_tr(tmp_path, monkeypatch, ro_out_slot)
@@ -1920,7 +1943,7 @@ def test_subsecond_timestamp_tie_breaking_and_non_governance_mcp_servers(tmp_pat
     for non_codex_srv in ('governance', 'unitares', 'plugin_unitares-governance_unitares-governance'):
         assert to._codex_driver_onboard_call_meta('start_session', _fn(), server_hint=non_codex_srv) is None
         assert to._codex_driver_onboard_call_meta(f'mcp__{non_codex_srv}__start_session', _fn()) is None
-    rej_state = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t2_micro, 'schema_version': 2, 'slot': SLOT}
+    rej_state = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t2_micro, 'schema_version': 2, 'slot': SLOT}
     for cand_payload, cand_meta in ((_ok_bind(UUID, 'agent-same-new', is_new=True), {'tool': 'start_session'}), (_ok_bind(uuid_b, 'agent-fresh-b', is_new=True), {'tool': 'start_session'}), (_ok_bind(uuid_b, 'agent-succ-b', is_new=True), {'tool': 'start_session', 'parent_agent_id': UUID, 'spawn_reason': 'explicit'}), ({'success': True, 'agent_uuid': uuid_b, 'client_session_id': 'agent-id-b', 'identity_status': 'created'}, {'tool': 'identity'})):
         c_pre = _parse_ob(_jd(cand_payload))
         assert c_pre is not None
@@ -1936,7 +1959,7 @@ def test_subsecond_timestamp_tie_breaking_and_non_governance_mcp_servers(tmp_pat
     ni_slot = f'{SLOT}-r27-noninj'
     ni_brain, ni_tr = _agy_tr(tmp_path, monkeypatch, ni_slot)
     _append(ni_tr, _agy_user(1, 'go'), *_agy_cg(2, AGY_START, _fn(), 'm1', _ok_bind(is_new=True), t1_iso), _agy_plan(4, _agy_tc(AGY_ID, {'agent_uuid': uuid_b, 'resume': True}, 'id-b1'), _agy_tc(AGY_USE, {'tool_name': 'identity', 'arguments': {'agent_uuid': uuid_b, 'resume': True}}, 'id-b2')), _agy_gen(5, _dead_bind(), t2_whole), _agy_gen(6, _dead_bind(), t2_whole))
-    ni_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(ni_slot, ni_brain))
+    ni_info = _insp_agy(_agy_pay(ni_slot, ni_brain))
     assert len(ni_info.candidates) == 1
     assert not ni_info.candidates[0][0].get('_superseded_by_in_turn_eviction')
     ni_chosen, _ = _res_agy(ni_info.candidates, ni_slot, current={})
@@ -1956,7 +1979,7 @@ def test_subsecond_timestamp_tie_breaking_and_non_governance_mcp_servers(tmp_pat
     _append(lc_tr, _agy_call_step(4, AGY_START, _fn(), 'rec-b'), _agy_gen(5, _ok_bind(uuid_b, 'agent-lc-b', is_new=True), t3_iso))
     eff_bind2, eff_state2 = _eff_agy(lc_base)
     assert eff_state2 == 'turn_transcript' and eff_bind2['uuid'] == uuid_b and (eff_bind2['client_session_id'] == 'agent-lc-b')
-    assert _recover_status(lc_base, lc_ws, lc_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(lc_base, lc_ws, lc_slot) == REC_OK
     nc_slot = f'{SLOT}-r27-nocallid'
     nc_brain, nc_tr = _agy_tr(tmp_path, monkeypatch, nc_slot)
     nc_base = _agy_pay(nc_slot, nc_brain)
@@ -1973,7 +1996,7 @@ def test_subsecond_timestamp_tie_breaking_and_non_governance_mcp_servers(tmp_pat
     posted_ck: list[dict] = []
     monkeypatch.setenv('UNITARES_CHECKINS', 'off')
     assert _run_to(ck_payload, ck_slot, 'codex', tmp_path, posts=posted_ck) == 'skip_disabled'
-    assert to.cursor_path(tmp_path, ck_slot, 'codex').is_file()
+    assert _cpath(tmp_path, ck_slot, 'codex').is_file()
     monkeypatch.setenv('UNITARES_CHECKINS', 'on')
     assert _run_to(ck_payload, ck_slot, 'codex', tmp_path, posts=posted_ck) == 'skip_nothing_new'
     assert posted_ck == []
@@ -2000,13 +2023,13 @@ def test_stale_binding_recovery_and_working_state_passthrough(tmp_path: Path, mo
     sb_base = _agy_pay(sb_slot, sb_brain)
     _append(sb_tr, _agy_user(1, 'work'), *_agy_cg(2, AGY_SYNC, {}, 'sy-a', _dead_bind(), t1_iso), _agy_call_step(4, AGY_START, _fn(), 'm-b'), _agy_gen(5, _ok_bind(uuid_b, 'agent-sb-b', is_new=True), t2_iso))
     _rec_inj(sb_slot, 'sy-a')
-    assert _recover_status(sb_base, sb_ws, sb_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(sb_base, sb_ws, sb_slot) == REC_OK
     cws_check = {**sb_base, 'toolCall': _agy_tc(AGY_CWS, {})}
     dec_after_block = _decide_agy(cws_check)
     assert dec_after_block['decision'] == 'allow'
     assert dec_after_block['overwrite']['client_session_id'] == 'agent-sb-b'
     _rec_inj(sb_slot, 'sy-a')
-    assert _recover_status(sb_base, sb_ws, sb_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(sb_base, sb_ws, sb_slot) == REC_OK
     eff_b_live, eff_b_state = _eff_agy(sb_base)
     assert eff_b_state == 'live' and eff_b_live['client_session_id'] == 'agent-sb-b'
     _append(sb_tr, *_agy_cg(6, AGY_SYNC, {}, 'sy-b-dead', _dead_bind(), t3_iso))
@@ -2021,9 +2044,9 @@ def test_stale_binding_recovery_and_working_state_passthrough(tmp_path: Path, mo
     assert rot_tr1.stat().st_ino != rot_tr2.stat().st_ino
     rot_posts: list[dict] = []
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'off')
-    assert _run_to(_cdx_pay(rot_slot, rot_tr1), rot_slot, 'codex', tmp_path, posts=rot_posts) == 'skip_disabled'
+    assert _run_cdx(rot_tr1, rot_slot, tmp_path, posts=rot_posts) == 'skip_disabled'
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'on')
-    assert _run_to(_cdx_pay(rot_slot, rot_tr2), rot_slot, 'codex', tmp_path, posts=rot_posts) == 'skip_nothing_new'
+    assert _run_cdx(rot_tr2, rot_slot, tmp_path, posts=rot_posts) == 'skip_nothing_new'
     assert rot_posts == []
     for explicit_b in (True, False):
         sw_slot = f"{SLOT}-r28-sw-ev-{('exp' if explicit_b else 'inj')}"
@@ -2033,7 +2056,7 @@ def test_stale_binding_recovery_and_working_state_passthrough(tmp_path: Path, mo
         if not explicit_b:
             _rec_inj(sw_slot, 'sy-b', csid='agent-sw-b')
         sw_base = _agy_pay(sw_slot, sw_brain)
-        sw_info = she._inspect_current_turn_agy_onboards_internal(sw_base)
+        sw_info = _insp_agy(sw_base)
         sw_res, _ = _res_agy(sw_info.candidates, sw_slot, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': False, 'schema_version': 2, 'slot': sw_slot}, inherited=False, refusal_steps=sw_info.refusal_steps)
         assert sw_res is not None
         assert sw_res['prior_process'] is True
@@ -2060,12 +2083,12 @@ def test_stale_binding_recovery_and_working_state_passthrough(tmp_path: Path, mo
     tr_base = _agy_pay(tr_slot, tr_brain)
     _rec_inj(tr_slot, 'sy-tr')
     assert _eff_agy(tr_base) == ({}, 'truncated')
-    assert _recover_status(tr_base, tr_ws, tr_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(tr_base, tr_ws, tr_slot) == REC_INC
     tr_home_cache = _read_json(_ucache(tmp_path, tr_slot))
     assert tr_home_cache['prior_process'] is True
-    assert tr_home_cache['prior_process_reason'] == 'server_rejected'
+    assert tr_home_cache['prior_process_reason'] == SRV_REJ
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2 * 1024 * 1024)
-    legacy_rej = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}
+    legacy_rej = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'schema_version': 2, 'slot': SLOT}
     fresh_leg_cand = _parse_ob(_jd(_ok_bind(uuid_b, 'agent-leg-fresh', is_new=True)))
     assert fresh_leg_cand is not None
     fresh_leg_cand['_step_bound_at'] = t3_iso
@@ -2080,7 +2103,7 @@ def test_host_process_anchor_mismatch_and_subagent_lineage_guards(tmp_path: Path
     uuid_b = '12121212-1111-4222-8333-121212121212'
     for bad_host_proc in ('pid:999999:restarted', ''):
         rj_slot = f"{SLOT}-r29-rej-{('empty' if not bad_host_proc else 'mismatch')}"
-        _seed(tmp_path, rj_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': bad_host_proc})
+        _seed(tmp_path, rj_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': bad_host_proc})
         rj_brain, _ = _agy_tr(tmp_path, monkeypatch, rj_slot)
         unparented_call = _agy_tc_pay(rj_slot, rj_brain, AGY_START, _fn())
         den_unp = _decide_agy(unparented_call)
@@ -2115,10 +2138,10 @@ def test_host_process_anchor_mismatch_and_subagent_lineage_guards(tmp_path: Path
     _append(dl_tr1, *dl_rows)
     _append(dl_tr2, *dl_rows)
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'off')
-    assert _run_to(_cdx_pay(dl_rot_slot, dl_tr1), dl_rot_slot, 'codex', tmp_path, deadline=0.0) == 'skip_disabled'
+    assert _run_cdx(dl_tr1, dl_rot_slot, tmp_path, deadline=0.0) == 'skip_disabled'
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'on')
     dl_rot_posts: list[dict] = []
-    assert _run_to(_cdx_pay(dl_rot_slot, dl_tr2), dl_rot_slot, 'codex', tmp_path, posts=dl_rot_posts) == 'skip_nothing_new'
+    assert _run_cdx(dl_tr2, dl_rot_slot, tmp_path, posts=dl_rot_posts) == 'skip_nothing_new'
     assert dl_rot_posts == []
     lk_slot = f'{SLOT}-r29-lock-timeout'
     lk_tr = _cdx_boot(tmp_path, lk_slot, 'rollout-r29-lk.jsonl')
@@ -2135,7 +2158,7 @@ def test_host_process_anchor_mismatch_and_subagent_lineage_guards(tmp_path: Path
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'off')
     monkeypatch.setattr(to, '_state_lock', _failing_lock)
     assert _run_to(lk_payload, lk_slot, 'codex', tmp_path) == 'skip_disabled'
-    assert to._disabled_marker_path(to.cursor_path(tmp_path, lk_slot, 'codex')).is_file()
+    assert to._disabled_marker_path(_cpath(tmp_path, lk_slot, 'codex')).is_file()
     monkeypatch.setattr(to, '_state_lock', real_state_lock)
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'on')
     lk_posts = _run_sent(lk_payload, lk_slot, 'codex', tmp_path, 'skip_nothing_new')
@@ -2184,12 +2207,12 @@ def test_cursor_lock_contention_fails_safe_without_duplication(tmp_path: Path, m
     fs_tr = _cdx_boot(tmp_path, fs_slot, 'rollout-r30-first-sc.jsonl')
     _append(fs_tr, *_cdx_head(fs_slot, 't-fs-1'), _cdx_cmd('fs-dis-1', _pyt('first_stop_disabled'), fs_slot, t1_iso, turn_id='t-fs-1'))
     fs_payload = _cdx_pay_json(fs_slot, fs_tr)
-    assert not to.cursor_path(tmp_path, fs_slot, 'codex').exists()
+    assert not _cpath(tmp_path, fs_slot, 'codex').exists()
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'off')
     monkeypatch.setattr(to, '_state_lock', _failing_lock)
     assert _run_to(fs_payload, fs_slot, 'codex', tmp_path) == 'skip_disabled'
-    assert not to.cursor_path(tmp_path, fs_slot, 'codex').exists()
-    assert to._disabled_marker_path(to.cursor_path(tmp_path, fs_slot, 'codex')).is_file()
+    assert not _cpath(tmp_path, fs_slot, 'codex').exists()
+    assert to._disabled_marker_path(_cpath(tmp_path, fs_slot, 'codex')).is_file()
     monkeypatch.setattr(to, '_state_lock', real_state_lock)
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'on')
     fs_posts = _run_sent(fs_payload, fs_slot, 'codex', tmp_path, 'skip_nothing_new')
@@ -2242,7 +2265,7 @@ def test_cursor_lock_contention_fails_safe_without_duplication(tmp_path: Path, m
         p_step += 2
     _append(pf_tr, *pf_rows)
     t_start = _time.monotonic()
-    pf_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(pf_slot, pf_brain), require_slot_bound=True)
+    pf_info = _insp_agy(_agy_pay(pf_slot, pf_brain), require_slot_bound=True)
     elapsed_pf = _time.monotonic() - t_start
     assert len(pf_info.candidates) == 1
     assert pf_info.refusal_steps == ()
@@ -2251,14 +2274,11 @@ def test_activity_observer_origin_kind_and_bind_timestamp_sync(tmp_path: Path, m
     import time as _time
     _env(tmp_path, monkeypatch, pid=True)
     host_anchor = sb.current_host_process_anchor()
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 45)
-    t2_iso = _iso_ago(now_dt, 30)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 45, 30)
     t3_iso = _iso_ago(now_dt, 15)
     t4_iso = _iso_ago(now_dt, 5)
     uuid_b = '45454545-1111-4222-8333-454545454545'
-    for origin_kind in ('harness_backstop', 'orchestrated_resume'):
+    for origin_kind in (HB_ORIG, 'orchestrated_resume'):
         ao_slot = f'{SLOT}-r31-ao-{origin_kind}'
         _seed(tmp_path, ao_slot, uuid=uuid_b, csid=f'agent-ao-{origin_kind}', extra={'host_session_id': ao_slot, 'onboard_origin': origin_kind, 'cache_bound_at': t3_iso})
         ao_brain, ao_tr = _agy_tr(tmp_path, monkeypatch, ao_slot)
@@ -2275,7 +2295,7 @@ def test_activity_observer_origin_kind_and_bind_timestamp_sync(tmp_path: Path, m
     assert _run_to(ss_payload, ss_slot, 'agy', tmp_path) == 'skip_nothing_new'
     _append(ss_tr, _agy_user(2, 'turn 2'), *_agy_cg(3, AGY_SYNC, {}, 'sy-ev1', _dead_bind(), t1_iso), *_agy_io(5, _pyt('between_evict_and_rebind'), 'c-gap', t2_iso), _agy_call_step(7, AGY_BIND, {'client_session_id': CSID}, 'bs-re'), _agy_gen(8, {'success': True, 'bound': True, 'agent_uuid': UUID}, t3_iso), *_agy_io(9, _pyt('after_same_rebind'), 'c-post', t4_iso))
     _rec_inj(ss_slot, 'sy-ev1')
-    assert _recover_status(ss_payload, ss_ws, ss_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(ss_payload, ss_ws, ss_slot) == REC_OK
     ss_cached = _read_json(_ucache(tmp_path, ss_slot))
     assert ss_cached['bound_at'] == t3_iso
     ss_posts = _run_sent(ss_payload, ss_slot, 'agy', tmp_path)
@@ -2283,7 +2303,7 @@ def test_activity_observer_origin_kind_and_bind_timestamp_sync(tmp_path: Path, m
     rc_slot = f'{SLOT}-r31-marker-race'
     rc_tr = _cdx_boot(tmp_path, rc_slot, 'rollout-r31-race.jsonl')
     _append(rc_tr, *_cdx_head(rc_slot, 't-rc-1'), _cdx_cmd('rc-1', _pyt('race_enabled'), rc_slot, t1_iso, turn_id='t-rc-1'))
-    rc_cpath = to.cursor_path(tmp_path, rc_slot, 'codex')
+    rc_cpath = _cpath(tmp_path, rc_slot, 'codex')
     rc_payload = _cdx_pay_json(rc_slot, rc_tr)
     newer_mid: list[str] = []
 
@@ -2317,7 +2337,7 @@ def test_activity_observer_origin_kind_and_bind_timestamp_sync(tmp_path: Path, m
     ot_posts = _run_sent(ot_payload, ot_slot, 'codex', tmp_path, 'skip_nothing_new')
     assert ot_posts == []
     lr_slot = f'{SLOT}-r31-rej-reasons'
-    _seed(tmp_path, lr_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t1_iso})
+    _seed(tmp_path, lr_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t1_iso})
     lr_brain, _ = _agy_tr(tmp_path, monkeypatch, lr_slot)
     lr_base = _agy_pay(lr_slot, lr_brain)
     for bad_mint_args in (_fn(UUID), _fn(UUID, 'new_session'), _fn(reason='dispatch'), _fn(reason='dialectic_reviewer')):
@@ -2333,7 +2353,7 @@ def test_activity_observer_origin_kind_and_bind_timestamp_sync(tmp_path: Path, m
         f_step += 2
     _append(fl_tr, *fl_rows)
     t_f0 = _time.monotonic()
-    fl_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(fl_slot, fl_brain), require_slot_bound=True)
+    fl_info = _insp_agy(_agy_pay(fl_slot, fl_brain), require_slot_bound=True)
     elapsed_fl = _time.monotonic() - t_f0
     assert len(fl_info.candidates) == 1
     assert fl_info.refusal_steps == ()
@@ -2358,19 +2378,19 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
     _append(fe_tr, _agy_user(1, 'start'), _agy_call_step(2, AGY_START, _fn(), 'm-err'), _agy_gen(3, {'isError': True, 'content': [{'type': 'text', 'text': _jd(nested_id)}]}, t1_iso))
     fe_base = _agy_pay(fe_slot, fe_brain)
     assert _eff_agy(fe_base) == ({}, 'none')
-    assert _recover_status(fe_base, fe_ws, fe_slot) == she._RECOVER_NONE
+    assert _recover_status(fe_base, fe_ws, fe_slot) == REC_NO
     id_ev_slot = f'{SLOT}-r32-id-evict-agy'
     id_ev_brain, id_ev_tr = _agy_boot(tmp_path, monkeypatch, id_ev_slot, t0_iso)
     _append(id_ev_tr, _agy_user(1, 'turn'), *_agy_cg(2, AGY_ID, {'client_session_id': CSID}, 'id-rej', _dead_bind(), t2_iso), *_agy_io(4, _pyt('while_id_evicted'), 'p-ev', t2_iso), _agy_call_step(6, AGY_BIND, {'client_session_id': CSID}, 'bs-same-sec'), _agy_gen(7, {'success': True, 'bound': True, 'agent_uuid': UUID}, t2_iso), *_agy_io(8, _pyt('after_same_sec_rebind'), 'p-after', t2_iso))
     id_ev_posts: list[dict] = []
-    assert _run_to(_agy_ws(id_ev_slot, id_ev_brain), id_ev_slot, 'agy', tmp_path, posts=id_ev_posts) == 'sent'
+    assert _run_agy(id_ev_brain, id_ev_slot, tmp_path, posts=id_ev_posts) == 'sent'
     assert _targets(id_ev_posts) == [['tests/test_after_same_sec_rebind.py']]
     cdx_ev_slot = f'{SLOT}-r32-id-evict-codex'
     cdx_ev_tr = _cdx_boot(tmp_path, cdx_ev_slot, 'rollout-r32-id-evict.jsonl', t0_iso)
     cdx_c_ev = _cdx_cmd('ce-1', _pyt('codex_while_evicted'), cdx_ev_slot, t2_iso, turn_id='t-ce-1')
     _append(cdx_ev_tr, *_cdx_head(cdx_ev_slot, 't-ce-1'), {'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'fc-id-rej', 'name': CDX_ID, 'arguments': _jd({'client_session_id': CSID})}}, _cdx_ri(t2_iso, {'type': 'function_call_output', 'call_id': 'fc-id-rej', 'output': _jd(_dead_bind())}), cdx_c_ev, {'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'fc-bs-ok', 'name': CDX_BIND, 'arguments': _jd({'client_session_id': CSID})}}, _cdx_ri(t2_iso, {'type': 'function_call_output', 'call_id': 'fc-bs-ok', 'output': _jd({'success': True, 'bound': True, 'agent_uuid': UUID})}), _cdx_cmd('ce-2', _pyt('codex_after_rebind'), cdx_ev_slot, t2_iso, turn_id='t-ce-1'))
     cdx_ev_posts: list[dict] = []
-    assert _run_to(_cdx_pay(cdx_ev_slot, cdx_ev_tr), cdx_ev_slot, 'codex', tmp_path, posts=cdx_ev_posts) == 'sent'
+    assert _run_cdx(cdx_ev_tr, cdx_ev_slot, tmp_path, posts=cdx_ev_posts) == 'sent'
     assert _targets(cdx_ev_posts) == [['tests/test_codex_after_rebind.py']]
     t1_slot = f'{SLOT}-r32-turn1-evict'
     t1_brain, t1_tr = _agy_tr(tmp_path, monkeypatch, t1_slot)
@@ -2412,7 +2432,7 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
     pb_brain, pb_tr = _agy_tr(tmp_path, monkeypatch, pb_slot)
     _append(pb_tr, _agy_user(1, 'switch and test'), _agy_plan(2, _agy_tc(AGY_START, _fn(UUID, 'explicit'), 'sw-b'), _agy_tc(AGY_SYNC, {}, 'sy-a')), _agy_gen(3, _ok_bind(uuid_b, csid_b, is_new=True), t1_iso), _agy_gen(4, _dead_bind(), t1_iso), *_agy_io(5, _pyt('b_after_parallel_switch'), 'pb-t', t2_iso))
     pb_posts: list[dict] = []
-    assert _run_to(_agy_ws(pb_slot, pb_brain), pb_slot, 'agy', tmp_path, posts=pb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_agy(pb_brain, pb_slot, tmp_path, posts=pb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert _targets(pb_posts) == [['tests/test_b_after_parallel_switch.py']]
     m_db = to.extract_command_metadata('uv run --group db --group test pytest tests/test_pkg_groups.py', cwd='/workspace', require_cwd_for_scope=True)
     m_web = to.extract_command_metadata('uv run --group web --group test pytest tests/test_pkg_groups.py', cwd='/workspace', require_cwd_for_scope=True)
@@ -2434,7 +2454,7 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
     try:
         um_payload = _agy_pay(um_slot, um_brain)
         assert _eff_agy(um_payload) == ({}, 'truncated')
-        assert _recover_status(um_payload, um_ws, um_slot) == she._RECOVER_INCONCLUSIVE
+        assert _recover_status(um_payload, um_ws, um_slot) == REC_INC
     finally:
         um_tr.chmod(384)
 def test_codex_rejected_rebind_preserves_target_or_foreign_taint_accurately(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -2483,7 +2503,7 @@ def test_codex_rejected_rebind_preserves_target_or_foreign_taint_accurately(tmp_
         assert _decide_agy(tr_call)['decision'] == 'deny'
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2 * 1024 * 1024)
     ud_slot = f'{SLOT}-r33-undated-ref'
-    _seed(tmp_path, ud_slot, uuid=uuid_b, csid=csid_b, extra={'onboard_origin': 'harness_backstop', 'cache_bound_at': t3_iso})
+    _seed(tmp_path, ud_slot, uuid=uuid_b, csid=csid_b, extra={'onboard_origin': HB_ORIG, 'cache_bound_at': t3_iso})
     ud_brain, ud_tr = _agy_tr(tmp_path, monkeypatch, ud_slot)
     _append(ud_tr, _agy_user(1, 'work'), _agy_call_step(2, AGY_SYNC, {}, 'sy-undated'), _agy_gen(3, _dead_bind()))
     ud_base = _agy_pay(ud_slot, ud_brain)
@@ -2498,7 +2518,7 @@ def test_codex_rejected_rebind_preserves_target_or_foreign_taint_accurately(tmp_
     trim_tr = _cdx_boot(tmp_path, trim_slot, 'rollout-r33-trim.jsonl')
     _append(trim_tr, *_cdx_head(trim_slot, 't-tr-1'))
     trim_payload = _cdx_pay_json(trim_slot, trim_tr)
-    trim_cpath = to.cursor_path(tmp_path, trim_slot, 'codex')
+    trim_cpath = _cpath(tmp_path, trim_slot, 'codex')
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'off')
     for _ in range(5):
         assert _run_to(trim_payload, trim_slot, 'codex', tmp_path) == 'skip_disabled'
@@ -2508,10 +2528,7 @@ def test_concurrent_stop_lock_serialization_and_cursor_persistence(tmp_path: Pat
     from contextlib import contextmanager
     _env(tmp_path, monkeypatch, pid=True)
     host_anchor = sb.current_host_process_anchor()
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 45)
-    t2_iso = _iso_ago(now_dt, 30)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 45, 30)
     t3_iso = _iso_ago(now_dt, 15)
     uuid_b = '89898989-1111-4222-8333-898989898989'
     csid_b = 'agent-r34-b'
@@ -2551,19 +2568,19 @@ def test_concurrent_stop_lock_serialization_and_cursor_persistence(tmp_path: Pat
     assert ar_posts == []
     ab_slot = f'{SLOT}-r34-rej-a-to-rej-b'
     ab_ws = _mkdir(tmp_path / 'ab_ws')
-    _seed(tmp_path, ab_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
+    _seed(tmp_path, ab_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
     ab_brain, ab_tr = _agy_tr(tmp_path, monkeypatch, ab_slot)
     _append(ab_tr, _agy_user(1, 'recover then evict'), _agy_call_step(2, AGY_START, _fn(UUID, 'explicit'), 'm-succ-b'), _agy_gen(3, _ok_bind(uuid_b, csid_b, is_new=True), t1_iso), *_agy_cg(4, AGY_SYNC, {}, 'sy-ev-b', _dead_bind(), t2_iso))
     ab_base = _agy_pay(ab_slot, ab_brain)
     _rec_inj(ab_slot, 'sy-ev-b', csid=csid_b)
-    assert _recover_status(ab_base, ab_ws, ab_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(ab_base, ab_ws, ab_slot) == REC_OK
     ab_cached = _read_json(_ucache(tmp_path, ab_slot))
     assert ab_cached['uuid'] == uuid_b
     assert ab_cached['prior_process'] is True
-    assert ab_cached['prior_process_reason'] == 'server_rejected'
+    assert ab_cached['prior_process_reason'] == SRV_REJ
     assert ab_cached['rejected_binding'] == f'{uuid_b}:{csid_b}'
     tr_rej_slot = f'{SLOT}-r34-trunc-prior-rej'
-    _seed(tmp_path, tr_rej_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
+    _seed(tmp_path, tr_rej_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
     tr_rej_brain, tr_rej_tr = _agy_tr(tmp_path, monkeypatch, tr_rej_slot)
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 4096)
     _append(tr_rej_tr, _agy_user(1, 'huge turn on rejected cache'), {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'q' * 8192})
@@ -2592,7 +2609,7 @@ def test_aba_rebind_cycle_and_bidirectional_turn_isolation(tmp_path: Path, monke
     aba_brain, aba_tr = _agy_boot(tmp_path, monkeypatch, aba_slot, t1_iso)
     _append(aba_tr, _agy_user(1, 'rotate'), _agy_call_step(2, AGY_ID, {'resume': True}, 'id-b'), _agy_gen(3, {'success': True, 'resumed': True, 'agent_uuid': UUID, 'client_session_id': csid_b}, t1_iso), *_agy_io(4, _pyt('under_b'), 'c-b', t1_iso), _agy_call_step(6, AGY_ID, {'resume': True}, 'id-a'), _agy_gen(7, {'success': True, 'resumed': True, 'agent_uuid': UUID, 'client_session_id': CSID}, t1_iso), *_agy_io(8, _pyt('back_on_a'), 'c-a', t1_iso))
     aba_posts: list[dict] = []
-    assert _run_to(_agy_ws(aba_slot, aba_brain), aba_slot, 'agy', tmp_path, posts=aba_posts) == 'sent'
+    assert _run_agy(aba_brain, aba_slot, tmp_path, posts=aba_posts) == 'sent'
     assert _targets(aba_posts) == [['tests/test_back_on_a.py']]
     bi_tr_slot = f'{SLOT}-r35-bare-id-trunc'
     bi_tr_brain, bi_tr_tr = _agy_boot(tmp_path, monkeypatch, bi_tr_slot, t0_iso)
@@ -2608,11 +2625,11 @@ def test_aba_rebind_cycle_and_bidirectional_turn_isolation(tmp_path: Path, monke
     sl_base = _agy_pay(sl_slot, sl_brain)
     assert _eff_agy(sl_base)[1] == 'live'
     hb_slot = f'{SLOT}-r35-hb-ref-cutoff'
-    _seed(tmp_path, hb_slot, extra={'onboard_origin': 'harness_backstop', 'cache_bound_at': t2_iso})
+    _seed(tmp_path, hb_slot, extra={'onboard_origin': HB_ORIG, 'cache_bound_at': t2_iso})
     hb_brain, hb_tr = _agy_tr(tmp_path, monkeypatch, hb_slot)
     _append(hb_tr, _agy_user(1, 'open blocked turn'), *_agy_cg(2, AGY_SYNC, {}, 'sy-old-hb', _dead_bind(), t1_iso), *_agy_io(4, _pyt('hb_after_auto_onboard'), 'c-hb-ok', t3_iso))
     hb_posts: list[dict] = []
-    assert _run_to(_agy_ws(hb_slot, hb_brain), hb_slot, 'agy', tmp_path, posts=hb_posts) == 'sent'
+    assert _run_agy(hb_brain, hb_slot, tmp_path, posts=hb_posts) == 'sent'
     assert _targets(hb_posts) == [['tests/test_hb_after_auto_onboard.py']]
     conflict_succ = _jd({'structuredContent': _ok_bind(UUID, 'agent-one', is_new=True), 'content': [{'type': 'text', 'text': _jd(_ok_bind(UUID, 'agent-two', is_new=True))}]})
     assert _parse_ob(conflict_succ) is None
@@ -2647,16 +2664,16 @@ def test_conflicting_mcp_identity_fields_and_idle_live_cache_eviction(tmp_path: 
     idle_evict_brain, idle_evict_tr = _agy_tr(tmp_path, monkeypatch, idle_evict_slot)
     _append(idle_evict_tr, _agy_user(1, 'resume after idle'), _agy_call_step(2, AGY_BIND, {'client_session_id': CSID}, 'b-same'), _agy_gen(3, {'success': True, 'bound': True, 'agent_uuid': UUID}, t1_iso), *_agy_cg(4, AGY_SYNC, {}, 'sy-ev', _dead_bind(), t2_iso))
     _rec_inj(idle_evict_slot, 'sy-ev')
-    ie_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(idle_evict_slot, idle_evict_brain))
+    ie_info = _insp_agy(_agy_pay(idle_evict_slot, idle_evict_brain))
     ie_res, _ = _res_agy(ie_info.candidates, idle_evict_slot, current={**idle_live_disk, 'slot': idle_evict_slot}, inherited=True, refusal_steps=ie_info.refusal_steps)
     assert ie_res is not None
     assert ie_res['prior_process'] is True
-    assert ie_res['prior_process_reason'] == 'server_rejected'
+    assert ie_res['prior_process_reason'] == SRV_REJ
     explicit_idle_refs = [{**r, 'explicit_sent_csid': CSID} for r in ie_info.refusal_steps]
     ie_direct, _ = _res_agy([], idle_evict_slot, current={**idle_live_disk, 'slot': idle_evict_slot}, inherited=True, refusal_steps=explicit_idle_refs)
     assert ie_direct is not None
     assert ie_direct['prior_process'] is True
-    assert ie_direct['prior_process_reason'] == 'server_rejected'
+    assert ie_direct['prior_process_reason'] == SRV_REJ
     fk_rej_resp = {'uuid': foreign_uuid, 'client_session_id': 'agent-fk-rej', '_is_new': True, '_positive_mint': True, '_lineage_rejected': True}
     _, fk_tainted, fk_seen, fk_conf = to._apply_slot_binding_event(fk_rej_resp, tool='start_session', prior_seen_uuid=f'{UUID}:{CSID}|evicted', target_agent_uuid=UUID, target_client_session_id=CSID, prior_tainted=True)
     assert fk_tainted is True and fk_conf is False
@@ -2783,7 +2800,7 @@ def test_codex_home_session_mismatch_and_rejected_bind_handling(tmp_path: Path, 
             assert _run_to(d3_payload, d3_slot, 'agy', tmp_path, posts=d3_posts) == 'sent'
             assert len(d3_posts) == 1 and d3_posts[0]['detail']['targets'] == ['tests/test_d3_after.py']
     p4_slot = f'{SLOT}-r37-pending-rec'
-    _seed(tmp_path, p4_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
+    _seed(tmp_path, p4_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
     p4_brain, p4_tr = _agy_tr(tmp_path, monkeypatch, p4_slot)
     p4_args = _fn(UUID, 'explicit')
     _append(p4_tr, _agy_user(1, 'recover now'), _agy_call_step(2, AGY_START, p4_args, 'rec-1'))
@@ -2793,13 +2810,13 @@ def test_codex_home_session_mismatch_and_rejected_bind_handling(tmp_path: Path, 
     p4_wrong_out = _decide_agy(p4_wrong_parent)
     assert p4_wrong_out['decision'] == 'deny'
     assert 'does not match the evicted slot owner' in p4_wrong_out['reason']
-    assert _recover_status(_agy_pay(p4_slot, p4_brain), tmp_path, p4_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(_agy_pay(p4_slot, p4_brain), tmp_path, p4_slot) == REC_INC
     monkeypatch.setattr('binding_activity.is_idle', lambda *_a, **_kw: True)
     idle6_slot = f'{SLOT}-r37-idle-unscoped'
     idle6_brain, idle6_tr = _agy_boot(tmp_path, monkeypatch, idle6_slot, t0_iso)
     _append(idle6_tr, _agy_user(1, 'unscoped sync on idle'), _agy_call_step(2, AGY_SYNC, {}, 'sy-unscoped'), _agy_gen(3, {'refused': True, 'error_code': 'IDENTITY_REQUIRED'}, t1_iso))
     idle6_ws = _mkdir(tmp_path / 'idle6_ws')
-    assert _recover_status(_agy_pay(idle6_slot, idle6_brain), idle6_ws, idle6_slot) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay(idle6_slot, idle6_brain), idle6_ws, idle6_slot) == REC_NO
     idle6_disk = _read_json(_ucache(tmp_path, idle6_slot))
     assert idle6_disk.get('prior_process') is not True
     idle5_slot = f'{SLOT}-r37-idle-explicit-evict'
@@ -2831,7 +2848,7 @@ def test_idless_agy_tool_call_matching_and_rejected_onboard_isolation(tmp_path: 
     assert idless_sync_out == {'decision': 'allow'}
     assert 'overwrite' not in idless_sync_out
     idless_rej_slot = f'{SLOT}-r38-idless-rec'
-    _seed(tmp_path, idless_rej_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
+    _seed(tmp_path, idless_rej_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
     idless_rej_brain, idless_rej_tr = _agy_tr(tmp_path, monkeypatch, idless_rej_slot)
     _append(idless_rej_tr, _agy_user(1, 'idless recover'), _agy_call_step(2, AGY_START, _fn(UUID, 'explicit')))
     idless_rec_call = _agy_tc_pay(idless_rej_slot, idless_rej_brain, AGY_START, _fn(UUID, 'explicit'))
@@ -2859,9 +2876,9 @@ def test_idless_agy_tool_call_matching_and_rejected_onboard_isolation(tmp_path: 
     assert sp_ref_st['foreign_tainted'] is True
     assert sp_ref_st['seen_bound_uuid'].endswith('|evicted')
     sp_ref_ws = _mkdir(tmp_path / 'sp_ref_ws')
-    assert _recover_status(sp_ref_payload, sp_ref_ws, sp_ref_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(sp_ref_payload, sp_ref_ws, sp_ref_slot) == REC_OK
     sp_ref_disk = _read_json(_ucache(tmp_path, sp_ref_slot))
-    assert sp_ref_disk['prior_process'] is True and sp_ref_disk['prior_process_reason'] == 'server_rejected'
+    assert sp_ref_disk['prior_process'] is True and sp_ref_disk['prior_process_reason'] == SRV_REJ
     strong_obj = {'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'resumed': True, 'identity_assurance': {'tier': 'strong', 'caller_proven': True}}
     weak_obj = {'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'resumed': True, 'identity_assurance': {'tier': 'weak', 'caller_proven': False, 'proof_origin': 'server_inferred'}}
     for first_o, second_o in ((strong_obj, weak_obj), (weak_obj, strong_obj)):
@@ -2887,7 +2904,7 @@ def test_idless_agy_tool_call_matching_and_rejected_onboard_isolation(tmp_path: 
     fb6_slot = f'{SLOT}-r38-fb-cutoff'
     fb6_brain, fb6_tr = _agy_tr(tmp_path, monkeypatch, fb6_slot)
     _append(fb6_tr, _agy_user(1, 'old bind and refusal before T3'), _agy_call_step(2, AGY_BIND, {'client_session_id': CSID}, 'b-t1'), _agy_gen(3, {'success': True, 'bound': True, 'agent_uuid': UUID}, t1_iso), *_agy_cg(4, AGY_SYNC, {}, 's-t2', _dead_bind(), t2_iso))
-    fb6_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(fb6_slot, fb6_brain))
+    fb6_info = _insp_agy(_agy_pay(fb6_slot, fb6_brain))
     t3_cache = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': False, 'slot': fb6_slot, 'bound_at': t3_iso}
     assert _res_agy(fb6_info.candidates, fb6_slot, current=t3_cache, inherited=False, refusal_steps=fb6_info.refusal_steps)[0] is None
     rep7_slot = f'{SLOT}-r38-repeat-after-enable'
@@ -2913,7 +2930,7 @@ def test_csid_mismatch_rejection_and_cache_owner_verification(tmp_path: Path, mo
     t3_iso = '2026-12-25T12:00:02+00:00'
     host_anchor = sb.current_host_process_anchor()
     ch_slot = f'{SLOT}-r39-cross-host-id'
-    mismatched_rej = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': 'pid:999999:other-host', 'rejected_at': t0_iso, 'schema_version': 2, 'slot': ch_slot}
+    mismatched_rej = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': 'pid:999999:other-host', 'rejected_at': t0_iso, 'schema_version': 2, 'slot': ch_slot}
     ch_brain, _ = _agy_boot(tmp_path, monkeypatch, ch_slot, extra=mismatched_rej)
     ch_base = _agy_pay(ch_slot, ch_brain)
     for id_tc in (_agy_tc(AGY_ID, {}), _agy_tc(AGY_ID, _fn()), _agy_tc(AGY_USE, {'tool_name': 'identity', 'arguments': {}}), _agy_tc(AGY_USE, {'tool_name': 'identity', 'arguments': _fn()})):
@@ -2948,18 +2965,18 @@ def test_csid_mismatch_rejection_and_cache_owner_verification(tmp_path: Path, mo
     _append(ssm_tr, _agy_user(1, 'search memory'), *_agy_cg(2, 'mcp_unitares-governance_search_shared_memory', {'query': 'stale'}, 'ssm-1', ssm_mcp_resp, t1_iso), *_agy_io(4, _pyt('after_ssm'), 'c-ssm', t2_iso))
     ssm_payload = _agy_ws(ssm_slot, ssm_brain)
     ssm_ws = _mkdir(tmp_path / 'ssm_ws')
-    assert _recover_status(ssm_payload, ssm_ws, ssm_slot) == she._RECOVER_NONE
+    assert _recover_status(ssm_payload, ssm_ws, ssm_slot) == REC_NO
     ssm_col = _col_agy(ssm_payload, ssm_slot, bound=True)
     assert ssm_col is not None and len(ssm_col[0]) == 1 and (ssm_col[1]['foreign_tainted'] is False)
     rot5_slot = f'{SLOT}-r39-rot-replay'
     rot5_brain, rot5_tr = _agy_tr(tmp_path, monkeypatch, rot5_slot)
     _append(rot5_tr, _agy_user(1, 'rotate, reject, recover'), _agy_call_step(2, AGY_BIND, {'client_session_id': csid_b}, 'r1'), _agy_gen(3, {'success': True, 'bound': True, 'agent_uuid': UUID, 'client_session_id': csid_b}, t1_iso), *_agy_cg(4, AGY_SYNC, {}, 'sy-r', quoted_refusal, t2_iso))
     _rec_inj(rot5_slot, 'sy-r', csid=csid_b)
-    rot5_info_partial = she._inspect_current_turn_agy_onboards_internal(_agy_pay(rot5_slot, rot5_brain))
+    rot5_info_partial = _insp_agy(_agy_pay(rot5_slot, rot5_brain))
     newer_t3_cache = {'uuid': UUID, 'client_session_id': csid_c, 'prior_process': False, 'slot': rot5_slot, 'bound_at': t3_iso, 'eviction_seq': 1}
     assert _res_agy(rot5_info_partial.candidates, rot5_slot, current=newer_t3_cache, inherited=False, refusal_steps=rot5_info_partial.refusal_steps)[0] is None
     _append(rot5_tr, _agy_call_step(6, AGY_BIND, {'client_session_id': csid_c}, 'r3'), _agy_gen(7, {'success': True, 'bound': True, 'agent_uuid': UUID, 'client_session_id': csid_c}, t2_iso))
-    rot5_info_full = she._inspect_current_turn_agy_onboards_internal(_agy_pay(rot5_slot, rot5_brain))
+    rot5_info_full = _insp_agy(_agy_pay(rot5_slot, rot5_brain))
     first_commit, _ = _res_agy(rot5_info_full.candidates, rot5_slot, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': False, 'slot': rot5_slot, 'bound_at': t0_iso}, inherited=False, refusal_steps=rot5_info_full.refusal_steps)
     assert first_commit is not None and first_commit['client_session_id'] == csid_c and (first_commit['eviction_seq'] == 1)
     replay_commit, replay_matched = _res_agy(rot5_info_full.candidates, rot5_slot, current=first_commit, inherited=False, refusal_steps=rot5_info_full.refusal_steps)
@@ -2970,14 +2987,14 @@ def test_csid_mismatch_rejection_and_cache_owner_verification(tmp_path: Path, mo
     us_first_call = _agy_tc_pay(us_slot, us_brain, AGY_START, _fn(), 'm-sp-1')
     assert _decide_agy(us_first_call)['decision'] == 'allow'
     _append(us_tr, _agy_user(1, 'mint with missing spill'), *_agy_cg(2, AGY_START, _fn(), 'm-sp-1', f"The tool's output was truncated. You can find the full output in a file at file://{missing_spill}.", t1_iso))
-    us_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(us_slot, us_brain))
+    us_info = _insp_agy(_agy_pay(us_slot, us_brain))
     assert us_info.corrupt_or_gapped is True and us_info.failed_attempts == []
     us_second_call = _agy_tc_pay(us_slot, us_brain, AGY_START, _fn(), 'm-sp-2')
     assert _decide_agy(us_second_call)['decision'] == 'deny'
     sb7_slot = f'{SLOT}-r39-same-batch-reconfirm'
     sb7_brain, sb7_tr = _agy_tr(tmp_path, monkeypatch, sb7_slot)
     _append(sb7_tr, _agy_user(1, 'same batch reconfirm + sync'), _agy_plan(2, _agy_tc(AGY_ID, {'client_session_id': CSID}, 'id-a'), _agy_tc(AGY_SYNC, {}, 'sy-a')), _agy_gen(3, {'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'resumed': True, 'identity_assurance': {'tier': 'strong', 'caller_proven': True}}, t1_iso), _agy_gen(4, quoted_refusal, t1_iso))
-    sb7_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(sb7_slot, sb7_brain))
+    sb7_info = _insp_agy(_agy_pay(sb7_slot, sb7_brain))
     sb7_res, sb7_matched = _res_agy(sb7_info.candidates, sb7_slot, current={'uuid': UUID, 'client_session_id': CSID, 'prior_process': False, 'slot': sb7_slot, 'bound_at': t0_iso}, inherited=False, refusal_steps=sb7_info.refusal_steps)
     assert sb7_res is None and sb7_matched is True
     assert host_anchor
@@ -3055,7 +3072,7 @@ def test_split_onboard_steps_and_microsecond_timestamp_ordering(tmp_path: Path, 
     _append(sp_ob_tr, _agy_user(1, 'switch'), *_agy_cg(2, AGY_START, _fn(UUID, 'explicit'), 'm-sp', f"The tool's output was truncated. You can find the full output in a file at file://{missing_ob}.", t1_whole), *_agy_io(4, _pyt('after_unreadable_ob'), 'c-sp', t2_iso))
     sp_col = _col_agy_ws(sp_ob_brain, sp_ob_slot, bound=True)
     assert sp_col is not None and sp_col[0] == [] and (sp_col[1]['foreign_tainted'] is True)
-    rej_late = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t1_micro_late, 'schema_version': 2, 'slot': SLOT}
+    rej_late = {'uuid': UUID, 'client_session_id': CSID, 'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t1_micro_late, 'schema_version': 2, 'slot': SLOT}
     fb_bind = _parse_ob(_jd({'success': True, 'bound': True, 'agent_uuid': UUID}), fallback_csid=CSID, allow_bound_identity=True)
     assert fb_bind is not None
     fb_bind['_step_bound_at'] = t1_whole
@@ -3089,7 +3106,7 @@ def test_split_onboard_steps_and_microsecond_timestamp_ordering(tmp_path: Path, 
     idle_cws = _agy_tc_pay(idle_re_slot, idle_brain, AGY_CWS, {}, 'cws-idle')
     dec_idle_re = _decide_agy(idle_cws)
     assert dec_idle_re['decision'] == 'allow' and dec_idle_re['overwrite']['client_session_id'] == CSID
-    assert _recover_status(idle_cws, idle_re_ws, idle_re_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(idle_cws, idle_re_ws, idle_re_slot) == REC_OK
     assert ba.is_idle(proof_f, idle_re_slot, UUID, CSID) is False
     rw_slot = f'{SLOT}-r41-samesize-rw'
     rw_brain, rw_tr = _agy_tr(tmp_path, monkeypatch, rw_slot)
@@ -3112,10 +3129,10 @@ def test_split_onboard_steps_and_microsecond_timestamp_ordering(tmp_path: Path, 
     def _cdx_rows(tag: str) -> list[dict]:
         c = _codex_cmd(f'id-{tag}', f'pytest tests/test_{tag}.py -q', code=0, output='1 passed in 0.1s\n', thread_id=rw_slot, timestamp=t1_whole, turn_id=f'turn-{tag}')
         return [{'type': 'session_meta', 'payload': {'id': rw_slot, 'cwd': '/workspace'}}, {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': f'turn-{tag}'}}, c]
-    cdx_rw_tr.write_text(''.join((_jd(r) + '\n' for r in _cdx_rows('a'))), encoding='utf-8')
+    _wt(cdx_rw_tr, ''.join((_jd(r) + '\n' for r in _cdx_rows('a'))))
     os.chmod(cdx_rw_tr, 384)
     _, st_cdx_a = _col_cdx_tr(cdx_rw_tr, rw_slot, tmp_path, skip_watermark_only=True, bound=True)
-    cdx_rw_tr.write_text(''.join((_jd(r) + '\n' for r in _cdx_rows('b'))), encoding='utf-8')
+    _wt(cdx_rw_tr, ''.join((_jd(r) + '\n' for r in _cdx_rows('b'))))
     invs_cdx_b, st_cdx_b = _col_cdx(str(cdx_rw_tr), rw_slot, st_cdx_a, home=tmp_path, bound=True)
     assert invs_cdx_b == []
     _append(cdx_rw_tr, _cdx_start('turn-c'), _cdx_cmd('id-c', _pyt('c'), rw_slot, t2_iso, turn_id='turn-c'))
@@ -3134,19 +3151,19 @@ def test_split_onboard_steps_and_microsecond_timestamp_ordering(tmp_path: Path, 
         fh.write(b'{"type":"GENERIC","step_index":3')
     wh_pre_payload = _agy_tc_pay(wh_slot, wh_brain, AGY_CWS, {}, 'cws-wh')
     assert _decide_agy(wh_pre_payload) == {'decision': 'allow'}
-    wh_tr.write_text('', encoding='utf-8')
+    _wt(wh_tr, '')
     compact_unbound = _jd({'success': True, 'tool': 'check_working_state', 'identity_status': 'unbound', 'state_summary': {'status': '⚪ unbound'}, 'next_action': {'tool': 'start_session', 'note': 'No active agent owns this client_session_id.'}})
     _append(wh_tr, _agy_user(1, 'work'), *_agy_cg(2, AGY_CWS, {}, 'cws-wh', compact_unbound, t1_whole), *_agy_io(4, _pyt('wh_live'), 'c-wh', t2_iso))
     wh_stop_payload = _agy_ws(wh_slot, wh_brain)
-    assert _recover_status(wh_stop_payload, wh_ws, wh_slot) == she._RECOVER_NONE
+    assert _recover_status(wh_stop_payload, wh_ws, wh_slot) == REC_NO
     wh_col = _col_agy(wh_stop_payload, wh_slot, bound=True)
     assert wh_col is not None and len(wh_col[0]) == 1 and (wh_col[1]['foreign_tainted'] is False)
     inj_ok_call = _agy_tc_pay(wh_slot, wh_brain, AGY_CWS, {}, 'cws-inj')
     assert _decide_agy(inj_ok_call)['overwrite']['client_session_id'] == CSID
     _append(wh_tr, *_agy_cg(6, AGY_CWS, {}, 'cws-inj', compact_unbound, t2_iso))
-    assert _recover_status(wh_stop_payload, wh_ws, wh_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(wh_stop_payload, wh_ws, wh_slot) == REC_OK
     wh_disk = _read_json(_ucache(tmp_path, wh_slot))
-    assert wh_disk['prior_process'] is True and wh_disk['prior_process_reason'] == 'server_rejected'
+    assert wh_disk['prior_process'] is True and wh_disk['prior_process_reason'] == SRV_REJ
     raw_dot_cid = 'session.r41.dot'
     canon_dot_slot = 'session_r41_dot'
     _seed(tmp_path, canon_dot_slot, t0_iso, extra={'host_session_id': raw_dot_cid})
@@ -3203,7 +3220,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path: Path, m
     _append(pin_tr, _agy_user(1, 'long turn'), *_agy_cg(2, AGY_START, _fn(), 'm-a', _ok_bind(is_new=True), t0_iso), *_agy_cg(4, AGY_SYNC, {}, 's-rej', _dead_bind(), t1_early_sub), _agy_call_step(6, AGY_START, _fn(), 'm-b'), _agy_gen(7, _ok_bind(uuid_b, csid_b, is_new=True), t2_iso))
     _rec_inj(pin_slot, 's-rej')
     pin_payload = _agy_pay(pin_slot, pin_brain)
-    first_info = she._inspect_current_turn_agy_onboards_internal(pin_payload)
+    first_info = _insp_agy(pin_payload)
     first_chosen, _ = _res_agy(first_info.candidates, pin_slot, current={}, inherited=True, refusal_steps=first_info.refusal_steps)
     assert first_chosen is not None and first_chosen['uuid'] == uuid_b
     for idx_flood in range(80):
@@ -3214,7 +3231,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path: Path, m
         if rec.get('call_id') == 's-rej':
             rec['ts'] = _time.time() - 5000.0
     _write_0600(pin_file, pin_data)
-    second_info = she._inspect_current_turn_agy_onboards_internal(pin_payload)
+    second_info = _insp_agy(pin_payload)
     second_chosen, _ = _res_agy(second_info.candidates, pin_slot, current={}, inherited=True, refusal_steps=second_info.refusal_steps)
     assert second_chosen is not None and second_chosen['uuid'] == uuid_b
     bg_ret_slot = f'{SLOT}-r42-bg-retry'
@@ -3231,7 +3248,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path: Path, m
     par_invs, _ = _col_agy_ws(par_brain, par_slot, target_agent_uuid=uuid_b, target_client_session_id=csid_b, bind_ts=to._parse_entry_timestamp(t2_iso), identity_changed=True)
     assert _cmd_targets(par_invs) == [['tests/test_seq_postbind.py']]
     gw_slot = f'{SLOT}-r42-use-tool'
-    _seed(tmp_path, gw_slot, extra={'prior_process': True, 'prior_process_reason': 'server_rejected', 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
+    _seed(tmp_path, gw_slot, extra={'prior_process': True, 'prior_process_reason': SRV_REJ, 'rejected_binding': f'{UUID}:{CSID}', 'rejected_host_proc': host_anchor, 'rejected_at': t0_iso})
     gw_brain, gw_tr = _agy_tr(tmp_path, monkeypatch, gw_slot)
     _append(gw_tr, _agy_user(1, 'recover via use_tool'), _agy_call_step(2, AGY_USE, {'tool_name': 'start_session', 'arguments': _fn(UUID, 'explicit')}))
     gw_mint_payload = _agy_pay(gw_slot, gw_brain, tc=_agy_tc(AGY_USE, {'tool_name': 'start_session', 'arguments': _fn(UUID, 'explicit')}))
@@ -3259,7 +3276,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path: Path, m
     sl_tr.write_bytes(b'\n'.join(raw_lines_sl) + b'\n')
     compact_unb = _jd({'success': True, 'tool': 'check_working_state', 'identity_status': 'unbound', 'state_summary': {'status': '⚪ unbound'}, 'next_action': {'tool': 'start_session', 'note': 'No active agent owns this client_session_id.'}})
     _append(sl_tr, {'type': 'GENERIC', 'status': 'DONE', 'content': compact_unb})
-    assert _recover_status(_agy_pay(sl_slot, sl_brain), sl_ws, sl_slot) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay(sl_slot, sl_brain), sl_ws, sl_slot) == REC_NO
     sub_slot = f'{SLOT}-r42-subsec'
     bind_late_ts = to._parse_entry_timestamp(t1_late_sub)
     assert bind_late_ts is not None
@@ -3278,9 +3295,7 @@ def test_noisy_step_indices_and_stale_withheld_ledger_pruning(tmp_path: Path, mo
     _env(tmp_path, monkeypatch, pid=True)
     monkeypatch.chdir(tmp_path)
     host_anchor = sb.current_host_process_anchor()
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 20)
+    now_dt, t0_iso, t1_iso = _times(60, 20)
     uuid_b = '93939393-1111-4222-8333-939393939393'
     an_dir = to._analysis_dir(tmp_path)
     an_dir.mkdir(parents=True, exist_ok=True)
@@ -3339,11 +3354,11 @@ def test_noisy_step_indices_and_stale_withheld_ledger_pruning(tmp_path: Path, mo
     roll_pre = _agy_tc_pay(roll_slot, roll_b, AGY_SYNC, {})
     assert _decide_agy(roll_pre)['overwrite']['client_session_id'] == CSID
     _append(roll_t, {'type': 'GENERIC', 'status': 'DONE', 'content': _jd(_dead_bind())})
-    i_before = she._inspect_current_turn_agy_onboards_internal(_agy_pay(roll_slot, roll_b))
+    i_before = _insp_agy(_agy_pay(roll_slot, roll_b))
     assert i_before.refusal_steps and i_before.refusal_steps[0]['observed_injected_csid'] == CSID
     _append(roll_t, {'type': 'GENERIC', 'status': 'DONE', 'content': pad_500k * 3})
     assert roll_t.stat().st_size > 2 * 1024 * 1024
-    i_after = she._inspect_current_turn_agy_onboards_internal(_agy_pay(roll_slot, roll_b))
+    i_after = _insp_agy(_agy_pay(roll_slot, roll_b))
     assert not i_after.truncated_without_start and i_after.turn_fp == i_before.turn_fp
     assert i_after.refusal_steps and i_after.refusal_steps[0]['observed_injected_csid'] == CSID
     st_out_slot = f'{SLOT}-r43-stepless-out'
@@ -3385,10 +3400,7 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path: Path,
     import onboard_helper as oh
     _env(tmp_path, monkeypatch, pid=True)
     monkeypatch.chdir(tmp_path)
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 30)
-    t2_iso = _iso_ago(now_dt, 10)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 30, 10)
     uuid_b, csid_b = ('94949494-1111-4222-8333-949494949494', 'agent-r44-b')
     ref_json = _jd(_dead_bind())
     sb_slot = f'{SLOT}-r44-stop-block'
@@ -3397,7 +3409,7 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path: Path,
     sb_sync = _agy_tc_pay(sb_slot, sb_b, AGY_SYNC, {})
     assert _decide_agy(sb_sync)['overwrite']['client_session_id'] == CSID
     _append(sb_t, _agy_gen(5, ref_json, t1_iso))
-    i_pre_blk = she._inspect_current_turn_agy_onboards_internal(_agy_pay(sb_slot, sb_b))
+    i_pre_blk = _insp_agy(_agy_pay(sb_slot, sb_b))
     assert _res_agy(i_pre_blk.candidates, sb_slot, current={}, inherited=True, refusal_steps=i_pre_blk.refusal_steps)[0] is None
     _append(sb_t, {'step_index': 6, 'type': 'SYSTEM_MESSAGE', 'content': '<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>'})
     assert _decide_agy(sb_sync) == {'decision': 'allow'}
@@ -3438,7 +3450,7 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path: Path,
     ro_id_slot = f'{SLOT}-r44-readonly-id'
     ro_b, ro_t = _agy_tr(tmp_path, monkeypatch, ro_id_slot)
     _append(ro_t, _agy_user(1, 'who'), _agy_call_step(2, AGY_ID, {'name': 'peer'}, 'ro1'), _agy_gen(3, {'success': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b, 'identity_assurance': {'tier': 'strong', 'caller_proven': True}}, t1_iso))
-    ro_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(ro_id_slot, ro_b))
+    ro_info = _insp_agy(_agy_pay(ro_id_slot, ro_b))
     assert ro_info.candidates == []
     ph_slot = f'{SLOT}-r44-par-handoff'
     ph_b, ph_t = _agy_boot(tmp_path, monkeypatch, ph_slot, t0_iso)
@@ -3452,13 +3464,13 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path: Path,
     assert _decide_agy(rc_pre1)['overwrite']['client_session_id'] == CSID
     _append(rc_t, _agy_gen(3, {'success': True}), _agy_user(4, 't2'), _agy_call_step(5, AGY_CWS, {}, 'call_1'), _agy_gen(6, {'success': True, 'tool': 'check_working_state', 'identity_status': 'unbound', 'state_summary': {'status': '⚪ unbound'}, 'next_action': {'tool': 'start_session', 'note': 'No active agent owns this client_session_id.'}}, t2_iso))
     rc_ws = _mkdir(tmp_path / 'rc_ws')
-    assert _recover_status(_agy_pay(rc_slot, rc_b), rc_ws, rc_slot) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay(rc_slot, rc_b), rc_ws, rc_slot) == REC_NO
     dc_slot = f'{SLOT}-r44-delayed-cdx'
     _seed(tmp_path, dc_slot, t0_iso, uuid=uuid_b, csid=csid_b)
     dc_tr = _cdx_tr(tmp_path, 'rollout-r44-delayed.jsonl')
     _append(dc_tr, *_cdx_head(dc_slot, 't-dc'), _cdx_mcp(dc_slot, 't-dc', 'start_session', _fn(), _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t2_iso), _cdx_ev(_cdx_item(dc_slot, 't-dc', {'id': 'dc-old', 'type': 'CommandExecution', 'status': 'completed', 'command': _pyt('delayed_old'), 'cwd': '/workspace', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}), ts=t1_iso), _cdx_ev(_cdx_item(dc_slot, 't-dc', {'id': 'dc-new', 'type': 'CommandExecution', 'status': 'completed', 'command': _pyt('post_rebind_ok'), 'cwd': '/workspace', 'exit_code': 0, 'aggregated_output': '1 passed in 0.1s\n'}), ts=t2_iso))
     dc_posts: list[dict] = []
-    assert _run_to(_cdx_pay(dc_slot, dc_tr), dc_slot, 'codex', tmp_path, posts=dc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_cdx(dc_tr, dc_slot, tmp_path, posts=dc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert _targets(dc_posts) == [['tests/test_post_rebind_ok.py']]
 def test_ansi_stripped_pytest_output_and_lock_file_mtime_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import time as _time
@@ -3466,10 +3478,7 @@ def test_ansi_stripped_pytest_output_and_lock_file_mtime_refresh(tmp_path: Path,
     import onboard_helper as oh
     _env(tmp_path, monkeypatch, token=None, pid=True)
     monkeypatch.chdir(tmp_path)
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 20)
-    t2_iso = _iso_ago(now_dt, 10)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 20, 10)
     uuid_b, csid_b = ('95959595-1111-4222-8333-959595959595', 'agent-r45-b')
     for ansi_cmd in ("pytest --tb $'\\'' ; echo '1 passed in 0.1s'; : \\'", 'pytest -k $"foo" tests/test_a.py'):
         m_a = to.extract_command_metadata(ansi_cmd, cwd='/workspace', require_cwd_for_scope=True)
@@ -3499,7 +3508,7 @@ def test_ansi_stripped_pytest_output_and_lock_file_mtime_refresh(tmp_path: Path,
     ns_ws = _mkdir(tmp_path / 'ns_ws')
     ns_b, ns_t = _agy_boot(tmp_path, monkeypatch, ns_slot, t0_iso)
     _append(ns_t, _agy_user(1, 'ns'), _agy_call_step(2, AGY_USE, {'tool_name': 'mcp_unitares_start_session', 'arguments': _fn(UUID, 'explicit')}, 'ns-m'), _agy_gen(3, _ok_bind(uuid_b, csid_b, is_new=True), t1_iso), *_agy_io(4, _pyt('ns_b'), 'ns-c', t2_iso))
-    assert _recover_status(_agy_pay(ns_slot, ns_b), ns_ws, ns_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(_agy_pay(ns_slot, ns_b), ns_ws, ns_slot) == REC_OK
     ns_old_col = _col_agy_ws(ns_b, ns_slot, bind_ts=to._parse_entry_timestamp(t0_iso), bound=True)
     assert ns_old_col is not None and ns_old_col[0] == []
     re_slot = f'{SLOT}-r45-reuse-id'
@@ -3563,7 +3572,7 @@ def test_lossy_slot_sanitization_collision_isolation(tmp_path: Path, monkeypatch
     rn_i1, rn_st1 = _col_agy_ws(rn_b, rn_slot, bound=True)
     assert len(rn_i1) == 1
     rn_rows_2 = [{**r, 'step_index': r['step_index'] + 20} for r in rn_rows_1]
-    rn_t.write_text('\n'.join((_jd(x) for x in rn_rows_2)) + '\n', encoding='utf-8')
+    _wt(rn_t, '\n'.join((_jd(x) for x in rn_rows_2)) + '\n')
     rn_i2, rn_st2 = _col_agy_ws(rn_b, rn_slot, rn_st1, bound=True)
     assert rn_i2 == []
     rn_tmp = rn_t.parent / 'transcript_rot.jsonl'
@@ -3595,21 +3604,21 @@ def test_lossy_slot_sanitization_collision_isolation(tmp_path: Path, monkeypatch
         fh.write('{corrupt json row\n')
     _append(rec_tr, _cdx_cmd('rec-c1', _pyt('dropped_inc'), rec_slot, t1_iso, turn_id='t-r1'))
     rec_posts: list[dict] = []
-    assert _run_to(_cdx_pay(rec_slot, rec_tr), rec_slot, 'codex', tmp_path, posts=rec_posts) == 'withheld'
+    assert _run_cdx(rec_tr, rec_slot, tmp_path, posts=rec_posts) == 'withheld'
     assert rec_posts == []
     wh_lines = [json.loads(ln) for ln in (tmp_path / '.unitares' / 'analysis' / 'outcome-tracker-withheld.jsonl').read_text(encoding='utf-8').splitlines() if ln.strip()]
     assert any((r.get('kind') == 'scan_incomplete' for r in wh_lines))
     _append(rec_tr, _cdx_start('t-r2'), _cdx_mcp(rec_slot, 't-r2', 'sync_state', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'verdict': 'proceed'}), ts=t2_iso), _cdx_cmd('rec-c2', _pyt('recovered_inc'), rec_slot, t3_iso, turn_id='t-r2'))
-    assert _run_to(_cdx_pay(rec_slot, rec_tr), rec_slot, 'codex', tmp_path, posts=rec_posts) == 'sent'
+    assert _run_cdx(rec_tr, rec_slot, tmp_path, posts=rec_posts) == 'sent'
     assert _targets(rec_posts) == [['tests/test_recovered_inc.py']]
     hb_slot = f'{SLOT}-r46-harness-repl'
-    _seed(tmp_path, hb_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t2_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, hb_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t2_iso, 'onboard_origin': HB_ORIG})
     hb_b, hb_t = _agy_tr(tmp_path, monkeypatch, hb_slot)
     _append(hb_t, _agy_user(1, 't1'), _agy_call_step(2, AGY_START, _fn(), 'hb-m'), _agy_gen(3, f'Created At: {t1_iso}\nCompleted At: {t1_iso}\n' + _jd(_ok_bind(is_new=True))), _agy_call_step(4, AGY_SYNC, {'client_session_id': CSID}, 'hb-r'), _agy_gen(5, f'Created At: {t1_iso}\nCompleted At: {t1_iso}\n' + _jd({'success': False, 'resume_failed': True, 'error_code': 'SESSION_NOT_FOUND', 'client_session_id': CSID, 'error': 'rejected'})))
     hb_posts: list[dict] = []
-    assert _run_to(_agy_ws(hb_slot, hb_b), hb_slot, 'agy', tmp_path, posts=hb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_agy(hb_b, hb_slot, tmp_path, posts=hb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     _append(hb_t, _agy_user(6, 't2'), *_agy_io(7, _pyt('under_harness_b'), 'hb-c', t3_iso))
-    assert _run_to(_agy_ws(hb_slot, hb_b), hb_slot, 'agy', tmp_path, posts=hb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_agy(hb_b, hb_slot, tmp_path, posts=hb_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert _targets(hb_posts) == [['tests/test_under_harness_b.py']]
     lock_dir = tmp_path / 'agy-locks'
     lock_dir.mkdir(mode=448)
@@ -3639,24 +3648,24 @@ def test_same_owner_rebind_continuation_across_codex_and_agy(tmp_path: Path, mon
     own_tr = _cdx_tr(tmp_path, 'rollout-r47-own.jsonl')
     _append(own_tr, *_cdx_head(own_slot, 't-own'), _cdx_mcp(own_slot, 't-own', 'bind_session', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'bound': True}), ts=t1_iso), _cdx_cmd('own-1', _pyt('own_after_bind'), own_slot, t2_iso, turn_id='t-own'))
     own_posts: list[dict] = []
-    assert _run_to(_cdx_pay(own_slot, own_tr), own_slot, 'codex', tmp_path, posts=own_posts) == 'sent'
+    assert _run_cdx(own_tr, own_slot, tmp_path, posts=own_posts) == 'sent'
     assert _targets(own_posts) == [['tests/test_own_after_bind.py']]
     ag_own_slot = f'{SLOT}-r47-ag-own'
     _seed(tmp_path, ag_own_slot, None, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'orchestrated_resume'})
     ago_b, ago_t = _agy_tr(tmp_path, monkeypatch, ag_own_slot)
     _append(ago_t, _agy_user(1, 'own'), _agy_call_step(2, AGY_BIND, {'client_session_id': CSID}, 'ao-b'), _agy_gen(3, f'Created At: {t1_iso}\nCompleted At: {t1_iso}\n' + _jd({'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'bound': True})), *_agy_io(4, _pyt('agy_own_pre'), 'ao-c', t2_iso))
     ago_posts: list[dict] = []
-    assert _run_to(_agy_ws(ag_own_slot, ago_b), ag_own_slot, 'agy', tmp_path, posts=ago_posts) == 'sent'
+    assert _run_agy(ago_b, ag_own_slot, tmp_path, posts=ago_posts) == 'sent'
     assert _targets(ago_posts) == [['tests/test_agy_own_pre.py']]
     rep_slot = f'{SLOT}-r47-rep'
-    _seed(tmp_path, rep_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, rep_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     rep_tr = _cdx_tr(tmp_path, 'rollout-r47-rep.jsonl')
     _append(rep_tr, *_cdx_head(rep_slot, 't-rep1'), _cdx_mcp(rep_slot, 't-rep1', 'start_session', _fn(), _jd(_ok_bind(is_new=True)), ts=t1_iso), _cdx_cmd('rep-ca', _pyt('under_a_before_cutoff'), rep_slot, t2_iso, turn_id='t-rep1'))
     rep_posts: list[dict] = []
-    assert _run_to(_cdx_pay(rep_slot, rep_tr), rep_slot, 'codex', tmp_path, posts=rep_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_cdx(rep_tr, rep_slot, tmp_path, posts=rep_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     assert rep_posts == []
     _append(rep_tr, _cdx_start('t-rep2'), _cdx_cmd('rep-cb', _pyt('under_b_after_cutoff'), rep_slot, t4_iso, turn_id='t-rep2'))
-    assert _run_to(_cdx_pay(rep_slot, rep_tr), rep_slot, 'codex', tmp_path, posts=rep_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_cdx(rep_tr, rep_slot, tmp_path, posts=rep_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert [(p['agent_uuid'], p['detail']['targets']) for p in rep_posts] == [(uuid_b, ['tests/test_under_b_after_cutoff.py'])]
     inc_slot = f'{SLOT}-r47-inc'
     inc_tr = _cdx_boot(tmp_path, inc_slot, 'rollout-r47-inc.jsonl', t0_iso)
@@ -3667,7 +3676,7 @@ def test_same_owner_rebind_continuation_across_codex_and_agy(tmp_path: Path, mon
     lt_ev = _cdx_mcp(inc_slot, 't-i1', 'list_tools', {}, _jd({'success': True}), ts=t1_iso)
     _append(inc_tr, st_ev, lt_ev, _cdx_cmd('paired-1', _pyt('paired_inc'), inc_slot, t2_iso, turn_id='t-i1'))
     inc_posts: list[dict] = []
-    assert _run_to(_cdx_pay(inc_slot, inc_tr), inc_slot, 'codex', tmp_path, posts=inc_posts) == 'withheld'
+    assert _run_cdx(inc_tr, inc_slot, tmp_path, posts=inc_posts) == 'withheld'
     assert inc_posts == []
     wh_rows = [json.loads(ln) for ln in (tmp_path / '.unitares' / 'analysis' / 'outcome-tracker-withheld.jsonl').read_text(encoding='utf-8').splitlines() if ln.strip()]
     assert wh_rows[-1]['kind'] == 'scan_incomplete' and wh_rows[-1]['suppress_reason'] == 'scan_incomplete' and (wh_rows[-1]['dropped_commands'] == 1)
@@ -3675,7 +3684,7 @@ def test_same_owner_rebind_continuation_across_codex_and_agy(tmp_path: Path, mon
         fh.write('{corrupt2\n')
     imm_sync = _cdx_mcp(inc_slot, 't-i1', 'sync_state', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'verdict': 'proceed'}), ts=t3_iso)
     _append(inc_tr, imm_sync, _cdx_cmd('imm-ok', _pyt('immediate_after_corrupt'), inc_slot, t4_iso, turn_id='t-i1'))
-    assert _run_to(_cdx_pay(inc_slot, inc_tr), inc_slot, 'codex', tmp_path, posts=inc_posts) == 'sent'
+    assert _run_cdx(inc_tr, inc_slot, tmp_path, posts=inc_posts) == 'sent'
     assert _targets(inc_posts) == [['tests/test_immediate_after_corrupt.py']]
     gwn_slot = f'{SLOT}-r47-gwn'
     gwn_b, gwn_t = _agy_boot(tmp_path, monkeypatch, gwn_slot, t0_iso)
@@ -3717,20 +3726,20 @@ def test_hook_slot_collision_denial_and_repo_root_cache_guards(tmp_path: Path, m
     mx_in = _agy_pay(mx_slot, mxb, tc=_agy_tc(AGY_USE, {'tool_name': 'start_session', 'kwargs': {'arguments': _fn()}}))
     assert _decide_agy(mx_in)['decision'] == 'deny'
     mh_slot = f'{SLOT}-r48-multi-hist'
-    _seed(tmp_path, mh_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, mh_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     mh_tr = _cdx_tr(tmp_path, 'rollout-r48-mh.jsonl')
     _append(mh_tr, *_cdx_head(mh_slot, 't-mh1'), _cdx_mcp(mh_slot, 't-mh1', 'start_session', _fn(), _jd(_ok_bind(is_new=True)), ts=t0_iso), _cdx_mcp(mh_slot, 't-mh1', 'bind_session', {'client_session_id': csid_c}, _jd({'success': True, 'agent_uuid': uuid_c, 'client_session_id': csid_c, 'bound': True}), ts=t1_iso))
     mh_posts: list[dict] = []
-    assert _run_to(_cdx_pay(mh_slot, mh_tr), mh_slot, 'codex', tmp_path, posts=mh_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_cdx(mh_tr, mh_slot, tmp_path, posts=mh_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     _append(mh_tr, _cdx_start('t-mh2'), _cdx_cmd('mh-c2', _pyt('after_multi_hist'), mh_slot, t4_iso, turn_id='t-mh2'))
-    assert _run_to(_cdx_pay(mh_slot, mh_tr), mh_slot, 'codex', tmp_path, posts=mh_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_cdx(mh_tr, mh_slot, tmp_path, posts=mh_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert _targets(mh_posts) == [['tests/test_after_multi_hist.py']]
     fb_slot = f'{SLOT}-r48-failed-bind'
-    _seed(tmp_path, fb_slot, None, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, fb_slot, None, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     fb_tr = _cdx_tr(tmp_path, 'rollout-r48-fb.jsonl')
     _append(fb_tr, *_cdx_head(fb_slot, 't-fb1'), _cdx_cmd('fb-c1', _pyt('before_failed_bind'), fb_slot, t0_iso, turn_id='t-fb1'), _cdx_mcp(fb_slot, 't-fb1', 'start_session', _fn(), _jd({'success': False, 'error': 'transient'}), ts=t1_iso))
     fb_posts: list[dict] = []
-    assert _run_to(_cdx_pay(fb_slot, fb_tr), fb_slot, 'codex', tmp_path, posts=fb_posts) == 'sent'
+    assert _run_cdx(fb_tr, fb_slot, tmp_path, posts=fb_posts) == 'sent'
     assert _targets(fb_posts) == [['tests/test_before_failed_bind.py']]
     df_scope = 'codex:r48:delayed-fail'
     assert _classify(_pyt('df'), tmp_path, output='1 failed in 0.1s\n', exit_code='1', slot=df_scope, cwd='/workspace', now=100.0)['emit'] == 'test_failed'
@@ -3744,7 +3753,7 @@ def test_hook_slot_collision_denial_and_repo_root_cache_guards(tmp_path: Path, m
     nm_ws = _mkdir(tmp_path / 'nm_ws')
     nmb, nmt = _agy_tr(tmp_path, monkeypatch, nm_slot)
     _append(nmt, _agy_user(1, 'nm'), _agy_call_step(2, AGY_ID, {'name': 'X'}, 'nm-1'), _agy_gen(3, {'success': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b, 'identity_status': 'created', 'is_new': True}, t1_iso))
-    assert _recover_status(_agy_pay(nm_slot, nmb), nm_ws, nm_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(_agy_pay(nm_slot, nmb), nm_ws, nm_slot) == REC_OK
     cnm_slot = f'{SLOT}-r48-cdx-nm'
     cnm_tr = _cdx_boot(tmp_path, cnm_slot, 'rollout-r48-cnm.jsonl', t0_iso)
     _append(cnm_tr, *_cdx_head(cnm_slot, 't-cnm'), _cdx_mcp(cnm_slot, 't-cnm', 'identity', {'name': 'X', 'force_new': 'true'}, _jd({'success': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b, 'identity_status': 'created'}), ts=t1_iso), _cdx_cmd('cnm-1', _pyt('after_name_mint'), cnm_slot, t3_iso, turn_id='t-cnm'))
@@ -3753,9 +3762,9 @@ def test_hook_slot_collision_denial_and_repo_root_cache_guards(tmp_path: Path, m
     cdir = tmp_path / '.unitares' / to.CURSOR_DIRNAME
     cdir.mkdir(parents=True, exist_ok=True)
     stale_cur = cdir / f"cursor-{'01234567' * 4}.json"
-    stale_cur.write_text('{}', encoding='utf-8')
+    _wt(stale_cur, '{}')
     stale_lk = cdir / '.disabled-shard-a.lock'
-    stale_lk.write_text('', encoding='utf-8')
+    _wt(stale_lk, '')
     old_ct = _time.time() - (to.CURSOR_RETENTION_S + 600.0)
     os.utime(stale_cur, (old_ct, old_ct))
     os.utime(stale_lk, (old_ct, old_ct))
@@ -3787,7 +3796,7 @@ def test_bare_bind_session_and_owner_scoped_cache_lookup(tmp_path: Path, monkeyp
     tfp_sb = she._compute_agy_turn_fp_from_lines(sbt.read_bytes().splitlines(), truncated_at_start=False, transcript_path=str(sbt))
     _rec_inj(sb_slot, 'sy-rej', turn_fp=tfp_sb)
     _append(sbt, _agy_plan(2, _agy_tc(AGY_ID, {'client_session_id': CSID, 'resume': True}, 'id-reconf'), _agy_tc(AGY_SYNC, {}, 'sy-rej')), _agy_gen(3, {'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'identity_assurance': {'tier': 'strong', 'caller_proven': True}}, t1_iso), _agy_gen(4, {'success': False, 'resume_failed': True, 'error': 'session_resolve_miss'}, t2_iso))
-    assert _recover_status(_agy_pay(sb_slot, sbb), sb_ws, sb_slot) == she._RECOVER_COMMITTED
+    assert _recover_status(_agy_pay(sb_slot, sbb), sb_ws, sb_slot) == REC_OK
     nxt_sy = _agy_tc_pay(sb_slot, sbb, AGY_SYNC, {}, 'sy-next')
     assert 'overwrite' not in _decide_agy(nxt_sy)
     conc_slot = 'session_conc'
@@ -3807,7 +3816,7 @@ def test_bare_bind_session_and_owner_scoped_cache_lookup(tmp_path: Path, monkeyp
     assert _run_to(rw_payload, rw_slot, 'agy', tmp_path, posts=rw_posts) == 'skip_nothing_new'
     row_b = [_agy_user(1, 'rw'), _agy_run_step(2, _pyt('rw_b')), _agy_out_step(3, t1_iso)]
     assert len('\n'.join((_jd(x) for x in row_b)) + '\n') == len('\n'.join((_jd(x) for x in row_a)) + '\n')
-    rwt.write_text('\n'.join((_jd(x) for x in row_b)) + '\n', encoding='utf-8')
+    _wt(rwt, '\n'.join((_jd(x) for x in row_b)) + '\n')
     assert _run_to(rw_payload, rw_slot, 'agy', tmp_path, posts=rw_posts) == 'sent'
     assert _targets(rw_posts) == [['tests/test_rw_a.py'], ['tests/test_rw_b.py']]
     ht_slot = f'{SLOT}-r49-hist-tf'
@@ -3815,9 +3824,9 @@ def test_bare_bind_session_and_owner_scoped_cache_lookup(tmp_path: Path, monkeyp
     ht_tr = _cdx_tr(tmp_path, 'rollout-r49-ht.jsonl')
     _append(ht_tr, *_cdx_head(ht_slot, 't-ht1'), _cdx_mcp(ht_slot, 't-ht1', 'bind_session', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'bound': True}), ts=t0_iso), _cdx_mcp(ht_slot, 't-ht1', 'start_session', _fn(), _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t1_iso))
     ht_posts: list[dict] = []
-    assert _run_to(_cdx_pay(ht_slot, ht_tr), ht_slot, 'codex', tmp_path, posts=ht_posts) == 'skip_nothing_new'
+    assert _run_cdx(ht_tr, ht_slot, tmp_path, posts=ht_posts) == 'skip_nothing_new'
     _append(ht_tr, _cdx_start('t-ht2'), _cdx_cmd('ht-c2', _pyt('post_resume_ok'), ht_slot, t4_iso, turn_id='t-ht2'))
-    assert _run_to(_cdx_pay(ht_slot, ht_tr), ht_slot, 'codex', tmp_path, posts=ht_posts) == 'sent'
+    assert _run_cdx(ht_tr, ht_slot, tmp_path, posts=ht_posts) == 'sent'
     assert _targets(ht_posts) == [['tests/test_post_resume_ok.py']]
     ph_scope = 'codex:r49:phantom'
     assert _classify(_pyt('ph'), tmp_path, output='1 failed in 0.1s\n', exit_code='1', slot=ph_scope, cwd='/workspace', now=100.0)['emit'] == 'test_failed'
@@ -3840,20 +3849,20 @@ def test_harness_backstop_mint_cutoff_across_turns(tmp_path: Path, monkeypatch: 
     uuid_b = 'bbbbbbbb-5050-4050-8050-505050505050'
     csid_b = 'agent-b5050'
     hb_c_slot = f'{SLOT}-r50-hb-codex'
-    _seed(tmp_path, hb_c_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, hb_c_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     hb_c_tr = _cdx_tr(tmp_path, 'rollout-r50-hbc.jsonl')
     _append(hb_c_tr, *_cdx_head(hb_c_slot, 't-hb1'), _cdx_mcp(hb_c_slot, 't-hb1', 'start_session', _fn(), _jd(_ok_bind(is_new=True)), ts=t0_iso), _cdx_start('t-hb2'), _cdx_mcp(hb_c_slot, 't-hb2', 'sync_state', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'client_session_id': CSID, 'verdict': 'proceed'}), ts=t1_iso), _cdx_cmd('hbc-t2', _pyt('prior_u_turn2'), hb_c_slot, t2_iso, turn_id='t-hb2'))
     hbc_posts: list[dict] = []
-    assert _run_to(_cdx_pay(hb_c_slot, hb_c_tr), hb_c_slot, 'codex', tmp_path, posts=hbc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_cdx(hb_c_tr, hb_c_slot, tmp_path, posts=hbc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     _append(hb_c_tr, _cdx_start('t-hb3'), _cdx_cmd('hbc-t3', _pyt('new_v_turn3'), hb_c_slot, t4_iso, turn_id='t-hb3'))
-    assert _run_to(_cdx_pay(hb_c_slot, hb_c_tr), hb_c_slot, 'codex', tmp_path, posts=hbc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
+    assert _run_cdx(hb_c_tr, hb_c_slot, tmp_path, posts=hbc_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'sent'
     assert [(p['agent_uuid'], p['detail']['targets'], p['detail']['evidence_channel']) for p in hbc_posts] == [(uuid_b, ['tests/test_new_v_turn3.py'], 'host_transcript')]
     hb_a_slot = f'{SLOT}-r50-hb-agy'
-    _seed(tmp_path, hb_a_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, hb_a_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     hbab, hbat = _agy_tr(tmp_path, monkeypatch, hb_a_slot)
     _append(hbat, _agy_user(1, 't1'), *_agy_cg(2, AGY_START, _fn(), 'm1', _ok_bind(is_new=True), t0_iso), _agy_user(4, 't2'), *_agy_io(5, _pyt('agy_u_turn2'), 'c-u', t2_iso))
     hba_posts: list[dict] = []
-    assert _run_to(_agy_ws(hb_a_slot, hbab), hb_a_slot, 'agy', tmp_path, posts=hba_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_agy(hbab, hb_a_slot, tmp_path, posts=hba_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     pg_slot = f'{SLOT}-r50-pg-cut'
     pg_tr = _cdx_tr(tmp_path, 'rollout-r50-pg.jsonl')
     pg_cmd = _cdx_cmd('pg-c1', _pyt('pg_foreign'), pg_slot, t2_iso, turn_id='t-pg1')
@@ -3891,7 +3900,7 @@ def test_harness_backstop_mint_cutoff_across_turns(tmp_path: Path, monkeypatch: 
     assert _run_to(rot_pay, rot_slot, 'agy', tmp_path, posts=rot_posts) == 'sent'
     assert len(rot_posts) == 2
     rot_tmp0 = rott.parent / 'transcript.jsonl.rot0'
-    rot_tmp0.write_text(rott.read_text(encoding='utf-8'), encoding='utf-8')
+    _wt(rot_tmp0, _rt(rott))
     os.chmod(rot_tmp0, 384)
     rot_tmp0.replace(rott)
     assert _run_to(rot_pay, rot_slot, 'agy', tmp_path, posts=rot_posts) == 'skip_nothing_new'
@@ -3899,9 +3908,9 @@ def test_harness_backstop_mint_cutoff_across_turns(tmp_path: Path, monkeypatch: 
     id_pl = {'type': 'PLANNER_RESPONSE', 'tool_calls': [_agy_tc('run_command', _cmd_args(_pyt('id_rot')), 'dup-id')]}
     _append(rott, {**id_pl, 'step_index': 6}, _agy_out_step(7, t1_iso))
     assert _run_to(rot_pay, rot_slot, 'agy', tmp_path, posts=rot_posts) == 'sent'
-    saved_lines = rott.read_text(encoding='utf-8')
+    saved_lines = _rt(rott)
     rot_tmp = rott.parent / 'transcript.jsonl.rot'
-    rot_tmp.write_text(saved_lines, encoding='utf-8')
+    _wt(rot_tmp, saved_lines)
     os.chmod(rot_tmp, 384)
     rot_tmp.replace(rott)
     _append(rott, {**id_pl, 'step_index': 8}, _agy_out_step(9, t2_iso))
@@ -3943,7 +3952,7 @@ def test_nested_kwargs_proof_conflict_detection_across_hosts(tmp_path: Path, mon
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2048)
     _rec_inj(st_slot, 'call_1', turn_fp='tfp-turn-1', last_step=2)
     _append(stt, _agy_user(1, 't2'), {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'y' * 4096}, *_agy_cg(10, AGY_SYNC, {}, 'call_1', _dead_bind(), t1_iso))
-    assert _recover_status(_agy_pay(st_slot, stb), st_ws, st_slot) != she._RECOVER_COMMITTED
+    assert _recover_status(_agy_pay(st_slot, stb), st_ws, st_slot) != REC_OK
     st_cached = _read_json(_ucache(tmp_path, st_slot))
     assert st_cached.get('prior_process') is not True
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2 * 1024 * 1024)
@@ -3954,10 +3963,10 @@ def test_nested_kwargs_proof_conflict_detection_across_hosts(tmp_path: Path, mon
     rows_orig = [*_cdx_head(crw_slot, 't-crw1'), pad_a, crw_c1]
     _append(crw_tr, *rows_orig)
     crw_posts: list[dict] = []
-    assert _run_to(_cdx_pay(crw_slot, crw_tr), crw_slot, 'codex', tmp_path, posts=crw_posts) == 'sent'
+    assert _run_cdx(crw_tr, crw_slot, tmp_path, posts=crw_posts) == 'sent'
     rows_rw = [*_cdx_head(crw_slot, 't-crw1'), _cdx_mcp(crw_slot, 't-crw1', 'start_session', _fn(), _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t1_iso), crw_c1, _cdx_cmd('crw-2', _pyt('crw_b'), crw_slot, t2_iso, turn_id='t-crw1')]
-    crw_tr.write_text('\n'.join((_jd(x) for x in rows_rw)) + '\n', encoding='utf-8')
-    assert _run_to(_cdx_pay(crw_slot, crw_tr), crw_slot, 'codex', tmp_path, posts=crw_posts) == 'skip_nothing_new'
+    _wt(crw_tr, '\n'.join((_jd(x) for x in rows_rw)) + '\n')
+    assert _run_cdx(crw_tr, crw_slot, tmp_path, posts=crw_posts) == 'skip_nothing_new'
     assert _targets(crw_posts) == [['tests/test_crw_a.py']]
     eq_raw = 'session.5151'
     eq_san = 'session_5151'
@@ -3976,12 +3985,12 @@ def test_nested_kwargs_proof_conflict_detection_across_hosts(tmp_path: Path, mon
     sp_ws = _mkdir(tmp_path / 'sp_ws')
     spb, spt = _agy_tr(tmp_path, monkeypatch, sp_slot)
     _append(spt, _agy_user(1, 'sp'), _agy_call_step(2, AGY_ID, {'name': 'NewName'}, 'id-nm'), _agy_gen(3, f"The tool's output was truncated due to being too long. You can find the full output in a file at file://{spb}/.system_generated/steps/99/output.txt."), *_agy_io(4, _pyt('after_spilled_name'), 'c-sp', t1_iso))
-    assert _recover_status(_agy_pay(sp_slot, spb), sp_ws, sp_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(_agy_pay(sp_slot, spb), sp_ws, sp_slot) == REC_INC
     _seed(tmp_path, sp_slot)
     sp_posts: list[dict] = []
-    assert _run_to(_agy_ws(sp_slot, spb), sp_slot, 'agy', tmp_path, posts=sp_posts) == 'skip_nothing_new'
+    assert _run_agy(spb, sp_slot, tmp_path, posts=sp_posts) == 'skip_nothing_new'
     tk_slot = 'takeover_51'
-    _seed(tmp_path, tk_slot, extra={'host_session_id': 'takeover.51', 'prior_process': True, 'prior_process_reason': 'server_rejected', 'onboard_origin': 'harness_backstop', 'cache_bound_at': t0_iso})
+    _seed(tmp_path, tk_slot, extra={'host_session_id': 'takeover.51', 'prior_process': True, 'prior_process_reason': SRV_REJ, 'onboard_origin': HB_ORIG, 'cache_bound_at': t0_iso})
     subprocess.run([sys.executable, str(repo_root / 'scripts' / 'session_cache.py'), 'set', 'session', '--workspace', str(tmp_path), '--slot', tk_slot, '--merge', '--stamp'], input=_jd({'uuid': uuid_b, 'client_session_id': csid_b, 'host_session_id': 'takeover+51', 'slot': tk_slot, 'schema_version': 2, 'continuity_token': ''}), text=True, check=True)
     tk_after = _read_json(_ucache(tmp_path, tk_slot))
     assert tk_after.get('prior_process') is not True and 'onboard_origin' not in tk_after and (tk_after['host_session_id'] == 'takeover+51')
@@ -4006,7 +4015,7 @@ def test_legacy_slotless_cache_and_punctuation_slot_isolation(tmp_path: Path, mo
     assert _run_to(_agy_ws(c_dot, dotb), c_und, 'agy', tmp_path) == 'skip_disabled'
     monkeypatch.setenv('UNITARES_TEST_OUTCOMES', 'on')
     _seed(tmp_path, c_und, uuid=uuid_b, csid=csid_b, extra={'host_session_id': c_und})
-    assert _run_to(_agy_ws(c_und, undb), c_und, 'agy', tmp_path, sender=lambda *_a: 'ok', agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_agy(undb, c_und, tmp_path, sender=lambda *_a: 'ok', agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     _seed(tmp_path, c_und, extra={'host_session_id': c_dot})
     dot_posts: list[dict] = []
     assert _run_to(_agy_ws(c_dot, dotb), c_und, 'agy', tmp_path, posts=dot_posts) == 'skip_nothing_new'
@@ -4015,15 +4024,15 @@ def test_legacy_slotless_cache_and_punctuation_slot_isolation(tmp_path: Path, mo
     rnb, rnt = _agy_tr(tmp_path, monkeypatch, rn_slot)
     _seed(tmp_path, rn_slot)
     _append(rnt, _agy_user(1, 'rn'), _agy_call_step(2, AGY_ID, {'name': 'NewName'}, 'idn'), _agy_gen(3, '', status='RUNNING'), *_agy_io(4, _pyt('after_running_name'), 'crn', t1_iso))
-    assert she._inspect_current_turn_agy_onboards_internal(_agy_pay(rn_slot, rnb)).corrupt_or_gapped is True
+    assert _insp_agy(_agy_pay(rn_slot, rnb)).corrupt_or_gapped is True
     rn_posts: list[dict] = []
-    assert _run_to(_agy_ws(rn_slot, rnb), rn_slot, 'agy', tmp_path, posts=rn_posts) == 'skip_nothing_new'
+    assert _run_agy(rnb, rn_slot, tmp_path, posts=rn_posts) == 'skip_nothing_new'
     assert rn_posts == []
     kw2_slot = f'{SLOT}-r52-kw2-sub'
     kw2_tr = _cdx_boot(tmp_path, kw2_slot, 'rollout-r52-kw2.jsonl')
     _append(kw2_tr, *_cdx_head(kw2_slot, 't-kw2'), _cdx_mcp(kw2_slot, 't-kw2', 'start_session', {'kwargs': {'kwargs': _fn(reason='subagent')}}, _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t1_iso), _cdx_cmd('kw2-c', _pyt('after_kw2_sub'), kw2_slot, t2_iso, turn_id='t-kw2'))
     kw2_posts: list[dict] = []
-    assert _run_to(_cdx_pay(kw2_slot, kw2_tr), kw2_slot, 'codex', tmp_path, posts=kw2_posts) == 'sent'
+    assert _run_cdx(kw2_tr, kw2_slot, tmp_path, posts=kw2_posts) == 'sent'
     assert _targets(kw2_posts) == [['tests/test_after_kw2_sub.py']]
     rt_slot = f'{SLOT}-r52-retry-intx'
     rtb, rtt = _agy_tr(tmp_path, monkeypatch, rt_slot)
@@ -4042,17 +4051,14 @@ def test_legacy_slotless_cache_and_punctuation_slot_isolation(tmp_path: Path, mo
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'empty-xdg'))
     cfg_sec = tmp_path / '.config' / 'cirwel' / 'secrets.env'
     cfg_sec.parent.mkdir(parents=True, exist_ok=True)
-    cfg_sec.write_text('UNITARES_OPERATOR_TOKEN=cfg-fallback-tok\n', encoding='utf-8')
+    _wt(cfg_sec, 'UNITARES_OPERATOR_TOKEN=cfg-fallback-tok\n')
     os.chmod(cfg_sec, 384)
     assert to.resolve_operator_token(tmp_path) == 'cfg-fallback-tok'
 def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import time as _time
     _env(tmp_path, monkeypatch, pid=True)
     monkeypatch.chdir(tmp_path)
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 45)
-    t2_iso = _iso_ago(now_dt, 30)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 45, 30)
     t3_iso = _iso_ago(now_dt, 15)
     t4_iso = _iso_ago(now_dt, 5)
     uuid_b = 'bbbbbbbb-5353-4353-8353-535353535353'
@@ -4067,7 +4073,7 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
         h_gw_tok = {'session_id': gw_slot, 'tool_name': CDX_USE, 'tool_input': {'tool_name': 'sync_state', 'continuity_token': 'tok-foreign', 'arguments': {}}}
         assert gci._decide(h_name, h_gw_tok, _jd(h_gw_tok))['hookSpecificOutput']['permissionDecision'] == 'deny'
     fg_slot = f'{SLOT}-r53-agy-fgov'
-    _seed(tmp_path, fg_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, fg_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     fgb, fgt = _agy_tr(tmp_path, monkeypatch, fg_slot)
     _append(fgt, _agy_user(1, 't1'), _agy_call_step(2, AGY_SYNC, {'client_session_id': CSID}, 'g1'), _agy_gen(3, {'success': True, 'agent_uuid': UUID, 'verdict': 'proceed'}, t1_iso), *_agy_io(4, _pyt('pre_fgov'), 'c-old', t2_iso))
     fg_pay = _agy_ws_json(fg_slot, fgb)
@@ -4091,10 +4097,10 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
             return 'ok'
         return 'retryable_failure'
     assert _run_to(rw_pay, rw_slot, 'codex', tmp_path, sender=_one_then_fail) == 'partial_failed'
-    rw_cur_st = _read_json(to.cursor_path(tmp_path, rw_slot, 'codex'))
+    rw_cur_st = _read_json(_cpath(tmp_path, rw_slot, 'codex'))
     assert rw_cur_st.get('cursor_prefix_sha256')
     rw_rows_forged = [*_cdx_head(rw_slot, 't-rw'), _cdx_mcp(rw_slot, 't-rw', 'start_session', _fn(), _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t1_iso), rw_c1, rw_c2]
-    rw_tr.write_text('\n'.join((_jd(x) for x in rw_rows_forged)) + '\n', encoding='utf-8')
+    _wt(rw_tr, '\n'.join((_jd(x) for x in rw_rows_forged)) + '\n')
     assert _run_to(rw_pay, rw_slot, 'codex', tmp_path, posts=rw_posts) == 'skip_nothing_new'
     assert _targets(rw_posts) == [['tests/test_rw1.py']]
     leg_san = 'leg_53'
@@ -4104,7 +4110,7 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
     assert sc_proc.returncode == 4 and 'NameError' not in sc_proc.stderr
     legb, legt = _agy_tr(tmp_path, monkeypatch, 'leg+53')
     _append(legt, _agy_user(1, 'hi'), _agy_call_step(2, AGY_START, _fn(), 'lm1'), _agy_gen(3, _ok_bind(uuid_b, csid_b, is_new=True), t1_iso))
-    assert _recover_status(_agy_pay('leg+53', legb), tmp_path, leg_san) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay('leg+53', legb), tmp_path, leg_san) == REC_NO
     assert _read_json(_ucache(tmp_path, leg_san))['uuid'] == UUID
     gw_tx_slot = f'{SLOT}-r53-0664'
     gtxb, gtxt = _agy_tr(tmp_path, monkeypatch, gw_tx_slot)
@@ -4114,12 +4120,12 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
     _write_json(mk_path, {'ts': _time.time() - 3600.0})
     assert she._has_fresh_agy_turn_mint_marker(gw_tx_slot) is False and (not mk_path.exists())
     _write_json(mk_path, {'ts': _time.time()})
-    assert _recover_status(_agy_pay(gw_tx_slot, gtxb), tmp_path, gw_tx_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(_agy_pay(gw_tx_slot, gtxb), tmp_path, gw_tx_slot) == REC_INC
     assert not mk_path.exists()
-    lk_cpath = to.cursor_path(tmp_path, 'r53-lock-slot', 'codex')
+    lk_cpath = _cpath(tmp_path, 'r53-lock-slot', 'codex')
     lk_file = lk_cpath.parent / f'.{lk_cpath.stem}.lck'
     lk_cpath.parent.mkdir(parents=True, exist_ok=True)
-    lk_file.write_text('', encoding='utf-8')
+    _wt(lk_file, '')
     old_40d = _time.time() - 40.0 * 86400.0
     os.utime(lk_file, (old_40d, old_40d))
     with to._state_lock(lk_cpath):
@@ -4141,9 +4147,9 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
     _, pgov_st = _col_cdx_tr(pgov_tr, 'pgov-53', tmp_path, bound=True)
     assert 'secret-raw-csid-53' not in _jd(pgov_st) and pgov_st['pending_codex_gov_calls']['call-pg1']['exp_csid_sha'] == to._csid_sha('secret-raw-csid-53')
     _rec_inj(pr_slot, 'c1')
-    assert she._agy_pretool_inject_path(pr_slot).exists() and to.cursor_path(tmp_path, pr_slot, 'agy').exists()
+    assert she._agy_pretool_inject_path(pr_slot).exists() and _cpath(tmp_path, pr_slot, 'agy').exists()
     subprocess.run([sys.executable, str(repo_root / 'scripts' / 'session_cache.py'), 'clear', 'session', '--workspace', str(tmp_path), '--slot', pr_slot], check=True)
-    assert not she._agy_pretool_inject_path(pr_slot).exists() and (not to.cursor_path(tmp_path, pr_slot, 'agy').exists())
+    assert not she._agy_pretool_inject_path(pr_slot).exists() and (not _cpath(tmp_path, pr_slot, 'agy').exists())
     bd_slot = f'{SLOT}-r53-bdef'
     bd_tr = _cdx_boot(tmp_path, bd_slot, 'rollout-r53-bdef.jsonl')
     _append(bd_tr, *_cdx_head(bd_slot, 't-bd'), _cdx_cmd('bd-1', _pyt('bdef'), bd_slot, t1_iso, turn_id='t-bd'))
@@ -4154,21 +4160,18 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path: Path,
 def test_codex_pre_cutoff_clear_and_non_eviction_positive_untaint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _env(tmp_path, monkeypatch, pid=True)
     monkeypatch.chdir(tmp_path)
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 45)
-    t2_iso = _iso_ago(now_dt, 30)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 45, 30)
     t3_iso = _iso_ago(now_dt, 15)
     t4_iso = _iso_ago(now_dt, 5)
     uuid_b = 'bbbbbbbb-5454-4454-8454-545454545454'
     csid_b = 'agent-b5454'
     repo_root = Path(__file__).resolve().parents[1]
     c1_slot = f'{SLOT}-r54-cdx-fgov'
-    _seed(tmp_path, c1_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': 'harness_backstop'})
+    _seed(tmp_path, c1_slot, None, uuid=uuid_b, csid=csid_b, extra={'cache_bound_at': t3_iso, 'onboard_origin': HB_ORIG})
     c1_tr = _cdx_tr(tmp_path, 'rollout-r54-c1.jsonl')
     _append(c1_tr, *_cdx_head(c1_slot, 't-c1'), _cdx_cmd('c1-pre', _pyt('before_fgov'), c1_slot, t1_iso, turn_id='t-c1'), _cdx_mcp(c1_slot, 't-c1', 'sync_state', {'client_session_id': CSID}, _jd({'success': True, 'agent_uuid': UUID, 'verdict': 'proceed'}), ts=t2_iso))
     c1_posts: list[dict] = []
-    assert _run_to(_cdx_pay(c1_slot, c1_tr), c1_slot, 'codex', tmp_path, posts=c1_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
+    assert _run_cdx(c1_tr, c1_slot, tmp_path, posts=c1_posts, agent_uuid=uuid_b, client_session_id=csid_b) == 'skip_nothing_new'
     assert c1_posts == []
     diag_txt = f'start_session failed with DB timeout; example payload: {{"agent_uuid": "{uuid_b}", "client_session_id": "{csid_b}"}}'
     assert _parse_ob(diag_txt) is None and to._parse_valid_binding_json_lines(diag_txt) is None
@@ -4177,9 +4180,9 @@ def test_codex_pre_cutoff_clear_and_non_eviction_positive_untaint(tmp_path: Path
     other_slot = 'other-slot-54'
     _seed(tmp_path, other_slot)
     _rec_inj(other_slot, 'o1')
-    other_cur = to.cursor_path(tmp_path, other_slot, 'codex')
+    other_cur = _cpath(tmp_path, other_slot, 'codex')
     other_cur.parent.mkdir(parents=True, exist_ok=True)
-    other_cur.write_text('{}', encoding='utf-8')
+    _wt(other_cur, '{}')
     ws_54 = tmp_path / 'ws54'
     (ws_54 / '.unitares').mkdir(parents=True, exist_ok=True)
     _write_json(ws_54 / '.unitares' / 'session-one_slot.json', {'host_session_id': other_slot})
@@ -4190,7 +4193,7 @@ def test_codex_pre_cutoff_clear_and_non_eviction_positive_untaint(tmp_path: Path
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2048)
     _rec_inj(ro_slot, 'sy-ro', turn_fp='tfp-orig', last_step=3)
     _append(rot, _agy_user(1, 'go'), {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'x' * 4096}, _agy_gen(3, 'ok'), *_agy_cg(4, AGY_SYNC, {}, 'sy-ro', _dead_bind(), t1_iso))
-    ro_info = she._inspect_current_turn_agy_onboards_internal(_agy_pay(ro_slot, rob))
+    ro_info = _insp_agy(_agy_pay(ro_slot, rob))
     assert ro_info.refusal_steps and ro_info.refusal_steps[0]['observed_injected_csid'] == CSID
     monkeypatch.setattr(she, '_AGY_TRANSCRIPT_TAIL_BYTES', 2 * 1024 * 1024)
     for ao_cmd in ('pytest -o addopts=--collect-only tests/', 'pytest -o=addopts=--collect-only tests/', "pytest --override-ini addopts='--junitxml=tests/test_out.py' tests/"):
@@ -4203,7 +4206,7 @@ def test_codex_pre_cutoff_clear_and_non_eviction_positive_untaint(tmp_path: Path
     ho_c_mid = _cdx_cmd('ho-mid', _pyt('while_tainted'), ho_slot, t2_iso, turn_id='t-ho')
     _append(ho_tr, *_cdx_head(ho_slot, 't-ho'), _cdx_mcp(ho_slot, 't-ho', 'start_session', _fn(UUID, 'explicit'), _jd(_ok_bind(uuid_b, csid_b, is_new=True)), ts=t1_iso), ho_c_mid, _cdx_mcp(ho_slot, 't-ho', 'sync_state', {}, _jd({'success': True, 'agent_uuid': UUID, 'verdict': 'proceed'}), ts=t3_iso), _cdx_cmd('ho-aft', _pyt('after_untaint'), ho_slot, t4_iso, turn_id='t-ho'))
     ho_posts: list[dict] = []
-    assert _run_to(_cdx_pay(ho_slot, ho_tr), ho_slot, 'codex', tmp_path, posts=ho_posts) == 'sent'
+    assert _run_cdx(ho_tr, ho_slot, tmp_path, posts=ho_posts) == 'sent'
     assert _targets(ho_posts) == [['tests/test_after_untaint.py']]
     assert '"kind": "foreign_tainted"' in (to._analysis_dir(tmp_path) / 'outcome-tracker-withheld.jsonl').read_text(encoding='utf-8')
     pid_tr = _cdx_tr(tmp_path, 'rollout-r54-pid.jsonl')
@@ -4218,10 +4221,7 @@ def test_conflicting_vendor_ids_blank_kwargs_and_prose_json_rejection(tmp_path: 
     from _session_lookup import load_usable_session_for_hook
     _env(tmp_path, monkeypatch, pid=True)
     monkeypatch.chdir(tmp_path)
-    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-    t0_iso = _iso_ago(now_dt, 60)
-    t1_iso = _iso_ago(now_dt, 40)
-    t2_iso = _iso_ago(now_dt, 20)
+    now_dt, t0_iso, t1_iso, t2_iso = _times(60, 40, 20)
     t3_iso = _iso_ago(now_dt, 5)
     uuid_b = 'bbbbbbbb-5555-4555-8555-555555555555'
     csid_b = 'agent-b5555'
@@ -4232,7 +4232,7 @@ def test_conflicting_vendor_ids_blank_kwargs_and_prose_json_rejection(tmp_path: 
     kw_slot = f'{SLOT}-r55-cdx-kw'
     kw_tr = _cdx_boot(tmp_path, kw_slot, 'rollout-r55-kw.jsonl')
     _append(kw_tr, *_cdx_head(kw_slot, 't-kw55'), _cdx_mcp(kw_slot, 't-kw55', 'bind_session', {'client_session_id': csid_b, 'kwargs': ''}, _jd({'success': True, 'bound': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b}), ts=t1_iso), _cdx_cmd('kw55-c', _pyt('after_kw_bs'), kw_slot, t2_iso, turn_id='t-kw55'))
-    assert _run_to(_cdx_pay(kw_slot, kw_tr), kw_slot, 'codex', tmp_path, sender=lambda *_a: 'ok') == 'skip_nothing_new'
+    assert _run_cdx(kw_tr, kw_slot, tmp_path, sender=lambda *_a: 'ok') == 'skip_nothing_new'
     gw_slot = f'{SLOT}-r55-gw'
     gwb, gwt = _agy_boot(tmp_path, monkeypatch, gw_slot, t0_iso)
     _append(gwt, _agy_user(1, 'gw'))
@@ -4244,7 +4244,7 @@ def test_conflicting_vendor_ids_blank_kwargs_and_prose_json_rejection(tmp_path: 
     unb_ws = _mkdir(tmp_path / 'unb55_ws')
     unbb, unbt = _agy_tr(tmp_path, monkeypatch, unb_slot)
     _append(unbt, _agy_user(1, 'who'), _agy_call_step(2, AGY_USE, {'tool_name': 'identity', 'agent_uuid': uuid_b, 'arguments': {}}, 'ug1'), _agy_gen(3, {'success': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b, 'identity_assurance': {'tier': 'strong', 'caller_proven': True}}, t1_iso))
-    assert _recover_status(_agy_pay(unb_slot, unbb), unb_ws, unb_slot) == she._RECOVER_NONE
+    assert _recover_status(_agy_pay(unb_slot, unbb), unb_ws, unb_slot) == REC_NO
     assert to._is_codex_readonly_identity_lookup('use_tool', {'tool_name': 'identity', 'agent_uuid': uuid_b, 'arguments': {}}, server_hint=GOV_SRV) is True
     st_slot = f'{SLOT}-r55-run-next'
     stb, stt = _agy_boot(tmp_path, monkeypatch, st_slot)
@@ -4255,18 +4255,18 @@ def test_conflicting_vendor_ids_blank_kwargs_and_prose_json_rejection(tmp_path: 
     st_posts = _run_sent(st_pay, st_slot, 'agy', tmp_path)
     assert _targets(st_posts) == [['tests/test_next_turn_ok.py']]
     _rec_inj('review_demo', 'rd1')
-    rd_cur = to.cursor_path(tmp_path, 'review_demo', 'agy')
+    rd_cur = _cpath(tmp_path, 'review_demo', 'agy')
     rd_cur.parent.mkdir(parents=True, exist_ok=True)
-    rd_cur.write_text('{}', encoding='utf-8')
-    dot_cur = to.cursor_path(tmp_path, 'review.demo', 'agy')
-    dot_cur.write_text('{}', encoding='utf-8')
+    _wt(rd_cur, '{}')
+    dot_cur = _cpath(tmp_path, 'review.demo', 'agy')
+    _wt(dot_cur, '{}')
     subprocess.run([sys.executable, str(repo_root / 'scripts' / 'session_cache.py'), 'clear', 'session', '--workspace', str(tmp_path), '--slot', 'review.demo'], check=True)
     assert not dot_cur.exists() and rd_cur.exists() and she._agy_pretool_inject_path('review_demo').exists()
     nb_slot = f'{SLOT}-r55-nonbind'
     nb_tr = _cdx_boot(tmp_path, nb_slot, 'rollout-r55-nb.jsonl')
     _append(nb_tr, *_cdx_head(nb_slot, 't-nb55'), _cdx_mcp(nb_slot, 't-nb55', 'bind_session', {'client_session_id': csid_b}, _jd({'success': True, 'archived': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b}), ts=t1_iso), _cdx_cmd('nb55-c', _pyt('after_arch_bs'), nb_slot, t3_iso, turn_id='t-nb55'))
     nb_posts: list[dict] = []
-    assert _run_to(_cdx_pay(nb_slot, nb_tr), nb_slot, 'codex', tmp_path, posts=nb_posts) == 'sent' and _targets(nb_posts) == [['tests/test_after_arch_bs.py']]
+    assert _run_cdx(nb_tr, nb_slot, tmp_path, posts=nb_posts) == 'sent' and _targets(nb_posts) == [['tests/test_after_arch_bs.py']]
 def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import _session_lookup as sl
     _env(tmp_path, monkeypatch, pid=True)
@@ -4278,8 +4278,8 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     _append(gw_tr, _agy_user(0, 'hi'), *_agy_cg(1, AGY_START, {'force_new': True}, 'c-gw', _ok_bind(is_new=True), t1_iso))
     os.chmod(gw_tr, 436)
     gw_pay = _agy_pay(gw_slot, gw_brain, [tmp_path])
-    assert _recover_status(gw_pay, tmp_path, gw_slot) == she._RECOVER_INCONCLUSIVE
-    assert _recover_status(gw_pay, tmp_path, gw_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(gw_pay, tmp_path, gw_slot) == REC_INC
+    assert _recover_status(gw_pay, tmp_path, gw_slot) == REC_INC
     start_calls: list[dict] = []
 
     class _BackstopProbeHandler(http.server.BaseHTTPRequestHandler):
@@ -4321,13 +4321,13 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     out_dir.mkdir(mode=448, parents=True, exist_ok=True)
     os.chmod(out_dir, 448)
     stale_cur_tmp = out_dir / f".cursor-{'99aa11bb' * 4}.json.123.456.tmp"
-    stale_cur_tmp.write_text('partial', encoding='utf-8')
+    _wt(stale_cur_tmp, 'partial')
     unrelated_tmp = out_dir / 'tmp99aa11bb.tmp'
-    unrelated_tmp.write_text('foreign-app', encoding='utf-8')
+    _wt(unrelated_tmp, 'foreign-app')
     user_cur_cfg = out_dir / 'cursor-settings.json'
-    user_cur_cfg.write_text('{}', encoding='utf-8')
+    _wt(user_cur_cfg, '{}')
     user_cur_tmp = out_dir / '.cursor-custom.tmp'
-    user_cur_tmp.write_text('keep', encoding='utf-8')
+    _wt(user_cur_tmp, 'keep')
     old_ts = time.time() - (to.CURSOR_RETENTION_S + 7200)
     for p_old in (stale_cur_tmp, unrelated_tmp, user_cur_cfg, user_cur_tmp):
         os.utime(p_old, (old_ts, old_ts))
@@ -4338,10 +4338,10 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     ri_tr = _cdx_boot(tmp_path, ri_slot, 'rollout-r56-ri.jsonl', t0_iso)
     _append(ri_tr, *_cdx_head(ri_slot, 't-ri', tmp_path, ts=t0_iso), _cdx_cmd('c-ri-ok', _pyt('ri_ok'), ri_slot, t0_iso, turn_id='t-ri'))
     assert _targets(_run_cdx_sent(ri_tr, ri_slot, tmp_path)) == [['tests/test_ri_ok.py']]
-    _append(ri_tr, _cdx_ri(t1_iso, {'type': 'mcp_tool_call', 'call_id': 'call-ri-bind', 'server': GOV_SRV, 'tool': 'bind_session', 'arguments': {'client_session_id': csid_b}}), _cdx_ri(t2_iso, {'type': 'mcp_tool_call_output', 'call_id': 'call-ri-bind', 'output': _jd({'bound': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b})}), _cdx_cmd('c-ri-after', _pyt('ri_foreign'), ri_slot, t3_iso, turn_id='t-ri'))
+    _append(ri_tr, _cdx_ri_call(t1_iso, 'call-ri-bind', 'bind_session', {'client_session_id': csid_b}), _cdx_ri_out(t2_iso, 'call-ri-bind', {'bound': True, 'agent_uuid': uuid_b, 'client_session_id': csid_b}), _cdx_cmd('c-ri-after', _pyt('ri_foreign'), ri_slot, t3_iso, turn_id='t-ri'))
     ri_posts: list[dict] = []
-    assert _run_to(_cdx_pay(ri_slot, ri_tr), ri_slot, 'codex', tmp_path, posts=ri_posts) == 'skip_nothing_new'
-    assert ri_posts == [] and _read_json(to.cursor_path(tmp_path, ri_slot, 'codex'))['foreign_tainted'] is True
+    assert _run_cdx(ri_tr, ri_slot, tmp_path, posts=ri_posts) == 'skip_nothing_new'
+    assert ri_posts == [] and _read_json(_cpath(tmp_path, ri_slot, 'codex'))['foreign_tainted'] is True
     leg_ws = tmp_path / 'leg_ws'
     for base_d in (tmp_path / '.unitares', leg_ws / '.unitares'):
         base_d.mkdir(parents=True, exist_ok=True)
@@ -4385,7 +4385,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     with pytest.raises(sb.InvalidCallArgumentsError):
         sb.canonical_inner_tool_name('mcp_other-server_sync_state')
     leg_agy_home = tmp_path / 'agy_leg_home'
-    monkeypatch.setenv('HOME', str(leg_agy_home))
+    _set_home(monkeypatch, leg_agy_home)
     _seed(leg_agy_home, 'session_123', t0_iso)
     for raw_agy_cid in ('session.123', 'session+123', 'session_123'):
         agy_in = {'conversationId': raw_agy_cid, 'toolCall': _agy_tc(AGY_SYNC, {})}
@@ -4398,7 +4398,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
         la_posts: list[dict] = []
         assert _run_to(_agy_pay(raw_agy_cid, lb, [leg_agy_home]), 'session_123', 'agy', leg_agy_home, posts=la_posts) == 'skip_stale_binding'
         assert la_posts == []
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     kw_conflict_data = {'session_id': cdx_slot, 'cwd': str(tmp_path), 'tool_name': CDX_SYNC, 'tool_input': {'client_session_id': CSID, 'kwargs': _jd({'client_session_id': csid_b})}}
     dec_kw_conf = gci._decide('codex', kw_conflict_data, _jd(kw_conflict_data))
     assert dec_kw_conf is not None
@@ -4407,7 +4407,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     _seed(tmp_path, cdx_slot, t0_iso, extra={'host_session_id': cdx_slot})
     assert _decide_agy(agy_gw_conf)['decision'] == 'deny'
     assert she._agy_governance_call_sent_csid({'name': AGY_USE, 'args': {'tool_name': 'sync_state', 'client_session_id': CSID, 'arguments': {'kwargs': _jd({'client_session_id': csid_b})}}}) == (True, '', False)
-    ri_cur_text = to.cursor_path(tmp_path, ri_slot, 'codex').read_text(encoding='utf-8')
+    ri_cur_text = _cpath(tmp_path, ri_slot, 'codex').read_text(encoding='utf-8')
     assert CSID not in ri_cur_text
     assert csid_b not in ri_cur_text
     cov_contradict = _classify('pytest --cov=pkg --cov-fail-under=90 tests/test_cov.py', tmp_path, output='captured stdout:\nFAILED tests/test_inner.py::test_diag - AssertionError\nFAIL Required test coverage of 90% not reached\n===== 1 passed in 0.12s =====\n', exit_code='1')
@@ -4419,12 +4419,12 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     miss_mk.parent.mkdir(parents=True, exist_ok=True)
     _write_json(miss_mk, {'ts': time.time()})
     miss_pay = _agy_pay(miss_slot, tmp_path / 'agy-app' / 'brain' / miss_slot, [tmp_path])
-    assert _recover_status(miss_pay, tmp_path, miss_slot) == she._RECOVER_INCONCLUSIVE
+    assert _recover_status(miss_pay, tmp_path, miss_slot) == REC_INC
     assert not miss_mk.exists()
-    assert _recover_status(miss_pay, tmp_path, miss_slot) == she._RECOVER_NONE
+    assert _recover_status(miss_pay, tmp_path, miss_slot) == REC_NO
     import _slot_from_stdin as sfs
     import onboard_helper as oh
-    monkeypatch.setenv('HOME', str(leg_agy_home))
+    _set_home(monkeypatch, leg_agy_home)
     dual_in = {'conversationId': 'session_123', 'session_id': 'session_123', 'toolCall': _agy_tc(AGY_SYNC, {})}
     dual_s = _jd(dual_in)
     assert sl.load_authoritative_session_for_hook(leg_agy_home, dual_s) == {}
@@ -4432,7 +4432,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     leg_ob = oh.run_onboard(server_url='http://127.0.0.1:9', agent_name='leg-col', model_type='antigravity', workspace=leg_agy_home, slot='session_123', host_harness='antigravity', host_session_id='session.123', post_json=lambda *_x: {'result': _ok_bind(uuid_b, csid_b, is_new=True)})
     assert leg_ob['status'] == 'slot_collision'
     assert _read_json(leg_agy_home / '.unitares' / 'session-session_123.json')['uuid'] == UUID
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     conf_in = _jd({'session_id': 'cf-a', 'conversationId': 'cf-b'})
     assert sfs.slot_from_payload(conf_in) == 'cf-a'
     assert sfs.host_session_id_from_payload(conf_in) == ''
@@ -4451,7 +4451,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
         assert she._agy_governance_call_sent_csid({'name': AGY_USE, 'args': {'tool_name': 'sync_state', 'client_session_id': CSID, 'arguments': {'client_session_id': bad_inner_c}}}) == (True, '', False)
         assert to._codex_governance_call_sent_csid('use_tool', {'tool_name': 'sync_state', 'client_session_id': CSID, 'arguments': {'client_session_id': bad_inner_c}}, server_hint=GOV_SRV) == (True, '', False)
     _append(emp_tr, _agy_user(0, 'hi'), _agy_call_step(1, AGY_USE, {'tool_name': 'sync_state', 'client_session_id': CSID, 'arguments': {'client_session_id': ''}}, 'c-emp'), _agy_gen(2, {'refused': True, 'error_code': 'IDENTITY_REQUIRED'}, t1_iso))
-    assert _recover_status(_agy_pay(emp_slot, emp_brain, [tmp_path]), tmp_path, emp_slot) == she._RECOVER_NONE
+    assert _agy_rec(emp_slot, emp_brain, tmp_path) == REC_NO
     assert _read_json(_ucache(tmp_path, emp_slot)).get('prior_process') is not True
     rw5_slot = 'e5800002-1111-4222-8333-444444444444'
     rw5_tr = _cdx_boot(tmp_path, rw5_slot, 'rollout-r58-prefix.jsonl', t0_iso)
@@ -4461,15 +4461,15 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     rw5_posts: list[dict] = []
     rw5_tr.write_text('\n'.join((_jd(r) for r in (*_cdx_head(rw5_slot, 't1', tmp_path, ts=t0_iso), _cdx_mcp(rw5_slot, 't1', 'start_session', _fn(), _ok_bind(uuid_b, csid_b, is_new=True), ts=t1_iso), _cdx_ev({'type': 'agent_message', 'message': pad_5k}, ts=t1_iso), _cdx_cmd('c-rw5-ok', _pyt('rw5_ok'), rw5_slot, t1_iso, turn_id='t1'), _cdx_cmd('c-rw5', _pyt('rw5'), rw5_slot, t2_iso, turn_id='t1')))) + '\n', encoding='utf-8')
     os.chmod(rw5_tr, 384)
-    assert _run_to(_cdx_pay(rw5_slot, rw5_tr), rw5_slot, 'codex', tmp_path, posts=rw5_posts) == 'skip_nothing_new'
-    assert rw5_posts == [] and _read_json(to.cursor_path(tmp_path, rw5_slot, 'codex'))['foreign_tainted'] is True
+    assert _run_cdx(rw5_tr, rw5_slot, tmp_path, posts=rw5_posts) == 'skip_nothing_new'
+    assert rw5_posts == [] and _read_json(_cpath(tmp_path, rw5_slot, 'codex'))['foreign_tainted'] is True
     mk_dot = she._agy_turn_mint_marker_path('session.123')
     mk_plus = she._agy_turn_mint_marker_path('session+123')
     assert mk_dot != mk_plus
     _write_json(mk_dot, {'ts': time.time()})
     plus_b, plus_t = _agy_tr(tmp_path, monkeypatch, 'session+123')
     _append(plus_t, _agy_user(0, 'no onboard'))
-    assert _recover_status(_agy_pay('session+123', plus_b, [tmp_path]), tmp_path, 'session_123') == she._RECOVER_NONE
+    assert _recover_status(_agy_pay('session+123', plus_b, [tmp_path]), tmp_path, 'session_123') == REC_NO
     assert mk_dot.exists()
     mk_dot.unlink(missing_ok=True)
     import agy_pre_invocation as api
@@ -4494,13 +4494,13 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     cdx_col_tr = _cdx_tr(tmp_path, 'rollout-r59-cdx-col.jsonl')
     _append(cdx_col_tr, *_cdx_head('session_1', 'tc1', tmp_path, ts=t0_iso), _cdx_cmd('cc1', _pyt('cdx_col'), 'session_1', t1_iso, turn_id='tc1'))
     cdx_col_posts: list[dict] = []
-    assert _run_to(_cdx_pay('session_1', cdx_col_tr), 'session_1', 'codex', tmp_path, posts=cdx_col_posts) == 'skip_stale_binding'
+    assert _run_cdx(cdx_col_tr, 'session_1', tmp_path, posts=cdx_col_posts) == 'skip_stale_binding'
     assert cdx_col_posts == []
     mig_home = tmp_path / 'mig_home'
-    monkeypatch.setenv('HOME', str(mig_home))
+    _set_home(monkeypatch, mig_home)
     from _session_cache_io import update_session_cache
     mig_cache = mig_home / '.unitares' / 'session-mig_123.json'
-    update_session_cache(mig_cache, lambda _: {'uuid': UUID, 'client_session_id': CSID, 'slot': 'mig_123', 'onboard_origin': 'harness_backstop', 'schema_version': 2}, home_path=mig_cache)
+    update_session_cache(mig_cache, lambda _: {'uuid': UUID, 'client_session_id': CSID, 'slot': 'mig_123', 'onboard_origin': HB_ORIG, 'schema_version': 2}, home_path=mig_cache)
     assert api.write_pending_notice('mig_123', conversation_id='mig.123') is True
     pre_out = api.handle_pre_invocation(_jd({'conversationId': 'mig.123'}))
     assert 'injectSteps' in pre_out
@@ -4508,7 +4508,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     mig_sync = {'conversationId': 'mig.123', 'toolCall': _agy_tc(AGY_SYNC, {})}
     assert CSID in _jd(_decide_agy(mig_sync))
     assert 'overwrite' not in _decide_agy({'conversationId': 'mig+123', 'toolCall': _agy_tc(AGY_SYNC, {})})
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
     fb_in = _jd({'thread_id': 'thread-only-59'})
     fb_slot = sfs.slot_from_payload(fb_in)
     fb_res = oh.run_onboard(server_url='http://127.0.0.1:9', agent_name='fb-ok', model_type='codex', workspace=tmp_path, slot=fb_slot, host_harness='codex', host_session_id=sfs.host_session_id_from_payload(fb_in), raw_host_session_id=sfs.raw_vendor_session_id_from_payload(fb_in), post_json=lambda *_x: {'result': {'success': True, 'uuid': UUID, 'agent_id': 'fb-ok', 'client_session_id': CSID, 'is_new': True}})
@@ -4530,7 +4530,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
         monkeypatch.setattr(she, '_inspect_current_turn_agy_onboards_internal', real_insp)
     exp_shas = to._recompute_prefix_shas_for_rewinds(_cdx_pay(cap_slot, cap_tr), slot=cap_slot, host='codex', home=tmp_path, offsets={cap_plan['next_state']['offset']}, deadline=time.monotonic() - 1.0)
     assert len(exp_shas.get(cap_plan['next_state']['offset'], '')) == 32
-    assert _run_to(_cdx_pay(cap_slot, cap_tr), cap_slot, 'codex', tmp_path, deadline=time.monotonic() + 0.05) == 'budget_exhausted'
+    assert _run_cdx(cap_tr, cap_slot, tmp_path, deadline=time.monotonic() + 0.05) == 'budget_exhausted'
     unhashed_st = {**cap_plan['next_state'], 'cursor_prefix_sha256': ''}
     cap_tr.write_text('\n'.join((_jd(r) for r in (*_cdx_head(cap_slot, 'tcap', tmp_path, ts=t0_iso), _cdx_cmd('cm-rw', _pyt('cap_rw'), cap_slot, t1_iso, turn_id='tcap')))) + '\n', encoding='utf-8')
     os.chmod(cap_tr, 384)
@@ -4539,7 +4539,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     an_keep_dir = to._analysis_dir(tmp_path)
     an_keep_dir.mkdir(parents=True, exist_ok=True)
     user_led_note = an_keep_dir / 'test-ledger-notes.json'
-    user_led_note.write_text('{}', encoding='utf-8')
+    _wt(user_led_note, '{}')
     os.utime(user_led_note, (old_ts, old_ts))
     to._prune_stale_resolution_ledgers(an_keep_dir, now=time.time())
     assert user_led_note.exists()
@@ -4559,7 +4559,7 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
         assert she._agy_governance_call_sent_csid({'name': AGY_CWS, 'args': {'kwargs': _jd({'client_session_id': bad_kw_c})}}) == (True, '', False)
         assert to._codex_governance_call_sent_csid('check_working_state', {'kwargs': _jd({'client_session_id': bad_kw_c})}, server_hint=GOV_SRV) == (True, '', False)
     _append(kw_b_tr, _agy_user(0, 'go'), _agy_call_step(1, AGY_CWS, {'kwargs': _jd({'client_session_id': ''})}, 'c-kwb'), _agy_gen(2, _dead_bind(), t1_iso))
-    assert _recover_status(_agy_pay(kw_b_slot, kw_b_brain, [tmp_path]), tmp_path, kw_b_slot) == she._RECOVER_NONE
+    assert _agy_rec(kw_b_slot, kw_b_brain, tmp_path) == REC_NO
     assert _read_json(_ucache(tmp_path, kw_b_slot)).get('prior_process') is not True
     con_slot = 'e6000002-1111-4222-8333-444444444444'
     con_brain, con_tr = _agy_tr(tmp_path, monkeypatch, con_slot)
@@ -4567,14 +4567,14 @@ def test_group_writable_two_stops_codex_rebind_and_slot_guards(tmp_path: Path, m
     _append(con_tr, _agy_user(0, 'mint'), *_agy_cg(1, AGY_START, _fn(), 'm-con-1', con_resp, t1_iso))
     con_insp = _insp_agy(_agy_pay(con_slot, con_brain, [tmp_path]))
     assert con_insp.has_contradictory_onboard is True and con_insp.corrupt_or_gapped is True and con_insp.failed_attempts == []
-    assert _recover_status(_agy_pay(con_slot, con_brain, [tmp_path]), tmp_path, con_slot) == she._RECOVER_INCONCLUSIVE
+    assert _agy_rec(con_slot, con_brain, tmp_path) == REC_INC
     assert _decide_agy(_agy_tc_pay(con_slot, con_brain, AGY_START, _fn(), 'm-con-2'))['decision'] == 'deny'
     comp_home = tmp_path / 'comp_notice_home'
-    monkeypatch.setenv('HOME', str(comp_home))
+    _set_home(monkeypatch, comp_home)
     comp_cache = comp_home / '.unitares' / 'session-comp_1.json'
-    update_session_cache(comp_cache, lambda _: {'uuid': UUID, 'client_session_id': CSID, 'slot': 'comp_1', 'onboard_origin': 'harness_backstop', 'schema_version': 2}, home_path=comp_cache)
+    update_session_cache(comp_cache, lambda _: {'uuid': UUID, 'client_session_id': CSID, 'slot': 'comp_1', 'onboard_origin': HB_ORIG, 'schema_version': 2}, home_path=comp_cache)
     assert api.write_pending_notice('comp_1', conversation_id='comp.1') is True
     assert api.write_pending_notice('comp_1', conversation_id='comp+1') is True
     assert sl._has_matching_agy_pending_notice('comp.1', 'comp_1', UUID) is False
     assert api.handle_pre_invocation(_jd({'conversationId': 'comp.1'})) == {}
-    monkeypatch.setenv('HOME', str(tmp_path))
+    _set_home(monkeypatch, tmp_path)
