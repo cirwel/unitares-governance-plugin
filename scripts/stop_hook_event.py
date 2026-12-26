@@ -1939,7 +1939,7 @@ def _is_proven_identity_csid_canonicalization(cand_uuid:str,cand_csid:str,*,serv
         return c_low==p12 or(c_low.startswith(p12+"-")and len(c_low)>len(p12)+1)
     return True
 
-def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[str, str]]:
+def _agy_driver_onboard_call_meta(entry: Mapping[str, Any], *, include_subagents: bool = False) -> dict[int, dict[str, str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
     raw_calls = entry.get("tool_calls")
     if not isinstance(raw_calls, list):
@@ -2041,7 +2041,8 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
         if not matched_tool or tool_args is None:
             continue
         spawn_reason = str(tool_args.get("spawn_reason") or "").strip().casefold()
-        if spawn_reason == "subagent":
+        is_sub_mint = spawn_reason == "subagent"
+        if is_sub_mint and not include_subagents:
             continue
         is_force_new_arg=_coerce_bool_arg(tool_args.get("force_new"))
         has_legacy_resume_arg=bool(matched_tool=="identity" and(_coerce_bool_arg(tool_args.get("resume"))or bool(_strict_str_id(tool_args.get("continuity_token")))or bool(_strict_str_id(tool_args.get("client_session_id")))))
@@ -2064,7 +2065,7 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any]) -> dict[int, dict[st
             "spawn_reason": spawn_reason,
             "requested_csid": requested_csid,
             "call_id": call_id,
-            "bare_identity": "1" if is_bare_identity else "", "legacy_identity_resume": "1" if has_legacy_resume_arg else "", "readonly_lookup": "1" if is_readonly_lookup else "", "uuid_only_lookup": "1" if (is_readonly_lookup and has_uuid_lookup_arg) else "",
+            "bare_identity": "1" if is_bare_identity else "", "legacy_identity_resume": "1" if has_legacy_resume_arg else "", "readonly_lookup": "1" if is_readonly_lookup else "", "uuid_only_lookup": "1" if (is_readonly_lookup and has_uuid_lookup_arg) else "", "subagent_mint": "1" if is_sub_mint else "",
         }
     return matched
 
@@ -3190,9 +3191,20 @@ def _inspect_current_turn_agy_onboards_internal(
     active_csid_cache=""
     active_csid_dirty=False
     has_live_slot_so_far=bool(slot_already_live)
+    turn_subagent_uuids:set[str]=set()
+    turn_subagent_csids:set[str]=set()
+    turn_subagent_csid_shas:set[str]=set()
+    if is_slot_bound_tx and session_id:
+        try:
+            from _session_lookup import load_subagent_proof_csid_map
+            _persisted_sub_map=load_subagent_proof_csid_map(session_id)
+            turn_subagent_csid_shas.update(_persisted_sub_map.keys())
+            turn_subagent_uuids.update(u for u in _persisted_sub_map.values() if u)
+        except Exception:
+            pass
     def _has_binding_pending(pm:Mapping[int,Mapping[str,str]],*,include_named_lookup:bool=True)->bool:
         for m in pm.values():
-            if m.get("uuid_only_lookup")=="1":
+            if m.get("uuid_only_lookup")=="1" or m.get("subagent_mint")=="1":
                 continue
             if not include_named_lookup and m.get("readonly_lookup")=="1":
                 continue
@@ -3213,7 +3225,7 @@ def _inspect_current_turn_agy_onboards_internal(
             batch_planner_step=entry_step_int
             if _has_binding_pending(pending_meta):
                 batch_discontinuity = True
-            pending_meta = _agy_driver_onboard_call_meta(entry)
+            pending_meta = _agy_driver_onboard_call_meta(entry,include_subagents=True)
             raw_calls=entry.get("tool_calls")
             pending_gov_calls={}
             last_batch_call_ids={}
@@ -3314,6 +3326,24 @@ def _inspect_current_turn_agy_onboards_internal(
             if dead_objs and is_slot_bound_tx:
                 refusal_steps.append({"turn_seq":turn_seq,"batch_id":planner_batch_id,"objs":dead_objs,"explicit_sent_csid":explicit_sent_csid,"auto_injects_csid":auto_injects_csid,"observed_injected_csid":observed_injected_csid,"step_at":_extract_agy_step_timestamp_iso(entry),})
             if call_meta is not None:
+                if call_meta.get("subagent_mint")=="1":
+                    if is_trusted_tx and entry.get("status")not in("RUNNING","ERROR")and not entry.get("error"):
+                        _sub_c,_=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid="",allow_bound_identity=False)
+                        if _sub_c is not None and not _sub_c.get("_non_binding"):
+                            _su=_strict_str_id(_sub_c.get("uuid"))
+                            _sc=_strict_str_id(_sub_c.get("client_session_id"))
+                            if _su:
+                                turn_subagent_uuids.add(_su)
+                            if _sc:
+                                turn_subagent_csids.add(_sc)
+                                turn_subagent_csid_shas.add(hashlib.sha256(_sc.encode("utf-8")).hexdigest()[:32])
+                            if is_slot_bound_tx and session_id and _su and _sc:
+                                try:
+                                    from _session_lookup import record_subagent_session_proof
+                                    record_subagent_session_proof(session_id,_sc,_su)
+                                except Exception:
+                                    pass
+                    continue
                 tool_kind=call_meta.get("tool")
                 is_ro_cand=call_meta.get("readonly_lookup")=="1"
                 is_uuid_ro=call_meta.get("uuid_only_lookup")=="1"
@@ -3359,6 +3389,16 @@ def _inspect_current_turn_agy_onboards_internal(
                         candidate is not None and candidate.get("_positive_mint") is True
                     ):
                         candidate=None
+                    if candidate is not None:
+                        _cu_chk=_strict_str_id(candidate.get("uuid"))
+                        _cc_chk=_strict_str_id(candidate.get("client_session_id"))
+                        _rc_chk=_strict_str_id(call_meta.get("requested_csid"))
+                        if (
+                            (_cu_chk and _cu_chk in turn_subagent_uuids)
+                            or (_cc_chk and (_cc_chk in turn_subagent_csids or hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
+                            or (_rc_chk and (_rc_chk in turn_subagent_csids or hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32] in turn_subagent_csid_shas))
+                        ):
+                            candidate=None
                     if candidate is not None:
                         candidate["_trusted_transcript"]=is_trusted_tx
                         candidate["_slot_bound_transcript"]=is_slot_bound_tx

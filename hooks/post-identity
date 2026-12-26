@@ -756,6 +756,41 @@ _creates_new_identity = (
     or (suffix == "identity" and _identity_status == "created")
 )
 
+def _truthy_id_flag(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return False
+
+if suffix == "identity":
+    _id_fn = _truthy_id_flag((_effective_input or {}).get("force_new"))
+    _id_res_arg = (
+        _truthy_id_flag((_effective_input or {}).get("resume"))
+        or bool(str((_effective_input or {}).get("continuity_token") or "").strip())
+        or bool(str((_effective_input or {}).get("client_session_id") or "").strip())
+    )
+    _id_name_arg = bool(str((_effective_input or {}).get("name") or "").strip())
+    _id_uuid_arg = (
+        bool(str((_effective_input or {}).get("agent_uuid") or "").strip())
+        or bool(str((_effective_input or {}).get("uuid") or "").strip())
+    )
+    if not _id_fn and not _id_res_arg:
+        if _id_name_arg and not _id_uuid_arg:
+            if not (_positive_mint or _identity_status == "created"):
+                _skip("readonly_identity_name_lookup_not_cached")
+        elif _id_uuid_arg:
+            if not (
+                _positive_mint
+                or _identity_status in ("created", "resumed")
+                or resp.get("resumed") is True
+                or canonical.get("resumed") is True
+                or _server_proven_identity
+            ):
+                _skip("readonly_identity_lookup_not_cached")
+
 _raw_req_csid = (_effective_input or {}).get("client_session_id")
 if _raw_req_csid not in ("", None) and not isinstance(_raw_req_csid, str):
     _skip("malformed_requested_csid")
@@ -885,7 +920,7 @@ payload = {
 if _raw_vendor_sid:
     payload["host_session_id"] = _raw_vendor_sid
 if _resolved_csid or not (
-    suffix == "bind_session"
+    not _creates_new_identity
     and _cached_uuid
     and str(uuid_val) == _cached_uuid
     and _cached_csid

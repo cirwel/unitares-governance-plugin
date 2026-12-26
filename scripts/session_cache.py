@@ -616,6 +616,7 @@ def cmd_clear(args: argparse.Namespace) -> int:
         owner_guard=_locked_owner_guard if (raw_slot and safe_slot) else None,
     )
     sub_proofs_cleared = True
+    outcomes_cleared = True
     if raw_slot and safe_slot:
         cfg_outcomes=os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
         outcomes_root = (
@@ -652,13 +653,27 @@ def cmd_clear(args: argparse.Namespace) -> int:
             )
         except Exception:
             sub_proofs_cleared = False
-        for host_tag in ("codex","agy"):
-            c_digest=hashlib.sha256(f"{host_tag}:{raw_slot}".encode("utf-8")).hexdigest()[:32]
-            for c_name in (f"cursor-{c_digest}.json",f"cursor-{c_digest}.json.disabled"):
+        if os.path.lexists(outcomes_root):
+            if os.path.islink(outcomes_root) or not os.path.isdir(outcomes_root):
+                outcomes_cleared = False
+            else:
                 try:
-                    (outcomes_root / c_name).unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    from test_outcomes import _disabled_sidecar_lock, _state_lock
+
+                    for host_tag in ("codex", "agy"):
+                        c_digest = hashlib.sha256(
+                            f"{host_tag}:{raw_slot}".encode("utf-8")
+                        ).hexdigest()[:32]
+                        c_path = outcomes_root / f"cursor-{c_digest}.json"
+                        m_path = outcomes_root / f"cursor-{c_digest}.json.disabled"
+                        with _state_lock(c_path, timeout_s=2.0):
+                            c_path.unlink(missing_ok=True)
+                            with _disabled_sidecar_lock(m_path, timeout_s=2.0):
+                                m_path.unlink(missing_ok=True)
+                        if os.path.lexists(c_path) or os.path.lexists(m_path):
+                            outcomes_cleared = False
+                except Exception:
+                    outcomes_cleared = False
     if conflict_owner:
         safe_owner = "".join(
             ch if 32 <= ord(ch) < 127 else "?" for ch in str(conflict_owner)[:128]
@@ -672,6 +687,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
     if not sub_proofs_cleared:
         print(
             f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",
+            file=sys.stderr,
+        )
+        return 1
+    if not outcomes_cleared:
+        print(
+            f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",
             file=sys.stderr,
         )
         return 1

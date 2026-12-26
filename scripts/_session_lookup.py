@@ -593,6 +593,10 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
             out[k]={'ts':float(ts_v),'uuid':u_v.strip(),'kind':k_v}
     return out
 
+def _subagent_lock_path(path:Path)->Path:
+    shard=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0]
+    return path.parent/f'.shard-{shard}.lock'
+
 def _acquire_subagent_lock(lock_path:Path,timeout_s:float=0.5)->Optional[int]:
     if os.name=='nt':
         return -1
@@ -674,14 +678,14 @@ def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
     try:
         with os.scandir(str(parent)) as it:
             for dent in it:
-                seen_n+=1
-                if seen_n>256:
-                    break
                 nm=dent.name
                 is_js=nm.startswith('sub-') and nm.endswith('.json') and len(nm)>=26 and all(c in '0123456789abcdef' for c in nm[-21:-5])
                 is_tm=nm.endswith('.tmp')
                 if not(is_js or is_tm):
                     continue
+                seen_n+=1
+                if seen_n>256:
+                    break
                 try:
                     if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
                         continue
@@ -695,7 +699,7 @@ def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
                     if now-float(st.st_mtime)<_SUBAGENT_PROOF_TTL_S:
                         continue
                     p_js=Path(dent.path)
-                    lfd=_acquire_subagent_lock(p_js.with_suffix('.lock'),timeout_s=0.02)
+                    lfd=_acquire_subagent_lock(_subagent_lock_path(p_js),timeout_s=0.02)
                     if lfd is None:
                         continue
                     try:
@@ -728,7 +732,7 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         return False
     lock_fd:Optional[int]=None
     try:
-        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'))
+        lock_fd=_acquire_subagent_lock(_subagent_lock_path(path))
         if lock_fd is None:
             return False
         entries=_load_subagent_proof_entries(path,now)
@@ -762,7 +766,7 @@ def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str)
     digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
     lock_fd:Optional[int]=None
     try:
-        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=0.5)
+        lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.5)
         if lock_fd is None:
             return('unavailable',None)
         try:
@@ -828,7 +832,7 @@ def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool
         return False
     lock_fd:Optional[int]=None
     try:
-        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=2.0)
+        lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=2.0)
         if lock_fd is None:
             return False
         path.unlink(missing_ok=True)
