@@ -1,7 +1,7 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.72-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.83-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
@@ -39,17 +39,16 @@ uses an existing endpoint or a generated package (see [Install](#install)).
   results, so open objections and results survive restarts.
 
 Want to see UNITARES before running a server? Watch the
-[recorded example](https://cirwel.github.io/unitares/demo.html), or add the
-one-command trial server from the
-[UNITARES README](https://github.com/cirwel/unitares#install) to Claude Code or
-Codex. The plugin itself needs a running server, as described below.
+[recorded example](https://cirwel.github.io/unitares/demo.html).
 
 ## Install
 
-You need a running UNITARES server (see the
-[verified-release Docker quickstart](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#21-docker-quickstart),
-which exposes MCP at `http://localhost:8767/mcp/` and the dashboard at
-`http://localhost:8767/dashboard`) and a `python3` on the hooks' reset `PATH`
+You need a running UNITARES server: `uvx unitares`
+[on your own machine](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-your-own-machine),
+or [Docker](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-a-server)
+for a server other machines connect to. Either exposes MCP at
+`http://localhost:8767/mcp/` and the dashboard at
+`http://localhost:8767/dashboard`. You also need a `python3` on the hooks' reset `PATH`
 (`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
 for macOS Command Line Tools, Windows Git Bash, and tested host versions).
 Installing this plugin does not start a server.
@@ -69,6 +68,40 @@ The bundled transport is unauthenticated and defaults to
 `http://localhost:8767`. For a remote or authenticated deployment, disable it
 and register an HTTPS MCP server as described in
 [Server connections](docs/configuration.md#server-connections).
+
+Claude Code names this plugin's tools
+`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+prompts for all of them, add this rule to `permissions.allow` in
+`~/.claude/settings.json`:
+
+```json
+"mcp__plugin_unitares-governance_unitares-governance__*"
+```
+
+That rule approves every tool on this server in every project, including the
+ones that write (check-ins, findings, review requests). For narrower access,
+list tools one at a time, for example
+`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+put the rule in one project's `.claude/settings.json`.
+
+A rule written for a server you added yourself (for example
+`mcp__unitares__*`) does not match the plugin's tools. With both your own entry
+and the plugin installed, [Claude Code compares the two endpoints](https://code.claude.com/docs/en/mcp#scope-hierarchy-and-precedence):
+
+- **Same URL as the bundled connection** (`http://localhost:8767/mcp/`, with or
+  without the trailing slash): Claude
+  Code connects once, using your entry. Tools keep your entry's name, so your
+  rule applies and the plugin rule above matches nothing.
+- **A different endpoint for the same server** (another host such as
+  `http://127.0.0.1:8767/mcp/`, or the `uvx unitares` command): both
+  connect, and every tool appears twice, once under each name.
+
+Keep your own entry if it carries authentication or settings the bundled
+connection lacks, and name it `unitares` or `unitares-governance`: the plugin's
+hooks act only on server names they recognize, and under an unrecognized name
+they skip session threading for its calls. Otherwise remove it and its rule. A `uvx unitares` entry was
+also starting the server, and the plugin does not start one: after removing it,
+type `uvx unitares` in a terminal, and again after the computer restarts.
 
 If your local server is on another port (for example a Docker stack moved with
 `GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the

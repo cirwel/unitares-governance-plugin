@@ -35,6 +35,23 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).parent.parent
 
 
+CHECKIN_NOTE = (
+    "Work normally; check in with `sync_state(...)` when a belief changes, "
+    "something is materially uncertain, or you hand off."
+)
+
+
+def test_every_startup_note_carries_the_same_checkin_sentence():
+    """One wording, not one per branch: the compaction note cannot read the
+    shell variable, so it holds the only other copy."""
+    hook = (Path(__file__).resolve().parents[1] / "hooks" / "session-start").read_text()
+    flat = " ".join(hook.replace('"\n      "', "").split())
+    assert flat.count(CHECKIN_NOTE) == 1
+    assert flat.count(CHECKIN_NOTE.replace("`", "")) == 1
+    assert hook.count("${CHECKIN_NOTE}") == 4
+    assert "meaningful state" not in hook
+
+
 class RecordingHandler(http.server.BaseHTTPRequestHandler):
     """HTTP test double that records every POST (tool call) for inspection."""
 
@@ -292,8 +309,7 @@ class TestSessionStartContext:
         assert "uninitialized, 0-update" not in ctx
         # Quiet everywhere (operator decision 2026-11-28): one check-in clause
         # stays, because a plugin user may never load the lifecycle skill.
-        assert "Use `sync_state(...)` only when there is" in ctx
-        assert "meaningful state to report" in ctx
+        assert CHECKIN_NOTE in " ".join(ctx.split())
 
     def test_online_context_instructs_force_new_on_fresh_onboard(self, tmp_path):
         """Regression guard: a bare `onboard()` / `start_session()` suggestion lets the server
@@ -1298,7 +1314,7 @@ class TestOnboardingNudgeOnce:
         assert "Identity attribution" not in second_ctx
         assert "start_session(" not in second_ctx
         assert "Governance Fundamentals" not in second_ctx
-        assert "Do not manufacture a check-in" in second_ctx
+        assert CHECKIN_NOTE in " ".join(second_ctx.split())
         assert "Stop hook will lazily create a slot-scoped governance identity" in second_ctx
 
 

@@ -18,6 +18,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# The one check-in sentence every startup note carries. It names the moments
+# worth a report, so it needs no warning against routine ones. The compaction
+# note below repeats it inside a Python heredoc.
+CHECKIN_NOTE='Work normally; check in with `sync_state(...)` when a belief changes,
+something is materially uncertain, or you hand off.'
 HOOK_HOST="claude"
 if [[ "${1:-}" == "--host" && -n "${2:-}" ]]; then
   HOOK_HOST="$2"
@@ -290,7 +295,8 @@ else:
           "Otherwise diagnose the missing binding before replacing it. Never adopt "
           "another workspace slot as continuation proof.")
 print("Use identity(client_session_id=...) to inspect a known binding; never call "
-      "bare identity(). Use sync_state(...) only for meaningful state worth reporting.")
+      "bare identity(). Work normally; check in with sync_state(...) when a belief "
+      "changes, something is materially uncertain, or you hand off.")
 PY
   )
 fi
@@ -931,8 +937,7 @@ To declare lineage for a nested CLI, its launcher must first unset
 ${ANCHOR_STOP_NOTE} Declare
 \`parent_agent_id\` only for a real spawn/handoff, never
 for the turn-to-turn flow of this conversation.
-Use \`sync_state(...)\` only for meaningful state worth reporting; do not
-manufacture a check-in to satisfy this note.
+${CHECKIN_NOTE}
 ${RECOVERY_GUIDANCE}"
   elif [[ -n "${COMPACTION_CONTEXT}" ]]; then
     CONTEXT="UNITARES Governance: ONLINE
@@ -953,14 +958,14 @@ ${COMPACTION_CONTEXT}"
     # operator escape hatch — drop everything else.
     CONTEXT="UNITARES Governance: ONLINE
 Slot-scoped governance state is present for this session. Continue normally.
-Use \`sync_state(...)\` only for meaningful state worth reporting.
+${CHECKIN_NOTE}
 Only if this process needs a fresh identity: \`start_session(force_new=true)\` (raw fallback: \`onboard(force_new=true)\`); declare \`parent_agent_id\` only for a real spawn/handoff, never for co-location.
 After governance calls, read \`next_action\`, \`memory_suggestions\` and \`recovery_hint\` when present.
 ${RECOVERY_GUIDANCE}"
   elif [[ "${NUDGE_ALREADY_SHOWN}" == "1" ]]; then
     CONTEXT="UNITARES Governance: ONLINE
 Onboarding context was already shown for this session. If no identity is cached by turn stop, ${AUTO_ONBOARD_NUDGE}
-Use \`sync_state(...)\` only for meaningful state worth reporting. Do not manufacture a check-in for this reminder.
+${CHECKIN_NOTE}
 ${RECOVERY_GUIDANCE}"
   else
     if [[ -n "${NUDGE_MARKER}" ]]; then
@@ -990,8 +995,8 @@ SessionStart has not created an identity yet. ${AUTO_ONBOARD_NOTE}"
     CONTEXT="UNITARES Governance: ONLINE
 ${IDENTITY_BLOCK}
 Declare \`parent_agent_id\` only for a real spawn or a handoff from an exited
-predecessor, never for co-location. Use \`sync_state(...)\` only when there is
-meaningful state to report.
+predecessor, never for co-location.
+${CHECKIN_NOTE}
 ${RECOVERY_GUIDANCE}"
   fi
 
