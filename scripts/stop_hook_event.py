@@ -1533,7 +1533,7 @@ def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
     return(True,outer_csid,auto_injects)
 
 def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
-    if _depth>4:
+    if _depth>12:
         return[]
     if isinstance(val,dict):
         val_canon=(val.get("raw_governance")if isinstance(val.get("raw_governance"),Mapping)else{})
@@ -1578,8 +1578,15 @@ def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
         if isinstance(val.get("content"),list):
             acc:list[dict[str,Any]]=[]
             for item in val["content"]:
-                if isinstance(item,dict)and isinstance(item.get("text"),str):
-                    acc.extend(reversed(_extract_top_level_json_dicts(item["text"],_depth=_depth+1)))
+                if isinstance(item,dict):
+                    item_err=bool(item.get("isError")is True or item.get("is_error")is True)
+                    if item_err:
+                        inherited_outer["_outer_envelope_failed"]=True
+                    if isinstance(item.get("text"),str):
+                        sub_d=_extract_top_level_json_dicts(item["text"],_depth=_depth+1)
+                        if item_err:
+                            sub_d=[{**d,"_outer_envelope_failed":True}for d in sub_d]
+                        acc.extend(reversed(sub_d))
             if acc:
                 acc.reverse()
                 combined_sub.extend(acc)
@@ -1592,11 +1599,18 @@ def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
         return _mark_failed([val])
     if isinstance(val,list):
         acc_l:list[dict[str,Any]]=[]
+        list_err=any(isinstance(it,dict)and(it.get("isError")is True or it.get("is_error")is True)for it in val)
         for item in val:
             if isinstance(item,dict)and isinstance(item.get("text"),str):
-                acc_l.extend(reversed(_extract_top_level_json_dicts(item["text"],_depth=_depth+1)))
+                sub_l=_extract_top_level_json_dicts(item["text"],_depth=_depth+1)
+                if list_err or item.get("isError")is True or item.get("is_error")is True:
+                    sub_l=[{**d,"_outer_envelope_failed":True}for d in sub_l]
+                acc_l.extend(reversed(sub_l))
             elif isinstance(item,(dict,list)):
-                acc_l.extend(reversed(_unwrap_json_text_blocks(item,_depth+1)))
+                sub_u=_unwrap_json_text_blocks(item,_depth+1)
+                if list_err:
+                    sub_u=[{**d,"_outer_envelope_failed":True}for d in sub_u]
+                acc_l.extend(reversed(sub_u))
         acc_l.reverse()
         return acc_l
     if isinstance(val,str):
@@ -1608,7 +1622,7 @@ _JSON_ARR_START_RE=re.compile(r'^\[\s*(?:[\{"\[]|$)')
 
 def _extract_top_level_json_dicts(content:Any,*,_depth:int=0)->list[dict[str,Any]]:
     """Extract top-level JSON object dicts (compact, multiline, or MCP blocks) in reverse order."""
-    if _depth>4:
+    if _depth>12:
         return[]
     if not isinstance(content,str)or("{" not in content and "[" not in content):
         return[]
@@ -3531,6 +3545,18 @@ def _inspect_current_turn_agy_onboards_internal(
             pass
         _final_drv_u={u for u in(drv_auth_uuid,*(du for _,du in _accepted_drv_pairs))if u}
         _final_drv_c={c for c in(drv_auth_csid,*(dc for dc,_ in _accepted_drv_pairs))if c}
+        for cd_anc,cm_anc in reversed(candidates):
+            if cd_anc.get("_non_binding")or cd_anc.get("_explicitly_unproven")or cd_anc.get("_lineage_rejected"):
+                continue
+            _anc_u=_strict_str_id(cd_anc.get("uuid"))
+            _anc_c=_strict_str_id(cd_anc.get("client_session_id"))
+            if _anc_u and _anc_u in _final_drv_u:
+                if _anc_c:
+                    _final_drv_c.add(_anc_c)
+                    _accepted_drv_pairs.add((_anc_c,_anc_u))
+                _anc_p=_strict_str_id(cm_anc.get("parent_agent_id"))
+                if _anc_p and cm_anc.get("spawn_reason")in _AGY_DELIBERATE_SWITCH_REASONS:
+                    _final_drv_u.add(_anc_p)
         _raw_sub_pairs=list(turn_subagent_pairs)
         for cd_s,cm_s in candidates:
             if cm_s.get("spawn_reason")in("dispatch","dialectic_reviewer")and cd_s.get("_positive_mint")is True and not cd_s.get("_non_binding"):

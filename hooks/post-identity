@@ -927,7 +927,13 @@ if _resume_uuid_mismatch:
     _skip("resume_uuid_mismatch_not_cached")
 
 if _assurance_explicitly_weak and not _creates_new_identity:
-    if not _cached_uuid or not _resolved_csid or (_cached_csid and _resolved_csid != _cached_csid):
+    if (
+        not _cached_uuid
+        or not _cached_csid
+        or not _resolved_csid
+        or _resolved_csid != _cached_csid
+        or _existing.get("prior_process") is True
+    ):
         _skip("weak_identity_assurance_not_cached")
 
 if (

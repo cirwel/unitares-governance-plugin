@@ -553,7 +553,7 @@ def _extract_py_paths_linear(text:str)->list[str]:
   bounded=text[:MAX_COMMAND_SCAN_CHARS]
   found:list[str]=[]
   for raw_tok in _PY_TOKEN_SPLIT_RE.split(bounded):
-    tok=raw_tok.strip('.')
+    tok=raw_tok.rstrip('.')
     if 4<=len(tok)<=240 and tok.endswith('.py') and all((ch.isalnum() or ch in '_./-' for ch in tok)):
       found.append(tok)
   return found
@@ -4156,6 +4156,12 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
               _append_bounded_unique(disabled_turn_ids,clean_old_tid,MAX_EXCLUDED_TURNS)
               excluded_set.add(clean_old_tid)
               _append_bounded_unique(excluded_turn_ids,clean_old_tid,MAX_EXCLUDED_TURNS)
+        elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')=='response_item' and cold_last_turn_id and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024) and(p.get('type') in {'function_call_output','custom_tool_call_output'} or(p.get('type') in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch')):
+          cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+          if not ignore_pre_turn_binds:
+            _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)
+          cold_processed_end=_ge
+          continue
         elif not ignore_pre_turn_binds and _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)[0]:
           cold_processed_end=_ge
           continue
@@ -4184,10 +4190,6 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
               dis_key=hashlib.sha256(dis_cid.encode('utf-8')).hexdigest()
               _append_bounded_unique(completed,dis_key,MAX_COMPLETED_TEST_IDS)
           if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict) and(it_done.get('type') in {'CommandExecution','FileChange'}) and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id) and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
-            cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
-        elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')=='response_item' and cold_last_turn_id and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
-          ri_gap_t=p.get('type')
-          if ri_gap_t in {'function_call_output','custom_tool_call_output'} or(ri_gap_t in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch'):
             cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
         cold_processed_end=_ge
       if skip_watermark_only:
@@ -4481,15 +4483,23 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       continue
     exit_code=str(raw_code)
     key=hashlib.sha256(call_id.encode('utf-8')).hexdigest()
-    if key in seen:
-      processed_end=max(processed_end,entry_end)
-      continue
     chosen_raw_cwd:Any=None
     for cand_cwd in(item.get('cwd'),p.get('cwd'),raw_meta_cwd):
       if cand_cwd is not None and(not(isinstance(cand_cwd,str) and(not cand_cwd.strip()))):
         chosen_raw_cwd=cand_cwd
         break
     (item_cwd,item_cwd_bad)=_normalize_host_cwd(chosen_raw_cwd)
+    if key in seen:
+      if dirty_test_shas and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(not foreign_tainted) and(not scan_incomplete) and(not was_incomplete_start) and(not was_tainted_start):
+        seen_raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
+        if seen_raw_cmd is not None:
+          (s_out,s_hit,s_miss)=_codex_command_output_and_cache_flags(item)
+          s_meta=extract_command_metadata(seen_raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
+          s_pr=classify_test_command(command=s_meta,output=s_out,exit_code=exit_code,slot='',home=home,cache_hit=s_hit,cache_miss=s_miss,apply_ledger=False)
+          if s_pr.get('emit') in('test_passed','test_failed'):
+            _consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd)
+      processed_end=max(processed_end,entry_end)
+      continue
     raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
     if raw_cmd is None:
       if raw_code==0 and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item):
@@ -5923,6 +5933,12 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         if extra_key and extra_key not in seen:
           seen.add(extra_key)
           completed.append(extra_key)
+        if agy_dirty_test_shas and(not skip_watermark_only) and(batch_planner_start>=disabled_skip_until) and(abs_start>=disabled_skip_until) and(not foreign_tainted) and(not scan_incomplete) and post_bind_proven and start_ts_ok:
+          s_ag_p=_parse_agy_output_and_exit_code(entry,content,transcript_path)
+          if s_ag_p is not None:
+            s_ag_pr=classify_test_command(command=cmd_meta,output=s_ag_p[0],exit_code=s_ag_p[1],slot='',home=None,cache_hit=s_ag_p[2],cache_miss=s_ag_p[3],apply_ledger=False)
+            if s_ag_pr.get('emit') in('test_passed','test_failed'):
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None))
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
@@ -5971,6 +5987,12 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         continue
       key=hashlib.sha256(f'bg:{task_id}'.encode('utf-8')).hexdigest()
       if key in seen:
+        if agy_dirty_test_shas and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(not foreign_tainted) and(not scan_incomplete):
+          s_bg_p=_parse_agy_output_and_exit_code(entry,body_text,transcript_path)
+          if s_bg_p is not None:
+            s_bg_pr=classify_test_command(command=cmd_meta,output=s_bg_p[0],exit_code=s_bg_p[1],slot='',home=None,cache_hit=s_bg_p[2],cache_miss=s_bg_p[3],apply_ledger=False)
+            if s_bg_pr.get('emit') in('test_passed','test_failed'):
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None)
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
