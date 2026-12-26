@@ -173,74 +173,63 @@ def _extract_slot(stdin_payload: str) -> Optional[str]:
     return _codex_fallback_slot(data)
 
 
-def _raw_vendor_session_id(stdin_payload: str) -> str:
-    """Return the unsanitized ``session_id`` or ``conversationId`` from ``stdin_payload``, else ``""``."""
-    if not stdin_payload:
-        return ""
-    try:
-        data = json.loads(stdin_payload)
-    except Exception:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    raw_sid = data.get("session_id")
-    raw_cid = data.get("conversationId")
-    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
-    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
-    if sid and cid and sid != cid:
-        return ""
-    return sid or cid
-
-
-def _has_host_session_id_mismatch(data: dict[str, Any], stdin_payload: str) -> bool:
-    cached_hsid = str(data.get("host_session_id") or "").strip()
-    if not cached_hsid:
-        return False
-    raw_in_sid = _raw_vendor_session_id(stdin_payload)
-    return bool(raw_in_sid and cached_hsid != raw_in_sid)
-
-
-def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
-    """Return active colliding ``host_session_id`` owning this sanitized slot, else ``""``."""
-    slot = _extract_slot(stdin_payload)
-    path = resolve_proof_session_file(slot)
-    if path is None or slot is None:
-        return ""
-    try:
-        with path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        return ""
-    data_slot = str(data.get("slot") or "").strip() if isinstance(data, dict) else ""
-    if (
-        not isinstance(data, dict)
-        or not data_slot
-        or _slot_filename(data_slot) != _slot_filename(slot)
-        or data.get("schema_version") != 2
-        or data.get("prior_process") is True
-    ):
-        return ""
-    raw_in_sid = _raw_vendor_session_id(stdin_payload)
-    cached_hsid = str(data.get("host_session_id") or "").strip()
-    has_mismatch = _has_host_session_id_mismatch(data, stdin_payload) or (
-        not cached_hsid and bool(raw_in_sid) and data_slot != slot
-    )
-    if not has_mismatch:
-        return ""
-    uuid = str(data.get("uuid") or "").strip()
-    csid = str(data.get("client_session_id") or "").strip()
-    if not uuid or not csid:
-        return ""
-    try:
-        from binding_activity import is_idle
-
-        if is_idle(path, data_slot, uuid, csid):
-            return ""
-    except Exception:
-        pass
-    return cached_hsid or data_slot
-
-
+def _raw_vendor_session_id(stdin_payload:str)->str:
+ """Return the unsanitized ``session_id`` or ``conversationId`` from ``stdin_payload``, else ``""``."""
+ if not stdin_payload:
+  return ""
+ try:
+  data=json.loads(stdin_payload)
+ except Exception:
+  return ""
+ if not isinstance(data,dict):
+  return ""
+ raw_sid=data.get("session_id");raw_cid=data.get("conversationId");sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else "";cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else ""
+ if sid and cid and sid!=cid:
+  return ""
+ return sid or cid
+def _has_conflicting_vendor_session_ids(stdin_payload:str)->bool:
+ if not stdin_payload:
+  return False
+ try:
+  data=json.loads(stdin_payload)
+ except Exception:
+  return False
+ if not isinstance(data,dict):
+  return False
+ raw_sid=data.get("session_id");raw_cid=data.get("conversationId");sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else "";cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else "";return bool(sid and cid and sid!=cid)
+def _has_host_session_id_mismatch(data:dict[str,Any],stdin_payload:str)->bool:
+ if _has_conflicting_vendor_session_ids(stdin_payload):
+  return True
+ cached_hsid=str(data.get("host_session_id")or "").strip()
+ if not cached_hsid:
+  return False
+ raw_in_sid=_raw_vendor_session_id(stdin_payload);return bool(raw_in_sid and cached_hsid!=raw_in_sid)
+def colliding_slot_owner_for_hook(stdin_payload:str)->str:
+ """Return active colliding ``host_session_id`` owning this sanitized slot, else ``""``."""
+ slot=_extract_slot(stdin_payload);path=resolve_proof_session_file(slot)
+ if path is None or slot is None:
+  return ""
+ try:
+  with path.open("r",encoding="utf-8")as f:
+   data=json.load(f)
+ except Exception:
+  return ""
+ data_slot=str(data.get("slot")or "").strip()if isinstance(data,dict)else ""
+ if(not isinstance(data,dict)or not data_slot or _slot_filename(data_slot)!=_slot_filename(slot)or data.get("schema_version")!=2 or data.get("prior_process")is True):
+  return ""
+ raw_in_sid=_raw_vendor_session_id(stdin_payload);cached_hsid=str(data.get("host_session_id")or "").strip();has_mismatch=_has_host_session_id_mismatch(data,stdin_payload)or(not cached_hsid and bool(raw_in_sid)and data_slot!=slot)
+ if not has_mismatch:
+  return ""
+ uuid=str(data.get("uuid")or "").strip();csid=str(data.get("client_session_id")or "").strip()
+ if not uuid or not csid:
+  return ""
+ try:
+  from binding_activity import is_idle
+  if is_idle(path,data_slot,uuid,csid):
+   return ""
+ except Exception:
+  pass
+ return cached_hsid or data_slot
 def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str, Any]:
     """Read the slot-scoped session file matching this hook invocation.
     Returns {} if no cache file is found or the file isn't JSON."""
@@ -252,8 +241,8 @@ def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            if _has_host_session_id_mismatch(data, stdin_payload):
-                return {}
+            if _has_host_session_id_mismatch(data,stdin_payload):
+             return{}
             return data
         return {}
     except Exception:
