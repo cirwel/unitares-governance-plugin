@@ -123,6 +123,7 @@ import hashlib
 import json
 import os
 import re
+from typing import Any
 import stat
 import sys
 import time
@@ -1746,7 +1747,7 @@ def _has_proof_field(tool_input: dict) -> bool:
             continue
         if isinstance(value, str) and not value.strip():
             continue
-            # Any non-empty proof field: the caller declared identity intent.
+        # Any non-empty proof field: the caller declared identity intent.
         return True
     return False
 
@@ -1978,9 +1979,9 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     return not _has_proof_field(nested) and not _has_proof_field(nested_flat)
 
 
-    # One budget for the whole proof scan: each node visited costs one, and each
-    # string costs its length, because the scan may decode it as JSON. A call that
-    # needs more is denied rather than half-scanned.
+# One budget for the whole proof scan: each node visited costs one, and each
+# string costs its length, because the scan may decode it as JSON. A call that
+# needs more is denied rather than half-scanned.
 _PROOF_SCAN_BUDGET = 4_000_000
 _BUNDLED_CLAUDE_TOOL_PREFIX = f"mcp__{BUNDLED_CLAUDE_SERVER_ALIAS}__"
 _PROOF_KEYS = frozenset(PROOF_FIELDS)

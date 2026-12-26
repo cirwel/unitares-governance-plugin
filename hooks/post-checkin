@@ -236,15 +236,15 @@ def _nested_kwargs_has_proof_key(mapping):
 
 
 def _response_conflicts_slot(val, exp_uuid, exp_csid, depth=0):
-    if depth > 4:
-        return False
+    if depth > 12:
+        return True
     if isinstance(val, list):
         return any(_response_conflicts_slot(item, exp_uuid, exp_csid, depth + 1) for item in val)
     if isinstance(val, str):
         s = val.strip()
         if s.startswith("{") and s.endswith("}"):
             try:
-                return _response_conflicts_slot(json.loads(s), exp_uuid, exp_csid, depth + 1)
+                return _response_conflicts_slot(json.loads(s), exp_uuid, exp_csid, depth)
             except Exception:
                 return False
         return False
@@ -257,7 +257,7 @@ def _response_conflicts_slot(val, exp_uuid, exp_csid, depth=0):
     for c_cand in (val.get("client_session_id"), bi.get("client_session_id")):
         if isinstance(c_cand, str) and c_cand.strip() and c_cand.strip() != exp_csid:
             return True
-    for key in ("structuredContent", "result", "content", "text", "raw_governance"):
+    for key in ("structuredContent", "result", "content", "text", "raw_governance", "Ok"):
         if key in val and _response_conflicts_slot(val[key], exp_uuid, exp_csid, depth + 1):
             return True
     return False

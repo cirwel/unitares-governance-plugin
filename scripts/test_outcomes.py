@@ -43,15 +43,15 @@ from tool_outcomes import READ_BOUND_BYTES,_read_range,_slot_hash
 SCHEMA_VERSION=20
 
 def _write_state(path:Path,state:Mapping[str,Any])->None:
-    path.parent.mkdir(mode=448,parents=True,exist_ok=True)
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     data=(json.dumps(dict(state),indent=2,sort_keys=True)+'\n').encode('utf-8')
     tmp_path=path.parent/f'.{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp'
     flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0)
-    fd=os.open(str(tmp_path),flags,384)
+    fd=os.open(str(tmp_path),flags,0o600)
     try:
         try:
             if hasattr(os,'fchmod'):
-                os.fchmod(fd,384)
+                os.fchmod(fd,0o600)
             os.write(fd,data)
         finally:
             os.close(fd)
@@ -988,7 +988,7 @@ def _normalize_runner_context(raw_exec:str,effective_cwd:str|None)->str:
             return os.path.relpath(norm,norm_cwd)
     return norm
 
-def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None,require_cwd_for_scope:bool=False,env_selectors:list[str]|None=None,scope_ambiguous:bool=False,runner_context:str='',_addopts_depth:int=0)->tuple[list[str],list[str],bool,bool,set[str]]:
+def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None,require_cwd_for_scope:bool=False,env_selectors:list[str]|None=None,scope_ambiguous:bool=False,runner_context:str='',is_test_cache:bool=False,_addopts_depth:int=0)->tuple[list[str],list[str],bool,bool,set[str]]:
     args=list(raw_args)
     targets:list[str]=[]
     target_scopes:list[tuple[str,str]]=[]
@@ -1000,13 +1000,17 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
     output_paths:set[str]=set()
     has_non_exec=False
     has_unknown_flag=False
+    consumed_wrapper_ddash=False
     after_double_dash=False
     idx=0
     n=len(args)
     while idx<n:
         tok=args[idx]
         if not after_double_dash and tok=='--':
-            after_double_dash=True
+            if is_test_cache and(not consumed_wrapper_ddash):
+                consumed_wrapper_ddash=True
+            else:
+                after_double_dash=True
             idx+=1
             continue
         if not after_double_dash and tok.startswith('-'):
@@ -1111,7 +1115,7 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
             has_unknown_flag=True
             idx+=1
             continue
-        if '$' in tok or _arg_resolves_to_untrusted_tmp(tok,effective_cwd):
+        if tok.startswith('-') or '$' in tok or _arg_resolves_to_untrusted_tmp(tok,effective_cwd):
             has_unknown_flag=True
             idx+=1
             continue
@@ -1442,7 +1446,7 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
     if base in {'pytest','py.test','test-cache.sh'}:
         if not _runner_path_is_trusted(head,base,effective_cwd=working_cwd,cwd_unknown=cwd_unknown):
             return({'test'},base,1,[],[],False,True,set(),working_cwd,cwd_unknown,base_env,env_ambiguous)
-        (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest,effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=_normalize_runner_context(head,eff_cwd))
+        (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest,effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=_normalize_runner_context(head,eff_cwd),is_test_cache=base=='test-cache.sh')
         is_bad=bool(untrusted_env or unk_flag)
         return({'test'},base,1,[] if unk_flag else tgs,[] if is_bad else sks,bool(non_exec or addopts_non_exec),is_bad,out_paths,working_cwd,cwd_unknown,base_env,env_ambiguous)
     if base in {'sh','bash','zsh','dash','ksh'}:
@@ -1508,7 +1512,7 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
                 if bad_sh_flag or not sh_trusted or(not _runner_path_is_trusted(arg,'test-cache.sh',effective_cwd=working_cwd,cwd_unknown=cwd_unknown)):
                     return({'test'},'test-cache.sh',1,[],[],False,True,set(),working_cwd,cwd_unknown,base_env,env_ambiguous)
                 sh_ctx=f'sh:{_normalize_runner_context(head, eff_cwd)}:{_normalize_runner_context(arg, eff_cwd)}'
-                (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest[idx+1:],effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=sh_ctx)
+                (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest[idx+1:],effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=sh_ctx,is_test_cache=True)
                 is_bad=bool(untrusted_env or unk_flag)
                 return({'test'},'test-cache.sh',1,[] if unk_flag else tgs,[] if is_bad else sks,bool(non_exec or addopts_non_exec),is_bad,out_paths,working_cwd,cwd_unknown,base_env,env_ambiguous)
             break
@@ -1944,7 +1948,7 @@ def _append_withheld_ledger(*,home:Path,agent_uuid:str,host:str,verdict:Mapping[
         except FileNotFoundError:
             pass
         flags=os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,'O_NOFOLLOW',0)
-        fd=os.open(str(path),flags,384)
+        fd=os.open(str(path),flags,0o600)
         try:
             os.write(fd,(json.dumps(record,sort_keys=True)+'\n').encode('utf-8'))
         finally:
@@ -2161,9 +2165,7 @@ def _is_codex_readonly_identity_lookup(name:Any,args_raw:Any,*,server_hint:Any=N
     return bool(outer_ro_lookup or str(flat.get('name') or '').strip() or str(flat.get('agent_uuid') or '').strip() or str(flat.get('uuid') or '').strip())
 
 def _response_created_new_identity(resp:Mapping[str,Any]|None)->bool:
-    if resp is None:
-        return False
-    return bool(resp.get('_positive_mint') is True or resp.get('_is_new') is True or str(resp.get('_identity_status') or '').strip().lower()=='created')
+    return bool(resp is not None and resp.get('_positive_mint') is True)
 _CODEX_AUTO_INJECT_TOOLS=tuple(sorted(CODEX_REWRITE_SUFFIXES))
 
 def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:Any=None)->tuple[bool,str,bool]:
@@ -2385,13 +2387,22 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
                 if isinstance(raw_c_cand,str) and raw_c_cand.strip():
                     extra_csids.add(raw_c_cand.strip())
             pre_id_status=str(raw_obj.get('identity_status') or canon_pre.get('identity_status') or '').strip().lower()
+            pre_st_o=str(raw_obj.get('identity_status') or '').strip().lower()
+            pre_st_c=str(canon_pre.get('identity_status') or '').strip().lower()
+            if pre_st_o and pre_st_c and(pre_st_o!=pre_st_c):
+                return None
+            pre_id_status=pre_st_o or pre_st_c
+            if(isinstance(raw_obj.get('is_new'),bool) and isinstance(canon_pre.get('is_new'),bool) and(raw_obj.get('is_new')!=canon_pre.get('is_new'))) or(isinstance(raw_obj.get('resumed'),bool) and isinstance(canon_pre.get('resumed'),bool) and(raw_obj.get('resumed')!=canon_pre.get('resumed'))):
+                return None
+            pre_created=bool(raw_obj.get('is_new') is True or canon_pre.get('is_new') is True or pre_id_status=='created')
+            if pre_created and bool(raw_obj.get('is_new') is False or canon_pre.get('is_new') is False or raw_obj.get('resumed') is True or canon_pre.get('resumed') is True or pre_id_status=='resumed'):
+                return None
             pre_id_ctx=raw_obj.get('identity_context') if isinstance(raw_obj.get('identity_context'),dict) else {}
             pre_canon_ctx=canon_pre.get('identity_context') if isinstance(canon_pre.get('identity_context'),dict) else {}
             pre_assur=[d for d in(raw_obj.get('identity_assurance'),canon_pre.get('identity_assurance'),pre_id_ctx.get('identity_assurance'),pre_canon_ctx.get('identity_assurance')) if isinstance(d,dict)]
             pre_weak=bool(raw_obj.get('_outer_weak_assurance') is True or any((d.get('caller_proven') is False or str(d.get('proof_origin') or '').strip().lower()=='server_inferred' or str(d.get('tier') or '').strip().lower()=='weak' for d in pre_assur)))
             pre_withheld=bool(raw_obj.get('credentials_withheld') or canon_pre.get('credentials_withheld'))
             pre_arch=bool(raw_obj.get('archived') or canon_pre.get('archived') or pre_id_status=='archived')
-            pre_created=bool(raw_obj.get('is_new') is True or canon_pre.get('is_new') is True or pre_id_status=='created')
             pre_res_false=bool(raw_obj.get('_outer_resumed_false') is True or((raw_obj.get('resumed') is False or canon_pre.get('resumed') is False) and(not pre_created)))
             pre_summary=raw_obj.get('state_summary') if isinstance(raw_obj.get('state_summary'),dict) else {}
             pre_canon_sum=canon_pre.get('state_summary') if isinstance(canon_pre.get('state_summary'),dict) else {}
@@ -2617,11 +2628,15 @@ class _PrefixHashDeadlineExceeded(Exception):
 
 class _PrefixVerifyDeferred(Exception):
 
-    def __init__(self,next_block:int,blocks:list[str],head_sha:str='')->None:
+    def __init__(self,next_block:int,blocks:list[str],head_sha:str='',dirty_before:int=0,mtime_ns:int=0,ctime_ns:int=0,file_size:int=0)->None:
         super().__init__('prefix block verification deferred')
         self.next_block=next_block
         self.blocks=blocks
         self.head_sha=head_sha
+        self.dirty_before=dirty_before
+        self.mtime_ns=mtime_ns
+        self.ctime_ns=ctime_ns
+        self.file_size=file_size
 _PREFIX_SHA_MEMO:dict[tuple[int,int,int,int,int],str]={}
 _PREFIX_HASHER_CACHE:dict[tuple[int,int,int,int],tuple[int,Any]]={}
 _REWIND_BLOCKS_MEMO:dict[int,list[str]]={}
@@ -2764,7 +2779,7 @@ def _fd_compute_block_shas(fd:int,end_offset:int,file_size:int,*,known_full_bloc
 def _fd_or_partial_prefix_sha256(fd:int,end_offset:int,file_size:int,*,deadline:float|None=None)->str:
     return _fd_compute_block_shas(fd,end_offset,file_size,deadline=deadline,allow_partial=True)[0]
 
-def _verify_cursor_prefix(fd:int,info:os.stat_result,offset:int,expected_sha:str,*,prev_blocks_raw:Any=None,next_block_raw:Any=0,prev_head_sha:str='',deadline:float|None=None)->tuple[str,list[str]]:
+def _verify_cursor_prefix(fd:int,info:os.stat_result,offset:int,expected_sha:str,*,prev_blocks_raw:Any=None,next_block_raw:Any=0,prev_head_sha:str='',prev_dirty_raw:Any=0,prev_mtime_ns:Any=None,prev_ctime_ns:Any=None,prev_fsize:Any=None,deadline:float|None=None)->tuple[str,list[str]]:
     if not expected_sha or offset<=0:
         return('mismatch',[])
     if expected_sha.startswith('partial:'):
@@ -2775,21 +2790,29 @@ def _verify_cursor_prefix(fd:int,info:os.stat_result,offset:int,expected_sha:str
     b_sz=max(4096,int(_PREFIX_BLOCK_BYTES))
     num_segs=len(blocks)
     start_blk=next_block_raw if isinstance(next_block_raw,int) and(not isinstance(next_block_raw,bool)) and(0<next_block_raw<num_segs) else 0
+    prev_dirty=prev_dirty_raw if isinstance(prev_dirty_raw,int) and(not isinstance(prev_dirty_raw,bool)) and(0<prev_dirty_raw<=num_segs) else 0
+    cur_mtime=int(getattr(info,'st_mtime_ns',0))
+    cur_ctime=int(getattr(info,'st_ctime_ns',0))
+    cur_fsize=int(info.st_size)
+    inode_unchanged=bool(isinstance(prev_mtime_ns,int) and(not isinstance(prev_mtime_ns,bool)) and isinstance(prev_ctime_ns,int) and(not isinstance(prev_ctime_ns,bool)) and isinstance(prev_fsize,int) and(not isinstance(prev_fsize,bool)) and(prev_mtime_ns==cur_mtime) and(prev_ctime_ns==cur_ctime) and(prev_fsize==cur_fsize))
+    dirty_before=prev_dirty if inode_unchanged else max(prev_dirty,start_blk)
     head_len=min(offset,65536)
     if start_blk>0 and len(prev_head_sha)==32:
         if _fd_range_sha256(fd,0,head_len)!=prev_head_sha:
             return('mismatch',[])
-    for b_idx in range(start_blk,num_segs):
-        if b_idx>start_blk and deadline is not None and(time.monotonic()>=deadline):
+    order=[(b_idx,False) for b_idx in range(start_blk,num_segs)]+[(b_idx,True) for b_idx in range(0,min(dirty_before,start_blk))]
+    for(step_i,(b_idx,in_wrap)) in enumerate(order):
+        next_dirty=0 if in_wrap else dirty_before
+        if step_i>0 and deadline is not None and(time.monotonic()>=deadline):
             h_sha=prev_head_sha if len(prev_head_sha)==32 else _fd_range_sha256(fd,0,head_len)
-            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha)
+            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,next_dirty,cur_mtime,cur_ctime,cur_fsize)
         seg_s=b_idx*b_sz
         seg_e=min(seg_s+b_sz,offset)
         try:
-            seg_sha=_fd_range_sha256(fd,seg_s,seg_e,deadline=deadline,allow_abort=b_idx>start_blk)
+            seg_sha=_fd_range_sha256(fd,seg_s,seg_e,deadline=deadline,allow_abort=step_i>0)
         except _PrefixHashDeadlineExceeded:
             h_sha=prev_head_sha if len(prev_head_sha)==32 else _fd_range_sha256(fd,0,head_len)
-            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha)
+            raise _PrefixVerifyDeferred(b_idx,blocks,h_sha,next_dirty,cur_mtime,cur_ctime,cur_fsize)
         if seg_sha!=blocks[b_idx]:
             return('mismatch',[])
     return('match',blocks[:offset//b_sz])
@@ -3194,7 +3217,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         prev_codex_cursor_sha=str(previous.get('cursor_prefix_sha256') or '') if isinstance(previous.get('cursor_prefix_sha256'),str) else ''
         has_prev_codex_sha_key='cursor_prefix_sha256' in previous
         if same and offset>0 and(has_prev_codex_sha_key or prev_codex_cursor_sha):
-            (c_sha_st,codex_verified_full_blocks)=_verify_cursor_prefix(fd,info,offset,prev_codex_cursor_sha,prev_blocks_raw=previous.get('cursor_block_shas'),next_block_raw=previous.get('prefix_verify_next_block',0),prev_head_sha=str(previous.get('prefix_verify_head_sha') or ''),deadline=deadline)
+            (c_sha_st,codex_verified_full_blocks)=_verify_cursor_prefix(fd,info,offset,prev_codex_cursor_sha,prev_blocks_raw=previous.get('cursor_block_shas'),next_block_raw=previous.get('prefix_verify_next_block',0),prev_head_sha=str(previous.get('prefix_verify_head_sha') or ''),prev_dirty_raw=previous.get('prefix_verify_dirty_before',0),prev_mtime_ns=previous.get('prefix_verify_mtime_ns'),prev_ctime_ns=previous.get('prefix_verify_ctime_ns'),prev_fsize=previous.get('prefix_verify_fsize'),deadline=deadline)
             if c_sha_st=='mismatch':
                 (offset,same,reverify_cmd_floor,codex_verified_full_blocks)=(0,False,0,[])
             elif c_sha_st=='reverify':
@@ -3343,8 +3366,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             st_dict['reverify_cmd_floor']=reverify_cmd_floor
         else:
             st_dict.pop('reverify_cmd_floor',None)
-        st_dict.pop('prefix_verify_next_block',None)
-        st_dict.pop('prefix_verify_head_sha',None)
+        for pv_k in('prefix_verify_next_block','prefix_verify_head_sha','prefix_verify_dirty_before','prefix_verify_mtime_ns','prefix_verify_ctime_ns','prefix_verify_fsize'):
+            st_dict.pop(pv_k,None)
         if 'cursor_prefix_sha256' not in st_dict:
             b_sz_cdx=max(4096,int(_PREFIX_BLOCK_BYTES))
             if same and isinstance(cur_off,int) and(cur_off==offset) and(len(prev_codex_cursor_sha)==32) and(codex_prev_valid_blocks is not None):
@@ -4282,7 +4305,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         prev_cursor_sha=str(previous.get('cursor_prefix_sha256') or '') if isinstance(previous.get('cursor_prefix_sha256'),str) else ''
         has_prev_sha_key='cursor_prefix_sha256' in previous
         if same and prev_offset>0 and(has_prev_sha_key or prev_cursor_sha):
-            (agy_sha_st,agy_verified_full_blocks)=_verify_cursor_prefix(fd,info,prev_offset,prev_cursor_sha,prev_blocks_raw=previous.get('cursor_block_shas'),next_block_raw=previous.get('prefix_verify_next_block',0),prev_head_sha=str(previous.get('prefix_verify_head_sha') or ''),deadline=deadline)
+            (agy_sha_st,agy_verified_full_blocks)=_verify_cursor_prefix(fd,info,prev_offset,prev_cursor_sha,prev_blocks_raw=previous.get('cursor_block_shas'),next_block_raw=previous.get('prefix_verify_next_block',0),prev_head_sha=str(previous.get('prefix_verify_head_sha') or ''),prev_dirty_raw=previous.get('prefix_verify_dirty_before',0),prev_mtime_ns=previous.get('prefix_verify_mtime_ns'),prev_ctime_ns=previous.get('prefix_verify_ctime_ns'),prev_fsize=previous.get('prefix_verify_fsize'),deadline=deadline)
             if agy_sha_st=='mismatch':
                 (prev_offset,same,reverify_agy_floor,agy_verified_full_blocks)=(0,False,0,[])
             elif agy_sha_st=='reverify':
@@ -4762,8 +4785,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             st_dict['reverify_cmd_floor']=reverify_agy_floor
         else:
             st_dict.pop('reverify_cmd_floor',None)
-        st_dict.pop('prefix_verify_next_block',None)
-        st_dict.pop('prefix_verify_head_sha',None)
+        for pv_k in('prefix_verify_next_block','prefix_verify_head_sha','prefix_verify_dirty_before','prefix_verify_mtime_ns','prefix_verify_ctime_ns','prefix_verify_fsize'):
+            st_dict.pop(pv_k,None)
         if 'cursor_prefix_sha256' not in st_dict:
             b_sz_agy=max(4096,int(_PREFIX_BLOCK_BYTES))
             if same and isinstance(cur_off,int) and(cur_off==prev_offset) and(len(prev_cursor_sha)==32) and(agy_prev_valid_blocks is not None):
@@ -5530,10 +5553,9 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
         clean_state={'schema_version':state.get('schema_version',SCHEMA_VERSION),'inode':state.get('inode'),'device':state.get('device'),'offset':state.get('offset',0),'cursor_prefix_sha256':str(state.get('cursor_prefix_sha256') or ''),'raw_session_id':str(state.get('raw_session_id') or ''),'agy_user_turn_ord':int(state.get('agy_user_turn_ord',0) or 0),'completed':[str(x) for x in state.get('completed',[])][-MAX_COMPLETED_TEST_IDS:] if isinstance(state.get('completed'),list) else[],'known_turn_ids':list(state.get('known_turn_ids',[])) if isinstance(state.get('known_turn_ids'),list) else[],'excluded_turn_ids':list(state.get('excluded_turn_ids',[])) if isinstance(state.get('excluded_turn_ids'),list) else[],'disabled_turn_ids':list(state.get('disabled_turn_ids',[])) if isinstance(state.get('disabled_turn_ids'),list) else[],'active_in_flight_ids':list(state.get('active_in_flight_ids',[])) if isinstance(state.get('active_in_flight_ids'),list) else[],'tainted_call_ids':list(state.get('tainted_call_ids',[])) if isinstance(state.get('tainted_call_ids'),list) else[],'pending_codex_id_calls':dict(state.get('pending_codex_id_calls')) if isinstance(state.get('pending_codex_id_calls'),Mapping) else {},'pending_codex_gov_calls':dict(state.get('pending_codex_gov_calls')) if isinstance(state.get('pending_codex_gov_calls'),Mapping) else {},'disabled_skip_until_offset':state.get('disabled_skip_until_offset',0),'disabled_skip_until_ts':state.get('disabled_skip_until_ts'),'disabled_scan_incomplete':bool(state.get('disabled_scan_incomplete') is True),'disabled_pending_eof':bool(state.get('disabled_pending_eof') is True),'disabled_file_size':state.get('disabled_file_size',0),'disabled_tail_sha256':state.get('disabled_tail_sha256',''),'cold_gap_scan':bool(state.get('cold_gap_scan') is True),'cold_last_turn_id':state.get('cold_last_turn_id',''),'cold_last_turn_start':state.get('cold_last_turn_start',0),'cold_last_turn_ts':state.get('cold_last_turn_ts'),'agy_cold_gap_scan':bool(state.get('agy_cold_gap_scan') is True),'agy_cold_saw_boundary':bool(state.get('agy_cold_saw_boundary') is True),'awaiting_post_rebind_turn':bool(state.get('awaiting_post_rebind_turn')),'awaiting_in_delta_bind':True}
         if 'cursor_block_shas' in state and isinstance(state.get('cursor_block_shas'),list):
             clean_state['cursor_block_shas']=list(state['cursor_block_shas'])
-        if 'prefix_verify_next_block' in state:
-            clean_state['prefix_verify_next_block']=state['prefix_verify_next_block']
-        if 'prefix_verify_head_sha' in state:
-            clean_state['prefix_verify_head_sha']=state['prefix_verify_head_sha']
+        for pv_id_k in('prefix_verify_next_block','prefix_verify_head_sha','prefix_verify_dirty_before','prefix_verify_mtime_ns','prefix_verify_ctime_ns','prefix_verify_fsize'):
+            if pv_id_k in state:
+                clean_state[pv_id_k]=state[pv_id_k]
         if 'last_folded_disabled_marker_id' in state:
             clean_state['last_folded_disabled_marker_id']=state['last_folded_disabled_marker_id']
     else:
@@ -5560,6 +5582,10 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
         preserved=dict(clean_state)
         preserved['cursor_block_shas']=pvd.blocks
         preserved['prefix_verify_next_block']=pvd.next_block
+        preserved['prefix_verify_dirty_before']=pvd.dirty_before
+        preserved['prefix_verify_mtime_ns']=pvd.mtime_ns
+        preserved['prefix_verify_ctime_ns']=pvd.ctime_ns
+        preserved['prefix_verify_fsize']=pvd.file_size
         if pvd.head_sha:
             preserved['prefix_verify_head_sha']=pvd.head_sha
         preserved['slot_hash']=slot_digest
@@ -5924,7 +5950,7 @@ def _flock_exclusive_file(lock_file:Path,*,timeout_s:float,err_msg:str):
         yield
         return
     lock_file.parent.mkdir(parents=True,exist_ok=True)
-    fd=os.open(str(lock_file),os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0),384)
+    fd=os.open(str(lock_file),os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0),0o600)
     locked=False
     try:
         end_t=time.monotonic()+max(0.02,timeout_s)
@@ -5997,7 +6023,7 @@ def _write_disabled_sidecar(c_path:Path,fp:tuple[int,int,int,str]|None,*,upgrade
             tmp_name=f'.{m_path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp'
             tmp_path=m_path.parent/tmp_name
             flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0)
-            fd=os.open(str(tmp_path),flags,384)
+            fd=os.open(str(tmp_path),flags,0o600)
             try:
                 try:
                     os.write(fd,json.dumps(record,separators=(',',':')).encode('utf-8'))

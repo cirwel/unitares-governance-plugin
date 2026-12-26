@@ -101,8 +101,8 @@ def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
         filename = CACHE_FILES[kind]
     except KeyError as exc:
         raise ValueError(f"unknown cache kind: {kind}") from exc
-        # Only the session cache is slot-scoped — milestone accumulator is
-        # workspace-level (per the auto-checkin design).
+    # Only the session cache is slot-scoped — milestone accumulator is
+    # workspace-level (per the auto-checkin design).
     safe_slot = _slot_suffix(slot) if kind == "session" else ""
     if safe_slot:
         stem, _, ext = filename.rpartition(".")
@@ -395,6 +395,7 @@ def cmd_set(args: argparse.Namespace) -> int:
             and prev_slot
             and req_slot
             and prev_slot != req_slot
+            and (not incoming_hsid or incoming_hsid != prev_slot)
             and _slot_filename(prev_slot) == _slot_filename(req_slot)
             and (changes_identity or (args.merge and req_slot != _slot_suffix(prev_slot)))
         )

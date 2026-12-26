@@ -2182,7 +2182,17 @@ def _parse_onboard_json_lines_detailed(
             if isinstance(canonical.get("state_summary"), dict)
             else {}
         )
-        identity_status=str(resp.get("identity_status")or canonical.get("identity_status")or "").strip().lower()
+        raw_id_st_r=str(resp.get("identity_status")or "").strip().lower()
+        raw_id_st_c=str(canonical.get("identity_status")or "").strip().lower()
+        if raw_id_st_r and raw_id_st_c and raw_id_st_r!=raw_id_st_c:
+            return None,True
+        identity_status=raw_id_st_r or raw_id_st_c
+        if (isinstance(resp.get("is_new"),bool) and isinstance(canonical.get("is_new"),bool) and resp.get("is_new")!=canonical.get("is_new")) or (isinstance(resp.get("resumed"),bool) and isinstance(canonical.get("resumed"),bool) and resp.get("resumed")!=canonical.get("resumed")):
+            return None,True
+        claims_created=bool(resp.get("is_new")is True or canonical.get("is_new")is True or identity_status=="created")
+        claims_not_new=bool(resp.get("is_new")is False or canonical.get("is_new")is False or resp.get("resumed")is True or canonical.get("resumed")is True or identity_status=="resumed")
+        if claims_created and claims_not_new:
+            return None,True
         id_ctx=(resp.get("identity_context")if isinstance(resp.get("identity_context"),dict)else{})
         canon_id_ctx=(canonical.get("identity_context")if isinstance(canonical.get("identity_context"),dict)else{})
         assurance_dicts=[d for d in(resp.get("identity_assurance"),canonical.get("identity_assurance"),id_ctx.get("identity_assurance"),canon_id_ctx.get("identity_assurance"),)if isinstance(d,dict)]
@@ -2191,7 +2201,7 @@ def _parse_onboard_json_lines_detailed(
         res_source=str(resp.get("session_resolution_source")or canonical.get("session_resolution_source")or primary_assurance.get("session_source")or "").strip().lower()
         credentials_withheld=bool(resp.get("credentials_withheld")or canonical.get("credentials_withheld"))
         archived_resp=bool(resp.get("archived")or canonical.get("archived")or identity_status=="archived")
-        raw_is_created=bool(resp.get("is_new")is True or canonical.get("is_new")is True or identity_status=="created")
+        raw_is_created=claims_created
         resumed_false=bool(resp.get("_outer_resumed_false")is True or((resp.get("resumed")is False or canonical.get("resumed")is False)and not raw_is_created))
         non_binding_resp=bool(credentials_withheld or archived_resp or resumed_false or requested_csid_mismatch)
         lineage_state = str(
@@ -3302,13 +3312,7 @@ def _inspect_current_turn_agy_onboards_internal(
                             batch_discontinuity=True
                             saw_contradictory_onboard=True
                     if is_ro_cand and not (
-                        candidate is not None
-                        and (
-                            candidate.get("_positive_mint") is True
-                            or candidate.get("_is_new") is True
-                            or str(candidate.get("_identity_status") or "").strip().lower()
-                            == "created"
-                        )
+                        candidate is not None and candidate.get("_positive_mint") is True
                     ):
                         candidate=None
                     if candidate is not None:
@@ -3563,7 +3567,7 @@ def resolve_agy_turn_candidates(
                     # slot the FIRST valid mint binds the slot and any subsequent unparented
                     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        if meta.get("readonly_lookup")=="1" and not (candidate.get("_positive_mint") is True or candidate.get("_is_new") is True or str(candidate.get("_identity_status") or "").strip().lower()=="created"):
+        if meta.get("readonly_lookup")=="1" and candidate.get("_positive_mint") is not True:
             continue
         raw_cseq=candidate.get("_turn_seq")
         cand_seq_int=(raw_cseq if isinstance(raw_cseq,int) and not isinstance(raw_cseq,bool) else None)
@@ -3673,7 +3677,7 @@ def resolve_agy_turn_candidates(
             rejected_pair=_strict_str_id(state.get("rejected_binding"))
             cand_pair=f"{cand_uuid}:{cand_csid}"
             if cand_uuid==state_uuid:
-                creates_new_identity=(slot_is_server_rejected and proven_mint_after_eviction and not lineage_rejected and cand_pair!=rejected_pair and((tool_name in("onboard","start_session")and candidate.get("_positive_mint")is True)or(tool_name=="identity" and candidate.get("_identity_status")=="created")))
+                creates_new_identity=(slot_is_server_rejected and proven_mint_after_eviction and not lineage_rejected and cand_pair!=rejected_pair and tool_name in("onboard","start_session","identity") and candidate.get("_positive_mint")is True)
                 proven_rebind=(slot_is_server_rejected and proven_rebind_after_eviction and not lineage_rejected and((tool_name=="bind_session" and candidate.get("_bound_ok")is True)or(tool_name in("identity","onboard","start_session")and candidate.get("_server_proven_identity")is True)))
                 if not(creates_new_identity or proven_rebind):
                     continue
@@ -3687,7 +3691,7 @@ def resolve_agy_turn_candidates(
             else:
                 if not proven_mint_after_eviction:
                     continue
-                inherited_id_created=(slot_is_server_rejected and tool_name=="identity" and candidate.get("_identity_status")=="created" and not lineage_rejected and cand_pair!=rejected_pair)
+                inherited_id_created=(slot_is_server_rejected and tool_name=="identity" and candidate.get("_positive_mint")is True and not lineage_rejected and cand_pair!=rejected_pair)
                 declared_successor=(bool(state_uuid)and tool_name in("onboard","start_session")and is_new is not False and not lineage_rejected and cand_pair!=rejected_pair and meta.get("parent_agent_id")==state_uuid and meta.get("spawn_reason")in _AGY_DELIBERATE_SWITCH_REASONS)
                 evicted_owner_fresh_mint=(slot_is_server_rejected and tool_name in("onboard","start_session")and candidate.get("_positive_mint")is True and not lineage_rejected and cand_pair!=rejected_pair and not meta.get("parent_agent_id")and meta.get("spawn_reason","")in("","new_session"))
                 if not(inherited_id_created or declared_successor or evicted_owner_fresh_mint):

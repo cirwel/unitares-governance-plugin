@@ -519,7 +519,11 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
             ok=canon.get('success',True)
         if ok is not True:
             return None
-        id_st=str(obj.get('identity_status') or canon.get('identity_status') or '').strip().lower()
+        raw_st_o=str(obj.get('identity_status') or '').strip().lower()
+        raw_st_c=str(canon.get('identity_status') or '').strip().lower()
+        if raw_st_o and raw_st_c and(raw_st_o!=raw_st_c):
+            return None
+        id_st=raw_st_o or raw_st_c
         raw_created=bool((obj.get('is_new') is True or canon.get('is_new') is True or id_st=='created') and obj.get('is_new') is not False and(canon.get('is_new') is not False) and(id_st!='resumed'))
         created=bool(raw_created and obj.get('resumed') is not True and(canon.get('resumed') is not True))
         if not created:
@@ -540,7 +544,7 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
     except OSError:
         return {}
     getuid=getattr(os,'getuid',None)
-    if not stat.S_ISREG(st.st_mode) or(callable(getuid) and st.st_uid!=getuid()) or(os.name!='nt' and st.st_mode&63!=0):
+    if not stat.S_ISREG(st.st_mode) or(callable(getuid) and st.st_uid!=getuid()) or(os.name!='nt' and st.st_mode&0o077!=0):
         return {}
     try:
         loaded=json.loads(path.read_text(encoding='utf-8'))
@@ -569,10 +573,10 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
     now=time.time()
     parent=path.parent
     try:
-        parent.mkdir(mode=448,parents=True,exist_ok=True)
+        parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         if parent.is_symlink():
             return False
-        os.chmod(parent,448)
+        os.chmod(parent,0o700)
     except OSError:
         return False
     lock_fd:Optional[int]=None
@@ -580,7 +584,7 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         if os.name!='nt':
             import fcntl
             flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0)
-            lock_fd=os.open(str(path.with_suffix('.lock')),flags,384)
+            lock_fd=os.open(str(path.with_suffix('.lock')),flags,0o600)
             fcntl.flock(lock_fd,fcntl.LOCK_EX)
         entries=_load_subagent_proof_entries(path,now)
         entries[csid_sha]={'ts':now,'uuid':uuid_clean}
@@ -593,7 +597,7 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
             try:
                 os.write(fd,payload_bytes)
                 if hasattr(os,'fchmod'):
-                    os.fchmod(fd,384)
+                    os.fchmod(fd,0o600)
             finally:
                 os.close(fd)
             os.replace(tmp,str(path))
@@ -645,7 +649,7 @@ def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->None
         if os.name!='nt':
             import fcntl
             flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0)
-            lock_fd=os.open(str(path.with_suffix('.lock')),flags,384)
+            lock_fd=os.open(str(path.with_suffix('.lock')),flags,0o600)
             fcntl.flock(lock_fd,fcntl.LOCK_EX)
         path.unlink(missing_ok=True)
     except OSError:

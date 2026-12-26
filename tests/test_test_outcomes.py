@@ -5152,5 +5152,33 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
         assert _ccur(tmp_path,blk_slot).get('prefix_verify_next_block')==2
         assert _targets(_run_cdx_sent(blk_tr,blk_slot,tmp_path))==[_tf('blk2')]
         assert 'prefix_verify_next_block' not in _ccur(tmp_path,blk_slot)
+        _append(blk_tr,_cdx_start('tb3',ts=t2_iso),*(_cdx_msg('q'*3500) for _ in range(18)),_cdx_pyt('cb3','tb3','blk3',blk_slot,t2_iso))
+        assert _targets(_run_cdx_sent(blk_tr,blk_slot,tmp_path))==[_tf('blk3')]
+        _append(blk_tr,_cdx_start('tb4',ts=t2_iso),_cdx_pyt('cb4','tb4','blk4',blk_slot,t2_iso))
+        for _ in range(18):
+            assert _run_cdx(blk_tr,blk_slot,tmp_path,deadline=time.monotonic()-1.0)==S_BUD
+        assert _ccur(tmp_path,blk_slot).get('prefix_verify_next_block')==18
+        with blk_tr.open('r+b') as wfh:
+            wfh.seek(68000)
+            wfh.write(b'Z')
+        with blk_tr.open('rb') as rfd:
+            st_rw=os.fstat(rfd.fileno())
+            cur_rw=_ccur(tmp_path,blk_slot)
+            assert to._verify_cursor_prefix(rfd.fileno(),st_rw,cur_rw['offset'],cur_rw['cursor_prefix_sha256'],prev_blocks_raw=cur_rw.get('cursor_block_shas'),next_block_raw=cur_rw.get('prefix_verify_next_block',0),prev_head_sha=str(cur_rw.get('prefix_verify_head_sha') or ''),prev_dirty_raw=cur_rw.get('prefix_verify_dirty_before',0),prev_mtime_ns=cur_rw.get('prefix_verify_mtime_ns'),prev_ctime_ns=cur_rw.get('prefix_verify_ctime_ns'),prev_fsize=cur_rw.get('prefix_verify_fsize'))[0]=='mismatch'
     finally:
         _patch(monkeypatch,to,'_PREFIX_BLOCK_BYTES',64*1024*1024)
+    for tc_cmd in('./scripts/dev/test-cache.sh -- --collect-only','./scripts/dev/test-cache.sh --quick -- --collect-only tests/','./scripts/dev/test-cache.sh -- --rootdir=/tmp','./scripts/dev/test-cache.sh -- -c /tmp/pytest.ini','./scripts/dev/test-cache.sh -- --junitxml=tests/test_r.py','./scripts/dev/test-cache.sh -- --client-secret secret_test.py','pytest -- --client-secret secret_test.py'):
+        assert _cls(tc_cmd,tmp_path,'/workspace',FAIL1,'2',slot='codex:r65:tc')['emit']=='none'
+    assert _cls('./scripts/dev/test-cache.sh -- -k a -m b',tmp_path,'/workspace','[test-cache] MISS\n1 passed in 0.1s\n',apply_ledger=False)['_scope_keys']!=_cls('./scripts/dev/test-cache.sh -- -k b -m a',tmp_path,'/workspace','[test-cache] MISS\n1 passed in 0.1s\n',apply_ledger=False)['_scope_keys']
+    for bad_c in({'success':True,'agent_uuid':UUID_B,'client_session_id':CSID_B,'identity_status':'created','is_new':False,'identity_assurance':{'caller_proven':False,'tier':'weak'}},{'success':True,'agent_uuid':UUID_B,'client_session_id':CSID_B,'is_new':True,'resumed':True}):
+        assert she._parse_onboard_json_lines_detailed(_jd(bad_c))==(None,True) and _p_bind_lines(_jd(bad_c)) is None
+    dp_ev={'session_id':ck_slot,'tool_use_id':'tu-r65-dp','tool_name':CDX_SYNC,'tool_input':{'response_text':'ok'}}
+    _run_hook('pre-governance-call','--host','codex',env=unb_env,cwd=tmp_path,inp=_jd(dp_ev),check=True)
+    _run_hook('post-checkin','--host','codex',env=unb_env,cwd=tmp_path,inp=_jd({**dp_ev,'tool_response':{'result':_mcp_txt({'success':True,'agent_uuid':UUID_B,'client_session_id':CSID_B})}}),check=True)
+    assert json.loads(_run_sc('get','milestone','--workspace',str(tmp_path),'--slot',ck_slot,env=unb_env).stdout)['edit_count']==1
+    leg_rot='sample.123'
+    _sc_ok('set','session','--workspace',str(tmp_path),'--slot',leg_rot,'--json',_jd(_srec(leg_rot)),env=unb_env)
+    leg_ev={'session_id':leg_rot,'tool_use_id':'tu-leg-rot','tool_name':CDX_BIND,'tool_input':_cs(CSID_B)}
+    _run_hook('pre-governance-call','--host','codex',env=unb_env,cwd=tmp_path,inp=_jd(leg_ev),check=True)
+    _run_hook('post-identity','--host','codex',env=unb_env,cwd=tmp_path,inp=_jd({**leg_ev,'tool_response':_mcp_txt(_bound_ok(UUID,CSID_B))}),check=True)
+    assert _usess(tmp_path,'sample_123')['client_session_id']==CSID_B and _usess(tmp_path,'sample_123')['host_session_id']==leg_rot
