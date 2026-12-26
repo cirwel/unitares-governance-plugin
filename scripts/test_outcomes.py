@@ -72,12 +72,35 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from _http_auth import(InsecureBearerTransportError,_http_origin,_is_loopback_host,authorization_safe_urlopen,governance_json_headers,read_limited_response,)  # noqa: E402
 from _session_cache_io import(home_session_mirror_is_valid,read_cache_generation_unlocked,)  # noqa: E402
 from _session_lookup import _slot_filename  # noqa: E402
-from activity_observer import(_lock_timeout_s,_read_state,_truthy,_write_state,)  # noqa: E402
+from activity_observer import(_lock_timeout_s,_read_state,_truthy,)  # noqa: E402
 from governance_call_inject import(CODEX_REWRITE_SUFFIXES,PROOF_FIELDS,)  # noqa: E402
 from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES  # noqa: E402
 from stop_hook_event import(_AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_coerce_bool_arg,_compute_agy_turn_fp_from_lines,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_match_agy_pretool_injected_csid,_open_regular_transcript_fd,_parse_onboard_json_lines,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections,)  # noqa: E402
 from tool_outcomes import(READ_BOUND_BYTES,_read_range,_slot_hash,)  # noqa: E402
-SCHEMA_VERSION=19
+SCHEMA_VERSION=20
+
+
+def _write_state(path: Path, state: Mapping[str, Any]) -> None:
+    """Atomically write ``state`` using a plugin-namespaced ``.<name>.*.tmp`` sibling."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data = (json.dumps(dict(state), indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_path), flags, 0o600)
+    try:
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 CLASSIFIER_VERSION="v21-2026-12-25"
 CURSOR_DIRNAME="test-outcomes"
 RESOLUTION_WINDOW_S=24*3600
@@ -376,7 +399,7 @@ def _read_private_file_text(path:Path,*,max_bytes:int=65536)->str:
             pass
     return raw.decode("utf-8",errors="replace")
 
-def _slot_home_binding_metadata(*,home:Path,slot:str,agent_uuid:str,client_session_id:str,expected_raw_session_id:str="",)->tuple[bool,float|None,str,int]:
+def _slot_home_binding_metadata(*,home:Path,slot:str,agent_uuid:str,client_session_id:str,expected_raw_session_id:str="",host:str="",)->tuple[bool,float|None,str,int]:
     """Fail-closed validation of ``(binding_valid, bound_at_ts, bind_tag, cache_gen)`` from HOME primary slot cache.
 
     Matches ``scripts/_session_lookup.py:load_usable_session_for_hook``: only the
@@ -403,8 +426,14 @@ def _slot_home_binding_metadata(*,home:Path,slot:str,agent_uuid:str,client_sessi
     if(not data_slot or(data_slot!=slot and _slot_filename(data_slot)!=_slot_filename(slot))or data.get("schema_version")!=2 or data.get("prior_process")is True):
         return False,None,"",cache_gen
     cached_hsid=str(data.get("host_session_id")or "").strip()
-    if cached_hsid and expected_raw_session_id and cached_hsid!=expected_raw_session_id:
-        return False,None,"",cache_gen
+    if cached_hsid:
+        if expected_raw_session_id and cached_hsid!=expected_raw_session_id:
+            return False,None,"",cache_gen
+    elif expected_raw_session_id:
+        if data_slot!=expected_raw_session_id:
+            return False,None,"",cache_gen
+        if host=="agy" and("_" in data_slot or len(data_slot)>=64):
+            return False,None,"",cache_gen
     if(str(data.get("uuid")or "")!=agent_uuid or str(data.get("client_session_id")or "")!=client_session_id):
         return False,None,"",cache_gen
     raw_bound_at=data.get("bound_at")
@@ -1850,8 +1879,14 @@ def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,ex
     has_summary=summary_count>0
     has_counted_failure=bool((counts["failed"]or 0)>0 or(counts["errors"]or 0)>0)
     has_explicit_failure=bool(_PYTEST_FAILURE_EVIDENCE.search(clean_output))
-    if(meta["test_clause_count"]==1 and not meta["ambiguous_shell"]and((code_int!=5 and summary_count>1)or(code_int==0 and(has_counted_failure or has_explicit_failure)))):
-        result["suppress_reason"]=("exit_zero_with_nested_failure_text" if code_int==0 else "multiple_pytest_summaries_in_output")
+    has_clean_pass_summary=bool(has_summary and not has_counted_failure and(counts["passed"]or 0)>0)
+    if(meta["test_clause_count"]==1 and not meta["ambiguous_shell"]and((code_int!=5 and summary_count>1)or(code_int==0 and(has_counted_failure or has_explicit_failure))or(has_clean_pass_summary and has_explicit_failure))):
+        if code_int==0:
+            result["suppress_reason"]="exit_zero_with_nested_failure_text"
+        elif summary_count>1:
+            result["suppress_reason"]="multiple_pytest_summaries_in_output"
+        else:
+            result["suppress_reason"]="clean_pytest_summary_with_contradictory_failure_text"
         result["kind"]="ambiguous_output"
         result.pop("_scope_keys",None)
         return result
@@ -2595,6 +2630,15 @@ def _csid_sha(val:str)->str:
     clean=(val or "").strip()
     return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:32]if clean else ""
 
+
+def _pair_csid_token(val: str) -> str:
+    clean = (val or "").strip()
+    if not clean:
+        return ""
+    if clean.startswith("sha256:") and len(clean) == 39:
+        return clean[7:]
+    return _csid_sha(clean)
+
 def _file_prefix_tail_sha256(transcript_path:str,end_offset:int)->str:
     if end_offset<=0 or not transcript_path:
         return ""
@@ -2624,16 +2668,58 @@ def _apply_slot_binding_event(resp_info:Mapping[str,Any]|None,*,tool:str,prior_s
     cand_csid=raw_c.strip()if isinstance(raw_c,str)else ""
     if not _UUID_RE.fullmatch(cand_uuid):
         return False,prior_tainted,prior_seen_uuid,False
-    target_pair=(f"{target_agent_uuid}:{target_client_session_id}" if(target_agent_uuid and target_client_session_id)else target_agent_uuid)
-    had_eviction_tag=prior_seen_uuid.endswith(_EVICTION_TAINT_TAG)
-    stripped_evict=(prior_seen_uuid[:-len(_EVICTION_TAINT_TAG)]if had_eviction_tag else prior_seen_uuid)
-    had_sibling_tag=stripped_evict.endswith(_SIBLING_AMBIGUOUS_TAG)
-    base_prior_seen=(stripped_evict[:-len(_SIBLING_AMBIGUOUS_TAG)]if had_sibling_tag else stripped_evict)
-    same_uuid_sibling_taint=bool(prior_tainted and bool(target_client_session_id)and(had_sibling_tag or(base_prior_seen.startswith(f"{target_agent_uuid}:")and base_prior_seen!=target_pair)))
-    is_current_sibling=bool(target_agent_uuid and target_client_session_id and cand_uuid==target_agent_uuid and bool(cand_csid)and cand_csid!=target_client_session_id)
-    matches_target=bool(target_agent_uuid and cand_uuid==target_agent_uuid and(not target_client_session_id or cand_csid==target_client_session_id or(not cand_csid and not same_uuid_sibling_taint and not(prior_tainted and had_eviction_tag))))
-    eff_csid=(cand_csid if cand_csid else(target_client_session_id if matches_target else ""))
-    cand_pair=f"{cand_uuid}:{eff_csid}" if target_client_session_id else cand_uuid
+    target_csid_tok = _pair_csid_token(target_client_session_id)
+    cand_csid_tok = _pair_csid_token(cand_csid)
+    target_pair = (
+        f"{target_agent_uuid}:{target_csid_tok}"
+        if (target_agent_uuid and target_client_session_id)
+        else target_agent_uuid
+    )
+    had_eviction_tag = prior_seen_uuid.endswith(_EVICTION_TAINT_TAG)
+    stripped_evict = (
+        prior_seen_uuid[: -len(_EVICTION_TAINT_TAG)] if had_eviction_tag else prior_seen_uuid
+    )
+    had_sibling_tag = stripped_evict.endswith(_SIBLING_AMBIGUOUS_TAG)
+    base_prior_seen = (
+        stripped_evict[: -len(_SIBLING_AMBIGUOUS_TAG)] if had_sibling_tag else stripped_evict
+    )
+    same_uuid_sibling_taint = bool(
+        prior_tainted
+        and bool(target_client_session_id)
+        and (
+            had_sibling_tag
+            or (
+                base_prior_seen.startswith(f"{target_agent_uuid}:")
+                and base_prior_seen != target_pair
+            )
+        )
+    )
+    is_current_sibling = bool(
+        target_agent_uuid
+        and target_client_session_id
+        and cand_uuid == target_agent_uuid
+        and bool(cand_csid_tok)
+        and cand_csid_tok != target_csid_tok
+    )
+    matches_target = bool(
+        target_agent_uuid
+        and cand_uuid == target_agent_uuid
+        and (
+            not target_client_session_id
+            or (bool(cand_csid_tok) and cand_csid_tok == target_csid_tok)
+            or (
+                not cand_csid
+                and not same_uuid_sibling_taint
+                and not (prior_tainted and had_eviction_tag)
+            )
+        )
+    )
+    eff_csid_tok = (
+        cand_csid_tok
+        if cand_csid_tok
+        else (target_csid_tok if matches_target else "")
+    )
+    cand_pair = f"{cand_uuid}:{eff_csid_tok}" if target_client_session_id else cand_uuid
     def _tainted_pair(pair:str,*,preserve_eviction:bool=False)->str:
         base_p=pair
         if base_p.endswith(_EVICTION_TAINT_TAG):
@@ -3125,7 +3211,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     is_cold_scan=((not same)or(offset==0)or bool(previous.get("cold_gap_scan")is True))
     continuous_cursor=not is_cold_scan
     initial_codex_auto_scan=bool(offset==0 or not same or identity_changed or bool(previous.get("cold_gap_scan")is True))
-    ever_active_under_target=bool(not awaiting_in_delta_bind and not foreign_tainted and((offset>0 and same and not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f"{target_agent_uuid}:{target_client_session_id}")))
+    ever_active_under_target=bool(not awaiting_in_delta_bind and not foreign_tainted and((offset>0 and same and not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f"{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}")))
     scan_incomplete_dropped=0
     codex_foreign_tainted_dropped=0
     max_codex_corrupt_offset:int|None=(start-1)if gap_corrupt else None
@@ -3245,7 +3331,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             if(not awaiting_in_delta_bind and _is_positive_target_gov_response(raw_out_obj,target_agent_uuid=target_agent_uuid,target_csid=target_client_session_id,input_matched_target_csid=pos_in_match,)):
                 if foreign_tainted and not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG):
                     foreign_tainted=False
-                    seen_bound_uuid=(f"{target_agent_uuid}:{target_client_session_id}" if target_agent_uuid else seen_bound_uuid)
+                    seen_bound_uuid=(f"{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}" if target_agent_uuid else seen_bound_uuid)
                     ever_active_under_target=True
                     for inflight_cid in active_in_flight_ids:
                         _append_bounded_unique(tainted_call_ids,inflight_cid,128)
@@ -3276,7 +3362,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             return False
         if not seen_bound_uuid:
             return True
-        target_p=(f"{target_agent_uuid}:{target_client_session_id}" if target_agent_uuid else "")
+        target_p=(f"{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}" if target_agent_uuid else "")
         base_seen=seen_bound_uuid
         if base_seen.endswith(_EVICTION_TAINT_TAG):
             base_seen=base_seen[:-len(_EVICTION_TAINT_TAG)]
@@ -4033,7 +4119,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     is_agy_cold=bool((not same)or(prev_offset==0)or(previous.get("agy_cold_gap_scan")is True))
     established_cursor=bool(same and prev_offset>0 and not is_agy_cold)
     initial_agy_auto_scan=bool(prev_offset==0 or not same or identity_changed or bool(previous.get("agy_cold_gap_scan")is True))
-    ever_active_under_target=bool(not awaiting_in_delta_bind and not foreign_tainted and((prev_offset>0 and same and not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f"{target_agent_uuid}:{target_client_session_id}")))
+    ever_active_under_target=bool(not awaiting_in_delta_bind and not foreign_tainted and((prev_offset>0 and same and not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f"{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}")))
     agy_scan_incomplete_dropped=0
     turn_noid_occ:dict[str,int]={}
     cur_noid_tfp=""
@@ -4842,7 +4928,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                         unresolved_name_ob_offset=None
                         if foreign_tainted and not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG):
                             foreign_tainted=False
-                            seen_bound_uuid=(f"{target_agent_uuid}:{target_client_session_id}" if target_agent_uuid else seen_bound_uuid)
+                            seen_bound_uuid=(f"{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}" if target_agent_uuid else seen_bound_uuid)
                             ever_active_under_target=True
                             invocations.clear()
                             pending_tasks.clear()
@@ -5054,7 +5140,7 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
         if resolved_raw_agy is None:
             return None
         raw_expected_sid=resolved_raw_agy
-    binding_ok,bind_ts,bind_tag,home_cache_gen=_slot_home_binding_metadata(home=home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=raw_expected_sid,)
+    binding_ok,bind_ts,bind_tag,home_cache_gen=_slot_home_binding_metadata(home=home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=raw_expected_sid,host=host,)
     if not binding_ok:
         return{"stale_binding":True}
     eff_slot=raw_expected_sid if host=="agy" else slot
@@ -5181,7 +5267,7 @@ def _collect_and_classify_unlocked(payload:Mapping[str,Any],slot:str,*,state:Map
     next_state["identity_hash"]=identity_digest
     next_state["logged_post_failures"]=logged_post_failures
     next_state["updated_at"]=time.time()
-    return{"bind_tag":bind_tag,"home_cache_gen":home_cache_gen,"ledger_path":ledger_path,"initial_ledger":initial_ledger,"next_state":next_state,"prev_offset":prev_offset,"rewind_prefix_shas":rewind_prefix_shas,"emittable":emittable,"withheld":withheld,"budget_hit":budget_hit,}
+    return{"bind_tag":bind_tag,"home_cache_gen":home_cache_gen,"raw_expected_sid":raw_expected_sid,"ledger_path":ledger_path,"initial_ledger":initial_ledger,"next_state":next_state,"prev_offset":prev_offset,"rewind_prefix_shas":rewind_prefix_shas,"emittable":emittable,"withheld":withheld,"budget_hit":budget_hit,}
 
 def advance_and_classify(payload:Mapping[str,Any],slot:str,*,host:str,home:Path,agent_uuid:str,client_session_id:str,deadline:float|None=None,)->tuple[list[tuple[dict[str,Any],dict[str,Any]]],int,bool]|None:
     """Collect, classify, and commit cursor immediately under ``_state_lock``."""
@@ -5584,7 +5670,7 @@ def _prune_stale_cursor_files(cursor_dir:Path,*,now:float|None=None)->None:
                 if total_dentries>4096 or matched_count>=256:
                     break
                 name=dent.name
-                is_tmp=(name.startswith(".cursor-")or name.startswith("tmp"))and name.endswith(".tmp")
+                is_tmp=name.startswith(".cursor-")and name.endswith(".tmp")
                 is_cur=(name.startswith("cursor-")and(name.endswith(".json")or name.endswith(".json.disabled")))or(name.startswith(".cursor-")and name.endswith(".lck"))
                 if not(is_cur or is_tmp):
                     continue
@@ -5749,7 +5835,7 @@ def run(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,server_
                 for idx,(inv,verdict)in enumerate(to_post):
                     rollback_from_idx=idx
                     scope_keys=list(verdict.pop("_scope_keys",None)or[])
-                    cur_ok,_cur_bts,cur_btag,cur_gen=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,)
+                    cur_ok,_cur_bts,cur_btag,cur_gen=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=str(plan.get("raw_expected_sid")or ""),host=host,)
                     if(not cur_ok or cur_btag!=plan["bind_tag"]or cur_gen!=plan["home_cache_gen"]):
                         stale_mid_delivery=True
                         if emitted>0:

@@ -825,7 +825,8 @@ def _agy_claim_turn_mint_guard(
                 }
                 superseded_ids = {str(_m.get("call_id") or "").strip() for _c, _m in candidates if _c.get("_superseded_by_in_turn_eviction") and _m.get("tool") in ANCHORED_MINT_SUFFIXES and _m.get("call_id")}
                 if prev_call_id:
-                    # When the pending marker has a call ID, require the failed
+                    # When the pending marker has a call ID, require the failed or
+                    # superseded in-turn attempt to match that exact call ID.
                     prior_failed = (prev_call_id in failed_ids) or (prev_call_id in superseded_ids)
                 else:
                     prior_failed = (len(mint_failed) + superseded_count) > prev_baseline
@@ -1357,6 +1358,8 @@ def _agy_effective_binding_with_meta(data: dict, raw: str, *, in_flight_tool_suf
             refusal_steps = inspection.refusal_steps
             if inspection.truncated_without_start:
                 # On a live slot, a declared lineage switch, same-UUID CSID
+                # rotation, or in-turn dead-binding eviction visible in the tail
+                # still updates effective turn ownership.
                 if is_live_cache and cached and (candidates or refusal_steps):
                     chosen, matched = resolve_agy_turn_candidates(
                         candidates,
@@ -1427,8 +1430,13 @@ def _agy_effective_binding_with_meta(data: dict, raw: str, *, in_flight_tool_suf
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:
     """Refuse explicit slot-bound proof when an incomplete turn leaves ownership unresolved."""
-    flat=_flatten_proof_input(tool_input)
-    inspect_map=flat if isinstance(flat,dict)else tool_input
+    flat = _flatten_proof_input(tool_input)
+    if flat is None:
+        return (
+            "Refusing UNITARES governance call with unparseable or conflicting "
+            "kwargs while turn ownership is unresolved."
+        )
+    inspect_map = flat
     for field in SLOT_BOUND_PROOF_FIELDS:
         value = inspect_map.get(field)
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -1512,6 +1520,11 @@ def _decide_agy(data: dict, raw: str) -> dict:
             ):
                 return _deny_output(ambiguous_msg, host="agy")
     if suffix in PROOF_GUARD_SUFFIXES:
+        if _flatten_proof_input(tool_input) is None:
+            return _deny_output(
+                "Refusing bind_session call with unparseable or conflicting kwargs.",
+                host="agy",
+            )
         return allow
     binding_idle = binding_state in ("idle", "truncated_idle")
     binding_unresolved = binding_state in ("truncated", "truncated_idle")
@@ -1765,8 +1778,13 @@ def _foreign_slot_proof_reason(
             session = {}
     if not session:
         return None
-    flat_input=_flatten_proof_input(tool_input)
-    inspect_input=flat_input if isinstance(flat_input,dict)else tool_input
+    flat_input = _flatten_proof_input(tool_input)
+    if flat_input is None:
+        return (
+            "Refusing UNITARES governance call with unparseable or conflicting "
+            "kwargs on a bound slot."
+        )
+    inspect_input = flat_input
     uuid = str(session.get("uuid") or "").strip()
     csid = str(session.get("client_session_id") or "").strip()
     for field in SLOT_BOUND_PROOF_FIELDS:
@@ -2076,6 +2094,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 if (suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES or suffix in PROOF_GUARD_SUFFIXES or _has_slot_bound_proof(tool_input)):
                     return _deny_output(collide_c_msg)
     if suffix in PROOF_GUARD_SUFFIXES:
+        if _flatten_proof_input(tool_input) is None and _current_slot_binding(
+            raw, idle_is_inherited=True
+        ):
+            return _deny_output(
+                "Refusing bind_session call with unparseable or conflicting kwargs."
+            )
         return None
 
     if suffix in GATEWAY_SUFFIXES:
@@ -2128,16 +2152,22 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return _deny_output(mismatch)
 
     if suffix in ANCHORED_MINT_SUFFIXES:
-        eff_c_mint=_flatten_proof_input(tool_input)
+        eff_c_mint = _flatten_proof_input(tool_input)
         if eff_c_mint is None:
-            if(host!="claude" or not _is_bundled_claude_tool(data.get("tool_name"))or _bundled_transport_is_secure())and _current_slot_binding(raw,idle_is_inherited=True):
-                return _deny_output("Refusing start_session/onboard call with unparseable or conflicting kwargs.")
+            if (
+                host != "claude"
+                or not _is_bundled_claude_tool(data.get("tool_name"))
+                or _bundled_transport_is_secure()
+            ) and _current_slot_binding(raw, idle_is_inherited=True):
+                return _deny_output(
+                    "Refusing start_session/onboard call with unparseable or conflicting kwargs."
+                )
             return None
-            # Anchored dispatch/beam conversations provide a stable per-thread
-            # resume proof through the environment. A manual bare start_session()
-            # should resume through that anchor just like the Stop hook's lazy
-            # onboarding path. The exception is intentionally narrow: if the agent
-            # explicitly names force_new or any proof field, pass the call through.
+        # Anchored dispatch/beam conversations provide a stable per-thread
+        # resume proof through the environment. A manual bare start_session()
+        # should resume through that anchor just like the Stop hook's lazy
+        # onboarding path. The exception is intentionally narrow: if the agent
+        # explicitly names force_new or any proof field, pass the call through.
         anchor = _env_anchor()
         if not anchor and not _has_flattened_proof_field(tool_input):
             duplicate = _duplicate_mint_reason(eff_c_mint, raw, host=host)
@@ -2159,10 +2189,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return None
 
-        # Tag normalization runs independently of identity injection: it applies
-        # whenever a tag-bearing knowledge call carries a `tags` list, regardless
-        # of cache state or proof fields. Failures are swallowed and the partial
-        # edit discarded so the identity path below is never affected.
+    # Tag normalization runs independently of identity injection: it applies
+    # whenever a tag-bearing knowledge call carries a `tags` list, regardless
+    # of cache state or proof fields. Failures are swallowed and the partial
+    # edit discarded so the identity path below is never affected.
     if suffix in TAG_BEARING_SUFFIXES:
         try:
             if normalize_call_tags(updated):
@@ -2170,18 +2200,18 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         except Exception:
             updated = dict(tool_input)
 
-            # Model stamping (Claude only, row-creating knowledge writes): the model
-            # of the assistant message that issued this call, from the transcript, and
-            # a subagent marker; caller-supplied model fields are removed first. Like
-            # tag normalization it never touches identity, and a failure discards only
-            # its own edit.
+    # Model stamping (Claude only, row-creating knowledge writes): the model
+    # of the assistant message that issued this call, from the transcript, and
+    # a subagent marker; caller-supplied model fields are removed first. Like
+    # tag normalization it never touches identity, and a failure discards only
+    # its own edit.
     if host == "claude" and _stamp_model(data, suffix, updated):
         changed = True
 
-        # Identity injection: add the slot-cached client_session_id only when the
-        # caller declared no identity intent of its own. A present proof field
-        # means explicit caller intent always wins — skip injection, but still
-        # honor any tag normalization above.
+    # Identity injection: add the slot-cached client_session_id only when the
+    # caller declared no identity intent of its own. A present proof field
+    # means explicit caller intent always wins — skip injection, but still
+    # honor any tag normalization above.
     if (can_auto_inject and not _has_flattened_proof_field(tool_input) and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))):
         try:
             from _session_lookup import load_usable_session_for_hook

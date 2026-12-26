@@ -1084,8 +1084,18 @@ def update_session_cache(
         return replacement, True
 
 
-def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
-    """Clear a cache while retaining a generation tombstone."""
+def clear_session_cache(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+    owner_guard: Callable[[Path | None, Path], str | None] | None = None,
+) -> str | None:
+    """Clear a cache while retaining a generation tombstone.
+
+    When ``owner_guard`` is provided, it runs inside the cache transaction locks
+    before any authority advance or file unlink and may return a conflicting
+    owner identifier to abort the clear atomically.
+    """
     path, home_path, authority_path, home_is_primary = _transaction_paths(
         path,
         home_path,
@@ -1096,6 +1106,10 @@ def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
         home_path,
         authority_path=authority_path,
     ) as (locked_home, _home_error):
+        if owner_guard is not None:
+            conflict_owner = owner_guard(locked_home, path)
+            if conflict_owner:
+                return conflict_owner
         if authority_path is not None and home_cache_path is not None:
             _advance_authority_unlocked(
                 authority_path,
@@ -1113,6 +1127,7 @@ def clear_session_cache(path: Path, *, home_path: Path | None = None) -> None:
                 pass
         advance_cache_generation_unlocked(path)
         path.unlink(missing_ok=True)
+    return None
 
 
 if __name__ == "__main__":

@@ -522,29 +522,33 @@ def cmd_clear(args: argparse.Namespace) -> int:
     home_path = _cache_path("session", home_dir, slot) if slot else None
     raw_slot = slot.strip() if isinstance(slot, str) else ""
     safe_slot = _slot_suffix(raw_slot) if raw_slot else ""
-    prev_hsid = ""
-    prev_slot_field = ""
-    if raw_slot and safe_slot:
-        auth_cand = home_path if (home_path is not None and home_path.exists()) else (path if path.exists() else None)
-        if auth_cand is not None:
-            rec = _read_json(auth_cand)
-            rec_hsid = str(rec.get("host_session_id") or "").strip()
-            rec_slot = str(rec.get("slot") or "").strip()
-            if rec_hsid and _slot_suffix(rec_hsid) == safe_slot:
-                prev_hsid = rec_hsid
-                prev_slot_field = rec_slot
-            elif rec_slot and _slot_suffix(rec_slot) == safe_slot:
-                prev_slot_field = rec_slot
-    cache_owner_conflict = bool(
-        raw_slot
-        and safe_slot
-        and (
-            (prev_hsid and prev_hsid != raw_slot)
-            or (not prev_hsid and prev_slot_field and prev_slot_field != raw_slot)
+
+    def _locked_owner_guard(locked_home: Path | None, locked_ws: Path) -> str | None:
+        if not raw_slot or not safe_slot:
+            return None
+        auth_cand = (
+            locked_home
+            if (locked_home is not None and locked_home.exists())
+            else (locked_ws if locked_ws.exists() else None)
         )
+        if auth_cand is None:
+            return None
+        rec = _read_json(auth_cand)
+        rec_hsid = str(rec.get("host_session_id") or "").strip()
+        rec_slot = str(rec.get("slot") or "").strip()
+        if rec_hsid and _slot_suffix(rec_hsid) == safe_slot:
+            if rec_hsid != raw_slot:
+                return rec_hsid
+            return None
+        if rec_slot and _slot_suffix(rec_slot) == safe_slot and rec_slot != raw_slot:
+            return rec_slot
+        return None
+
+    conflict_owner = clear_session_cache(
+        path,
+        home_path=home_path,
+        owner_guard=_locked_owner_guard if (raw_slot and safe_slot) else None,
     )
-    if not cache_owner_conflict:
-        clear_session_cache(path, home_path=home_path)
     if raw_slot and safe_slot:
         cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
         outcomes_root = (
@@ -552,32 +556,35 @@ def cmd_clear(args: argparse.Namespace) -> int:
             if cfg_outcomes
             else home_dir / CACHE_DIR / "test-outcomes"
         )
-        target_keys = {raw_slot}
-        if not cache_owner_conflict:
+        if not conflict_owner:
             try:
                 (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
             except OSError:
                 pass
-        for cand_s in target_keys:
-            cand_safe = _slot_suffix(cand_s)
-            if cand_safe:
-                inj_digest = hashlib.sha256(cand_s.encode("utf-8")).hexdigest()[:16]
+        inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
+        try:
+            (
+                home_dir
+                / CACHE_DIR
+                / "agy-pretool-inject"
+                / f"inj-{safe_slot}-{inj_digest}.json"
+            ).unlink(missing_ok=True)
+        except OSError:
+            pass
+        for host_tag in ("codex", "agy"):
+            c_digest = hashlib.sha256(f"{host_tag}:{raw_slot}".encode("utf-8")).hexdigest()[:32]
+            for c_name in (f"cursor-{c_digest}.json", f"cursor-{c_digest}.json.disabled"):
                 try:
-                    (
-                        home_dir
-                        / CACHE_DIR
-                        / "agy-pretool-inject"
-                        / f"inj-{cand_safe}-{inj_digest}.json"
-                    ).unlink(missing_ok=True)
+                    (outcomes_root / c_name).unlink(missing_ok=True)
                 except OSError:
                     pass
-            for host_tag in ("codex", "agy"):
-                c_digest = hashlib.sha256(f"{host_tag}:{cand_s}".encode("utf-8")).hexdigest()[:32]
-                for c_name in (f"cursor-{c_digest}.json", f"cursor-{c_digest}.json.disabled"):
-                    try:
-                        (outcomes_root / c_name).unlink(missing_ok=True)
-                    except OSError:
-                        pass
+    if conflict_owner:
+        print(
+            f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': "
+            f"sanitized cache is owned by '{conflict_owner}' (pass --slot '{conflict_owner}')",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -626,8 +633,13 @@ def list_session_slots(workspace: Path | str | None = None) -> list[dict[str, An
             uuid = data.get("uuid") or data.get("agent_uuid")
             if not isinstance(uuid, str) or not _UUID_PATTERN.fullmatch(uuid):
                 continue
+            display_slot = slot
+            if slot is not None:
+                raw_owner = str(data.get("host_session_id") or data.get("slot") or "").strip()
+                if raw_owner and _slot_suffix(raw_owner) == slot:
+                    display_slot = raw_owner
             entries.append({
-                "slot": slot,
+                "slot": display_slot,
                 "parent_agent_id": uuid,
                 "updated_at": data.get("updated_at"),
                 "path": str(path),

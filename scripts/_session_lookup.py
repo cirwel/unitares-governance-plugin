@@ -112,9 +112,9 @@ def resolve_session_file(workspace: str | Path, slot: Optional[str]) -> Optional
         ):
             return None
         return slotted
-        # Slotted HOME fallback. Only fires when a slot key is present — the
-        # slot is per-Claude-session unique, so cross-agent siphoning is
-        # structurally precluded (cf. unslotted-HOME removal above).
+    # Slotted HOME fallback. Only fires when a slot key is present — the
+    # slot is per-Claude-session unique, so cross-agent siphoning is
+    # structurally precluded (cf. unslotted-HOME removal above).
     if home_slotted.exists() and home_session_mirror_is_valid(home_slotted):
         return home_slotted
     return None
@@ -215,24 +215,89 @@ def _has_host_session_id_mismatch(data:dict[str,Any],stdin_payload:str)->bool:
     raw_in_sid=_raw_vendor_session_id(stdin_payload)
     return bool(raw_in_sid and cached_hsid!=raw_in_sid)
 
-def colliding_slot_owner_for_hook(stdin_payload:str)->str:
+def _has_matching_agy_pending_notice(
+    raw_cid: str,
+    data_slot: str,
+    uuid_str: str,
+) -> bool:
+    """Return True iff a UID-owned 0600 exact-``conversationId`` pending notice matches ``(raw_cid, data_slot, uuid_str)``."""
+    if not raw_cid or not data_slot or not uuid_str:
+        return False
+    safe_prefix = "".join(
+        ch if ("a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9" or ch in ("-", "_")) else "_"
+        for ch in raw_cid
+    )[:48]
+    digest = hashlib.sha256(raw_cid.encode("utf-8")).hexdigest()[:12]
+    notice_path = Path.home() / ".unitares" / f".agy-pending-notice-{safe_prefix}-{digest}.json"
+    try:
+        st = os.lstat(notice_path)
+        if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) or st.st_uid != os.getuid():
+            return False
+        if st.st_size <= 0 or st.st_size > 16384:
+            return False
+        rec = json.loads(notice_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(rec, dict):
+        return False
+    return (
+        str(rec.get("conversation_id") or "").strip() == raw_cid
+        and str(rec.get("slot") or "").strip() == data_slot
+        and str(rec.get("uuid") or "").strip().lower() == uuid_str.strip().lower()
+    )
+
+
+def _legacy_owner_ambiguous(data: dict[str, Any], stdin_payload: str) -> bool:
+    """Return True when a legacy cache without ``host_session_id`` cannot prove ownership of ``stdin_payload``."""
+    cached_hsid = str(data.get("host_session_id") or "").strip()
+    if cached_hsid:
+        return False
+    raw_in_sid = _raw_vendor_session_id(stdin_payload)
+    data_slot = str(data.get("slot") or "").strip()
+    if not raw_in_sid or not data_slot:
+        return False
+    uses_agy_cid = False
+    try:
+        parsed = json.loads(stdin_payload) if stdin_payload else None
+        if isinstance(parsed, dict):
+            has_sid = isinstance(parsed.get("session_id"), str) and bool(parsed["session_id"].strip())
+            has_cid = isinstance(parsed.get("conversationId"), str) and bool(parsed["conversationId"].strip())
+            uses_agy_cid = has_cid and not has_sid
+    except Exception:
+        uses_agy_cid = False
+    if not uses_agy_cid:
+        return data_slot != raw_in_sid
+    if "_" not in data_slot and len(data_slot) < 64 and raw_in_sid == data_slot:
+        return False
+    uuid_str = str(data.get("uuid") or "").strip()
+    if _has_matching_agy_pending_notice(raw_in_sid, data_slot, uuid_str):
+        return False
+    return True
+
+
+def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
     """Return active colliding ``host_session_id`` owning this sanitized slot, else ``""``."""
-    slot=_extract_slot(stdin_payload)
-    path=resolve_proof_session_file(slot)
+    slot = _extract_slot(stdin_payload)
+    path = resolve_proof_session_file(slot)
     if path is None or slot is None:
         return ""
     try:
-        with path.open("r",encoding="utf-8")as f:
-            data=json.load(f)
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
     except Exception:
         return ""
-    data_slot=str(data.get("slot")or "").strip()if isinstance(data,dict)else ""
-    if(not isinstance(data,dict)or not data_slot or _slot_filename(data_slot)!=_slot_filename(slot)or data.get("schema_version")!=2 or data.get("prior_process")is True):
+    data_slot = str(data.get("slot") or "").strip() if isinstance(data, dict) else ""
+    if (
+        not isinstance(data, dict)
+        or not data_slot
+        or _slot_filename(data_slot) != _slot_filename(slot)
+        or data.get("schema_version") != 2
+        or data.get("prior_process") is True
+    ):
         return ""
-    raw_in_sid = _raw_vendor_session_id(stdin_payload)
     cached_hsid = str(data.get("host_session_id") or "").strip()
-    has_mismatch = _has_host_session_id_mismatch(data, stdin_payload) or (
-        not cached_hsid and bool(slot) and data_slot != slot
+    has_mismatch = _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+        data, stdin_payload
     )
     if not has_mismatch:
         return ""
@@ -259,7 +324,9 @@ def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            if _has_host_session_id_mismatch(data, stdin_payload):
+            if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+                data, stdin_payload
+            ):
                 return {}
             cached_hsid_w = str(data.get("host_session_id") or "").strip()
             raw_in_w = _raw_vendor_session_id(stdin_payload)
@@ -317,7 +384,9 @@ def load_authoritative_session_for_hook(
     )
     if not slot_matches or data.get("schema_version") != 2:
         return {}
-    if _has_host_session_id_mismatch(data, stdin_payload):
+    if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+        data, stdin_payload
+    ):
         return {}
     return data
 

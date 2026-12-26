@@ -683,7 +683,8 @@ def _tail_missing_is_inconclusive(
 ) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
     _ = workspace
-    _has_fresh_agy_turn_mint_marker(session_id)
+    if _has_fresh_agy_turn_mint_marker(session_id):
+        return True
     for cand in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
@@ -1363,7 +1364,11 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
             v_inner = _unwrap_agy_arg_string(nested.get(key)) if key in nested else None
             has_outer = v_outer is not None and not (isinstance(v_outer, str) and not v_outer.strip())
             has_inner = v_inner is not None and not (isinstance(v_inner, str) and not v_inner.strip())
-            if has_outer and has_inner and str(v_outer).strip() != str(v_inner).strip():
+            if has_outer and has_inner and (
+                not isinstance(v_outer, str)
+                or not isinstance(v_inner, str)
+                or v_outer.strip() != v_inner.strip()
+            ):
                 return None
         for k, v in nested.items():
             if k != "kwargs":
@@ -1477,7 +1482,11 @@ def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
     if tool=="use_tool":
         inner_raw=_unwrap_agy_arg_string(flat.get("arguments")if "arguments" in flat else flat.get("args"))
         inner_flat=(_flatten_onboard_tool_args(inner_raw)if isinstance(inner_raw,dict)else({}if inner_raw is None else None))
-        inner_csid=_strict_str_id((inner_flat or{}).get("client_session_id"))
+        if inner_flat is None:
+            return True,"",False
+        inner_csid=_strict_str_id(inner_flat.get("client_session_id"))
+        if outer_csid and inner_csid and outer_csid!=inner_csid:
+            return True,"",False
         target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get("tool_name"))
         raw_nested=unwrapped_args.get("arguments")
         auto_injects=bool("kwargs" not in unwrapped_args and "args" not in unwrapped_args and target_tool in _AGY_AUTO_INJECT_TOOLS and not _mapping_has_agy_proof_field(unwrapped_args)and not _mapping_has_agy_proof_field(flat)and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and not _mapping_has_agy_proof_field(raw_nested)and not _mapping_has_agy_proof_field(inner_flat))))
@@ -3717,7 +3726,13 @@ def _recover_agy_identity_with_status(
         except Exception:
             _agy_slot_fn=lambda s:str(s or "")  # noqa: E731
         req_owner_id=raw_conv_id or slot_clean
-        has_legacy_slot_mismatch=bool(not cur_hsid and cur_slot and req_owner_id and cur_slot!=slot_clean and cur_slot!=req_owner_id and _agy_slot_fn(cur_slot)==_agy_slot_fn(slot_clean))
+        has_legacy_slot_mismatch=bool(
+            not cur_hsid
+            and cur_slot
+            and req_owner_id
+            and (cur_slot != req_owner_id or "_" in cur_slot or len(cur_slot) >= 64)
+            and _agy_slot_fn(cur_slot) == _agy_slot_fn(slot_clean)
+        )
         has_owner_mismatch=bool((cur_hsid and raw_conv_id and cur_hsid!=raw_conv_id)or has_legacy_slot_mismatch)
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid, state_csid, cur_slot or slot_clean):
