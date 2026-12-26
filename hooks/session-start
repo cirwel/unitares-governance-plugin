@@ -403,8 +403,10 @@ fi
 # (spawn reason).
 # ---------------------------------------------------------------------------
 ENV_PARENT_UUID="${UNITARES_PARENT_AGENT_ID:-}"
+VALID_ENV_PARENT_UUID=""
 if [[ -z "${COMPACTION_CONTEXT}" && -n "${ENV_PARENT_UUID}" ]]; then
   if [[ "${ENV_PARENT_UUID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    VALID_ENV_PARENT_UUID="${ENV_PARENT_UUID}"
     # A parent alone does not establish dispatch. Missing or malformed reasons
     # keep the descriptive default, which grants no live-parent exemption.
     ENV_SPAWN_REASON="${UNITARES_SPAWN_REASON:-new_session}"
@@ -771,17 +773,24 @@ fi
 INHERITED_PRIOR_UUID=""
 AUTHORITATIVE_PRIOR_PROCESS=0
 if [[ "${ANCHOR_RESUME_ENABLED}" != "1" && -z "${COMPACTION_CONTEXT}" && -n "${HOST_SESSION_ID}" ]]; then
-  PRIOR_STATE=$(python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
+  PRIOR_STATE=$(UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}" \
+    python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
 import re
 import sys
 
 sys.path.insert(0, sys.argv[1])
 from _session_lookup import load_authoritative_session_for_hook
 
+try:
+    from stale_binding import current_host_process_anchor
+except Exception:
+    current_host_process_anchor = None
+
 data = load_authoritative_session_for_hook(".", sys.argv[2]) or {}
 if data.get("prior_process") is True:
     reason = str(data.get("prior_process_reason") or "").strip()
     uuid = str(data.get("uuid") or data.get("agent_uuid") or "").strip()
+    csid = str(data.get("client_session_id") or "").strip()
     valid_uuid = bool(
         re.fullmatch(
             r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -789,8 +798,21 @@ if data.get("prior_process") is True:
             uuid,
         )
     )
+    anchor = (
+        current_host_process_anchor()
+        if callable(current_host_process_anchor)
+        else ""
+    )
+    same_proc_rejected = (
+        reason == "server_rejected"
+        and bool(uuid)
+        and bool(csid)
+        and str(data.get("rejected_binding") or "") == "%s:%s" % (uuid, csid)
+        and bool(anchor)
+        and str(data.get("rejected_host_proc") or "") == anchor
+    )
     print("1")
-    if valid_uuid and reason != "server_rejected":
+    if valid_uuid and not same_proc_rejected:
         print(uuid)
 PY
 )
@@ -1032,8 +1054,14 @@ start_session(force_new=true): it would mint a second identity for this same
 process. Lineage needs a new mint only for a real spawn or a handoff from an
 exited predecessor; then pass parent_agent_id (or spawn_reason=\"explicit\")."
     elif [[ -n "${INHERITED_PRIOR_UUID}" ]]; then
+      ENV_PARENT_CONFLICT_NOTE=""
+      if [[ -n "${VALID_ENV_PARENT_UUID}" \
+            && "$(printf '%s' "${VALID_ENV_PARENT_UUID}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${INHERITED_PRIOR_UUID}" | tr '[:upper:]' '[:lower:]')" ]]; then
+        ENV_PARENT_CONFLICT_NOTE="
+Note: \`UNITARES_PARENT_AGENT_ID\` (\`${VALID_ENV_PARENT_UUID}\`) is also set in the environment, but this slot's \`prior_process\` cache only accepts \`parent_agent_id=\"${INHERITED_PRIOR_UUID}\"\` with \`spawn_reason=\"explicit\"\`.${ENV_PARENT_CONFLICT_NOTE}"
+      fi
       IDENTITY_BLOCK="Identity attribution: this ${HOOK_HOST} session resumed an earlier process (UUID \`${INHERITED_PRIOR_UUID}\`) and has not bound its own identity yet; the cached binding is marked \`prior_process\` and is not active for this process.
-Before substantive work, bind as its successor with \`start_session(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\` (raw fallback: \`onboard(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\`); bare \`start_session(force_new=true)\` does not replace a \`prior_process\` slot cache. ${AUTO_ONBOARD_NOTE}"
+Before substantive work, bind as its successor with \`start_session(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\` (raw fallback: \`onboard(force_new=true, parent_agent_id=\"${INHERITED_PRIOR_UUID}\", spawn_reason=\"explicit\")\`); bare \`start_session(force_new=true)\` does not replace a \`prior_process\` slot cache. ${AUTO_ONBOARD_NOTE}${ENV_PARENT_CONFLICT_NOTE}"
     else
       IDENTITY_BLOCK="Identity attribution: bind this process before substantive work with
 \`start_session(force_new=true)\` (raw fallback: \`onboard(force_new=true)\`).
@@ -1054,12 +1082,12 @@ ${RECOVERY_GUIDANCE}"
   # Suppress the lineage hint on anchored sessions: it nudges force_new /
   # parent declaration, which contradicts resume-one-identity-per-anchor.
   # Also suppressed once SessionStart has bound this process, or when the
-  # authoritative slot cache is already an inherited prior_process binding
-  # named above (avoiding the contradictory bare-force_new co-location hint),
-  # unless an orchestrator explicitly supplied UNITARES_PARENT_AGENT_ID.
+  # authoritative slot cache is an inherited prior_process binding (avoiding a
+  # competing environment parent command that post-identity would skip, or a
+  # malformed UNITARES_PARENT_AGENT_ID reviving the bare-mint co-location hint).
   if [[ "${ANCHOR_RESUME_ENABLED}" != "1" \
         && -z "${EAGER_BOUND_UUID}" \
-        && ( "${AUTHORITATIVE_PRIOR_PROCESS}" != "1" || -n "${ENV_PARENT_UUID}" ) \
+        && "${AUTHORITATIVE_PRIOR_PROCESS}" != "1" \
         && -n "${WORKSPACE_LINEAGE_HINT}" ]]; then
     CONTEXT="${CONTEXT}
 

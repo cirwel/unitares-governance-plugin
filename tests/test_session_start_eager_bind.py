@@ -248,44 +248,170 @@ def test_resume_with_home_only_binding_writes_a_complete_marked_cache(tmp_path):
     assert CSID not in context
 
 
-def test_startup_then_resume_suppresses_nudge_marker_and_server_rejected_allows_bare_mint(tmp_path):
-    # 1) Full startup -> resume flow (#453): startup writes both cache and nudge
-    # state; immediate resume within COMPACT_TTL must still give successor guidance
-    # rather than "Continue normally" or "Onboarding context was already shown".
-    startup_out, startup_onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "startup"})
-    assert len(startup_onboards) == 1
-    assert "already bound" in _context(startup_out)
+def test_startup_then_resume_suppresses_nudge_marker_and_server_rejected_matches_pre_guard(tmp_path):
+    import os
+    import subprocess
+    import stale_binding
 
-    resume_out, resume_onboards = _serve(tmp_path, hook_payload={"session_id": SLOT, "source": "resume"})
-    assert resume_onboards == []
-    resume_ctx = _context(resume_out)
-    assert "Continue normally" not in resume_ctx
-    assert "Onboarding context was already shown" not in resume_ctx
-    assert "Bind fresh instead with plain" not in resume_ctx
-    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in resume_ctx
-    assert len(resume_ctx.encode("utf-8")) <= 4000
+    # 1) Marker-only suppression check: HOME-only authoritative binding + existing
+    # workspace nudge marker (no workspace cache file, exercising line 363 directly)
+    # on both Claude and Codex within Codex's 4,000-byte SessionStart budget.
+    ws_marker = tmp_path / "ws_marker"
+    (ws_marker / ".unitares").mkdir(parents=True)
+    (ws_marker / ".unitares" / f"session-start-nudge-{SLOT}.json").write_text('{"shown_at":"2026-12-26T00:00:00Z"}\n')
+    _seed_cache(tmp_path / ".unitares" / _slot_filename(SLOT))
+    for host in ("claude", "codex"):
+        resume_out, resume_onboards = _serve(
+            tmp_path,
+            cwd=ws_marker,
+            host=host,
+            hook_payload={"session_id": SLOT, "source": "resume"},
+        )
+        assert resume_onboards == []
+        resume_ctx = _context(resume_out)
+        assert "Continue normally" not in resume_ctx
+        assert "Onboarding context was already shown" not in resume_ctx
+        assert "Bind fresh instead with plain" not in resume_ctx
+        assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in resume_ctx
+        assert len(resume_ctx.encode("utf-8")) <= 4000
+        # Reset workspace cache so the second host also starts marker-only.
+        ws_slot = ws_marker / ".unitares" / _slot_filename(SLOT)
+        if ws_slot.exists():
+            ws_slot.unlink()
 
-    # 2) A server_rejected prior_process cache (dead/deleted server identity) also
-    # suppresses "Continue normally", and advises bare start_session(force_new=true)
-    # matching post-identity's _evicted_owner_fresh_mint rule.
-    rejected_slot = "rejected-slot-453"
-    rejected_cache = tmp_path / ".unitares" / _slot_filename(rejected_slot)
+    # 2) Environment parent conflicts & malformed UNITARES_PARENT_AGENT_ID on an
+    # authoritative prior_process slot: emit only ONE executable start_session call
+    # matching post-identity's _declared_successor rule.
+    other_env_parent = "99999999-8888-4777-8666-555555555555"
+    conflict_out, _ = _serve(
+        tmp_path,
+        hook_payload={"session_id": SLOT, "source": "resume"},
+        extra_env={
+            "UNITARES_PARENT_AGENT_ID": other_env_parent,
+            "UNITARES_SPAWN_REASON": "subagent",
+        },
+    )
+    conflict_ctx = _context(conflict_out)
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in conflict_ctx
+    assert f'parent_agent_id="{other_env_parent}"' not in conflict_ctx
+    assert other_env_parent in conflict_ctx
+    assert "Orchestrator-provisioned lineage candidate" not in conflict_ctx
+    assert len(conflict_ctx.encode("utf-8")) <= 4000
+
+    malformed_out, _ = _serve(
+        tmp_path,
+        hook_payload={"session_id": SLOT, "source": "resume"},
+        extra_env={"UNITARES_PARENT_AGENT_ID": "not-a-valid-uuid"},
+    )
+    malformed_ctx = _context(malformed_out)
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in malformed_ctx
+    assert "Bind fresh instead with plain" not in malformed_ctx
+
+    # 3a) server_rejected from a prior/unverified host process (no matching
+    # rejected_host_proc): must advise parented successor call, matching pre-governance-call.
+    rejected_other_slot = "rejected-other-proc-453"
     _seed_cache(
-        rejected_cache,
-        slot=rejected_slot,
+        tmp_path / ".unitares" / _slot_filename(rejected_other_slot),
+        slot=rejected_other_slot,
         prior_process=True,
         prior_process_reason="server_rejected",
+        rejected_binding=f"{UUID}:{CSID}",
+        rejected_host_proc="pid:99999999:Thu Jan  1 00:00:00 1970",
     )
-    rej_out, rej_onboards = _serve(
+    rej_other_out, _ = _serve(
         tmp_path,
-        hook_payload={"session_id": rejected_slot, "source": "resume"},
+        hook_payload={"session_id": rejected_other_slot, "source": "resume"},
+        extra_env={"UNITARES_HOOK_HOST_PID": str(os.getpid())},
     )
-    assert rej_onboards == []
-    rej_ctx = _context(rej_out)
-    assert "Continue normally" not in rej_ctx
-    assert "Slot-scoped governance state is present" not in rej_ctx
-    assert "`start_session(force_new=true)` (raw fallback: `onboard(force_new=true)`)" in rej_ctx
-    assert f'parent_agent_id="{UUID}"' not in rej_ctx
+    rej_other_ctx = _context(rej_other_out)
+    assert "Continue normally" not in rej_other_ctx
+    assert f'start_session(force_new=true, parent_agent_id="{UUID}", spawn_reason="explicit")' in rej_other_ctx
+
+    pre_hook = PLUGIN_ROOT / "hooks" / "pre-governance-call"
+    guard_env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        "HOME": str(tmp_path),
+        "PWD": str(tmp_path),
+        "UNITARES_HOOK_HOST_PID": str(os.getpid()),
+    }
+    # Verify pre-governance-call DENIES bare force_new=true here and ALLOWS the advised parented call.
+    bare_res = subprocess.run(
+        [str(pre_hook), "--host", "claude"],
+        input=json.dumps({
+            "session_id": rejected_other_slot,
+            "tool_use_id": "tu-bare-other",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True},
+        }),
+        env=guard_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(bare_res.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    parented_res = subprocess.run(
+        [str(pre_hook), "--host", "claude"],
+        input=json.dumps({
+            "session_id": rejected_other_slot,
+            "tool_use_id": "tu-parented-other",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True, "parent_agent_id": UUID, "spawn_reason": "explicit"},
+        }),
+        env=guard_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "deny" not in parented_res.stdout
+
+    # 3b) server_rejected under the SAME live host process (matching rejected_binding
+    # and rejected_host_proc == current_host_process_anchor()): advises bare force_new=true,
+    # which pre-governance-call ALLOWS.
+    prev_pid = os.environ.get("UNITARES_HOOK_HOST_PID")
+    os.environ["UNITARES_HOOK_HOST_PID"] = str(os.getpid())
+    try:
+        live_anchor = stale_binding.current_host_process_anchor()
+    finally:
+        if prev_pid is None:
+            os.environ.pop("UNITARES_HOOK_HOST_PID", None)
+        else:
+            os.environ["UNITARES_HOOK_HOST_PID"] = prev_pid
+    assert live_anchor.startswith(f"pid:{os.getpid()}:")
+
+    rejected_same_slot = "rejected-same-proc-453"
+    _seed_cache(
+        tmp_path / ".unitares" / _slot_filename(rejected_same_slot),
+        slot=rejected_same_slot,
+        prior_process=True,
+        prior_process_reason="server_rejected",
+        rejected_binding=f"{UUID}:{CSID}",
+        rejected_host_proc=live_anchor,
+    )
+    rej_same_out, _ = _serve(
+        tmp_path,
+        hook_payload={"session_id": rejected_same_slot, "source": "resume"},
+        extra_env={"UNITARES_HOOK_HOST_PID": str(os.getpid())},
+    )
+    rej_same_ctx = _context(rej_same_out)
+    assert "Continue normally" not in rej_same_ctx
+    assert "`start_session(force_new=true)` (raw fallback: `onboard(force_new=true)`)" in rej_same_ctx
+    assert f'parent_agent_id="{UUID}"' not in rej_same_ctx
+
+    same_bare_res = subprocess.run(
+        [str(pre_hook), "--host", "claude"],
+        input=json.dumps({
+            "session_id": rejected_same_slot,
+            "tool_use_id": "tu-bare-same",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True},
+        }),
+        env=guard_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "deny" not in same_bare_res.stdout
 
 
 def _exported_pointer(env_file):
