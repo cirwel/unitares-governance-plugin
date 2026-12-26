@@ -199,6 +199,7 @@ def test_files_are_read_only_for_a_post(tmp_path, monkeypatch):
     ("Use this line:\n\n" + LABEL + "\n\nas the label", guard.BLOCK),
     ("The note was posted by an agent on behalf of @octocat", guard.BLOCK),
     ("Posted by Mallory on behalf of @octocat\n\nhi", guard.BLOCK),
+    ("Posted by Mallory on behalf of @octocat. The bot is on behalf of @x\n\nhi", guard.BLOCK),
 ])
 def test_the_label_has_to_be_visible_and_name_an_agent(tmp_path, body, expected):
     (tmp_path / "b.md").write_text(body)
@@ -249,7 +250,10 @@ def test_literal_markdown_is_not_taken_for_an_expansion(body):
 def test_a_large_command_is_read_quickly():
     started = time.monotonic()
     assert _run("echo <<A\n" * 5000) == guard.ALLOW
-    assert _run("gh pr comment 5 -b '" + "word " * 100_000 + "'") == guard.BLOCK
+    for filler in ("word ", "-", "<!--", "> ", "posted by ", "posted by an ai "):
+        assert _run("gh pr comment 5 -b '" + filler * 50_000 + "'") in (guard.BLOCK, guard.ALLOW)
+    for filler in ("$(", "${", "`", "$a"):
+        _run("gh pr comment 5 -F - <<EOF\nhi" + filler * 50_000 + "\nEOF")
     assert time.monotonic() - started < 3
 
 

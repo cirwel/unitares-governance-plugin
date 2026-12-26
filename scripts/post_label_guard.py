@@ -8,11 +8,12 @@ Off unless ``UNITARES_POST_LABEL`` is on: it changes what appears in public
 under someone's name. It refuses and says which line to add rather than
 rewriting the command, so the agent sees exactly what is posted.
 
-Fails open. It reads the command before the shell runs it, so a body that only
-the shell can produce (a variable, another program's output, a file the same
-command edits) is allowed. So is a post made without a direct ``gh`` command: a
-script, ``bash -c``, ``gh api graphql`` or an MCP tool. A quiet pass is not
-proof of a label.
+Fails open. It reads the command before the shell runs it, so it allows a body
+whose first or last line starts with something only the shell can produce (a
+variable, another program's output) and a file the same command edits. It also
+allows a post made without a direct ``gh`` command (a script, ``bash -c``,
+``gh api graphql``, an MCP tool) and inline review comments given to ``gh api``
+as ``comments[][body]`` fields. A quiet pass is not proof of a label.
 """
 
 from __future__ import annotations
@@ -34,17 +35,24 @@ HOST_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 # @LOGIN is not a login; UNKNOWN stands for one the shell will fill in.
 UNKNOWN = "\0"
 LABEL_RE = re.compile(
-    r"\W*(?:<sub>)?\W*posted by (?=[^\n]*\b(?:ai|agent|bot)\b)[^\n]{1,80}? on behalf of "
+    r"\W{0,20}(?:sub\W{0,20})?posted by "  # after any > * _ <sub>
+    r"(?P<author>.{1,80}?) on behalf of "
     r"\[?@(?:\0|(?!(?-i:LOGIN)\b)[a-z0-9])", re.IGNORECASE)
+_AGENT_RE = re.compile(r"\b(?:ai|agent|bot)\b", re.IGNORECASE)
 _MAY_BE_LABEL_RE = re.compile(r"[^\w\0]*\0")  # starts with something unknown
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def _is_label(line: str) -> bool:
+    match = LABEL_RE.match(line)
+    return bool(match and " on behalf of " not in match["author"] and _AGENT_RE.search(match["author"]))
 
 
 def is_unlabelled(text: str) -> bool:
     """True when the text is certain to be posted without a label."""
     lines = [line for line in _HTML_COMMENT_RE.sub("", text).splitlines() if line.strip()]
     return bool(lines) and not any(
-        LABEL_RE.match(line) or _MAY_BE_LABEL_RE.match(line) for line in (lines[0], lines[-1]))
+        _is_label(line) or _MAY_BE_LABEL_RE.match(line) for line in (lines[0], lines[-1]))
 
 
 # --- reading a shell command ------------------------------------------------
@@ -67,7 +75,7 @@ class Command:
 
 _BLANK = " \t\r\n"  # what separates words; other Unicode spaces are ordinary text
 _PLAIN_RE = re.compile(r"[^ \t\r\n'\"\\$`;&|()<>#]+")
-_HEREDOC_EXPANSION_RE = re.compile(r"\\[$`\\]|\$\([^)]*\)|\$\{[^}]*\}|\$[A-Za-z_0-9@*#?!]\w*|`[^`]*`")
+_HEREDOC_EXPANSION_RE = re.compile(r"\\[$`\\]|\$\([^)]{0,999}\)|\$\{[^}]{0,999}\}|\$[A-Za-z_0-9@*#?!]\w*|`[^`]{0,999}`")
 _NAME_RE = re.compile(r"\{[^{}]*\}|[A-Za-z_]\w*|[0-9@*#?!$-]")
 _ANSI_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 
