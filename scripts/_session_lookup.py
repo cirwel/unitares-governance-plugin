@@ -254,12 +254,13 @@ def _has_matching_agy_pending_notice(
         return False
     target_slot_file = _slot_filename(data_slot)
     sibling_prefix = f".agy-pending-notice-{slot_safe_prefix}-"
-    scanned = 0
+    raw_dentries = 0
+    notice_candidates = 0
     try:
         with os.scandir(str(unitares_dir)) as it:
             for dent in it:
-                scanned += 1
-                if scanned > 1024:
+                raw_dentries += 1
+                if raw_dentries > 65536:
                     return False
                 name = dent.name
                 if (
@@ -268,6 +269,9 @@ def _has_matching_agy_pending_notice(
                     or not name.endswith(".json")
                 ):
                     continue
+                notice_candidates += 1
+                if notice_candidates > 1024:
+                    return False
                 same_slot_prefix = name.startswith(sibling_prefix)
                 try:
                     ost = os.lstat(dent.path)

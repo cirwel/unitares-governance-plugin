@@ -3459,6 +3459,18 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         if base_seen.endswith(_SIBLING_AMBIGUOUS_TAG):
             base_seen=base_seen[:-len(_SIBLING_AMBIGUOUS_TAG)]
         return not target_p or base_seen==target_p
+    def _taint_if_contradictory_codex_onboard(resp_text:str,cmeta:Mapping[str,str])->bool:
+        nonlocal foreign_tainted,scan_incomplete
+        if not resp_text or not _parse_onboard_json_lines_detailed(resp_text,allow_bound_identity=(cmeta.get("tool")=="bind_session"))[1]:
+            return False
+        foreign_tainted=True
+        scan_incomplete=True
+        for inflight_cid in active_in_flight_ids:
+            _append_bounded_unique(tainted_call_ids,inflight_cid,128)
+        active_in_flight_ids.clear()
+        cold_test_spans.clear()
+        invocations.clear()
+        return True
     def _process_codex_binding_record(entry_obj:Mapping[str,Any],p_obj:Mapping[str,Any],*,allow_activate_turn:bool=True,entry_start_offset:int=0,)->tuple[bool,bool]:
         etype_val=entry_obj.get("type")
         if etype_val=="response_item":
@@ -3498,6 +3510,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
                     parsed_resp=_parse_codex_bind_text(resp_text,cmeta)
                     if cmeta.get("readonly_lookup")=="1" and not _response_created_new_identity(parsed_resp):
                         return True,False
+                    if parsed_resp is None and _taint_if_contradictory_codex_onboard(resp_text,cmeta):
+                        return True,True
                     _on_codex_binding_response(parsed_resp,cmeta["tool"],p_obj,evt_ts,evt_has_subsec=evt_sub_ri,allow_activate_turn=allow_activate_turn,evt_entry_start=entry_start_offset,legacy_identity_resume=(cmeta.get("legacy_identity_resume")=="1"),)
                     if parsed_resp is None and gmeta is not None:
                         _check_codex_dead_binding_output(raw_out,exp_csid_sha=str(gmeta.get("exp_csid_sha")or ""),auto_match=bool(gmeta.get("auto_match")),auto_inj=bool(gmeta.get("auto_inj")),allow_positive_recovery=False,evt_ts=evt_ts,evt_has_subsec=evt_sub_ri,evt_entry_start=entry_start_offset,)
@@ -3534,6 +3548,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
                     parsed_resp=_parse_codex_bind_text(resp_text,cmeta)
                     if cmeta.get("readonly_lookup")=="1" and not _response_created_new_identity(parsed_resp):
                         return True,False
+                    if parsed_resp is None and _taint_if_contradictory_codex_onboard(resp_text,cmeta):
+                        return True,True
                     _on_codex_binding_response(parsed_resp,cmeta["tool"],p_obj,evt_ts,evt_has_subsec=evt_sub_mce,allow_activate_turn=allow_activate_turn,evt_entry_start=entry_start_offset,legacy_identity_resume=(cmeta.get("legacy_identity_resume")=="1"),)
                     if parsed_resp is None and is_g:
                         _check_codex_dead_binding_output(res_obj,exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),allow_positive_recovery=False,evt_ts=evt_ts,evt_has_subsec=evt_sub_mce,evt_entry_start=entry_start_offset,)
@@ -3559,6 +3575,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
                     parsed_resp=_parse_codex_bind_text(resp_text,cmeta)
                     if cmeta.get("readonly_lookup")=="1" and not _response_created_new_identity(parsed_resp):
                         return True,False
+                    if parsed_resp is None and _taint_if_contradictory_codex_onboard(resp_text,cmeta):
+                        return True,True
                     _on_codex_binding_response(parsed_resp,cmeta["tool"],p_obj,evt_ts,evt_has_subsec=evt_sub_ic,allow_activate_turn=allow_activate_turn,evt_entry_start=entry_start_offset,legacy_identity_resume=(cmeta.get("legacy_identity_resume")=="1"),)
                     if parsed_resp is None and is_g:
                         _check_codex_dead_binding_output(it_obj.get("result"),exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),allow_positive_recovery=False,evt_ts=evt_ts,evt_has_subsec=evt_sub_ic,evt_entry_start=entry_start_offset,)
@@ -4975,10 +4993,28 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                         is_agy_rebind=ob_tool in{"bind_session","identity"}
                         fb_agy_csid=(str(onboard_meta.get("requested_csid")or "").strip()if is_agy_rebind else "")
                         onboard_resp_info=_extract_valid_agy_binding_response(entry,transcript_path,fallback_csid=fb_agy_csid,allow_empty_csid=is_agy_rebind,tool_hint=ob_tool,)
+                        main_ob_contradictory=bool(
+                            onboard_resp_info is None
+                            and not is_uuid_ro_main_ob
+                            and entry.get("status") not in {"RUNNING", "ERROR"}
+                            and not entry.get("error")
+                            and _extract_onboard_response_from_generic_detailed(
+                                entry,
+                                transcript_path,
+                                fallback_csid=fb_agy_csid,
+                                allow_bound_identity=(ob_tool == "bind_session"),
+                            )[1]
+                        )
+                        if main_ob_contradictory:
+                            foreign_tainted = True
+                            scan_incomplete = True
+                            target_bind_batch_id = 0
+                            invocations.clear()
+                            pending_tasks.clear()
                         _ob_st,ob_end_ts=_extract_agy_step_start_and_end_ts(entry,str(entry.get("content")or ""))
                         raw_main_ob_iso=_extract_agy_step_timestamp_iso(entry)
                         main_ob_has_subsec=("." in raw_main_ob_iso)or("," in raw_main_ob_iso)
-                        skip_pre_auto_ob=bool(is_ro_main_ob and not _response_created_new_identity(onboard_resp_info))
+                        skip_pre_auto_ob=bool(main_ob_contradictory or(is_ro_main_ob and not _response_created_new_identity(onboard_resp_info)))
                         if not skip_pre_auto_ob and _predates_auto_origin_cutoff(ob_end_ts,main_ob_has_subsec,is_auto_origin=is_auto_origin,refusal_cutoff_ts=refusal_cutoff_ts,last_target_bind_ts=last_target_bind_ts,initial_auto_scan=initial_agy_auto_scan,):
                             if onboard_resp_info is None:
                                 skip_pre_auto_ob=True
@@ -5128,7 +5164,13 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                 pos_k=hashlib.sha256(pos_sig.encode("utf-8")).hexdigest()
                 key=pos_k if established_cursor else rot_k
                 extra_key=rot_k if established_cursor else pos_k
-            if key in seen:
+            if key in seen or (extra_key and extra_key in seen):
+                if key not in seen:
+                    seen.add(key)
+                    completed.append(key)
+                if extra_key and extra_key not in seen:
+                    seen.add(extra_key)
+                    completed.append(extra_key)
                 if(not pending_batch and not pending_onboard_batch and not pending_gov_batch and abs_end>processed_end):
                     processed_end=abs_end
                 continue
@@ -5574,7 +5616,7 @@ def _recompute_prefix_sha_for_rewind(
     ).get(offset, "")
 
 def _probe_disabled_transcript_fingerprint(payload:Mapping[str,Any],*,slot:str,host:str,home:Path,)->tuple[int,int,int,str]|None:
-    """Stat and hash the last <=4 KiB of the trusted transcript without cursor lock."""
+    """Stat and compute the prefix SHA-256 fingerprint (up to 64 MiB) of the trusted transcript without cursor lock."""
     fd:int|None=None
     try:
         if host=="codex":

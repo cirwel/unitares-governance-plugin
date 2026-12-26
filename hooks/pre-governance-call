@@ -483,46 +483,12 @@ def _will_auto_inject():
     ):
         return False
     if suffix == "use_tool":
-        if "kwargs" in raw_dict or "args" in raw_dict:
+        try:
+            from governance_call_inject import _gateway_target_injectable
+
+            return bool(_gateway_target_injectable(raw_dict))
+        except Exception:
             return False
-        if not isinstance(effective_args, dict) or _has_proof_field(effective_args):
-            return False
-        t = raw_dict.get("tool_name")
-        if not isinstance(t, str):
-            return False
-        p_t = parse_mcp_tool_name(t.strip())
-        tn = (p_t[1] if p_t else t.strip()).casefold()
-        matched_tn_pfx = False
-        for pfx in ("mcp__", "mcp_"):
-            if tn.startswith(pfx):
-                rest_t = tn[len(pfx):]
-                for srv_t in ("unitares-governance", "unitares_governance", "governance", "unitares"):
-                    for sep_t in ("__", "_"):
-                        tag_t = f"{srv_t}{sep_t}"
-                        if rest_t.startswith(tag_t) and rest_t[len(tag_t):]:
-                            tn = rest_t[len(tag_t):]
-                            matched_tn_pfx = True
-                            break
-                    if matched_tn_pfx:
-                        break
-            if matched_tn_pfx:
-                break
-        if tn not in INJECT_SUFFIXES or tn == "use_tool":
-            return False
-        nested = raw_dict.get("arguments")
-        if nested is not None and not isinstance(nested, dict):
-            return False
-        if isinstance(nested, dict):
-            nested_flat = _flatten_fn(nested)
-            if (
-                nested_flat is None
-                or "client_session_id" in nested
-                or "client_session_id" in nested_flat
-                or _nested_kwargs_has_proof_key(nested)
-                or _has_proof_field(nested)
-                or _has_proof_field(nested_flat)
-            ):
-                return False
     return True
 
 used_cached_csid = False

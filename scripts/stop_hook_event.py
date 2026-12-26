@@ -693,11 +693,32 @@ def _tail_missing_is_inconclusive(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
         try:
-            os.lstat(cand)
+            st = os.lstat(cand)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
             return True
+        if stat.S_ISREG(st.st_mode) and not _mode_and_owner_safe(st, check_write_bits=True):
+            mode_oct = oct(st.st_mode & 0o777)
+            print(
+                f"stop_hook_event.py: refusing Antigravity transcript with unsafe permissions/owner "
+                f"(slot={session_id!r}, mode={mode_oct}); identity recovery inconclusive",
+                file=sys.stderr,
+            )
+            try:
+                from safe_append_log import append_bytes
+
+                log_p = Path(
+                    os.environ.get("UNITARES_CHECKIN_LOG")
+                    or (Path.home() / ".unitares" / "checkins.log")
+                )
+                line = (
+                    f"[{datetime.now(timezone.utc).isoformat()}] "
+                    f"[AGY_RECOVER_UNSAFE_TRANSCRIPT_MODE] slot={session_id} mode={mode_oct}\n"
+                ).encode("utf-8")
+                append_bytes(log_p, line)
+            except Exception:
+                pass
         return True
     return False
 

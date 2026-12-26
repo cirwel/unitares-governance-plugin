@@ -916,7 +916,7 @@ def _agy_duplicate_mint_reason(
     is_anchor_resume = bool(
         anchor
         and not is_force_new
-        and not _has_flattened_proof_field(tool_input)
+        and not _blocks_auto_injection(tool_input)
         and not has_parent
         and not reason
         and "orchestrated" not in eff and "resume" not in eff
@@ -1031,7 +1031,7 @@ def _handle_agy_mint_call(
         return(_deny_output("Refusing start_session/onboard call with unparseable or conflicting kwargs.",host="agy",),None,)
     if (
         anchor
-        and not _truthy(eff_mint.get("force_new")) and not _has_flattened_proof_field(mint_args) and not eff_mint.get("parent_agent_id") and not eff_mint.get("spawn_reason") and "orchestrated" not in eff_mint and "resume" not in eff_mint
+        and not _truthy(eff_mint.get("force_new")) and not _blocks_auto_injection(mint_args) and not eff_mint.get("parent_agent_id") and not eff_mint.get("spawn_reason") and "orchestrated" not in eff_mint and "resume" not in eff_mint
     ):
         updated_mint = dict(mint_args)
         updated_mint["client_session_id"] = anchor
@@ -1562,9 +1562,6 @@ def _decide_agy(data: dict, raw: str) -> dict:
                     host="agy",
                 )
             if binding_unresolved:
-                if(evicted_binding is not None and inner_tool=="identity" and _identity_call_mints_without_proof(forwarded_inner)):
-                    rej_u=str(evicted_binding.get("uuid")or "").strip()or "current"
-                    return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window " f"after evicting slot binding {rej_u}, so Stop cannot commit a " "replacement identity until this turn ends. Finish the current turn " "so Stop records the eviction, then mint at the start of the next turn.",host="agy",)
                 trunc_err = _truncated_proof_reason(merged_inner, binding=binding)
                 if trunc_err:
                     return _deny_output(trunc_err, host="agy")
@@ -1711,7 +1708,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
             updated = dict(tool_input)
 
     injected_sid = ""
-    has_caller_proof = _has_flattened_proof_field(tool_input) or (suffix in GATEWAY_SUFFIXES and (not _gateway_target_injectable(tool_input) or (isinstance(gw_parsed_inner_args, dict) and _has_flattened_proof_field(gw_parsed_inner_args))))
+    has_caller_proof = _blocks_auto_injection(tool_input) or (suffix in GATEWAY_SUFFIXES and (not _gateway_target_injectable(tool_input) or (isinstance(gw_parsed_inner_args, dict) and _blocks_auto_injection(gw_parsed_inner_args))))
     if not has_caller_proof and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
         if sid:
@@ -1775,17 +1772,20 @@ def _nested_kwargs_declares_proof_key(tool_input: dict) -> bool:
 
 
 def _has_flattened_proof_field(tool_input: dict) -> bool:
-    """True if ``tool_input`` or any nested ``kwargs`` layer declares an identity proof field."""
+    """True if ``tool_input`` or any nested ``kwargs`` layer supplies a non-empty identity proof field."""
     if _has_proof_field(tool_input):
         return True
     if "kwargs" not in tool_input:
         return False
-    if _nested_kwargs_declares_proof_key(tool_input):
-        return True
     flat = _flatten_proof_input(tool_input)
     if flat is None:
         return True
     return _has_proof_field(flat)
+
+
+def _blocks_auto_injection(tool_input: dict) -> bool:
+    """True if ``tool_input`` supplies proof or declares any nested ``kwargs`` proof key (even blank/null)."""
+    return _has_flattened_proof_field(tool_input) or _nested_kwargs_declares_proof_key(tool_input)
 
 
 def _env_anchor() -> str:
@@ -1884,7 +1884,9 @@ def _foreign_slot_proof_reason(
                             "or pass your active client_session_id. If you "
                             "are a separate subagent, do not adopt the "
                             "driver's identity — start a subagent session "
-                            'with spawn_reason="subagent".'
+                            'with spawn_reason="subagent" (shared-session_id '
+                            "slots without a host subagent event marker block "
+                            "foreign proof on the driver slot)."
                         )
                     return (
                         f"Refusing {field} because the protected slot binding "
@@ -1894,7 +1896,9 @@ def _foreign_slot_proof_reason(
                         "(from your start_session output or session start "
                         "banner). If you are a separate subagent, do not adopt "
                         "the driver's identity — start a subagent session with "
-                        'spawn_reason="subagent".'
+                        'spawn_reason="subagent" (shared-session_id slots '
+                        "without a host subagent event marker block foreign "
+                        "proof on the driver slot)."
                     )
                 if auto_inject and field == "client_session_id":
                     return (
@@ -1904,7 +1908,9 @@ def _foreign_slot_proof_reason(
                         "hook injects the active slot binding automatically. "
                         "If you are a separate subagent, do not adopt the "
                         "driver's identity — start a subagent session with "
-                        'spawn_reason="subagent".'
+                        'spawn_reason="subagent" (shared-session_id slots '
+                        "without a host subagent event marker block foreign "
+                        "proof on the driver slot)."
                     )
                 return (
                     f"Refusing {field} that conflicts with the protected "
@@ -1914,7 +1920,9 @@ def _foreign_slot_proof_reason(
                     "(from your start_session output or session start banner). "
                     "If you are a separate subagent, do not adopt the driver's "
                     "identity — start a subagent session with "
-                    'spawn_reason="subagent".'
+                    'spawn_reason="subagent" (shared-session_id slots without '
+                    "a host subagent event marker block foreign proof on the "
+                    "driver slot)."
                 )
             return (
                 f"Refusing {field} that conflicts with the protected current-slot "
@@ -2120,6 +2128,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
+    is_sub_evt = (
+        bool(str(data.get("agent_id") or "").strip())
+        or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+    )
     try:
         from _session_lookup import colliding_slot_owner_for_hook
 
@@ -2128,7 +2140,6 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         colliding_owner_c = ""
     if colliding_owner_c and (host != "claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()):
         collide_c_msg = (f"Refusing driver slot identity or proof call because sanitized slot " f"cache is currently owned by active conversation '{colliding_owner_c}'.")
-        is_sub_evt = (bool(str(data.get("agent_id") or "").strip()) or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1")
         if suffix in GATEWAY_SUFFIXES:
             c_inner_tool = _extract_agy_gateway_inner_tool(tool_input)
             c_inner_args, _, _ = _parse_agy_gateway_args(tool_input)
@@ -2172,8 +2183,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         elif gw_target_c in PROOF_GUARD_SUFFIXES:
             return None
         else:
-            gw_can_inj=_gateway_target_injectable(tool_input)and(host!="codex" or suffix in CODEX_REWRITE_SUFFIXES)
-            gw_mismatch=_foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj)
+            gw_can_inj = _gateway_target_injectable(tool_input) and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
+            gw_mismatch = (
+                None
+                if is_sub_evt
+                else _foreign_slot_proof_reason(gw_merged_c, raw, auto_inject=gw_can_inj)
+            )
             if gw_mismatch:
                 return _deny_output(gw_mismatch)
         if not _gateway_target_injectable(tool_input):
@@ -2195,8 +2210,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     can_auto_inject = suffix in INJECT_SUFFIXES and (
         host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
     )
-    mismatch = _foreign_slot_proof_reason(
-        tool_input, raw, auto_inject=can_auto_inject
+    mismatch = (
+        None
+        if is_sub_evt
+        else _foreign_slot_proof_reason(tool_input, raw, auto_inject=can_auto_inject)
     )
     if mismatch:
         return _deny_output(mismatch)
@@ -2225,7 +2242,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 return _deny_output(duplicate)
         if (
             anchor
-            and not _truthy(eff_c_mint.get("force_new")) and not _has_flattened_proof_field(tool_input) and not eff_c_mint.get("parent_agent_id") and not eff_c_mint.get("spawn_reason") and "orchestrated" not in eff_c_mint and "resume" not in eff_c_mint
+            and not _truthy(eff_c_mint.get("force_new")) and not _blocks_auto_injection(tool_input) and not eff_c_mint.get("parent_agent_id") and not eff_c_mint.get("spawn_reason") and "orchestrated" not in eff_c_mint and "resume" not in eff_c_mint
         ):
             updated["client_session_id"] = anchor
             # The process-owner check in _env_anchor authorizes this first-bind
@@ -2262,7 +2279,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # caller declared no identity intent of its own. A present proof field
     # means explicit caller intent always wins — skip injection, but still
     # honor any tag normalization above.
-    if (can_auto_inject and not _has_flattened_proof_field(tool_input) and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))):
+    if (can_auto_inject and not _blocks_auto_injection(tool_input) and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))):
         try:
             from _session_lookup import load_usable_session_for_hook
             sess = load_usable_session_for_hook(Path.cwd(), raw)
