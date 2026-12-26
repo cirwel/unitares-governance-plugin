@@ -3240,3 +3240,1177 @@ def test_required_mode_names_the_transport_not_a_missing_token(tmp_path, monkeyp
     assert "missing LEASE_PLANE_BEARER_TOKEN" not in err
     assert "is set but is not sent over this transport" in err
     assert "UNITARES_ALLOW_INSECURE_LOOPBACK_LEASE_HTTP=1" in err
+
+
+# --- Late rollback release vs same-call retry (#502) ------------------------
+
+
+class _DelayedReleasePlane:
+    """Fake lease plane that models delayed/timed-out releases by lease_id.
+
+    Mirrors ``UnitaresLeasePlane.Repo``:
+    - ``acquire`` returns the existing active lease idempotently when the
+      active row's ``holder_agent_uuid`` matches, or ``held_by_other`` when a
+      different holder owns the surface, or mints a fresh ``lease_id``.
+    - ``heartbeat`` renews by ``lease_id`` only while that ``lease_id`` is active.
+    - ``release`` closes by ``lease_id`` only; a delayed release queued in
+      ``delayed_releases`` can be committed later via ``commit_delayed_releases()``.
+    """
+
+    TIMEOUT = {
+        "ok": False,
+        "error": "service_unavailable",
+        "reason": "TimeoutError",
+        "delivery_uncertain": True,
+    }
+
+    def __init__(self) -> None:
+        self.held: dict[str, dict] = {}
+        self.calls: list[tuple[str, str, dict | None]] = []
+        self.next_id = 0
+        self.defer_next_releases = 0
+        self.lose_next_release_replies = 0
+        self.lose_acquire_surfaces: set[str] = set()
+        self.delayed_releases: list[str] = []
+
+    def _mint_id(self) -> str:
+        self.next_id += 1
+        return f"lease-{self.next_id}"
+
+    def _apply_release(self, lease_id: str) -> bool:
+        for surface, lease in list(self.held.items()):
+            if lease["lease_id"] == lease_id:
+                del self.held[surface]
+                return True
+        return False
+
+    def commit_delayed_releases(self) -> list[tuple[str, bool]]:
+        committed: list[tuple[str, bool]] = []
+        while self.delayed_releases:
+            lease_id = self.delayed_releases.pop(0)
+            committed.append((lease_id, self._apply_release(lease_id)))
+        return committed
+
+    def __call__(self, method, path, *, token, body=None, timeout_s=None):
+        self.calls.append((method, path, dict(body) if isinstance(body, dict) else None))
+        if path.startswith("/v1/lease/status"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            surface = query["surface_id"][0]
+            return {"ok": True, "lease": self.held.get(surface)}
+        if path == "/v1/lease/heartbeat":
+            lease_id = body["lease_id"]
+            for lease in self.held.values():
+                if lease["lease_id"] == lease_id:
+                    return {"ok": True}
+            return {"ok": False, "error": "not_found"}
+        if path == "/v1/lease/release":
+            lease_id = body["lease_id"]
+            if self.defer_next_releases > 0:
+                self.defer_next_releases -= 1
+                self.delayed_releases.append(lease_id)
+                return dict(self.TIMEOUT)
+            existed = self._apply_release(lease_id)
+            if self.lose_next_release_replies > 0:
+                self.lose_next_release_replies -= 1
+                return dict(self.TIMEOUT)
+            if existed:
+                return {"ok": True}
+            return {"ok": False, "error": "not_found"}
+        if path == "/v1/lease/acquire":
+            surface = body["surface_id"]
+            holder = body["holder_agent_uuid"]
+            existing = self.held.get(surface)
+            if existing is not None:
+                if existing["holder_agent_uuid"] == holder:
+                    return {"ok": True, "lease": existing, "idempotent": True}
+                return {
+                    "ok": False,
+                    "error": "held_by_other",
+                    "surface_id": surface,
+                    "blocking_lease_id": existing["lease_id"],
+                    "held_by_uuid": existing["holder_agent_uuid"],
+                    "expires_at": "2099-01-01T00:00:00Z",
+                }
+            lease = {
+                "lease_id": self._mint_id(),
+                "surface_id": surface,
+                "holder_agent_uuid": holder,
+                "expires_at": "2099-01-01T00:00:00Z",
+            }
+            self.held[surface] = lease
+            if surface in self.lose_acquire_surfaces:
+                self.lose_acquire_surfaces.remove(surface)
+                return dict(self.TIMEOUT)
+            return {"ok": True, "lease": lease, "idempotent": False}
+        raise AssertionError(f"unexpected path {path}")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_late_rollback_release_cannot_remove_retried_edit_lease(
+    tmp_path, monkeypatch, capsys
+):
+    """#502: a delayed rollback release of attempt 0 must never strip the lease
+    protecting a retry of the same tool_use_id."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    post_args = ["release-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_502")
+
+    # 1. Attempt 0 acquires A (lease-1), hits held_by_other on B, and its
+    #    rollback release of lease-1 times out while remaining queued in flight.
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    assert "BLOCKED" in capsys.readouterr().err
+    assert plane.delayed_releases == ["lease-1"]
+    assert plane.held[surface_a]["lease_id"] == "lease-1"
+    attempt0_holder = plane.held[surface_a]["holder_agent_uuid"]
+
+    state_path = file_lease_hook._state_path(repo, "codex-slot", "call_502")
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    assert persisted["attempt"] == 1
+    assert persisted["leases"] == {}
+    assert list(persisted["uncertain_releases"]) == ["lease-1"]
+    assert persisted["holder_uuid"] != attempt0_holder
+
+    # 2. Foreign holder releases B; retry of the exact same tool_use_id runs
+    #    BEFORE the delayed release of lease-1 commits.
+    del plane.held[surface_b]
+    plane.calls.clear()
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert not any(path == "/v1/lease/heartbeat" for _, path, _ in plane.calls)
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+    assert plane.held[surface_b]["lease_id"] == "lease-3"
+    assert plane.held[surface_a]["holder_agent_uuid"] != attempt0_holder
+    assert plane.held[surface_b]["holder_agent_uuid"] == plane.held[surface_a]["holder_agent_uuid"]
+
+    # 3. Delayed rollback release of lease-1 finally arrives on the plane while
+    #    the edit is running: lease-2 and lease-3 remain active.
+    committed = plane.commit_delayed_releases()
+    assert committed == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+    assert plane.held[surface_b]["lease_id"] == "lease-3"
+
+    # 4. PostToolUse releases the retry's leases and removes the state + lock sidecar.
+    assert file_lease_hook.main(post_args, stdin_text=stdin_text) == 0
+    assert plane.held == {}
+    assert not state_path.exists()
+    assert not state_path.with_suffix(".lock").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_retry_acquires_fresh_lease_even_when_cleanup_release_reply_is_lost(
+    tmp_path, monkeypatch
+):
+    """If attempt 0's rollback release committed on the plane (reply lost) and
+    attempt 1's cleanup release reply is ALSO lost, attempt 1 still acquires a
+    distinct lease under attempt 1's holder and cleans up at PostToolUse."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    post_args = ["release-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_502_lost")
+
+    # Both attempt 0's rollback release and attempt 1's pre-acquire retry release
+    # take effect server-side while losing their HTTP replies.
+    plane.lose_next_release_replies = 2
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    del plane.held[surface_b]
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+    assert plane.held[surface_b]["lease_id"] == "lease-3"
+
+    state_path = file_lease_hook._state_path(repo, "codex-slot", "call_502_lost")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert list(state["uncertain_releases"]) == ["lease-1"]
+
+    assert file_lease_hook.main(post_args, stdin_text=stdin_text) == 0
+    assert plane.held == {}
+    assert not state_path.exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+@pytest.mark.parametrize("required", [True, False])
+def test_retry_handles_unreleased_prior_attempt_lease_without_blaming_other_agent(
+    tmp_path, monkeypatch, capsys, required
+):
+    """When both attempt 0's rollback release and attempt 1's cleanup release
+    are still stuck behind a slow queue so lease-1 remains active on the plane,
+    both required and default modes block — neither heartbeats lease-1, bypasses
+    other batch targets, or falsely blames another agent."""
+    _token_env(monkeypatch)
+    if required:
+        monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    else:
+        monkeypatch.delenv("UNITARES_FILE_LEASES_REQUIRED", raising=False)
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_502_stuck")
+
+    plane.defer_next_releases = 2
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    capsys.readouterr()
+
+    # Keep foreign-b active in default mode too: hitting own retiring lease on
+    # a.py must block rather than failing open and bypassing b.py's foreign holder.
+    rc = file_lease_hook.main(pre_args, stdin_text=stdin_text)
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "earlier attempt of this edit whose release has not yet completed" in err
+    assert "held by another agent" not in err
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_uncertain_rollback_release_with_prior_pending_acquire_cleans_up_both_holders(
+    tmp_path, monkeypatch
+):
+    """Combined #501 + #502: attempt 0 acquires A (lease-1), times out acquiring B
+    (plane granted lease-2 to H0, recorded in pending_acquires), and times out
+    rolling back lease-1 (recorded in uncertain_releases, rotating to H1).
+    Attempt 1 (H1) releases both retired-holder leases and acquires fresh ones."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.lose_acquire_surfaces.add(surface_b)
+    plane.defer_next_releases = 1
+
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    post_args = ["release-edit", "--workspace", str(repo), "--host", "codex"]
+    end_args = ["release-session", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_501_502")
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    assert plane.held[surface_a]["lease_id"] == "lease-1"
+    assert plane.held[surface_b]["lease_id"] == "lease-2"
+
+    # Retry under H1 releases both lease-1 (uncertain_releases) and lease-2
+    # (retired-holder pending_acquires) and acquires lease-3 + lease-4.
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.held[surface_a]["lease_id"] == "lease-3"
+    assert plane.held[surface_b]["lease_id"] == "lease-4"
+
+    # Late rollback release of lease-1 commits harmlessly.
+    assert plane.commit_delayed_releases() == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-3"
+    assert plane.held[surface_b]["lease_id"] == "lease-4"
+
+    assert file_lease_hook.main(post_args, stdin_text=stdin_text) == 0
+    assert plane.held == {}
+    assert file_lease_hook.main(end_args, stdin_text=stdin_text) == 0
+    assert not file_lease_hook._state_path(repo, "codex-slot", "call_501_502").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_partial_rollback_with_mixed_uncertain_and_unsent_releases_recovers(
+    tmp_path, monkeypatch
+):
+    """If rollback of a multi-file batch gets an uncertain release on B (rotating
+    state to H1) and then fails pre-send on A (leaving A in leases under H0),
+    the persisted state stays MAC-valid and bound, and retry under H1 drains A
+    and B before acquiring fresh leases."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    surface_c = f"file://{(repo / 'c.py').resolve()}"
+    plane.held[surface_c] = {
+        "lease_id": "foreign-c",
+        "surface_id": surface_c,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    release_calls = 0
+
+    def mixed_failure_http(method, path, *, token, body=None, timeout_s=None):
+        nonlocal release_calls
+        if path == "/v1/lease/release":
+            release_calls += 1
+            if release_calls == 1:
+                plane.delayed_releases.append(body["lease_id"])
+                return dict(plane.TIMEOUT)
+            if release_calls == 2:
+                return {
+                    "ok": False,
+                    "error": "service_unavailable",
+                    "reason": "URLError",
+                    "delivery_uncertain": False,
+                }
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", mixed_failure_http)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py", "c.py"), tool_use_id="call_mixed")
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    state_path = file_lease_hook._state_path(repo, "codex-slot", "call_mixed")
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    assert persisted["attempt"] == 1
+    assert list(persisted["leases"]) == [surface_a]
+    assert list(persisted["uncertain_releases"]) == ["lease-2"]
+    assert file_lease_hook._state_is_bound(
+        persisted,
+        workspace=repo,
+        slot="codex-slot",
+        tool_use_id="call_mixed",
+        host="codex",
+    )
+
+    del plane.held[surface_c]
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.commit_delayed_releases() == [("lease-2", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-3"
+    assert plane.held[surface_b]["lease_id"] == "lease-4"
+    assert plane.held[surface_c]["lease_id"] == "lease-5"
+
+
+def test_own_session_contention_recognizes_uncertain_release_from_prior_edit(
+    tmp_path, monkeypatch, capsys
+):
+    _token_env(monkeypatch)
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_b = f"file://{(tmp_path / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    pre_args = ["pre-edit", "--workspace", str(tmp_path), "--host", "codex"]
+
+    # First edit (call_first) fails on b.py and its rollback release of a.py is deferred.
+    plane.defer_next_releases = 1
+    assert (
+        file_lease_hook.main(
+            pre_args,
+            stdin_text=_codex_payload(paths=("a.py", "b.py"), tool_use_id="call_first"),
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    # Second distinct edit (call_second) in the same session touches a.py before
+    # call_first's delayed rollback release commits: must report own-session contention.
+    assert (
+        file_lease_hook.main(
+            pre_args,
+            stdin_text=_codex_payload(paths=("a.py",), tool_use_id="call_second"),
+        )
+        == 2
+    )
+    err = capsys.readouterr().err
+    assert "earlier uncompleted or concurrent edit in this session" in err
+    assert "prior tool_use_id=call_first" in err
+
+
+def test_state_is_bound_validates_attempt_and_uncertain_releases(tmp_path):
+    h0 = file_lease_hook._expected_holder_uuid(
+        "claude", "slot-1", "toolu_1", attempt=0, workspace=tmp_path
+    )
+    h1 = file_lease_hook._expected_holder_uuid(
+        "claude", "slot-1", "toolu_1", attempt=1, workspace=tmp_path
+    )
+    surface = "file:///tmp/example.py"
+    base_state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": "slot-1",
+        "workspace": str(tmp_path.resolve()),
+        "tool_use_id": "toolu_1",
+        "host": "claude",
+        "attempt": 1,
+        "holder_uuid": h1,
+        "leases": {},
+        "uncertain_releases": {
+            "lease-1": {
+                "lease_id": "lease-1",
+                "surface_id": surface,
+                "path": "a.py",
+                "holder_uuid": h0,
+                "tool_use_id": "toolu_1",
+                "host": "claude",
+            }
+        },
+        "pending_acquires": {
+            surface: {
+                "surface_id": surface,
+                "path": "a.py",
+                "holder_uuid": h1,
+                "prior_holder_uuids": [h0],
+                "tool_use_id": "toolu_1",
+                "host": "claude",
+            }
+        },
+    }
+    bound = {
+        "workspace": tmp_path,
+        "slot": "slot-1",
+        "tool_use_id": "toolu_1",
+        "host": "claude",
+    }
+    assert file_lease_hook._state_is_bound(base_state, **bound)
+    assert not file_lease_hook._state_is_bound(base_state, **{**bound, "host": "agy"})
+
+    # Boolean, negative, or excessive attempt values fail closed.
+    for bad_attempt in (True, -1, file_lease_hook._MAX_RETRY_ATTEMPTS + 1):
+        assert not file_lease_hook._state_is_bound(
+            {**base_state, "attempt": bad_attempt}, **bound
+        )
+
+    # Holder must match attempt 1, and rows cannot smuggle a foreign holder.
+    assert not file_lease_hook._state_is_bound(
+        {**base_state, "holder_uuid": h0}, **bound
+    )
+    foreign = "44444444-4444-4444-8444-444444444444"
+    bad_uncertain = json.loads(json.dumps(base_state))
+    bad_uncertain["uncertain_releases"]["lease-1"]["holder_uuid"] = foreign
+    assert not file_lease_hook._state_is_bound(bad_uncertain, **bound)
+
+    bad_key = json.loads(json.dumps(base_state))
+    bad_key["uncertain_releases"]["other-key"] = bad_key["uncertain_releases"].pop("lease-1")
+    assert not file_lease_hook._state_is_bound(bad_key, **bound)
+
+    bad_prior = json.loads(json.dumps(base_state))
+    bad_prior["pending_acquires"][surface]["prior_holder_uuids"] = [foreign]
+    assert not file_lease_hook._state_is_bound(bad_prior, **bound)
+
+    # Unhashable holder_uuid values return False cleanly instead of raising TypeError.
+    for section, key in (
+        ("uncertain_releases", "lease-1"),
+        ("pending_acquires", surface),
+    ):
+        unhashable = json.loads(json.dumps(base_state))
+        unhashable[section][key]["holder_uuid"] = ["not-a-string"]
+        assert not file_lease_hook._state_is_bound(unhashable, **bound)
+
+
+def test_attempt_holder_uuid_namespace_is_disjoint_from_raw_tool_use_id():
+    assert file_lease_hook._expected_holder_uuid(
+        "codex", "slot-1", "call", attempt=1
+    ) != file_lease_hook._expected_holder_uuid(
+        "codex", "slot-1", "call:attempt:1", attempt=0
+    )
+    assert file_lease_hook._expected_holder_uuid(
+        "codex", "slot:1", "call", attempt=1
+    ) != file_lease_hook._expected_holder_uuid(
+        "codex", "slot", "1:4:call", attempt=1
+    )
+
+
+def test_http_json_marks_empty_or_non_envelope_replies_uncertain(monkeypatch):
+    class _FakeResp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setenv("LEASE_PLANE_BASE_URL", "http://127.0.0.1:9")
+    for raw_body in (b"", b"{}", b'{"ok": "yes"}'):
+        monkeypatch.setattr(
+            file_lease_hook,
+            "authorization_safe_urlopen",
+            lambda *_a, _b=raw_body, **_k: _FakeResp(_b),
+        )
+        monkeypatch.setattr(
+            file_lease_hook,
+            "read_limited_response",
+            lambda resp: resp._body,
+        )
+        res = file_lease_hook._http_json(
+            "POST", "/v1/lease/release", token="t", body={"lease_id": "x"}
+        )
+        assert res["ok"] is False
+        assert res["delivery_uncertain"] is True
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_rollback_persistence_failure_invalidates_stale_active_state_in_required_mode(
+    tmp_path, monkeypatch, capsys
+):
+    """If saving uncertain_releases fails (e.g. ENOSPC) while a rollback release
+    is in flight, the stale pre-rollback active-lease file must be invalidated so
+    a required-mode retry cannot heartbeat the doomed lease."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    real_save = file_lease_hook._save_state
+    save_calls = 0
+
+    def fail_after_initial_acquire(*args, **kwargs):
+        nonlocal save_calls
+        save_calls += 1
+        if save_calls >= 2:
+            raise OSError("disk full")
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(file_lease_hook, "_save_state", fail_after_initial_acquire)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_enospc")
+
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    capsys.readouterr()
+
+    # Restore disk writes and clear foreign-b: required-mode retry must fail
+    # closed on the invalidated state rather than heartbeating lease-1.
+    monkeypatch.setattr(file_lease_hook, "_save_state", real_save)
+    del plane.held[surface_b]
+    plane.calls.clear()
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    assert not any(path == "/v1/lease/heartbeat" for _, path, _ in plane.calls)
+    assert "untrusted or ownership-mismatched lease state" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_pending_acquire_uncertain_release_retires_holder_for_retry(
+    tmp_path, monkeypatch
+):
+    """If resolving a pending acquire gets delivery_uncertain on /v1/lease/release,
+    the discovered lease_id is recorded in uncertain_releases and its holder is
+    retired so a same-ID retry cannot adopt the doomed lease."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    plane.lose_acquire_surfaces.add(surface_a)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    post_args = ["release-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py",), tool_use_id="call_pending_retire")
+
+    # Acquire grants lease-1 to H0 while reply times out (required mode returns 2).
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    h0 = plane.held[surface_a]["holder_agent_uuid"]
+
+    # Post-call release looks up lease-1 and sends release, whose reply times out
+    # while remaining deferred in flight.
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(post_args, stdin_text=stdin_text) == 0
+
+    state_path = file_lease_hook._state_path(repo, "codex-slot", "call_pending_retire")
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    assert persisted["attempt"] == 1
+    assert list(persisted["uncertain_releases"]) == ["lease-1"]
+
+    # A same-ID retry rotates to H1, releases lease-1, acquires lease-2, and
+    # survives the delayed release of lease-1.
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+    assert plane.held[surface_a]["holder_agent_uuid"] != h0
+    assert plane.commit_delayed_releases() == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_initial_acquire_persistence_failure_uses_tombstone_or_skips_release(
+    tmp_path, monkeypatch, capsys
+):
+    """When the very first _save_state fails:
+    1) If a 0-byte tombstone can be created on disk, rollback sends the release
+       and leaves the tombstone when the release is uncertain so a required-mode
+       retry fails closed instead of re-deriving H0 and adopting the doomed lease.
+    2) If even creating the 0-byte tombstone fails (e.g. inode exhaustion),
+       rollback skips /v1/lease/release so no delayed release races a retry."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    real_write = file_lease_hook._write_json
+    monkeypatch.setattr(
+        file_lease_hook,
+        "_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+
+    # Subcase 1: data-block write fails, 0-byte tombstone creation succeeds.
+    stdin_tomb = _codex_payload(paths=("a.py",), tool_use_id="call_first_save_tombstone")
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_tomb) == 2
+    capsys.readouterr()
+    assert plane.delayed_releases == ["lease-1"]
+    state_tomb = file_lease_hook._state_path(repo, "codex-slot", "call_first_save_tombstone")
+    assert state_tomb.is_file() and state_tomb.stat().st_size == 0
+
+    monkeypatch.setattr(file_lease_hook, "_write_json", real_write)
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_tomb) == 2
+    assert "untrusted or ownership-mismatched lease state" in capsys.readouterr().err
+    assert plane.commit_delayed_releases() == [("lease-1", True)]
+
+    # Subcase 2: both JSON write and 0-byte tombstone creation fail (inode exhaustion).
+    monkeypatch.setattr(
+        file_lease_hook,
+        "_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("no space")),
+    )
+    monkeypatch.setattr(file_lease_hook, "_invalidate_stale_state_file", lambda _p: False)
+    stdin_no_inode = _codex_payload(paths=("a.py",), tool_use_id="call_first_save_no_inode")
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_no_inode) == 2
+    capsys.readouterr()
+    assert plane.delayed_releases == []
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+
+    monkeypatch.setattr(file_lease_hook, "_write_json", real_write)
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_no_inode) == 0
+    assert plane.commit_delayed_releases() == []
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_clean_rollback_release_preserves_holder_for_pending_acquire_adoption(
+    tmp_path, monkeypatch
+):
+    """A batch that acquires A, times out acquiring B (recording pending_acquires
+    for H0), and releases A cleanly (ok=True) must restore H0 so a retry adopts
+    B's pending lease idempotently (#501) rather than rotating to H1."""
+    _token_env(monkeypatch)
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.lose_acquire_surfaces.add(surface_b)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_clean_rollback")
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    h0 = plane.held[surface_b]["holder_agent_uuid"]
+    state_path = file_lease_hook._state_path(repo, "codex-slot", "call_clean_rollback")
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "attempt" not in persisted
+    assert persisted["holder_uuid"] == h0
+
+    # Retry adopts lease-2 on B idempotently under H0 without status/release calls.
+    plane.calls.clear()
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert not any(path.startswith("/v1/lease/status") for _, path, _ in plane.calls)
+    assert plane.held[surface_a]["holder_agent_uuid"] == h0
+    assert plane.held[surface_b]["lease_id"] == "lease-2"
+
+
+def test_release_edit_persists_retirement_before_sending_network_release(
+    tmp_path, monkeypatch
+):
+    """During PostToolUse release-edit, the state file on disk must already
+    reflect uncertain_releases and rotated attempt while /v1/lease/release is
+    in flight (protecting against SIGKILL / hook timeout mid-request)."""
+    _token_env(monkeypatch)
+    plane = _DelayedReleasePlane()
+    on_disk_during_release: list[dict] = []
+    state_path = file_lease_hook._state_path(tmp_path, "slot-1", "toolu_mid_flight")
+
+    def inspecting_http(method, path, *, token, body=None, timeout_s=None):
+        if path == "/v1/lease/release":
+            on_disk_during_release.append(
+                json.loads(state_path.read_text(encoding="utf-8"))
+            )
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", inspecting_http)
+    assert (
+        file_lease_hook.main(
+            ["pre-edit", "--workspace", str(tmp_path), "--host", "claude"],
+            stdin_text=_payload(tool_use_id="toolu_mid_flight"),
+        )
+        == 0
+    )
+    assert (
+        file_lease_hook.main(
+            ["release-edit", "--workspace", str(tmp_path), "--host", "claude"],
+            stdin_text=_payload(tool_use_id="toolu_mid_flight"),
+        )
+        == 0
+    )
+    assert len(on_disk_during_release) == 1
+    mid_state = on_disk_during_release[0]
+    assert mid_state["attempt"] == 1
+    assert mid_state["leases"] == {}
+    assert list(mid_state["uncertain_releases"]) == ["lease-1"]
+    assert not state_path.exists()
+
+
+def test_malformed_status_holder_agent_uuid_does_not_raise_type_error(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    surface_a = f"file://{(tmp_path / 'a.py').resolve()}"
+
+    def malformed_status_http(method, path, *, token, body=None, timeout_s=None):
+        if path.startswith("/v1/lease/status"):
+            return {
+                "ok": True,
+                "lease": {
+                    "lease_id": "lease-bad",
+                    "surface_id": surface_a,
+                    "holder_agent_uuid": ["unhashable"],
+                },
+            }
+        return {
+            "ok": False,
+            "error": "service_unavailable",
+            "reason": "TimeoutError",
+            "delivery_uncertain": True,
+        }
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", malformed_status_http)
+    assert (
+        file_lease_hook.main(
+            ["pre-edit", "--workspace", str(tmp_path), "--host", "claude"],
+            stdin_text=_payload(tool_use_id="toolu_bad_status"),
+        )
+        == 0
+    )
+    assert (
+        file_lease_hook.main(
+            ["release-edit", "--workspace", str(tmp_path), "--host", "claude"],
+            stdin_text=_payload(tool_use_id="toolu_bad_status"),
+        )
+        == 0
+    )
+    assert file_lease_hook._state_path(tmp_path, "slot-1", "toolu_bad_status").is_file()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_cross_workspace_retry_does_not_share_retiring_holder(tmp_path, monkeypatch):
+    """Retrying the same tool_use_id with a different --workspace subdirectory
+    (different workspace state file) must derive a distinct holder rather than
+    idempotently re-attaching to the retiring lease."""
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    subdir = repo / "scripts"
+    subdir.mkdir()
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    abs_a = str((repo / "a.py").resolve())
+    abs_b = str((repo / "b.py").resolve())
+    surface_a = file_lease_hook._surface_id(abs_a, repo)
+    surface_b = file_lease_hook._surface_id(abs_b, repo)
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    stdin_text = _codex_payload(paths=(abs_a, abs_b), tool_use_id="call_cross_ws")
+
+    # Attempt 0 from repo root acquires lease-1 on A, fails on B, and defers release(lease-1).
+    plane.defer_next_releases = 1
+    assert (
+        file_lease_hook.main(
+            ["pre-edit", "--workspace", str(repo), "--host", "codex"],
+            stdin_text=stdin_text,
+        )
+        == 2
+    )
+    assert plane.delayed_releases == ["lease-1"]
+
+    # Delayed release of lease-1 commits, then retry runs from subdir (--workspace repo/scripts)
+    # with another delayed duplicate release(lease-1) queued: subdir uses its own holder and
+    # mints lease-2, which survives any late release of lease-1.
+    del plane.held[surface_b]
+    assert plane.commit_delayed_releases() == [("lease-1", True)]
+    plane.delayed_releases.append("lease-1")
+    assert (
+        file_lease_hook.main(
+            ["pre-edit", "--workspace", str(subdir), "--host", "codex"],
+            stdin_text=stdin_text,
+        )
+        == 0
+    )
+    assert plane.commit_delayed_releases() == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+    assert plane.held[surface_b]["lease_id"] == "lease-3"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_malformed_dict_error_in_release_or_heartbeat_does_not_raise_type_error(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_dict_err")
+
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+
+    # Monkeypatch _http_json to return an unhashable dict in "error": must return
+    # blocking exit code 2 in required mode without raising TypeError.
+    monkeypatch.setattr(
+        file_lease_hook,
+        "_http_json",
+        lambda *_a, **_k: {"ok": False, "error": {"message": "unavailable"}},
+    )
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_gateway_timeout_release_error_retires_holder_and_expired_tombstone_recovers(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    gateway_once = True
+
+    def gateway_http(method, path, *, token, body=None, timeout_s=None):
+        nonlocal gateway_once
+        if path == "/v1/lease/release" and gateway_once:
+            gateway_once = False
+            plane.delayed_releases.append(body["lease_id"])
+            return {"ok": False, "error": "gateway_timeout"}
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", gateway_http)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_gw")
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    del plane.held[surface_b]
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.commit_delayed_releases() == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+
+    # Expired 0-byte tombstone older than _MAX_TOMBSTONE_AGE_S self-heals on load.
+    tomb_path = file_lease_hook._state_path(repo, "codex-slot", "call_old_tomb")
+    assert file_lease_hook._invalidate_stale_state_file(tomb_path)
+    old_mtime = time.time() - (file_lease_hook._MAX_TOMBSTONE_AGE_S + 10)
+    os.utime(tomb_path, (old_mtime, old_mtime))
+    loaded = file_lease_hook._load_state(
+        repo, "codex-slot", "call_old_tomb", token="lease-token", host="codex"
+    )
+    assert loaded["leases"] == {}
+    assert not tomb_path.exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_mixed_rollback_default_mode_still_blocks_foreign_contention_on_later_target(
+    tmp_path, monkeypatch, capsys
+):
+    _token_env(monkeypatch)
+    monkeypatch.delenv("UNITARES_FILE_LEASES_REQUIRED", raising=False)
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+
+    surface_c = f"file://{(repo / 'c.py').resolve()}"
+    plane.held[surface_c] = {
+        "lease_id": "foreign-c",
+        "surface_id": surface_c,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+
+    def mixed_http(method, path, *, token, body=None, timeout_s=None):
+        if path == "/v1/lease/release":
+            if body["lease_id"] == "lease-1":
+                return {
+                    "ok": False,
+                    "error": "service_unavailable",
+                    "delivery_uncertain": False,
+                }
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", mixed_http)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(
+        paths=("a.py", "b.py", "c.py"), tool_use_id="call_mixed_default"
+    )
+
+    plane.defer_next_releases = 1
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    capsys.readouterr()
+
+    # Retry in default mode while lease-1 cleanup still fails and c.py remains
+    # foreign-held: must still block on foreign contention for c.py.
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    assert "held by another agent" in capsys.readouterr().err
+
+    # Even if c.py clears and lease-1 on a.py expired and was taken by a foreign
+    # agent while lease-1 cleanup keeps failing, retry must revalidate a.py and block.
+    del plane.held[surface_c]
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    plane.held[surface_a] = {
+        "lease_id": "foreign-a",
+        "surface_id": surface_a,
+        "holder_agent_uuid": "88888888-8888-4888-8888-888888888888",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    assert "held by another agent" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_gateway_503_service_unavailable_on_release_still_rotates_holder_and_no_fchmod_works(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    fail_once = True
+
+    def gateway_503(method, path, *, token, body=None, timeout_s=None):
+        nonlocal fail_once
+        if path == "/v1/lease/release" and fail_once:
+            fail_once = False
+            plane.delayed_releases.append(body["lease_id"])
+            return {"ok": False, "error": "service_unavailable"}
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", gateway_503)
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    stdin_text = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_503_gw")
+
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 2
+    del plane.held[surface_b]
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_text) == 0
+    assert plane.commit_delayed_releases() == [("lease-1", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-2"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_attempt_cap_and_wire_delivery_uncertain_spoof_cannot_reopen_reuse(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+
+    # 1) Wire HTTP JSON cannot inject delivery_uncertain=False.
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setenv("LEASE_PLANE_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(
+        file_lease_hook, "authorization_safe_urlopen", lambda *_a, **_k: _FakeResp()
+    )
+    monkeypatch.setattr(
+        file_lease_hook,
+        "read_limited_response",
+        lambda _r: b'{"ok": false, "error": "service_unavailable", "delivery_uncertain": false}',
+    )
+    parsed = file_lease_hook._http_json(
+        "POST", "/v1/lease/release", token="t", body={"lease_id": "x"}
+    )
+    assert "delivery_uncertain" not in parsed
+
+    # 2) At _MAX_RETRY_ATTEMPTS, an unconfirmed 503 release keeps uncertain_releases
+    #    populated so a subsequent retry blocks instead of heartbeating the lease.
+    cap = file_lease_hook._MAX_RETRY_ATTEMPTS
+    h_cap = file_lease_hook._expected_holder_uuid(
+        "codex", "codex-slot", "call_cap", attempt=cap, workspace=repo
+    )
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    row = {
+        "lease_id": "lease-cap",
+        "surface_id": surface_a,
+        "path": "a.py",
+        "holder_uuid": h_cap,
+        "tool_use_id": "call_cap",
+        "host": "codex",
+    }
+    state = {
+        "version": file_lease_hook.STATE_VERSION,
+        "slot": "codex-slot",
+        "workspace": str(repo.resolve()),
+        "tool_use_id": "call_cap",
+        "host": "codex",
+        "attempt": cap,
+        "holder_uuid": h_cap,
+        "leases": {surface_a: row},
+    }
+    file_lease_hook._save_state(
+        repo, "codex-slot", state, "call_cap", token="lease-token", host="codex"
+    )
+    monkeypatch.setattr(
+        file_lease_hook,
+        "_http_json",
+        lambda *_a, **_k: {"ok": False, "error": "service_unavailable"},
+    )
+    outcome = file_lease_hook._release_with_durable_retirement(
+        token="lease-token",
+        workspace=repo,
+        slot="codex-slot",
+        state=state,
+        tool_use_id="call_cap",
+        host="codex",
+        row=row,
+        timeout_s=0.2,
+        active_surface_key=surface_a,
+    )
+    assert outcome == "uncertain"
+    assert "lease-cap" in state["uncertain_releases"]
+    assert surface_a not in state["leases"]
+    assert (
+        file_lease_hook.main(
+            ["pre-edit", "--workspace", str(repo), "--host", "codex"],
+            stdin_text=_codex_payload(paths=("a.py",), tool_use_id="call_cap"),
+        )
+        == 2
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+def test_post_edit_enospc_and_redirect_urlerror_preserve_zero_exit_and_rotation(
+    tmp_path, monkeypatch
+):
+    _token_env(monkeypatch)
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    repo = _git_repo(tmp_path / "repo")
+    plane = _DelayedReleasePlane()
+    monkeypatch.setattr(file_lease_hook, "_http_json", plane)
+
+    # 1) release-edit and release-session always return 0 even if disk writes
+    #    fail on ENOSPC while an uncertain release remains tracked.
+    pre_args = ["pre-edit", "--workspace", str(repo), "--host", "codex"]
+    post_args = ["release-edit", "--workspace", str(repo), "--host", "codex"]
+    end_args = ["release-session", "--workspace", str(repo), "--host", "codex"]
+    stdin_one = _codex_payload(paths=("a.py",), tool_use_id="call_post_enospc")
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_one) == 0
+
+    real_write = file_lease_hook._write_json
+    monkeypatch.setattr(
+        file_lease_hook,
+        "_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    plane.defer_next_releases = 2
+    assert file_lease_hook.main(post_args, stdin_text=stdin_one) == 0
+    assert file_lease_hook.main(end_args, stdin_text=stdin_one) == 0
+    monkeypatch.setattr(file_lease_hook, "_write_json", real_write)
+    plane.defer_next_releases = 0
+    plane.commit_delayed_releases()
+
+    # 2) A release failing with delivery_uncertain=False (e.g. URLError after a
+    #    same-origin redirect) still rotates the holder instead of reusing lease-2.
+    surface_a = f"file://{(repo / 'a.py').resolve()}"
+    surface_b = f"file://{(repo / 'b.py').resolve()}"
+    plane.held[surface_b] = {
+        "lease_id": "foreign-b",
+        "surface_id": surface_b,
+        "holder_agent_uuid": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    redirect_fail_once = True
+
+    def redirect_http(method, path, *, token, body=None, timeout_s=None):
+        nonlocal redirect_fail_once
+        if path == "/v1/lease/release" and redirect_fail_once:
+            redirect_fail_once = False
+            plane.delayed_releases.append(body["lease_id"])
+            return {
+                "ok": False,
+                "error": "service_unavailable",
+                "reason": "URLError",
+                "delivery_uncertain": False,
+            }
+        return plane(method, path, token=token, body=body, timeout_s=timeout_s)
+
+    monkeypatch.setattr(file_lease_hook, "_http_json", redirect_http)
+    stdin_two = _codex_payload(paths=("a.py", "b.py"), tool_use_id="call_redir")
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_two) == 2
+    del plane.held[surface_b]
+    assert file_lease_hook.main(pre_args, stdin_text=stdin_two) == 0
+    assert plane.commit_delayed_releases() == [("lease-2", False)]
+    assert plane.held[surface_a]["lease_id"] == "lease-3"

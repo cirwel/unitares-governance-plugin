@@ -15,6 +15,7 @@ HOOKS = [
     "session-start",
     "post-stop",
     "pre-edit",
+    "pre-invocation",
     "pre-push",
     "pre-governance-call",
     "user-prompt-submit",
@@ -50,4 +51,28 @@ def test_hook_is_silent_and_nonblocking_when_server_down(hook, tmp_path):
         },
     )
     assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_agy_pre_invocation_is_silent_and_nonblocking_when_server_down(tmp_path):
+    payload = json.dumps({
+        "conversationId": "server-down-agy-slot",
+        "workspacePaths": [str(tmp_path)],
+    })
+    result = subprocess.run(
+        [str(PLUGIN_ROOT / "hooks" / "pre-invocation"), "--host", "agy"],
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "HOME": str(tmp_path),
+            "PWD": str(tmp_path),
+            "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+            "UNITARES_SERVER_URL": "http://127.0.0.1:9",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "{}\n"
     assert result.stderr == ""

@@ -1,7 +1,7 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.82-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.83-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
@@ -153,8 +153,10 @@ rather than `hooks/hooks.json` so it never collides with Claude Code's automatic
 discovery of `hooks/hooks.json` alongside [`hooks/claude-hooks.json`](hooks/claude-hooks.json).
 
 Install or sync the `"unitares-governance"` hook group (`SessionStart`,
-`PreToolUse` on `call_mcp_tool`, and `Stop`) into `~/.gemini/config/hooks.json`
-without disturbing other hook groups:
+`PreInvocation`, `PreToolUse` on `call_mcp_tool` and file edits, `PostToolUse`
+lease release, and `Stop`) into `~/.gemini/config/hooks.json` without
+disturbing other hook groups (rerun after updating this checkout, keeping
+`--auto-onboard` if you opted into it):
 
 ```bash
 python3 scripts/install_agy_hooks.py
