@@ -1529,8 +1529,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
         gw_norm_inner_tool=_extract_agy_gateway_inner_tool(tool_input)
         if gw_norm_inner_tool and gw_norm_inner_tool!="use_tool":
             eff_in_flight_suffix=gw_norm_inner_tool
+    is_agy_sub_evt = (
+        bool(str(data.get("agent_id") or "").strip())
+        or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+    )
     (binding,binding_state,evicted_binding,obs_slot,obs_call_id,obs_last_step,obs_turn_fp,)=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=eff_in_flight_suffix)
-    if binding_state.startswith("colliding_slot:"):
+    if binding_state.startswith("colliding_slot:") and not is_agy_sub_evt:
         owner_cid=binding_state.split(":",1)[1]
         collide_msg=(f"Refusing driver slot identity or proof call because sanitized slot " f"cache is currently owned by active conversation '{owner_cid}'.")
         if suffix in GATEWAY_SUFFIXES:
@@ -2208,7 +2212,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         colliding_owner_c=str(colliding_slot_owner_for_hook(raw) or "").strip()
     except Exception:
         colliding_owner_c=""
-    if colliding_owner_c and (host!="claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()):
+    if colliding_owner_c and not is_sub_evt and (host!="claude" or not _is_bundled_claude_tool(data.get("tool_name")) or _bundled_transport_is_secure()):
         collide_c_msg=(f"Refusing driver slot identity or proof call because sanitized slot " f"cache is currently owned by active conversation '{colliding_owner_c}'.")
         if suffix in GATEWAY_SUFFIXES:
             c_inner_tool=_extract_agy_gateway_inner_tool(tool_input)

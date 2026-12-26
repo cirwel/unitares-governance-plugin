@@ -501,10 +501,12 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         break
     if isinstance(resp,dict) and not _collect_env_ids(resp):
         return None
+    if isinstance(resp,dict) and 'structuredContent' in resp and resp['structuredContent'] is not None and(not isinstance(resp['structuredContent'],dict)):
+        return None
     candidates:list[dict[str,Any]]=[]
-    if isinstance(resp,dict) and isinstance(resp.get('structuredContent'),dict) and('success' not in resp):
+    if isinstance(resp,dict) and isinstance(resp.get('structuredContent'),dict):
         candidates.append(resp['structuredContent'])
-    parts=resp if isinstance(resp,list) else resp.get('content') if isinstance(resp,dict) and 'content' in resp and('success' not in resp) else None
+    parts=resp if isinstance(resp,list) else(resp.get('content') if isinstance(resp,dict) and isinstance(resp.get('content'),list) else None)
     if isinstance(parts,list):
         for part in parts:
             if not isinstance(part,dict):
@@ -525,7 +527,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
                 if not isinstance(dec,dict):
                     return None
                 candidates.append(dec)
-    if not candidates and isinstance(resp,dict) and('content' not in resp) and('structuredContent' not in resp):
+    if not candidates and isinstance(resp,dict) and(not isinstance(resp.get('structuredContent'),dict)) and(not isinstance(resp.get('content'),list)):
         candidates.append(resp)
     if not candidates:
         return None

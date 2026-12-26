@@ -3158,6 +3158,7 @@ def _inspect_current_turn_agy_onboards_internal(
             truncated_without_start=False,
             last_step=None,
         )
+    _pre_sub_guard=(_snapshot_agy_clear_guard(workspace,session_id)if(persist_subagent_proofs and session_id)else None)
     tail = _read_agy_transcript_tail(
         payload,
         session_id,
@@ -3467,8 +3468,24 @@ def _inspect_current_turn_agy_onboards_internal(
                             _in_turn_sub=bool((_cu_chk and _cu_chk in turn_subagent_uuids)or(_cc_chk and _cc_chk in turn_subagent_csids)or(_rc_chk and _rc_chk in turn_subagent_csids))
                             _persisted_sub=bool(candidate.get("_positive_mint")is not True and((_cu_chk and _cu_chk in persisted_subagent_uuids)or(_cc_chk and hashlib.sha256(_cc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)or(_rc_chk and hashlib.sha256(_rc_chk.encode("utf-8")).hexdigest()[:32]in persisted_subagent_csid_shas)))
                             if _in_turn_sub or _persisted_sub:
+                                _confirmed_sub_rot=(
+                                    (candidate.get("_bound_ok")is True and bool(_rc_chk)and _cc_chk==_rc_chk)
+                                    if tool_kind=="bind_session"
+                                    else(
+                                        tool_kind=="identity"
+                                        and candidate.get("_server_proven_identity")is True
+                                        and not is_ro_cand
+                                        and(
+                                            not _rc_chk
+                                            or _cc_chk==_rc_chk
+                                            or _is_proven_identity_csid_canonicalization(
+                                                _cu_chk,_cc_chk,server_proven=True,positive_mint=False
+                                            )
+                                        )
+                                    )
+                                )
                                 if(
-                                    tool_kind in("bind_session","identity")
+                                    _confirmed_sub_rot
                                     and _cu_chk
                                     and _cc_chk
                                     and(_cu_chk in turn_subagent_uuids or _cu_chk in persisted_subagent_uuids)
@@ -3568,12 +3585,7 @@ def _inspect_current_turn_agy_onboards_internal(
             if _psc and _psu and _psu not in _final_drv_u and _psc not in _final_drv_c:
                 in_turn_sub_out.append((_psc,_psu))
         if persist_subagent_proofs and in_turn_sub_out:
-            try:
-                from _session_lookup import record_subagent_session_proof
-                for _psc,_psu in in_turn_sub_out:
-                    record_subagent_session_proof(session_id,_psc,_psu)
-            except Exception:
-                pass
+            _persist_agy_subagent_proofs_guarded(_pre_sub_guard,session_id,in_turn_sub_out)
 
     return _AgyTurnOnboardInspection(
         candidates=candidates,
@@ -4005,6 +4017,74 @@ def resolve_agy_turn_candidates(
     return (state if mutated else None), matched_existing
 
 
+def _snapshot_agy_clear_guard(
+    workspace: str | Path | None,
+    raw_slot: str,
+) -> tuple[Path, Path, int, int, str] | None:
+    clean_slot=(raw_slot or "").strip()
+    if not clean_slot:
+        return None
+    try:
+        try:
+            from _session_cache_io import peek_session_cache_snapshot
+            from session_cache import _cache_path,_slot_suffix
+        except ModuleNotFoundError:
+            from scripts._session_cache_io import peek_session_cache_snapshot
+            from scripts.session_cache import _cache_path,_slot_suffix
+        safe_s=_slot_suffix(clean_slot)
+        if not safe_s:
+            return None
+        ws_p=Path(workspace or Path.cwd()).expanduser().resolve()
+        p_ws=_cache_path("session",ws_p,safe_s)
+        p_hm=_cache_path("session",Path.home(),safe_s)
+        cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm)
+        return(p_ws,p_hm,cg1,cg2,_strict_str_id(cur.get("uuid")))
+    except Exception:
+        return None
+
+
+def _persist_agy_subagent_proofs_guarded(
+    guard_snap: tuple[Path, Path, int, int, str] | None,
+    raw_slot: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    expected_owner_uuid: str | None = None,
+) -> bool:
+    clean_slot=(raw_slot or "").strip()
+    if guard_snap is None or not clean_slot or not pairs:
+        return False
+    p_ws,p_hm,cg1,cg2,snap_u=guard_snap
+    exp_u=snap_u if expected_owner_uuid is None else expected_owner_uuid
+    try:
+        try:
+            from _session_cache_io import run_under_owner_clear_guard
+            from _session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
+        except ModuleNotFoundError:
+            from scripts._session_cache_io import run_under_owner_clear_guard
+            from scripts._session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
+
+        def _commit_sub(current:dict[str,Any])->bool:
+            cur_u=_strict_str_id(current.get("uuid"))
+            cur_c=_strict_str_id(current.get("client_session_id"))
+            if cur_u!=exp_u:
+                return False
+            cur_hsid=_strict_str_id(current.get("host_session_id"))
+            cur_s=_strict_str_id(current.get("slot"))
+            if cur_hsid and cur_hsid!=clean_slot:
+                return False
+            if(not cur_hsid and cur_s and(cur_s!=clean_slot or "_" in cur_s or len(cur_s)>=64)and not(cur_u and _has_matching_agy_pending_notice(clean_slot,cur_s,cur_u))and _slot_filename(cur_s)==_slot_filename(clean_slot)):
+                return False
+            wrote=False
+            for psc,psu in pairs:
+                if psc and psu and psc!=cur_c and psu!=cur_u:
+                    wrote=bool(record_subagent_session_proof(clean_slot,psc,psu))or wrote
+            return wrote
+
+        return bool(run_under_owner_clear_guard(p_ws,home_path=p_hm,expected_clear_generation=cg1,expected_mirror_clear_generation=cg2,expected_owner_uuid=exp_u,action=_commit_sub))
+    except Exception:
+        return False
+
+
 def _recover_agy_identity_with_status(
     raw: str | Mapping[str, Any],
     *,
@@ -4017,6 +4097,8 @@ def _recover_agy_identity_with_status(
         return _RECOVER_NONE
     payload = _decode_payload(raw)
     raw_conv_id=str(payload.get("conversationId")or payload.get("session_id")or "").strip()
+    guard_slot_key=raw_conv_id or slot_clean
+    rec_clear_guard=_snapshot_agy_clear_guard(workspace,guard_slot_key)
     slot_live_before_turn=False
     try:
         try:
@@ -4033,7 +4115,7 @@ def _recover_agy_identity_with_status(
                 slot_live_before_turn=True
     except Exception:
         slot_live_before_turn=False
-    info=_inspect_current_turn_agy_onboards_internal(payload,workspace=workspace,slot_already_live=slot_live_before_turn,persist_subagent_proofs=True,)
+    info=_inspect_current_turn_agy_onboards_internal(payload,workspace=workspace,slot_already_live=slot_live_before_turn,persist_subagent_proofs=False,)
     candidates = info.candidates
     refusal_steps=info.refusal_steps
     truncated_without_start = info.truncated_without_start
@@ -4046,6 +4128,8 @@ def _recover_agy_identity_with_status(
     if not candidates and not refusal_steps:
         if truncated_without_start:
             return _RECOVER_INCONCLUSIVE
+        if info.subagent_proofs:
+            _persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs)
         clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_NONE
 
@@ -4081,6 +4165,16 @@ def _recover_agy_identity_with_status(
 
     def _commit_if_eligible(current: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal chosen, matched_existing, blocked_by_truncation
+        if rec_clear_guard is not None:
+            try:
+                try:
+                    from _session_cache_io import read_session_clear_counters
+                except ModuleNotFoundError:
+                    from scripts._session_cache_io import read_session_clear_counters
+                if read_session_clear_counters(rec_clear_guard[0],home_path=rec_clear_guard[1])!=(rec_clear_guard[2],rec_clear_guard[3]):
+                    return None
+            except Exception:
+                return None
         state_uuid = str(current.get("uuid") or "").strip()
         state_csid = str(current.get("client_session_id") or "").strip()
         state_inherited = bool(current.get("prior_process"))
@@ -4151,6 +4245,18 @@ def _recover_agy_identity_with_status(
         return _RECOVER_INCONCLUSIVE
     if blocked_by_truncation:
         return _RECOVER_INCONCLUSIVE
+    if info.subagent_proofs:
+        _post_owner_u=(
+            _strict_str_id(chosen.get("uuid"))
+            if(committed and chosen is not None)
+            else(rec_clear_guard[4]if rec_clear_guard is not None else "")
+        )
+        _persist_agy_subagent_proofs_guarded(
+            rec_clear_guard,
+            guard_slot_key,
+            info.subagent_proofs,
+            expected_owner_uuid=_post_owner_u,
+        )
     touch_rec:Mapping[str,Any]|None=None
     if committed and chosen is not None and chosen.get("prior_process") is not True:
         touch_rec=chosen

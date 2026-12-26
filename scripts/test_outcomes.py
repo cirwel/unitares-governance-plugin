@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import errno
+import fnmatch
 try:
   import fcntl
 except ImportError:
@@ -128,6 +129,11 @@ _PYTEST_BOOL_FLAGS=frozenset({'-q','-qq','-v','-vv','-vvv','-s','-x','-l','--qui
 _KNOWN_VALUE_PYTEST_FLAGS=frozenset({'-k','-m','-c','-o','--override-ini','-p','-r','-W','-n','--rootdir','--confcutdir','--basetemp','--cov','--cov-config','--cov-report','--cov-fail-under','--junitxml','--junit-xml','--log-file','--log-level','--log-format','--log-cli-level','--deselect','--ignore','--ignore-glob','--tb','--maxfail','--dist','--durations','--durations-min','--import-mode','--capture','--color','--code-highlight','--verbosity','--asyncio-mode','--timeout','--timeout-method','--reruns','--numprocesses'})
 _SELECTION_VALUE_FLAGS=frozenset({'-k','-m','-c','-o','-p','-W','-n','--numprocesses','--dist','--override-ini','--import-mode','--rootdir','--confcutdir','--basetemp','--cov','--cov-config','--cov-fail-under','--asyncio-mode','--deselect','--ignore','--ignore-glob','--maxfail','--timeout','--timeout-method','--reruns'})
 _SELECTION_BOOL_FLAGS=frozenset({'-x','--exitfirst','--lf','--last-failed','--ff','--failed-first','--nf','--new-first','--sw','--stepwise','--stepwise-skip','--strict-markers','--strict-config','--strict','--doctest-modules','--forked','--runxfail','--quick','--full','--fresh'})
+_COLLECTION_FILTER_VALUE_FLAGS=frozenset({'-k','-m','--deselect','--ignore','--ignore-glob','-c','--rootdir','--confcutdir'})
+_COLLECTION_FILTER_BOOL_FLAGS=frozenset({'--lf','--last-failed','--sw','--stepwise','--stepwise-skip','--quick'})
+_FILE_SUBSET_VALUE_FLAGS=frozenset({'-k','-m','--deselect'})
+_FILE_SUBSET_BOOL_FLAGS=frozenset({'--lf','--last-failed','--sw','--stepwise','--stepwise-skip'})
+_COLLECTION_INI_KEYS=frozenset({'addopts','testpaths','norecursedirs','python_files','python_functions','python_classes'})
 _PKG_RUN_BOOL_FLAGS=frozenset({'-q','--quiet','-v','--verbose','--frozen','--locked','--no-sync','--isolated','--no-project','--no-dev','--only-dev','--all-extras','--all-groups','--no-default-groups','--offline','--no-cache'})
 _PKG_RUN_VALUE_FLAGS=frozenset({'--python','-p','--group','--extra','--package'})
 _PYTEST_OUTPUT_PATH_FLAGS=frozenset({'--junitxml','--junit-xml','--log-file','--basetemp','--cov-report','-o','--override-ini'})
@@ -954,13 +960,42 @@ def _extract_apply_patch_test_tokens(raw_args:Any,base_cwd:str|None)->list[str]:
       _append_bounded_unique(out_toks,tok_ap,64)
   return out_toks
 
-def _build_test_match_shas(raw_files:list[str],raw_dirs:list[str],has_extra_pos:bool,eff_cwd:str|None)->tuple[list[str],list[str],list[str],bool]:
+def _is_file_excluded_by_pytest_ignores(raw_file:str,eff_cwd:str|None,ignores:list[str],ignore_globs:list[str])->bool:
+  tf=raw_file.split('::',1)[0].strip()
+  while tf.startswith('./'):
+    tf=tf[2:]
+  if not tf:
+    return False
+  norm_f=os.path.normpath(tf) if tf.startswith('/') else(os.path.normpath(f'{eff_cwd}/{tf}') if eff_cwd else os.path.normpath(tf))
+  base_f=os.path.basename(norm_f)
+  for ig in ignores:
+    ig_c=str(ig or '').strip().strip('\'"')
+    while ig_c.startswith('./'):
+      ig_c=ig_c[2:]
+    if not ig_c:
+      continue
+    norm_ig=os.path.normpath(ig_c) if ig_c.startswith('/') else(os.path.normpath(f'{eff_cwd}/{ig_c}') if eff_cwd else os.path.normpath(ig_c))
+    if norm_f==norm_ig or norm_f.startswith(norm_ig.rstrip('/')+'/') or(not eff_cwd and not ig_c.startswith('/') and base_f==os.path.basename(norm_ig)):
+      return True
+  for pat in ignore_globs:
+    pat_c=str(pat or '').strip().strip('\'"')
+    if not pat_c:
+      continue
+    if fnmatch.fnmatch(base_f,pat_c) or fnmatch.fnmatch(norm_f,pat_c) or fnmatch.fnmatch(tf,pat_c):
+      return True
+  return False
+
+def _build_test_match_shas(raw_files:list[str],raw_dirs:list[str],has_extra_pos:bool,eff_cwd:str|None,*,ignores:list[str]|None=None,ignore_globs:list[str]|None=None,collection_filtered:bool=False)->tuple[list[str],list[str],list[str],bool]:
   has_pos=bool(raw_files or raw_dirs or has_extra_pos)
+  ig_list=list(ignores or[])
+  igl_list=list(ignore_globs or[])
   f_shas:set[str]=set()
   b_shas:set[str]=set()
   d_shas:set[str]=set()
   for rf in raw_files:
     if not isinstance(rf,str) or not rf:
+      continue
+    if(ig_list or igl_list) and _is_file_excluded_by_pytest_ignores(rf,eff_cwd,ig_list,igl_list):
       continue
     tf=rf.split('::',1)[0].strip()
     while tf.startswith('./'):
@@ -971,25 +1006,28 @@ def _build_test_match_shas(raw_files:list[str],raw_dirs:list[str],has_extra_pos:
     f_shas.add(hashlib.sha256(full_f.encode('utf-8')).hexdigest()[:24])
     if not eff_cwd and not tf.startswith('/'):
       b_shas.add(hashlib.sha256(os.path.basename(full_f).encode('utf-8')).hexdigest()[:12])
-  for rd in raw_dirs:
-    if not isinstance(rd,str) or not rd:
-      continue
-    td=rd.strip()
-    while td.startswith('./'):
-      td=td[2:]
-    if td in('','.'):
-      if eff_cwd:
-        d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
-    elif td.startswith('/'):
-      d_shas.add(hashlib.sha256(os.path.normpath(td).encode('utf-8')).hexdigest()[:12])
-    elif eff_cwd:
-      d_shas.add(hashlib.sha256(os.path.normpath(f'{eff_cwd}/{td}').encode('utf-8')).hexdigest()[:12])
-  if not has_pos and eff_cwd:
-    d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
+  if not collection_filtered:
+    for rd in raw_dirs:
+      if not isinstance(rd,str) or not rd:
+        continue
+      td=rd.strip()
+      while td.startswith('./'):
+        td=td[2:]
+      if td in('','.'):
+        if eff_cwd:
+          d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
+      elif td.startswith('/'):
+        d_shas.add(hashlib.sha256(os.path.normpath(td).encode('utf-8')).hexdigest()[:12])
+      elif eff_cwd:
+        d_shas.add(hashlib.sha256(os.path.normpath(f'{eff_cwd}/{td}').encode('utf-8')).hexdigest()[:12])
+    if not has_pos and eff_cwd:
+      d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
   return(sorted(f_shas)[:32],sorted(b_shas)[:32],sorted(d_shas)[:32],has_pos)
 
-def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,Any],cmd_cwd:str|None)->bool:
+def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,Any],cmd_cwd:str|None,*,outcome_emit:str|None=None)->bool:
   if not dirty_tokens or not cmd_meta.get('has_test_cmd') or cmd_meta.get('ambiguous_shell') or cmd_meta.get('non_executing_flag'):
+    return False
+  if outcome_emit=='test_passed' and cmd_meta.get('file_subset_filtered'):
     return False
   if 'has_pos_filter' in cmd_meta:
     cand_f_shas={str(x) for x in(cmd_meta.get('match_file_shas') or[]) if isinstance(x,str) and x}
@@ -998,6 +1036,8 @@ def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,An
   else:
     (f_l,b_l,d_l,_)=_build_test_match_shas([str(t).split('::',1)[0] for t in(cmd_meta.get('targets') or[]) if isinstance(t,str)],[],False,cmd_cwd)
     (cand_f_shas,cand_b_shas,cand_d_shas)=(set(f_l),set(b_l),set(d_l))
+  if outcome_emit=='test_failed' and cmd_meta.get('early_abort') and not(cand_f_shas or cand_b_shas):
+    cand_d_shas=set()
   if not(cand_f_shas or cand_b_shas or cand_d_shas):
     return False
   kept:list[str]=[]
@@ -1150,6 +1190,11 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
   bool_selectors:set[str]=set()
   ordered_value_selectors:list[str]=[]
   output_paths:set[str]=set()
+  ignore_paths:list[str]=[]
+  ignore_globs:list[str]=[]
+  collection_filtered=False
+  file_subset_filtered=False
+  early_abort=False
   has_non_exec=False
   has_unknown_flag=any((t.startswith('@') for t in args))
   consumed_wrapper_ddash=False
@@ -1180,12 +1225,24 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
           else:
             (ao_k,_,ao_v)=eq_val.strip().strip('\'"').partition('=')
             ao_kl=ao_k.strip().lower()
+            if ao_kl in _COLLECTION_INI_KEYS:
+              collection_filtered=True
             if ao_kl=='addopts':
-              (ao_ne,ao_bad)=_inspect_pytest_addopts(ao_v,effective_cwd=effective_cwd,_depth=_addopts_depth+1)
+              (ao_ne,ao_bad)=_inspect_pytest_addopts(ao_v,effective_cwd=effective_cwd,_depth=_addopts_depth+1,match_out=match_out)
               has_non_exec=has_non_exec or ao_ne
               has_unknown_flag=has_unknown_flag or ao_bad
             elif ao_kl=='testpaths' and any((_arg_resolves_to_untrusted_tmp(tp,effective_cwd) for tp in re.split('[\\s,]+',ao_v) if tp)):
               has_unknown_flag=True
+        if flag_name=='--ignore':
+          ignore_paths.append(eq_val)
+        elif flag_name=='--ignore-glob':
+          ignore_globs.append(eq_val)
+        if flag_name in _COLLECTION_FILTER_VALUE_FLAGS:
+          collection_filtered=True
+        if flag_name in _FILE_SUBSET_VALUE_FLAGS:
+          file_subset_filtered=True
+        if flag_name=='--maxfail':
+          early_abort=True
         if flag_name in _PYTEST_OUTPUT_PATH_FLAGS:
           dest=_extract_pytest_output_dest(flag_name,eq_val)
           if dest:
@@ -1210,11 +1267,18 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
       if tok in _PYTEST_BOOL_FLAGS:
         if tok in _SELECTION_BOOL_FLAGS:
           bool_selectors.add('-x' if tok=='--exitfirst' else tok)
+        if tok in _COLLECTION_FILTER_BOOL_FLAGS:
+          collection_filtered=True
+        if tok in _FILE_SUBSET_BOOL_FLAGS:
+          file_subset_filtered=True
+        if tok in('-x','--exitfirst'):
+          early_abort=True
         idx+=1
         continue
       if _SHORT_BOOL_CLUSTER_RE.match(tok):
         if 'x' in tok[1:]:
           bool_selectors.add('-x')
+          early_abort=True
         idx+=1
         continue
       if _SHORT_REPORT_CLUSTER_RE.match(tok):
@@ -1245,12 +1309,24 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
             else:
               (ao_k2,_,ao_v2)=val.strip().strip('\'"').partition('=')
               ao_kl2=ao_k2.strip().lower()
+              if ao_kl2 in _COLLECTION_INI_KEYS:
+                collection_filtered=True
               if ao_kl2=='addopts':
-                (ao_ne2,ao_bad2)=_inspect_pytest_addopts(ao_v2,effective_cwd=effective_cwd,_depth=_addopts_depth+1)
+                (ao_ne2,ao_bad2)=_inspect_pytest_addopts(ao_v2,effective_cwd=effective_cwd,_depth=_addopts_depth+1,match_out=match_out)
                 has_non_exec=has_non_exec or ao_ne2
                 has_unknown_flag=has_unknown_flag or ao_bad2
               elif ao_kl2=='testpaths' and any((_arg_resolves_to_untrusted_tmp(tp,effective_cwd) for tp in re.split('[\\s,]+',ao_v2) if tp)):
                 has_unknown_flag=True
+          if tok=='--ignore':
+            ignore_paths.append(val)
+          elif tok=='--ignore-glob':
+            ignore_globs.append(val)
+          if tok in _COLLECTION_FILTER_VALUE_FLAGS:
+            collection_filtered=True
+          if tok in _FILE_SUBSET_VALUE_FLAGS:
+            file_subset_filtered=True
+          if tok=='--maxfail':
+            early_abort=True
           if tok in _PYTEST_OUTPUT_PATH_FLAGS:
             dest=_extract_pytest_output_dest(tok,val)
             if dest:
@@ -1282,6 +1358,8 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
         if disp_target is not None:
           targets.append(disp_target)
         raw_match_files.append(os.path.normpath(file_part) if target.startswith('/') else file_part)
+        if '::' in target or param_suffix:
+          file_subset_filtered=True
         norm_scope_target=os.path.normpath(file_part)+('::'+target.split('::',1)[1] if '::' in target else '') if target.startswith('/') else target
         target_scopes.append((norm_scope_target,param_suffix))
         matched_target=True
@@ -1296,6 +1374,14 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
   if match_out is not None:
     match_out.setdefault('files',[]).extend(raw_match_files)
     match_out.setdefault('dirs',[]).extend(dir_args)
+    match_out.setdefault('ignores',[]).extend(ignore_paths)
+    match_out.setdefault('ignore_globs',[]).extend(ignore_globs)
+    if collection_filtered:
+      match_out['collection_filtered']=True
+    if file_subset_filtered:
+      match_out['file_subset_filtered']=True
+    if early_abort:
+      match_out['early_abort']=True
     if extra_pos_digests:
       match_out['extra_pos']=True
   dedup_targets=sorted(set(targets))[:32]
@@ -1312,7 +1398,7 @@ def _parse_runner_args(raw_args:list[str],*,effective_cwd:str|None=None,require_
   (tgs,sks,non_exec,_unknown,_out_paths)=_parse_runner_args_detailed(raw_args,effective_cwd=effective_cwd,require_cwd_for_scope=require_cwd_for_scope,env_selectors=env_selectors,scope_ambiguous=scope_ambiguous)
   return(tgs,sks,non_exec)
 
-def _inspect_pytest_addopts(raw_addopts:str|None,*,effective_cwd:str|None=None,_depth:int=0)->tuple[bool,bool]:
+def _inspect_pytest_addopts(raw_addopts:str|None,*,effective_cwd:str|None=None,_depth:int=0,match_out:dict[str,Any]|None=None)->tuple[bool,bool]:
   if _depth>2:
     return(False,True)
   if raw_addopts is None or not raw_addopts.strip():
@@ -1324,7 +1410,7 @@ def _inspect_pytest_addopts(raw_addopts:str|None,*,effective_cwd:str|None=None,_
     return(False,True)
   if not clauses:
     return(False,False)
-  (_tgs,_sks,non_exec,unknown_flag,out_paths)=_parse_runner_args_detailed(clauses[0],effective_cwd=effective_cwd,_addopts_depth=_depth)
+  (_tgs,_sks,non_exec,unknown_flag,out_paths)=_parse_runner_args_detailed(clauses[0],effective_cwd=effective_cwd,_addopts_depth=_depth,match_out=match_out)
   return(non_exec,bool(unknown_flag or out_paths))
 
 def _parse_python_interpreter_invocation(tokens:list[str],pos:int,*,py_trusted:bool,untrusted_env:bool,eff_cwd:str|None,eff_req_cwd:bool,env_selectors:list[str],scope_ambiguous:bool,match_out:dict[str,Any]|None=None)->tuple[set[str],str|None,int,list[str],list[str],bool,bool,set[str]]:
@@ -1598,7 +1684,18 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
   eff_cwd=None if cwd_unknown else working_cwd
   eff_req_cwd=require_cwd_for_scope or cwd_unknown
   env_selectors=_build_env_selectors(clause_env)
-  (addopts_non_exec,addopts_ambig)=_inspect_pytest_addopts(clause_env.get('PYTEST_ADDOPTS'),effective_cwd=eff_cwd)
+  ao_env_match:dict[str,Any]={}
+  (addopts_non_exec,addopts_ambig)=_inspect_pytest_addopts(clause_env.get('PYTEST_ADDOPTS'),effective_cwd=eff_cwd,match_out=ao_env_match)
+  def _fold_ao_match()->None:
+    if match_out is None or not ao_env_match:
+      return
+    match_out.setdefault('files',[]).extend(ao_env_match.get('files') or[])
+    match_out.setdefault('dirs',[]).extend(ao_env_match.get('dirs') or[])
+    match_out.setdefault('ignores',[]).extend(ao_env_match.get('ignores') or[])
+    match_out.setdefault('ignore_globs',[]).extend(ao_env_match.get('ignore_globs') or[])
+    for fk in('collection_filtered','file_subset_filtered','early_abort','extra_pos'):
+      if ao_env_match.get(fk):
+        match_out[fk]=True
   if addopts_ambig:
     untrusted_env=True
   if base in {'pytest','py.test','test-cache.sh'}:
@@ -1606,6 +1703,7 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
       return({'test'},base,1,[],[],False,True,set(),working_cwd,cwd_unknown,base_env,env_ambiguous)
     if match_out is not None:
       match_out.setdefault('cwds',[]).append(eff_cwd)
+      _fold_ao_match()
     (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest,effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=_normalize_runner_context(head,eff_cwd),is_test_cache=base=='test-cache.sh',match_out=match_out)
     is_bad=bool(untrusted_env or unk_flag)
     return({'test'},base,1,[] if unk_flag else tgs,[] if is_bad else sks,bool(non_exec or addopts_non_exec),is_bad,out_paths,working_cwd,cwd_unknown,base_env,env_ambiguous)
@@ -1673,6 +1771,7 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
           return({'test'},'test-cache.sh',1,[],[],False,True,set(),working_cwd,cwd_unknown,base_env,env_ambiguous)
         if match_out is not None:
           match_out.setdefault('cwds',[]).append(eff_cwd)
+          _fold_ao_match()
         sh_ctx=f'sh:{_normalize_runner_context(head, eff_cwd)}:{_normalize_runner_context(arg, eff_cwd)}'
         (tgs,sks,non_exec,unk_flag,out_paths)=_parse_runner_args_detailed(rest[idx+1:],effective_cwd=eff_cwd,require_cwd_for_scope=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,runner_context=sh_ctx,is_test_cache=True,match_out=match_out)
         is_bad=bool(untrusted_env or unk_flag)
@@ -1686,6 +1785,7 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
     (pk,pr,ptc,ptg,psk,pne,pia,pwr)=_parse_python_interpreter_invocation(tokens,pos,py_trusted=py_trusted,untrusted_env=untrusted_env,eff_cwd=eff_cwd,eff_req_cwd=eff_req_cwd,env_selectors=env_selectors,scope_ambiguous=clause_env_ambig,match_out=match_out)
     if 'test' in pk and match_out is not None:
       match_out.setdefault('cwds',[]).append(eff_cwd)
+      _fold_ao_match()
     return(pk,pr,ptc,ptg,[] if pia else psk,bool(pne or(addopts_non_exec and 'test' in pk)),pia,pwr,working_cwd,cwd_unknown,base_env,env_ambiguous)
   if base in {'uv','poetry','pipenv','pdm','hatch'}:
     pkg_trusted=_runner_path_is_trusted(head,base,effective_cwd=working_cwd,cwd_unknown=cwd_unknown)
@@ -1797,8 +1897,8 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
     written={p for p in cw if _is_real_tree_write_target(p)}
     is_ambig=bool('other' in ck or cia or has_unexpanded_argv_redir or(ctc>1) or argv_oversized)
     a_cwds=m_argv.get('cwds') or[]
-    (amf,amb,amd,ahp)=_build_test_match_shas(m_argv.get('files') or[],m_argv.get('dirs') or[],bool(m_argv.get('extra_pos')),a_cwds[0] if len(a_cwds)==1 else norm_cwd) if('test' in ck and not is_ambig) else([],[],[],False)
-    return {'has_test_cmd':'test' in ck,'test_clause_count':ctc,'has_other_cmd':'other' in ck,'ambiguous_shell':is_ambig,'non_executing_flag':cne,'pytest_only_in_heredoc':False,'runner':cr,'targets':sorted(set(ct))[:32] if not argv_oversized else[],'scope_keys':list(dict.fromkeys(csc))[:16] if not is_ambig else[],'wrote_test':any((_looks_like_test_path(p) for p in written)),'tree_modified':bool(written),'induced':_argv_has_induced_marker(raw_command) if 'test' in ck else False,'match_file_shas':amf,'match_base_shas':amb,'match_dir_shas':amd,'has_pos_filter':ahp}
+    (amf,amb,amd,ahp)=_build_test_match_shas(m_argv.get('files') or[],m_argv.get('dirs') or[],bool(m_argv.get('extra_pos')),a_cwds[0] if len(a_cwds)==1 else norm_cwd,ignores=m_argv.get('ignores'),ignore_globs=m_argv.get('ignore_globs'),collection_filtered=bool(m_argv.get('collection_filtered'))) if('test' in ck and not is_ambig) else([],[],[],False)
+    return {'has_test_cmd':'test' in ck,'test_clause_count':ctc,'has_other_cmd':'other' in ck,'ambiguous_shell':is_ambig,'non_executing_flag':cne,'pytest_only_in_heredoc':False,'runner':cr,'targets':sorted(set(ct))[:32] if not argv_oversized else[],'scope_keys':list(dict.fromkeys(csc))[:16] if not is_ambig else[],'wrote_test':any((_looks_like_test_path(p) for p in written)),'tree_modified':bool(written),'induced':_argv_has_induced_marker(raw_command) if 'test' in ck else False,'match_file_shas':amf,'match_base_shas':amb,'match_dir_shas':amd,'has_pos_filter':ahp,'file_subset_filtered':bool(m_argv.get('file_subset_filtered')),'early_abort':bool(m_argv.get('early_abort'))}
   (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
   (clauses,operators,lexed_redirects,has_cmd_subst,has_var_expansion)=_split_shell_clauses_with_redirects(stripped)
   kinds:set[str]=set()
@@ -1847,8 +1947,8 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   written={path for path in raw_redirects if _is_real_tree_write_target(path)}
   wrote_test=any((_looks_like_test_path(path) for path in written))
   s_cwds=m_shell.get('cwds') or[]
-  (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),s_cwds[0] if len(s_cwds)==1 else norm_cwd) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
-  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp}
+  (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),s_cwds[0] if len(s_cwds)==1 else norm_cwd,ignores=m_shell.get('ignores'),ignore_globs=m_shell.get('ignore_globs'),collection_filtered=bool(m_shell.get('collection_filtered'))) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
+  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort'))}
 
 def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[str]:
   if isinstance(raw_command,list):
@@ -1913,7 +2013,7 @@ def _coerce_command_metadata(raw:Mapping[str,Any]|str|list[str],*,cwd:str|None=N
   targets=[str(t) for t in raw.get('targets') or[] if isinstance(t,str) and _CLEAN_TARGET_RE.match(t) and _looks_like_test_path(t.split('::',1)[0])]
   scopes=[str(s) for s in raw.get('scope_keys') or[] if isinstance(s,str) and len(s)<=220]
   runner=raw.get('runner')
-  if runner not in {'pytest','py.test','test-cache.sh'}:
+  if runner not in('pytest','py.test','test-cache.sh'):
     runner=None
   try:
     tcc=max(0,int(raw.get('test_clause_count',1 if raw.get('has_test_cmd') else 0)))
@@ -1922,6 +2022,8 @@ def _coerce_command_metadata(raw:Mapping[str,Any]|str|list[str],*,cwd:str|None=N
   out_meta:dict[str,Any]={'has_test_cmd':bool(raw.get('has_test_cmd')),'test_clause_count':tcc,'has_other_cmd':bool(raw.get('has_other_cmd')),'ambiguous_shell':bool(raw.get('ambiguous_shell') or raw.get('has_other_cmd')),'non_executing_flag':bool(raw.get('non_executing_flag')),'pytest_only_in_heredoc':bool(raw.get('pytest_only_in_heredoc')),'runner':runner,'targets':sorted(set(targets))[:32],'scope_keys':scopes[:16],'wrote_test':bool(raw.get('wrote_test')),'prior_test_edit':bool(raw.get('prior_test_edit')),'tree_modified':bool(raw.get('tree_modified')),'induced':bool(raw.get('induced'))}
   if 'has_pos_filter' in raw:
     out_meta['has_pos_filter']=bool(raw.get('has_pos_filter'))
+    out_meta['file_subset_filtered']=bool(raw.get('file_subset_filtered'))
+    out_meta['early_abort']=bool(raw.get('early_abort'))
     for mk,ml in(('match_file_shas',24),('match_base_shas',12),('match_dir_shas',12)):
       out_meta[mk]=[str(x) for x in(raw.get(mk) or[]) if isinstance(x,str) and len(x)==ml][:32]
   raw_launch_ts=raw.get('launch_ts')
@@ -2794,7 +2896,7 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
   return chosen_res
 
 def _extract_valid_agy_binding_response(entry:Mapping[str,Any],transcript_path:str,*,fallback_csid:str='',allow_empty_csid:bool=False,tool_hint:str='')->dict[str,Any]|None:
-  if entry.get('status') in {'RUNNING','ERROR'} or entry.get('error'):
+  if entry.get('status') in('RUNNING','ERROR') or entry.get('error'):
     return None
   content=str(entry.get('content') or '')
   if not content.strip():
@@ -2862,7 +2964,7 @@ def _is_positive_target_gov_response(raw_out:Any,*,target_agent_uuid:str,target_
         return False
     resp_u=str(d.get('agent_uuid') or d.get('uuid') or d_bi.get('agent_uuid') or d_bi.get('uuid') or '').strip()
     resp_c=str(d.get('client_session_id') or d.get('session_key') or '').strip()
-    positive_marker=bool(d.get('success') is True or d.get('status') in {'ok','proceed','guide','pause','recorded'} or isinstance(d.get('verdict'),str) or isinstance(d.get('metrics'),Mapping) or isinstance(d.get('coherence'),(int,float)))
+    positive_marker=bool(d.get('success') is True or d.get('status') in('ok','proceed','guide','pause','recorded') or isinstance(d.get('verdict'),str) or isinstance(d.get('metrics'),Mapping) or isinstance(d.get('coherence'),(int,float)))
     if positive_marker and bool(target_agent_uuid and resp_u==target_agent_uuid) and(resp_c==target_csid or input_matched_target_csid):
       saw_positive=True
   return saw_positive
@@ -3932,10 +4034,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if req_s:
       exp_sub_u=subagent_codex_map.get(req_s)
       if not exp_sub_u:
-        if tool_s in {'bind_session','identity'} and(not target_client_session_id or req_s!=_csid_sha(target_client_session_id)):
+        if tool_s in('bind_session','identity') and(not target_client_session_id or req_s!=_csid_sha(target_client_session_id)):
           rot_c=cand_s if cand_s is not None else(_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s) if(resp_text and tool_s=='bind_session') else None)
           rot_u=str((rot_c or {}).get('uuid') or '').strip()
-          if rot_c is not None and(not rot_c.get('_non_binding')) and(not rot_c.get('_explicitly_unproven')) and(rot_c.get('_positive_mint') is not True) and rot_u and(not target_agent_uuid or rot_u!=target_agent_uuid) and rot_u in set(subagent_codex_map.values()) and(cand_s is None or resp_c_sha==req_s):
+          rot_ok=bool(rot_c is not None and(rot_c.get('_bound_ok') is True if tool_s=='bind_session' else(rot_c.get('_server_proven_identity') is True and cmeta.get('readonly_lookup')!='1')))
+          if rot_ok and rot_c is not None and(not rot_c.get('_non_binding')) and(not rot_c.get('_explicitly_unproven')) and(rot_c.get('_positive_mint') is not True) and rot_u and(not target_agent_uuid or rot_u!=target_agent_uuid) and rot_u in set(subagent_codex_map.values()) and(cand_s is None or resp_c_sha==req_s):
             subagent_codex_map[req_s]=rot_u
             return True
         return False
@@ -3980,7 +4083,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       if isinstance(r_tid,str) and r_tid.strip() and(r_tid.strip()!=slot):
         return(True,False)
       ptype_val=p_obj.get('type')
-      if ptype_val in {'function_call','mcp_tool_call','custom_tool_call'}:
+      if ptype_val in('function_call','mcp_tool_call','custom_tool_call'):
         cid=str(p_obj.get('call_id') or p_obj.get('id') or '').strip()
         t_name=p_obj.get('name') or p_obj.get('tool_name') or p_obj.get('tool')
         t_args=p_obj.get('arguments') or p_obj.get('input')
@@ -3999,7 +4102,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             pending_codex_id_calls.pop(next(iter(pending_codex_id_calls)))
           return(True,False)
         return(True,False)
-      if ptype_val in {'function_call_output','mcp_tool_call_output','custom_tool_call_output'}:
+      if ptype_val in('function_call_output','mcp_tool_call_output','custom_tool_call_output'):
         cid=str(p_obj.get('call_id') or p_obj.get('id') or '').strip()
         cmeta=pending_codex_id_calls.pop(cid,None) if cid else None
         gmeta=pending_codex_gov_calls.pop(cid,None) if cid else None
@@ -4065,7 +4168,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       return(True,False)
     if ptype_val=='item_completed' and p_obj.get('thread_id')==slot:
       it_obj=p_obj.get('item')
-      if isinstance(it_obj,dict) and it_obj.get('type') in {'McpToolCall','mcp_tool_call'}:
+      if isinstance(it_obj,dict) and it_obj.get('type') in('McpToolCall','mcp_tool_call'):
         i_tool=it_obj.get('tool') or it_obj.get('name')
         i_args=it_obj.get('arguments')
         i_srv=it_obj.get('server')
@@ -4102,14 +4205,14 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   def _is_codex_binding_row(entry_obj:Mapping[str,Any],p_obj:Mapping[str,Any])->bool:
     et_b=entry_obj.get('type')
     if et_b=='response_item':
-      return p_obj.get('type') in {'function_call','mcp_tool_call','custom_tool_call','function_call_output','mcp_tool_call_output','custom_tool_call_output'}
+      return p_obj.get('type') in('function_call','mcp_tool_call','custom_tool_call','function_call_output','mcp_tool_call_output','custom_tool_call_output')
     if et_b=='event_msg':
       pt_b=p_obj.get('type')
       if pt_b=='mcp_tool_call_end':
         return True
       if pt_b=='item_completed' and p_obj.get('thread_id')==slot:
         it_b=p_obj.get('item')
-        return isinstance(it_b,dict) and it_b.get('type') in {'McpToolCall','mcp_tool_call'}
+        return isinstance(it_b,dict) and it_b.get('type') in('McpToolCall','mcp_tool_call')
     return False
   if not continuous_cursor:
     if partial_gap:
@@ -4156,7 +4259,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
               _append_bounded_unique(disabled_turn_ids,clean_old_tid,MAX_EXCLUDED_TURNS)
               excluded_set.add(clean_old_tid)
               _append_bounded_unique(excluded_turn_ids,clean_old_tid,MAX_EXCLUDED_TURNS)
-        elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')=='response_item' and cold_last_turn_id and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024) and(p.get('type') in {'function_call_output','custom_tool_call_output'} or(p.get('type') in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch')):
+        elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')=='response_item' and cold_last_turn_id and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024) and(p.get('type') in('function_call_output','custom_tool_call_output') or(p.get('type') in('function_call','custom_tool_call') and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch')):
           cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
           if not ignore_pre_turn_binds:
             _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)
@@ -4189,7 +4292,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
             if isinstance(dis_cid,str) and dis_cid and(_codex_raw_command_passes_prefilter(it_done.get('command')) is not None):
               dis_key=hashlib.sha256(dis_cid.encode('utf-8')).hexdigest()
               _append_bounded_unique(completed,dis_key,MAX_COMPLETED_TEST_IDS)
-          if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict) and(it_done.get('type') in {'CommandExecution','FileChange'}) and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id) and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
+          if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict) and(it_done.get('type') in('CommandExecution','FileChange')) and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id) and(not foreign_tainted) and(not scan_incomplete) and(not awaiting_in_delta_bind) and(_gs<_ge) and(_ge-_gs<=1024*1024):
             cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
         cold_processed_end=_ge
       if skip_watermark_only:
@@ -4335,13 +4438,13 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     elif not skip_watermark_only and etype=='response_item':
       ri_pt=p.get('type')
       ri_cid=str(p.get('call_id') or p.get('id') or '').strip()
-      if ri_pt in {'function_call','custom_tool_call'} and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch':
+      if ri_pt in('function_call','custom_tool_call') and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch':
         ap_toks=_extract_apply_patch_test_tokens(p.get('input') if p.get('input') is not None else p.get('arguments'),norm_meta_cwd)
         if ap_toks and ri_cid:
           pending_codex_edit_calls[ri_cid]=ap_toks
           while len(pending_codex_edit_calls)>32:
             pending_codex_edit_calls.pop(next(iter(pending_codex_edit_calls)))
-      elif ri_pt in {'function_call_output','custom_tool_call_output'} and ri_cid and ri_cid in pending_codex_edit_calls:
+      elif ri_pt in('function_call_output','custom_tool_call_output') and ri_cid and ri_cid in pending_codex_edit_calls:
         prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[])
         raw_ap_out=p.get('output')
         ap_failed=bool(isinstance(raw_ap_out,Mapping) and(raw_ap_out.get('isError') is True or raw_ap_out.get('is_error') is True or raw_ap_out.get('success') is False)) or(isinstance(raw_ap_out,str) and('verification failed' in raw_ap_out.lower() or 'patch failed' in raw_ap_out.lower() or 'apply_patch verification failed' in raw_ap_out.lower()))
@@ -4422,7 +4525,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):
       processed_end=max(processed_end,entry_end)
       continue
-    if isinstance(item,dict) and item.get('type')=='FileChange' and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(item.get('status') not in {'failed','declined'}):
+    if isinstance(item,dict) and item.get('type')=='FileChange' and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(item.get('status') not in('failed','declined')):
       fc_cwd,_=_normalize_host_cwd(item.get('cwd') or p.get('cwd') or raw_meta_cwd)
       fc_paths:list[Any]=[]
       if isinstance(item.get('path'),str):
@@ -4444,7 +4547,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       processed_end=max(processed_end,entry_end)
       continue
     status=item.get('status')
-    if status not in {'completed','failed'}:
+    if status not in('completed','failed'):
       processed_end=max(processed_end,entry_end)
       continue
     call_id=item.get('id')
@@ -4497,7 +4600,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
           s_meta=extract_command_metadata(seen_raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
           s_pr=classify_test_command(command=s_meta,output=s_out,exit_code=exit_code,slot='',home=home,cache_hit=s_hit,cache_miss=s_miss,apply_ledger=False)
           if s_pr.get('emit') in('test_passed','test_failed'):
-            _consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd)
+            _consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd,outcome_emit=str(s_pr.get('emit')))
       processed_end=max(processed_end,entry_end)
       continue
     raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
@@ -4530,7 +4633,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         _append_bounded_unique(dirty_test_shas,sh_tok2,64)
     elif dirty_test_shas:
       cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-      if cdx_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd):
+      if cdx_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit'))):
         cdx_cmd_meta['prior_test_edit']=True
     invocations.append({'command':cdx_cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,'cursor_start':entry_start,'cursor_end':entry_end,'call_key':key,'pre_binding_state':pre_binding_snapshot})
   broke_on_deadline=bool(loop_hit_deadline or partial_gap)
@@ -4879,7 +4982,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   def _is_ignored_agy_subagent_bind(ent:Mapping[str,Any],ob_meta:Mapping[str,str])->bool:
     tool_s=str(ob_meta.get('tool') or '')
     if ob_meta.get('subagent_mint')=='1':
-      if ent.get('status') not in {'RUNNING','ERROR'} and(not ent.get('error')):
+      if ent.get('status') not in('RUNNING','ERROR') and(not ent.get('error')):
         sub_m=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)
         if sub_m is not None and(not sub_m.get('_non_binding')) and sub_m.get('_positive_mint') is True and sub_m.get('_is_new') is not False and sub_m.get('_resumed') is not True:
           sm_sha=_csid_sha(str(sub_m.get('client_session_id') or ''))
@@ -4891,7 +4994,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       return False
     req_c=str(ob_meta.get('requested_csid') or '').strip()
     req_sha_a=_csid_sha(req_c)
-    if ent.get('status') not in {'RUNNING','ERROR'} and(not ent.get('error')) and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid='',allow_bound_identity=tool_s=='bind_session')[1]:
+    if ent.get('status') not in('RUNNING','ERROR') and(not ent.get('error')) and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid='',allow_bound_identity=tool_s=='bind_session')[1]:
       return False
     unc_a=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)
     resp_sha_a=_csid_sha(str(unc_a.get('client_session_id') or '')) if unc_a is not None else ''
@@ -4899,10 +5002,11 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if req_sha_a:
       exp_sub_ua=subagent_agy_map.get(req_sha_a)
       if not exp_sub_ua:
-        if tool_s in {'bind_session','identity'} and(not target_client_session_id or req_sha_a!=_csid_sha(target_client_session_id)):
+        if tool_s in('bind_session','identity') and(not target_client_session_id or req_sha_a!=_csid_sha(target_client_session_id)):
           rot_ca=unc_a if unc_a is not None else(_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s) if tool_s=='bind_session' else None)
           rot_ua=str((rot_ca or {}).get('uuid') or '').strip()
-          if rot_ca is not None and(not rot_ca.get('_non_binding')) and(not rot_ca.get('_explicitly_unproven')) and(rot_ca.get('_positive_mint') is not True) and rot_ua and(not target_agent_uuid or rot_ua!=target_agent_uuid) and rot_ua in set(subagent_agy_map.values()) and(unc_a is None or resp_sha_a==req_sha_a):
+          rot_oka=bool(rot_ca is not None and(rot_ca.get('_bound_ok') is True if tool_s=='bind_session' else(rot_ca.get('_server_proven_identity') is True and ob_meta.get('readonly_lookup')!='1')))
+          if rot_oka and rot_ca is not None and(not rot_ca.get('_non_binding')) and(not rot_ca.get('_explicitly_unproven')) and(rot_ca.get('_positive_mint') is not True) and rot_ua and(not target_agent_uuid or rot_ua!=target_agent_uuid) and rot_ua in set(subagent_agy_map.values()) and(unc_a is None or resp_sha_a==req_sha_a):
             subagent_agy_map[req_sha_a]=rot_ua
             return True
         return False
@@ -4918,7 +5022,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         return True
     return False
   def _agy_rebind_has_csid_mismatch(ent:Mapping[str,Any],*,tool_n:str,requested_csid:str,parsed_info:Mapping[str,Any]|None)->bool:
-    if tool_n not in {'bind_session','identity'} or not requested_csid or ent.get('status') in {'RUNNING','ERROR'} or ent.get('error'):
+    if tool_n not in('bind_session','identity') or not requested_csid or ent.get('status') in('RUNNING','ERROR') or ent.get('error'):
       return False
     def _mis(d_i:Mapping[str,Any])->bool:
       c_i=str(d_i.get('client_session_id') or '').strip()
@@ -4950,7 +5054,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     req_c_a=str(ob_meta.get('requested_csid') or '').strip() if tool_n in {'bind_session','identity'} else ''
     fb_csid=req_c_a if is_bs_a else ''
     resp_info=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid=fb_csid,allow_empty_csid=is_bs_a,tool_hint=tool_n)
-    if not is_uuid_ro_ob and ent.get('status') not in {'RUNNING','ERROR'} and(not ent.get('error')) and(_agy_rebind_has_csid_mismatch(ent,tool_n=tool_n,requested_csid=req_c_a,parsed_info=resp_info) or(resp_info is None and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid=fb_csid,allow_bound_identity=is_bs_a)[1])):
+    if not is_uuid_ro_ob and ent.get('status') not in('RUNNING','ERROR') and(not ent.get('error')) and(_agy_rebind_has_csid_mismatch(ent,tool_n=tool_n,requested_csid=req_c_a,parsed_info=resp_info) or(resp_info is None and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid=fb_csid,allow_bound_identity=is_bs_a)[1])):
       foreign_tainted=True
       scan_incomplete=True
       pending_tasks.clear()
@@ -5171,7 +5275,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         gov_m=p_gov.pop(str(g_idx),None)
         ed_m=p_edit.pop(str(g_idx),None)
         g_idx+=1
-        if ed_m is not None and(not skip_watermark_only) and(s_start>=disabled_skip_until) and(s_ent.get('status') not in {'RUNNING','ERROR'}) and(not s_ent.get('error')):
+        if ed_m is not None and(not skip_watermark_only) and(s_start>=disabled_skip_until) and(s_ent.get('status') not in('RUNNING','ERROR')) and(not s_ent.get('error')):
           (ed_kind,ed_toks)=ed_m
           ed_ok=True
           if ed_kind=='shell':
@@ -5203,10 +5307,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               sl_target_batch_id=sl_batch_id
         if gov_m is not None and _csid_sha(gov_m[0]) in subagent_agy_map:
           gov_m=None
-        if gov_m is not None and sl_resp_info is None and(s_ent.get('status') not in {'RUNNING','ERROR'}) and(not s_ent.get('error')):
+        if gov_m is not None and sl_resp_info is None and(s_ent.get('status') not in('RUNNING','ERROR')) and(not s_ent.get('error')):
           if _check_agy_pre_cutoff_foreign_gov(s_ent,gov_m[0],obs_inj_sl):
             continue
-        if gov_m is not None and sl_resp_info is None and target_client_session_id and(not(foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))) and(s_ent.get('status') not in {'RUNNING','ERROR'}) and(not s_ent.get('error')):
+        if gov_m is not None and sl_resp_info is None and target_client_session_id and(not(foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))) and(s_ent.get('status') not in('RUNNING','ERROR')) and(not s_ent.get('error')):
           (dead_sl_objs,_sl_spill_bad)=_extract_agy_generic_dead_binding_objs(s_ent,transcript_path)
           if not dead_sl_objs and(not _sl_spill_bad) and scan_incomplete and(not foreign_tainted) and(not awaiting_in_delta_bind) and(max_corrupt_offset is None or s_start>max_corrupt_offset):
             (exp_cs_ok,auto_cs_ok,_g_cid_ok,_g_suf_ok)=gov_m
@@ -5705,7 +5809,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       edit_tok=pending_edit_batch.pop(slot_key_str,None)
       cmd_meta=pending_batch.pop(slot_key_str,None)
       generic_idx+=1
-      if edit_tok and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(entry.get('status') not in {'RUNNING','ERROR'}) and(not entry.get('error')) and(reverify_agy_bof or abs_end>effective_agy_floor):
+      if edit_tok and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(entry.get('status') not in('RUNNING','ERROR')) and(not entry.get('error')) and(reverify_agy_bof or abs_end>effective_agy_floor):
         (m_ekind,m_etoks)=edit_tok if isinstance(edit_tok,tuple) else('tool',[edit_tok])
         m_eok=True
         if m_ekind=='shell':
@@ -5758,7 +5862,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             req_agy_csid=str(onboard_meta.get('requested_csid') or '').strip() if ob_tool in {'bind_session','identity'} else ''
             fb_agy_csid=req_agy_csid if is_agy_bs else ''
             onboard_resp_info=_extract_valid_agy_binding_response(entry,transcript_path,fallback_csid=fb_agy_csid,allow_empty_csid=is_agy_bs,tool_hint=ob_tool)
-            main_ob_contradictory=bool(not is_uuid_ro_main_ob and entry.get('status') not in {'RUNNING','ERROR'} and(not entry.get('error')) and(_agy_rebind_has_csid_mismatch(entry,tool_n=ob_tool,requested_csid=req_agy_csid,parsed_info=onboard_resp_info) or(onboard_resp_info is None and _extract_onboard_response_from_generic_detailed(entry,transcript_path,fallback_csid=fb_agy_csid,allow_bound_identity=is_agy_bs)[1])))
+            main_ob_contradictory=bool(not is_uuid_ro_main_ob and entry.get('status') not in('RUNNING','ERROR') and(not entry.get('error')) and(_agy_rebind_has_csid_mismatch(entry,tool_n=ob_tool,requested_csid=req_agy_csid,parsed_info=onboard_resp_info) or(onboard_resp_info is None and _extract_onboard_response_from_generic_detailed(entry,transcript_path,fallback_csid=fb_agy_csid,allow_bound_identity=is_agy_bs)[1])))
             if main_ob_contradictory:
               onboard_resp_info=None
               foreign_tainted=True
@@ -5809,9 +5913,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       if gov_meta is not None and _csid_sha(gov_meta[0]) in subagent_agy_map:
         gov_meta=None
       pre_cut_gov_handled=False
-      if gov_meta is not None and onboard_resp_info is None and(entry.get('status') not in {'RUNNING','ERROR'}) and(not entry.get('error')):
+      if gov_meta is not None and onboard_resp_info is None and(entry.get('status') not in('RUNNING','ERROR')) and(not entry.get('error')):
         pre_cut_gov_handled=_check_agy_pre_cutoff_foreign_gov(entry,gov_meta[0],obs_inj_main,invocations)
-      if not pre_cut_gov_handled and gov_meta is not None and(onboard_resp_info is None) and target_client_session_id and(not(foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))) and(entry.get('status') not in {'RUNNING','ERROR'}) and(not entry.get('error')):
+      if not pre_cut_gov_handled and gov_meta is not None and(onboard_resp_info is None) and target_client_session_id and(not(foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))) and(entry.get('status') not in('RUNNING','ERROR')) and(not entry.get('error')):
         (dead_agy_objs,_agy_spill_bad)=_extract_agy_generic_dead_binding_objs(entry,transcript_path)
         if onboard_meta is None and(not dead_agy_objs) and(not _agy_spill_bad) and(not awaiting_in_delta_bind) and(scan_incomplete and(not foreign_tainted) or(foreign_tainted and(not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))) or unresolved_name_ob_offset is not None):
           (exp_c_ok,auto_c_ok,_g_cid_ok2,_g_suf_ok2)=gov_meta
@@ -5938,7 +6042,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           if s_ag_p is not None:
             s_ag_pr=classify_test_command(command=cmd_meta,output=s_ag_p[0],exit_code=s_ag_p[1],slot='',home=None,cache_hit=s_ag_p[2],cache_miss=s_ag_p[3],apply_ledger=False)
             if s_ag_pr.get('emit') in('test_passed','test_failed'):
-              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None))
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(s_ag_pr.get('emit')))
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
@@ -5966,7 +6070,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       agy_pre_snap={**dict(batch_pre_state),'dirty_test_shas':list(agy_dirty_test_shas[-64:])}
       if agy_dirty_test_shas:
         agy_probe=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-        if agy_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None)):
+        if agy_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,cmd_eff_cwd or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(agy_probe.get('emit'))):
           cmd_meta={**cmd_meta,'prior_test_edit':True}
       invocations.append({'command':cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':step_ts,'start_ts':step_start_ts,'cursor_start':batch_planner_start,'cursor_end':abs_end,'call_key':key,'extra_call_key':extra_key,'pre_binding_state':agy_pre_snap})
       continue
@@ -5992,7 +6096,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           if s_bg_p is not None:
             s_bg_pr=classify_test_command(command=cmd_meta,output=s_bg_p[0],exit_code=s_bg_p[1],slot='',home=None,cache_hit=s_bg_p[2],cache_miss=s_bg_p[3],apply_ledger=False)
             if s_bg_pr.get('emit') in('test_passed','test_failed'):
-              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None)
+              _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(s_bg_pr.get('emit')))
         if not pending_batch and(not pending_onboard_batch) and(not pending_gov_batch) and(abs_end>processed_end):
           processed_end=abs_end
         continue
@@ -6028,7 +6132,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       bg_raw_meta=cmd_meta
       if agy_dirty_test_shas:
         bg_probe=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
-        if bg_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None):
+        if bg_probe.get('emit') in('test_passed','test_failed') and _consume_matching_dirty_tests(agy_dirty_test_shas,cmd_meta,agy_cwd if not agy_cwd_bad else None,outcome_emit=str(bg_probe.get('emit'))):
           cmd_meta={**cmd_meta,'prior_test_edit':True}
       invocations.append({'command':cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':msg_ts,'start_ts':bg_launch_ts,'cursor_start':bg_cursor_start,'cursor_end':abs_end,'call_key':key,'bg_task_id':task_id,'bg_cmd_meta':bg_raw_meta,'pre_binding_state':bg_pre_state})
       continue
