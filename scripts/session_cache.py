@@ -522,16 +522,17 @@ def cmd_clear(args: argparse.Namespace) -> int:
 
     home_dir = Path.home()
     home_path = _cache_path("session", home_dir, slot) if slot else None
+    safe_slot = _slot_suffix(slot) if slot else ""
     prev_hsid = ""
-    if slot:
+    if slot and safe_slot:
         for cand_p in (home_path, path):
             if cand_p is not None and cand_p.exists():
-                prev_hsid = str(_read_json(cand_p).get("host_session_id") or "").strip()
-                if prev_hsid:
+                rec_hsid = str(_read_json(cand_p).get("host_session_id") or "").strip()
+                if rec_hsid and _slot_suffix(rec_hsid) == safe_slot:
+                    prev_hsid = rec_hsid
                     break
     clear_session_cache(path, home_path=home_path)
     if slot:
-        safe_slot = _slot_suffix(slot)
         cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
         outcomes_root = (
             Path(cfg_outcomes).expanduser().resolve()

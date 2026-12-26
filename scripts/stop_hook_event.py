@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping,Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -635,7 +635,7 @@ def _read_agy_transcript_tail(
             lines = lines[1:]
         is_subagent = _is_subagent_first_line(first_line) if check_subagent else False
         if has_partial_eof_write and b'"GENERIC"' in partial_eof_bytes:
-            has_partial_eof_write = "generic"  # type: ignore[assignment]
+         has_partial_eof_write="generic"  # type: ignore[assignment]
         return lines, start > 0, is_subagent, path, has_partial_eof_write
     return None
 _AGY_TURN_MINT_MARKER_TTL_S=1800.0
@@ -681,8 +681,8 @@ def _tail_missing_is_inconclusive(
     workspace: str | Path | None = None,
 ) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
-    _ = workspace
-    has_pending_turn_mint = _has_fresh_agy_turn_mint_marker(session_id)
+    _=workspace
+    has_pending_turn_mint=_has_fresh_agy_turn_mint_marker(session_id)
     for cand in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
@@ -1355,7 +1355,7 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
         if "kwargs" not in layer:
             return flat
         nested = _unwrap_agy_arg_string(layer.get("kwargs"))
-        if nested is None:
+        if nested is None or (isinstance(nested, str) and not nested.strip()):
             return flat
         if not isinstance(nested, dict):
             return None
@@ -1581,20 +1581,32 @@ def _extract_top_level_json_dicts(content:Any,*,_depth:int=0)->list[dict[str,Any
    saw_truncated_json=True
  if "{" not in text:
   return[]
+ text=_AGY_SPILL_META_PREFIX_RE.sub("",text,count=1)
+ if "{" not in text:
+  return[]
  decoder=json.JSONDecoder()
  objs:list[dict[str,Any]]=[]
  pos=0
  n=len(text)
  decode_failures=0
+ saw_surrounding_prose=False
  while pos<n:
   brace=text.find("{",pos)
   if brace<0:
+   if text[pos:].strip():
+    saw_surrounding_prose=True
    break
+  if text[pos:brace].strip():
+   saw_surrounding_prose=True
+  line_s=text.rfind("\n",0,brace)+1
+  inline_pre=text[line_s:brace].strip()
   try:
    parsed,end_pos=decoder.raw_decode(text,brace)
   except(ValueError,RecursionError):
-   if _JSON_OBJ_START_RE.match(text[brace:]):
+   if not inline_pre and _JSON_OBJ_START_RE.match(text[brace:]):
     saw_truncated_json=True
+   else:
+    saw_surrounding_prose=True
    decode_failures+=1
    if decode_failures>64:
     for line in text[brace:].splitlines():
@@ -1603,20 +1615,39 @@ def _extract_top_level_json_dicts(content:Any,*,_depth:int=0)->list[dict[str,Any
       try:
        l_obj=json.loads(stripped)
       except(ValueError,RecursionError):
+       saw_surrounding_prose=True
        continue
       if isinstance(l_obj,dict):
        objs.extend(reversed(_unwrap_json_text_blocks(l_obj,_depth+1)))
+     elif stripped:
+      saw_surrounding_prose=True
+    pos=n
     break
    pos=brace+1
    continue
+  line_e=text.find("\n",end_pos)
+  if line_e<0:
+   line_e=n
+  inline_post=text[end_pos:line_e].strip()
+  if inline_pre or inline_post:
+   saw_surrounding_prose=True
   if isinstance(parsed,dict):
-   objs.extend(reversed(_unwrap_json_text_blocks(parsed,_depth+1)))
+   unw=_unwrap_json_text_blocks(parsed,_depth+1)
+   if inline_pre or inline_post:
+    unw=[{** d,"_has_surrounding_prose":True}for d in unw]
+   objs.extend(reversed(unw))
    pos=max(end_pos,brace+1)
   else:
+   saw_surrounding_prose=True
    pos=brace+1
  objs.reverse()
- if saw_truncated_json:
-  return[{** d,"_outer_envelope_failed":True}for d in objs]
+ if saw_truncated_json or saw_surrounding_prose:
+  extra_flags:dict[str,Any]={}
+  if saw_truncated_json:
+   extra_flags["_outer_envelope_failed"]=True
+  if saw_surrounding_prose:
+   extra_flags["_has_surrounding_prose"]=True
+  return[{** d,** extra_flags}for d in objs]
  return objs
 def _extract_json_dict_lines(content:Any)->list[dict[str,Any]]:
  """Extract top-level JSON object dicts from a GENERIC step's content."""
@@ -1996,6 +2027,8 @@ def _parse_onboard_json_lines(text: str, *, fallback_csid: str = "", allow_bound
             canonical = {}
         if _onboard_json_is_refused(resp, canonical):
             return None
+        if resp.get("_has_surrounding_prose") is True or canonical.get("_has_surrounding_prose") is True:
+            return None
         decoded_objs.append((resp, canonical))
 
     parsed_candidates: list[dict[str, Any]] = []
@@ -2218,8 +2251,8 @@ def _extract_onboard_response_from_generic(
     entry: Mapping[str, Any], transcript_path: str = "", *, fallback_csid: str = "", allow_bound_identity: bool = False,
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
-    if entry.get("status") in ("RUNNING", "ERROR") or entry.get("error"):
-        return None
+    if entry.get("status")in("RUNNING","ERROR")or entry.get("error"):
+     return None
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
@@ -2727,8 +2760,6 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
    if tfp_clean and rec_tfp and rec_tfp!=tfp_clean:
     continue
    if not tfp_clean or not rec_tfp:
-    if not tfp_clean and rec_tfp:
-     continue
     raw_c_ls=rec.get("last_step")
     c_rec_ls=(raw_c_ls if isinstance(raw_c_ls,int)and not isinstance(raw_c_ls,bool)else None)
     if c_rec_ls is not None:
@@ -2740,6 +2771,8 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
       c_step_ok=(planner_step-1)<=c_rec_ls<=(generic_step-1)
      if not c_step_ok:
       continue
+    elif not tfp_clean and rec_tfp and rec.get("pinned")is not True and(planner_step is not None or generic_step is not None):
+     continue
    consumed_indices.add(r_idx)
    if matched_out is not None:
     matched_out.append(dict(rec))
@@ -2756,12 +2789,15 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
   rec_tfp=_strict_str_id(rec.get("turn_fp"))
   if tfp_clean and rec_tfp and rec_tfp!=tfp_clean:
    continue
-  if not tfp_clean and rec_tfp:
-   continue
   raw_ls=rec.get("last_step")
   rec_ls=(raw_ls if isinstance(raw_ls,int)and not isinstance(raw_ls,bool)else None)
+  if not tfp_clean and rec_tfp and rec_ls is None and rec.get("pinned")is not True and(planner_step is not None or generic_step is not None):
+   continue
   if rec_ls is None:
-   eligible=(planner_step is None or planner_step<=2)and(prev_logged_step is None or prev_logged_step<=1)
+   if not tfp_clean and rec_tfp and planner_step is None and generic_step is None:
+    eligible=True
+   else:
+    eligible=(planner_step is None or planner_step<=2)and(prev_logged_step is None or prev_logged_step<=1)
   elif planner_step is not None and generic_step is not None:
    if prev_logged_step is not None:
     eligible=(rec_ls==prev_logged_step)or(planner_step<=rec_ls<=generic_step-1)
@@ -2917,8 +2953,8 @@ def _inspect_current_turn_agy_onboards_internal(
             turn_fp=cur_turn_fp,
         )
 
-    is_slot_bound_tx = bool(session_id) and _is_trusted_slot_bound_transcript(transcript_path_used, session_id)
-    is_trusted_tx = is_slot_bound_tx or (not require_slot_bound and _is_non_workspace_verified_transcript(transcript_path_used, payload, workspace=workspace))
+    is_slot_bound_tx=bool(session_id)and _is_trusted_slot_bound_transcript(transcript_path_used,session_id)
+    is_trusted_tx=is_slot_bound_tx or(not require_slot_bound and _is_non_workspace_verified_transcript(transcript_path_used,payload,workspace=workspace))
     candidates: list[tuple[dict[str, Any], dict[str, str]]] = []
     failed_attempts: list[dict[str, Any]] = []
     refusal_steps: list[dict[str, Any]] = []
@@ -2949,8 +2985,8 @@ def _inspect_current_turn_agy_onboards_internal(
     prev_batch_step: int | None = None
     allow_stepless_single = False
     generic_idx = 0
-    turn_seq = 0
-    planner_batch_id = 0
+    turn_seq=0
+    planner_batch_id=0
     batch_discontinuity = False
     active_csid_cache=""
     active_csid_dirty=False
@@ -3004,7 +3040,7 @@ def _inspect_current_turn_agy_onboards_internal(
                     allow_stepless_single = True
                 else:
                     if _has_binding_pending(pending_meta):
-                        batch_discontinuity = True
+                     batch_discontinuity=True
                     pending_meta.clear()
                     pending_gov_calls.clear()
                     last_batch_call_ids.clear()
@@ -3017,7 +3053,7 @@ def _inspect_current_turn_agy_onboards_internal(
                 allow_stepless_single = False
                 if step_type != "GENERIC" or curr_step is not None:
                     if _has_binding_pending(pending_meta):
-                        batch_discontinuity = True
+                     batch_discontinuity=True
                     pending_meta.clear()
                     pending_gov_calls.clear()
                     last_batch_call_ids.clear()
@@ -3029,7 +3065,7 @@ def _inspect_current_turn_agy_onboards_internal(
             ):
                 # Require contiguous +1 step_index progression up to the last
                 if _has_binding_pending(pending_meta):
-                    batch_discontinuity = True
+                 batch_discontinuity=True
                 pending_meta.clear()
                 pending_gov_calls.clear()
                 last_batch_call_ids.clear()
@@ -3510,10 +3546,10 @@ def resolve_agy_turn_candidates(
             continue
         if cand_uuid == state_uuid:
             if lineage_rejected or candidate.get("_explicitly_unproven"):
-                continue
+             continue
             if cand_csid == state_csid:
-                if tool_name == "identity" and not (candidate.get("_positive_mint") is True or candidate.get("_server_proven_identity") is True or meta.get("legacy_identity_resume") == "1"):
-                    continue
+                if tool_name=="identity" and not(candidate.get("_positive_mint")is True or candidate.get("_server_proven_identity")is True or meta.get("legacy_identity_resume")=="1"):
+                 continue
                 matched_existing = True
                 continue
             if tool_name == "identity" and not (candidate.get("_positive_mint") is True or candidate.get("_server_proven_identity") is True or meta.get("legacy_identity_resume") == "1"):
@@ -3527,7 +3563,7 @@ def resolve_agy_turn_candidates(
                     entry_cache["onboard_origin_basis"] = state["onboard_origin_basis"]
             state = {**state, **entry_cache}
             if not step_bound_at:
-                state.pop("bound_at", None)
+             state.pop("bound_at",None)
             state_csid = cand_csid
             state_batch_id = cand_batch_int
             mutated = True
@@ -3547,11 +3583,11 @@ def resolve_agy_turn_candidates(
         if declared_switch:
             state = {**state, **entry_cache}
             if not step_bound_at:
-                state.pop("bound_at", None)
+             state.pop("bound_at",None)
             state_uuid = cand_uuid
             state_csid = cand_csid
-            in_turn_evicted_seq = 0
-            state_batch_id = cand_batch_int
+            in_turn_evicted_seq=0
+            state_batch_id=cand_batch_int
             mutated = True
     _advance_refusals_until(None)
     if mutated and state.get("prior_process")is True:
@@ -3598,7 +3634,7 @@ def _recover_agy_identity_with_status(
     corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write
     if corrupt_or_gapped:
         if info.unreadable_tail:
-            clear_agy_turn_mint_marker(slot_clean)
+         clear_agy_turn_mint_marker(slot_clean)
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
         if truncated_without_start:
@@ -3679,7 +3715,7 @@ def _recover_agy_identity_with_status(
             matched_existing = True
         if resolved is not None:
             if raw_conv_id:
-                resolved = {**resolved, "host_session_id": raw_conv_id}
+             resolved={** resolved,"host_session_id":raw_conv_id}
             chosen = resolved
             return resolved
         return None

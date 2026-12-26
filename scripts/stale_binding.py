@@ -233,6 +233,8 @@ def flatten_kwargs(
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
+        if wrapped is None or (isinstance(wrapped, str) and not wrapped.strip()):
+            return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
             if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
