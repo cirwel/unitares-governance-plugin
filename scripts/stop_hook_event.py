@@ -1560,12 +1560,16 @@ def _unwrap_json_text_blocks(val:Any,_depth:int=0)->list[dict[str,Any]]:
             inherited_outer["_outer_weak_assurance"]=True
         if val.get("_outer_resumed_false")is True:
             inherited_outer["_outer_resumed_false"]=True
+        if bool(val.get("_outer_claims_created")is True or val.get("is_new")is True or val_canon.get("is_new")is True or outer_id_status=="created"):
+            inherited_outer["_outer_claims_created"]=True
+        if bool(val.get("_outer_claims_not_new")is True or val.get("is_new")is False or val_canon.get("is_new")is False or val.get("resumed")is True or val_canon.get("resumed")is True or outer_id_status=="resumed"):
+            inherited_outer["_outer_claims_not_new"]=True
         def _mark_failed(items:list[dict[str,Any]])->list[dict[str,Any]]:
             if not inherited_outer:
                 return items
             return[{**d,**inherited_outer}for d in items]
         has_wrapper_children=any(k in val for k in("structuredContent","content","result","output","text","Ok","Err",))
-        is_direct_app=any(k in val for k in("agent_uuid","uuid","client_session_id","bound_identity","raw_governance","refused","resume_failed","unbound_reason","surface_context",))or("error_code" in val and not has_wrapper_children)
+        is_direct_app=any(k in val for k in("agent_uuid","uuid","client_session_id","is_new","resumed","identity_status","bound_identity","raw_governance","refused","resume_failed","unbound_reason","surface_context",))or("error_code" in val and not has_wrapper_children)
         combined_sub:list[dict[str,Any]]=[val]if is_direct_app else[]
         if isinstance(val.get("structuredContent"),(dict,list,str)):
             combined_sub.extend(_unwrap_json_text_blocks(val["structuredContent"],_depth+1))
@@ -2191,8 +2195,8 @@ def _parse_onboard_json_lines_detailed(
         identity_status=raw_id_st_r or raw_id_st_c
         if (isinstance(resp.get("is_new"),bool) and isinstance(canonical.get("is_new"),bool) and resp.get("is_new")!=canonical.get("is_new")) or (isinstance(resp.get("resumed"),bool) and isinstance(canonical.get("resumed"),bool) and resp.get("resumed")!=canonical.get("resumed")):
             return None,True
-        claims_created=bool(resp.get("is_new")is True or canonical.get("is_new")is True or identity_status=="created")
-        claims_not_new=bool(resp.get("is_new")is False or canonical.get("is_new")is False or resp.get("resumed")is True or canonical.get("resumed")is True or identity_status=="resumed")
+        claims_created=bool(resp.get("_outer_claims_created")is True or resp.get("is_new")is True or canonical.get("is_new")is True or identity_status=="created")
+        claims_not_new=bool(resp.get("_outer_claims_not_new")is True or resp.get("is_new")is False or canonical.get("is_new")is False or resp.get("resumed")is True or canonical.get("resumed")is True or identity_status=="resumed")
         if claims_created and claims_not_new:
             return None,True
         id_ctx=(resp.get("identity_context")if isinstance(resp.get("identity_context"),dict)else{})
@@ -3617,7 +3621,6 @@ def resolve_agy_turn_candidates(
             if(initial_state_seq>0 and cand_seq_int is not None and cand_seq_int==initial_state_seq):
                 state_inherited=False
                 matched_existing=True
-                state_batch_id=cand_batch_int
                 continue
             if initial_bound_ts is not None and cand_step_ts is not None:
                 eff_cand_init_cut=(initial_bound_ts if("." in raw_step_bound_at or "," in raw_step_bound_at)else float(math.floor(initial_bound_ts)))
@@ -3675,7 +3678,6 @@ def resolve_agy_turn_candidates(
                         continue
                 state_inherited=False
                 matched_existing=True
-                state_batch_id=cand_batch_int
                 continue
             if slot_is_server_rejected and truncated_without_start:
                 return _abort_on_truncation()

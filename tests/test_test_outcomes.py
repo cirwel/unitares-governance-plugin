@@ -5309,3 +5309,73 @@ def test_round62_review_regressions(tmp_path,monkeypatch):
     assert _targets(_run_agy_sent(rcb,rc_s,tmp_path))==[_tf('rerun_id')]
     _agy_app(rct,3,'same',_agy_run_step(4,_pyt('rerun_id'),'dup-id'),_agy_gen(5,PASS_CMD_OUT))
     assert _targets(_run_agy_sent(rcb,rc_s,tmp_path))==[_tf('rerun_id')]
+    assert sid_st.update_cache_from_identity_response(sc_sl,{'success':True,'uuid':UUID,'client_session_id':['bad']})=='refused_malformed_identity'
+    assert sid_st.update_cache_from_identity_response(sc_sl,{'success':True,'uuid':UUID,'client_session_id':'   '})=='updated'
+    assert _usess(tmp_path,'sidecar_r68')['client_session_id']==CSID_B
+    for cm_env in({'is_new':False,'resumed':True,'result':_nb_b()},{'identity_status':'resumed','result':_nb_b()}):
+        assert sl.extract_subagent_mint_proof(cm_env) is None
+        assert she._parse_onboard_json_lines_detailed(_jd(cm_env))==(None,True)
+        assert _p_bind_lines(_jd(cm_env)) is None
+    _delenv(monkeypatch,'UNITARES_OPERATOR_TOKEN')
+    xdg_r69=tmp_path/'xdg69'
+    _setenv(monkeypatch,'XDG_CONFIG_HOME',str(xdg_r69))
+    p_sec=xdg_r69/'unitares'/'secrets.env'
+    l_sec=tmp_path/'.config'/'cirwel'/'secrets.env'
+    p_sec.parent.mkdir(parents=True,exist_ok=True)
+    l_sec.parent.mkdir(parents=True,exist_ok=True)
+    _wt_0600(p_sec,'UNITARES_OPERATOR_TOKEN=\n')
+    _wt_0600(l_sec,'UNITARES_OPERATOR_TOKEN=legacy-stale-tok\n')
+    assert to.resolve_operator_token(tmp_path)==''
+    _wt_0600(p_sec,'OTHER_KEY=1\n')
+    assert to.resolve_operator_token(tmp_path)=='legacy-stale-tok'
+    _setenv(monkeypatch,'UNITARES_OPERATOR_TOKEN','op-token')
+    rb_s=_u4('e6900001')
+    (rbb,rbt)=_agy_boot(tmp_path,monkeypatch,rb_s,ti,extra=_hs(rb_s))
+    _rec_inj(rb_s,'sy-rb1')
+    _agy_app(rbt,0,'rb',_agy_plan(1,_agy_tc(AGY_BIND,_cs()),_agy_tc(AGY_SYNC,{'response_text':'x'},cid='sy-rb1')),_agy_gen(2,_jd({'success':True,'uuid':UUID,'bound':True}),t23),_agy_gen(3,_jd(_dead_bind()),t24))
+    _agy_rec_eq(rb_s,rbb,tmp_path,'committed')
+    assert _hsess(tmp_path,rb_s).get('prior_process') is True and _hsess(tmp_path,rb_s).get('prior_process_reason')==SRV_REJ
+    for h_ut in('agy','claude','codex'):
+        t_ut=AGY_USE if h_ut=='agy' else CDX_USE
+        u_ag=_dec_host(h_ut,cs,tmp_path,t_ut,{'tool_name':'agent','agent_id':'self-ag','arguments':{'action':'get','agent_id':'other-ag'}})
+        assert(u_ag is None or u_ag.get('decision')!='deny') and(not isinstance(u_ag,dict) or u_ag.get('hookSpecificOutput',{}).get('permissionDecision')!='deny')
+        u_kn=_dec_host(h_ut,cs,tmp_path,t_ut,{'tool_name':'knowledge','agent_id':'self-ag','arguments':{'action':'search','agent_id':'other-ag'}})
+        assert(u_kn is None or u_kn.get('decision')!='deny') and(not isinstance(u_kn,dict) or u_kn.get('hookSpecificOutput',{}).get('permissionDecision')!='deny')
+    u_sy=_dec_host('codex',cs,tmp_path,CDX_USE,{'tool_name':'sync_state','agent_id':'self-ag','arguments':{'response_text':'x','agent_id':'other-ag'}})
+    assert u_sy['hookSpecificOutput']['permissionDecision']=='deny'
+    sp_sl=_u4('e6900002')
+    sp_in=_jd({'session_id':sp_sl})
+    for idx_s in range(64):
+        assert sl.record_subagent_session_proof(sp_sl,f'csid-sub-{idx_s}',_u4(f'{idx_s:08x}'))
+    sp_lp=sl._subagent_proof_ledger_path(sp_sl,home=tmp_path)
+    sp_raw=json.loads(sp_lp.read_text(encoding='utf-8'))
+    for rec_v in sp_raw['entries'].values():
+        rec_v['ts']-=3600.0
+    _wt_0600(sp_lp,_jd(sp_raw)+'\n')
+    assert sl.lookup_subagent_session_proof(sp_in,'csid-sub-0')==_u4(f'{0:08x}')
+    assert sl.record_subagent_session_proof(sp_sl,'csid-sub-64',_u4(f'{64:08x}'))
+    assert sl.lookup_subagent_session_proof(sp_in,'csid-sub-0')==_u4(f'{0:08x}')
+    assert sl.lookup_subagent_session_proof(sp_in,'csid-sub-1') is None
+    st_sl=_u4('e6900003')
+    assert sl.record_subagent_session_proof(st_sl,'csid-old',UUID_B)
+    st_lp=sl._subagent_proof_ledger_path(st_sl,home=tmp_path)
+    st_lk=st_lp.with_suffix('.lock')
+    old_t=time.time()-90000.0
+    st_old=json.loads(st_lp.read_text(encoding='utf-8'))
+    for rv in st_old['entries'].values():
+        rv['ts']=old_t
+    _wt_0600(st_lp,_jd(st_old)+'\n')
+    os.utime(st_lp,(old_t,old_t))
+    os.utime(st_lk,(old_t,old_t))
+    assert sl.record_subagent_session_proof(sp_sl,'csid-sub-65',_u4(f'{65:08x}'))
+    assert not st_lp.exists() and st_lk.exists()
+    lk_cp=_cpath(tmp_path,'r69-lck-keep','codex')
+    lk_fp=lk_cp.parent/f'.{lk_cp.stem}.lck'
+    lk_cp.parent.mkdir(parents=True,exist_ok=True)
+    _wt_0600(lk_cp,'{}')
+    _wt_0600(lk_fp,'')
+    old_ck=time.time()-(to.CURSOR_RETENTION_S+3600.0)
+    os.utime(lk_cp,(old_ck,old_ck))
+    os.utime(lk_fp,(old_ck,old_ck))
+    to._prune_stale_cursor_files(lk_cp.parent)
+    assert not lk_cp.exists() and lk_fp.exists()

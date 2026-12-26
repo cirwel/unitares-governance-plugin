@@ -334,8 +334,54 @@ except Exception:
     session_id = ""
 
 resp = data.get("tool_response")
+_outer_uuids = set()
+_outer_csids = set()
+_outer_created = False
+_outer_not_new = False
+
+
+def _scan_outer_env(d_env):
+    global _outer_created, _outer_not_new
+    if not isinstance(d_env, dict):
+        return
+    c_env = d_env.get("raw_governance") if isinstance(d_env.get("raw_governance"), dict) else {}
+    if (
+        d_env.get("isError") is True
+        or d_env.get("is_error") is True
+        or d_env.get("refused") is True
+        or c_env.get("refused") is True
+        or d_env.get("success") is False
+        or c_env.get("success") is False
+    ):
+        _skip("outer_envelope_failed")
+    for s_e, k_e in (
+        (d_env, "agent_uuid"),
+        (d_env, "uuid"),
+        (c_env, "agent_uuid"),
+        (c_env, "uuid"),
+        (d_env, "client_session_id"),
+        (c_env, "client_session_id"),
+    ):
+        if k_e in s_e and s_e[k_e] is not None and not isinstance(s_e[k_e], str):
+            _skip("malformed_outer_identity_type")
+    for u_e in (d_env.get("agent_uuid"), d_env.get("uuid"), c_env.get("agent_uuid"), c_env.get("uuid")):
+        if isinstance(u_e, str) and u_e.strip():
+            _outer_uuids.add(u_e.strip())
+    for c_e in (d_env.get("client_session_id"), c_env.get("client_session_id")):
+        if isinstance(c_e, str) and c_e.strip():
+            _outer_csids.add(c_e.strip())
+    st_o = str(d_env.get("identity_status") or c_env.get("identity_status") or "").strip().lower()
+    if d_env.get("is_new") is True or c_env.get("is_new") is True or st_o == "created":
+        _outer_created = True
+    if d_env.get("is_new") is False or c_env.get("is_new") is False or d_env.get("resumed") is True or c_env.get("resumed") is True or st_o == "resumed":
+        _outer_not_new = True
+
+
 if isinstance(resp, dict) and "result" in resp and "success" not in resp and isinstance(resp.get("result"), (dict, list)):
+    _scan_outer_env(resp)
     resp = resp.get("result")
+if isinstance(resp, dict):
+    _scan_outer_env(resp)
 # Claude Code delivers MCP tool responses in two observed shapes:
 #   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
 #   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
@@ -442,17 +488,26 @@ _slot_is_server_rejected = (
 
 _identity_status = str(_response_field("identity_status") or "").strip().lower()
 _positive_mint = (
-    resp.get("is_new") is True
+    _outer_created
+    or resp.get("is_new") is True
     or canonical.get("is_new") is True
     or _identity_status == "created"
 )
 _resumed = (
-    resp.get("is_new") is False
+    _outer_not_new
+    or resp.get("is_new") is False
     or canonical.get("is_new") is False
     or resp.get("resumed") is True
     or canonical.get("resumed") is True
     or _identity_status == "resumed"
 )
+if _positive_mint and _resumed:
+    _skip("contradictory_mint_resume_flags")
+if not isinstance(uuid_val, str) or not uuid_val.strip():
+    _skip("malformed_uuid_in_response")
+uuid_val = uuid_val.strip()
+if any(u != uuid_val for u in _outer_uuids):
+    _skip("conflicting_outer_uuid")
 
 if suffix == "bind_session" and (
     resp.get("bound") is False
@@ -508,7 +563,12 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint):
         _skip("mint_uuid_mismatch_without_authoritative_lineage")
 
-_resolved_csid = str(_response_field("client_session_id") or "").strip()
+_raw_resp_csid = _response_field("client_session_id")
+if _raw_resp_csid not in ("", None) and not isinstance(_raw_resp_csid, str):
+    _skip("malformed_csid_in_response")
+_resolved_csid = str(_raw_resp_csid or "").strip()
+if _outer_csids and ((_resolved_csid and any(c != _resolved_csid for c in _outer_csids)) or (not _resolved_csid and len(_outer_csids) > 1)):
+    _skip("conflicting_outer_csid")
 if (
     not _resolved_csid
     and suffix == "bind_session"

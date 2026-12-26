@@ -938,18 +938,41 @@ class IdentitySidecar:
         if parsed.get("bound") is False or canonical.get("bound") is False:
             # bind_session resolved the agent but declined the bind.
             return "refused_failed_response"
-        uuid = (
-            parsed.get("uuid")
-            or parsed.get("agent_uuid")
-            or canonical.get("uuid")
-            or canonical.get("agent_uuid")
-        )
-        sid = parsed.get("client_session_id") or canonical.get("client_session_id")
+        for src_d, id_k in (
+            (parsed, "uuid"),
+            (parsed, "agent_uuid"),
+            (canonical, "uuid"),
+            (canonical, "agent_uuid"),
+            (parsed, "client_session_id"),
+            (canonical, "client_session_id"),
+        ):
+            if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k], str):
+                return "refused_malformed_identity"
+        u_cands = [
+            v.strip()
+            for v in (
+                parsed.get("uuid"),
+                parsed.get("agent_uuid"),
+                canonical.get("uuid"),
+                canonical.get("agent_uuid"),
+            )
+            if isinstance(v, str) and v.strip()
+        ]
+        if len(set(u_cands)) > 1:
+            return "refused_malformed_identity"
+        c_cands = [
+            v.strip()
+            for v in (parsed.get("client_session_id"), canonical.get("client_session_id"))
+            if isinstance(v, str) and v.strip()
+        ]
+        if len(set(c_cands)) > 1:
+            return "refused_malformed_identity"
+        uuid = u_cands[0] if u_cands else ""
+        sid = c_cands[0] if c_cands else ""
         if not uuid and not sid:
             return "no_identity"
-        if not isinstance(uuid, str) or not uuid.strip():
+        if not uuid:
             return "refused_no_uuid"
-        uuid = uuid.strip()
         spawn_reason = str((arguments or {}).get("spawn_reason") or "").strip().lower()
         if spawn_reason == "subagent":
             return "refused_subagent"
@@ -961,16 +984,14 @@ class IdentitySidecar:
             if bound_uuid and bound_uuid != uuid:
                 decision = "refused_owner_mismatch"
                 return None
-            if not (isinstance(sid, str) and sid.strip()) and not str(
-                existing.get("client_session_id") or ""
-            ).strip():
+            prev_csid = str(existing.get("client_session_id") or "").strip()
+            if not sid and not prev_csid:
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"
                 return None
             decision = "updated"
-            prev_csid = str(existing.get("client_session_id") or "").strip()
-            new_csid = str(sid or prev_csid).strip()
+            new_csid = sid or prev_csid
             now_ts = _now_iso()
             payload: dict[str, Any] = {
                 "server_url": self.server_url,

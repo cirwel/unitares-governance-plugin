@@ -473,6 +473,12 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
         for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id')):
             if k_e in s_e and s_e[k_e] is not None and(not isinstance(s_e[k_e],str)):
                 return False
+        st_eo=str(d_env.get('identity_status') or '').strip().lower()
+        st_ec=str(c_env.get('identity_status') or '').strip().lower()
+        if st_eo and st_ec and(st_eo!=st_ec):
+            return False
+        if d_env.get('is_new') is False or c_env.get('is_new') is False or(d_env.get('resumed') is True) or(c_env.get('resumed') is True) or((st_eo or st_ec)=='resumed'):
+            return False
         for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid')):
             if isinstance(u_e,str) and u_e.strip():
                 env_uuids.add(u_e.strip())
@@ -580,6 +586,121 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
             out[k]={'ts':float(ts_v),'uuid':u_v.strip()}
     return out
 
+def _acquire_subagent_lock(lock_path:Path,timeout_s:float=0.5)->Optional[int]:
+    if os.name=='nt':
+        return -1
+    import fcntl
+    flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0)
+    end_t=time.monotonic()+max(0.02,timeout_s)
+    while True:
+        fd=os.open(str(lock_path),flags,0o600)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic()>=end_t:
+                        os.close(fd)
+                        return None
+                    time.sleep(0.005)
+            try:
+                if os.fstat(fd).st_ino==os.lstat(str(lock_path)).st_ino:
+                    return fd
+            except FileNotFoundError:
+                pass
+            try:
+                fcntl.flock(fd,fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+            if time.monotonic()>=end_t:
+                return None
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+def _release_subagent_lock(lock_fd:Optional[int])->None:
+    if lock_fd is None or lock_fd<0:
+        return
+    try:
+        import fcntl
+        fcntl.flock(lock_fd,fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        os.close(lock_fd)
+    except OSError:
+        pass
+
+def _write_subagent_proof_entries_unlocked(path:Path,entries:dict[str,dict[str,Any]])->bool:
+    if len(entries)>_SUBAGENT_PROOF_CAP:
+        ordered=sorted(entries.items(),key=lambda kv:float(kv[1]['ts']))
+        entries=dict(ordered[-_SUBAGENT_PROOF_CAP:])
+    payload_bytes=(json.dumps({'schema_version':1,'entries':entries},separators=(',',':'))+'\n').encode('utf-8')
+    fd,tmp=tempfile.mkstemp(dir=str(path.parent),suffix='.tmp')
+    try:
+        try:
+            os.write(fd,payload_bytes)
+            if hasattr(os,'fchmod'):
+                os.fchmod(fd,0o600)
+        finally:
+            os.close(fd)
+        os.replace(tmp,str(path))
+        return True
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
+    if not parent.is_dir() or parent.is_symlink():
+        return
+    getuid=getattr(os,'getuid',None)
+    uid=getuid() if callable(getuid) else None
+    seen_n=0
+    try:
+        with os.scandir(str(parent)) as it:
+            for dent in it:
+                seen_n+=1
+                if seen_n>256:
+                    break
+                nm=dent.name
+                is_js=nm.endswith('.json') and len(nm)==37 and all(c in '0123456789abcdef' for c in nm[:32])
+                is_tm=nm.endswith('.tmp')
+                if not(is_js or is_tm):
+                    continue
+                try:
+                    if dent.is_symlink() or not dent.is_file(follow_symlinks=False):
+                        continue
+                    st=dent.stat(follow_symlinks=False)
+                    if uid is not None and st.st_uid!=uid:
+                        continue
+                    if is_tm:
+                        if now-float(st.st_mtime)>=3600.0:
+                            os.unlink(dent.path)
+                        continue
+                    if now-float(st.st_mtime)<_SUBAGENT_PROOF_TTL_S:
+                        continue
+                    p_js=Path(dent.path)
+                    lfd=_acquire_subagent_lock(p_js.with_suffix('.lock'),timeout_s=0.02)
+                    if lfd is None:
+                        continue
+                    try:
+                        if not _load_subagent_proof_entries(p_js,now):
+                            p_js.unlink(missing_ok=True)
+                    finally:
+                        _release_subagent_lock(lfd)
+                except OSError:
+                    continue
+    except OSError:
+        return
+
 def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:str)->bool:
     """Record a hashed ``spawn_reason='subagent'`` proof for shared-``session_id`` calls."""
     csid_clean=(client_session_id or '').strip()
@@ -599,46 +720,19 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         return False
     lock_fd:Optional[int]=None
     try:
-        if os.name!='nt':
-            import fcntl
-            flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0)
-            lock_fd=os.open(str(path.with_suffix('.lock')),flags,0o600)
-            fcntl.flock(lock_fd,fcntl.LOCK_EX)
+        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'))
+        if lock_fd is None:
+            return False
         entries=_load_subagent_proof_entries(path,now)
         entries[csid_sha]={'ts':now,'uuid':uuid_clean}
-        if len(entries)>_SUBAGENT_PROOF_CAP:
-            ordered=sorted(entries.items(),key=lambda kv:float(kv[1]['ts']))
-            entries=dict(ordered[-_SUBAGENT_PROOF_CAP:])
-        payload_bytes=(json.dumps({'schema_version':1,'entries':entries},separators=(',',':'))+'\n').encode('utf-8')
-        fd,tmp=tempfile.mkstemp(dir=str(parent),suffix='.tmp')
-        try:
-            try:
-                os.write(fd,payload_bytes)
-                if hasattr(os,'fchmod'):
-                    os.fchmod(fd,0o600)
-            finally:
-                os.close(fd)
-            os.replace(tmp,str(path))
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            return False
-        return True
+        ok=_write_subagent_proof_entries_unlocked(path,entries)
     except OSError:
         return False
     finally:
-        if lock_fd is not None:
-            try:
-                import fcntl
-                fcntl.flock(lock_fd,fcntl.LOCK_UN)
-            except Exception:
-                pass
-            try:
-                os.close(lock_fd)
-            except OSError:
-                pass
+        _release_subagent_lock(lock_fd)
+    if ok:
+        _prune_stale_subagent_proof_files(parent,now)
+    return ok
 
 def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
     """Return recorded subagent ``uuid`` if ``client_session_id`` was minted on this exact slot."""
@@ -647,8 +741,25 @@ def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Opti
     if path is None or not csid_clean:
         return None
     digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
-    rec=_load_subagent_proof_entries(path,time.time()).get(digest)
-    return str(rec['uuid']) if rec else None
+    now=time.time()
+    entries=_load_subagent_proof_entries(path,now)
+    rec=entries.get(digest)
+    if not rec:
+        return None
+    found_uuid=str(rec['uuid'])
+    lock_fd:Optional[int]=None
+    try:
+        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'),timeout_s=0.1)
+        if lock_fd is not None:
+            cur=_load_subagent_proof_entries(path,now)
+            if digest in cur and str(cur[digest].get('uuid') or '')==found_uuid:
+                cur[digest]={'ts':now,'uuid':found_uuid}
+                _write_subagent_proof_entries_unlocked(path,cur)
+    except OSError:
+        pass
+    finally:
+        _release_subagent_lock(lock_fd)
+    return found_uuid
 
 def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:
     """Return active ``{csid_sha32: recorded_uuid}`` proofs minted as subagents on ``raw_slot``."""
@@ -668,25 +779,15 @@ def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->None
         return
     lock_fd:Optional[int]=None
     try:
-        if os.name!='nt':
-            import fcntl
-            flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0)
-            lock_fd=os.open(str(path.with_suffix('.lock')),flags,0o600)
-            fcntl.flock(lock_fd,fcntl.LOCK_EX)
+        lock_fd=_acquire_subagent_lock(path.with_suffix('.lock'))
+        if lock_fd is None:
+            return
         path.unlink(missing_ok=True)
     except OSError:
         return
     finally:
-        if lock_fd is not None:
-            try:
-                import fcntl
-                fcntl.flock(lock_fd,fcntl.LOCK_UN)
-            except Exception:
-                pass
-            try:
-                os.close(lock_fd)
-            except OSError:
-                pass
+        _release_subagent_lock(lock_fd)
+    _prune_stale_subagent_proof_files(path.parent,time.time())
 
 
 def _cli() -> int:

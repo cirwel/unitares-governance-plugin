@@ -423,7 +423,7 @@ def _is_unrestored_backstop_binding(home:Path,slot:str)->bool:
         return False
     return isinstance(data,dict) and str(data.get('onboard_origin') or '')=='harness_backstop' and(data.get('bound_at') in(None,''))
 
-def _parse_token_from_env_text(text:str,*,allow_bare:bool=False)->str:
+def _parse_token_from_env_text_detailed(text:str,*,allow_bare:bool=False)->tuple[str,bool]:
     for line in text.splitlines():
         stripped=line.strip()
         if not stripped or stripped.startswith('#'):
@@ -432,7 +432,7 @@ def _parse_token_from_env_text(text:str,*,allow_bare:bool=False)->str:
         if match:
             val=match.group(1).strip()
             if not val:
-                return ''
+                return('',True)
             if val[0] in("'",'"'):
                 quote=val[0]
                 chars:list[str]=[]
@@ -451,24 +451,27 @@ def _parse_token_from_env_text(text:str,*,allow_bare:bool=False)->str:
                     chars.append(ch)
                     idx+=1
                 if not closed:
-                    return ''
+                    return('',True)
                 trailing=val[idx:].strip()
                 if trailing and(not trailing.startswith('#')):
-                    return ''
-                return ''.join(chars)
+                    return('',True)
+                return(''.join(chars),True)
             for(c_idx,c_ch) in enumerate(val):
                 if c_ch=='#' and(c_idx==0 or val[c_idx-1].isspace()):
                     val=val[:c_idx]
                     break
-            return val.strip()
+            return(val.strip(),True)
     if allow_bare:
         lines=[ln.strip() for ln in text.splitlines() if ln.strip() and(not ln.strip().startswith('#'))]
         if len(lines)==1:
             candidate=lines[0]
             kv=_ENV_KV_LINE_RE.match(candidate)
             if kv is None or(not candidate.lstrip().startswith('export ') and kv.group(2) in {'','='}):
-                return candidate
-    return ''
+                return(candidate,True)
+    return('',False)
+
+def _parse_token_from_env_text(text:str,*,allow_bare:bool=False)->str:
+    return _parse_token_from_env_text_detailed(text,allow_bare=allow_bare)[0]
 
 def resolve_operator_token(home:Path|None=None)->str:
     """Resolve UNITARES_OPERATOR_TOKEN fail-closed without cross-source fallback."""
@@ -504,8 +507,8 @@ def resolve_operator_token(home:Path|None=None)->str:
         text=_read_private_file_text(candidate)
         if not text:
             continue
-        parsed=_parse_token_from_env_text(text,allow_bare=False)
-        if parsed:
+        (parsed,matched_key)=_parse_token_from_env_text_detailed(text,allow_bare=False)
+        if matched_key or parsed:
             return parsed
     return ''
 
@@ -1719,7 +1722,7 @@ def _parse_counts(clean_output:str)->tuple[dict[str,int|None],int]:
     return(counts,len(matches))
 _LEDGER_FILE_RE=re.compile('^test-ledger-[0-9a-f]{32}\\.json$')
 _LEDGER_TMP_RE=re.compile('^\\.test-ledger-[0-9a-f]{32}\\.json\\.\\d+\\.\\d+\\.tmp$')
-_CURSOR_FILE_RE=re.compile('^(?:cursor-[0-9a-f]{32}\\.json(?:\\.disabled)?|\\.cursor-[0-9a-f]{32}\\.lck)$')
+_CURSOR_FILE_RE=re.compile('^cursor-[0-9a-f]{32}\\.json(?:\\.disabled)?$')
 _CURSOR_TMP_RE=re.compile('^\\.cursor-[0-9a-f]{32}\\.json(?:\\.disabled)?\\.\\d+\\.\\d+\\.tmp$')
 
 def _resolution_ledger_path(analysis_dir:Path,ledger_scope:str)->Path:
@@ -2278,7 +2281,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
             if isinstance(decoded,Mapping):
                 if decoded.get('isError') is True or decoded.get('is_error') is True or 'Err' in decoded or _binding_json_is_refused(decoded):
                     return ''
-                str_is_direct_app=any((k in decoded for k in('agent_uuid','uuid','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
+                str_is_direct_app=any((k in decoded for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
                 str_wrapper_keys=('content','structuredContent','output','result') if str_is_direct_app else('content','structuredContent','output','result','text')
                 if any((k in decoded for k in str_wrapper_keys)):
                     unwrapped_d=_extract_codex_tool_response_text(decoded,_depth+1)
@@ -2287,7 +2290,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
     if isinstance(obj,Mapping):
         if obj.get('isError') is True or obj.get('is_error') is True or 'Err' in obj or _binding_json_is_refused(obj):
             return ''
-        is_direct_app=any((k in obj for k in('agent_uuid','uuid','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
+        is_direct_app=any((k in obj for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','resumed')))
         combined_parts:list[str]=[]
         if is_direct_app:
             try:
@@ -2399,8 +2402,8 @@ def _parse_valid_binding_json_lines(text:str,*,fallback_csid:str='',allow_empty_
             pre_id_status=pre_st_o or pre_st_c
             if(isinstance(raw_obj.get('is_new'),bool) and isinstance(canon_pre.get('is_new'),bool) and(raw_obj.get('is_new')!=canon_pre.get('is_new'))) or(isinstance(raw_obj.get('resumed'),bool) and isinstance(canon_pre.get('resumed'),bool) and(raw_obj.get('resumed')!=canon_pre.get('resumed'))):
                 return None
-            pre_created=bool(raw_obj.get('is_new') is True or canon_pre.get('is_new') is True or pre_id_status=='created')
-            if pre_created and bool(raw_obj.get('is_new') is False or canon_pre.get('is_new') is False or raw_obj.get('resumed') is True or canon_pre.get('resumed') is True or pre_id_status=='resumed'):
+            pre_created=bool(raw_obj.get('_outer_claims_created') is True or raw_obj.get('is_new') is True or canon_pre.get('is_new') is True or pre_id_status=='created')
+            if pre_created and bool(raw_obj.get('_outer_claims_not_new') is True or raw_obj.get('is_new') is False or canon_pre.get('is_new') is False or raw_obj.get('resumed') is True or canon_pre.get('resumed') is True or pre_id_status=='resumed'):
                 return None
             pre_id_ctx=raw_obj.get('identity_context') if isinstance(raw_obj.get('identity_context'),dict) else {}
             pre_canon_ctx=canon_pre.get('identity_context') if isinstance(canon_pre.get('identity_context'),dict) else {}
@@ -5302,7 +5305,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                         if not skip_pre_auto_ob:
                             was_agy_tainted=foreign_tainted
                             was_agy_awaiting=awaiting_in_delta_bind
-                            had_main_prior_seen=bool(seen_bound_uuid and(not foreign_tainted))
+                            had_main_prior_seen=bool((seen_bound_uuid or ever_active_under_target) and(not foreign_tainted))
                             (changed,foreign_tainted,seen_bound_uuid,confirmed)=_apply_slot_binding_event(onboard_resp_info,tool=onboard_meta['tool'],prior_seen_uuid=seen_bound_uuid,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,prior_tainted=foreign_tainted,legacy_identity_resume=onboard_meta.get('legacy_identity_resume')=='1')
                             establishes_main_bind=bool(confirmed and(changed or was_agy_tainted or was_agy_awaiting or(not had_main_prior_seen and(bind_ts is None or(ob_end_ts is not None and bind_ts>=ob_end_ts)))))
                             if foreign_tainted:
@@ -6001,13 +6004,29 @@ def _flock_exclusive_file(lock_file:Path,*,timeout_s:float,err_msg:str):
         yield
         return
     lock_file.parent.mkdir(parents=True,exist_ok=True)
-    fd=os.open(str(lock_file),os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0),0o600)
+    flags=os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0)
+    end_t=time.monotonic()+max(0.02,timeout_s)
+    fd=os.open(str(lock_file),flags,0o600)
     locked=False
     try:
-        end_t=time.monotonic()+max(0.02,timeout_s)
         while True:
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                try:
+                    same_ino=os.fstat(fd).st_ino==os.lstat(str(lock_file)).st_ino
+                except FileNotFoundError:
+                    same_ino=False
+                if not same_ino:
+                    try:
+                        fcntl.flock(fd,fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    os.close(fd)
+                    if time.monotonic()>=end_t:
+                        fd=-1
+                        raise TimeoutError(err_msg)
+                    fd=os.open(str(lock_file),flags,0o600)
+                    continue
                 locked=True
                 try:
                     os.utime(fd,None)
@@ -6023,15 +6042,16 @@ def _flock_exclusive_file(lock_file:Path,*,timeout_s:float,err_msg:str):
                 time.sleep(0.002)
         yield
     finally:
-        if locked:
+        if locked and fd>=0:
             try:
                 fcntl.flock(fd,fcntl.LOCK_UN)
             except OSError:
                 pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd>=0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 @contextmanager
 def _state_lock(c_path:Path,*,timeout_s:float=0.25):

@@ -1045,6 +1045,16 @@ def _handle_agy_mint_call(
 
 
 _SERVER_FORWARDED_USE_TOOL_FIELDS=("client_session_id","continuity_token","agent_id")
+_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"})
+_KNOWLEDGE_BROWSE_ACTIONS=frozenset({"search","list","stats","details","get"})
+
+def _gateway_target_treats_agent_id_as_filter_or_target(outer_input:dict,inner_flat:dict)->bool:
+    target=_extract_agy_gateway_inner_tool(outer_input)
+    if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
+        return True
+    if target=="knowledge":
+        return str(inner_flat.get("action") or "").strip().casefold() in _KNOWLEDGE_BROWSE_ACTIONS
+    return False
 
 def _merge_agy_gateway_inner_args(
     outer_input: dict, inner_args: dict, *, server_forwarded_only: bool = False
@@ -1062,7 +1072,10 @@ def _merge_agy_gateway_inner_args(
         inner_flat = dict(inner_args)
     if outer_flat is None or inner_flat is None:
         return None
+    skip_agent_id=_gateway_target_treats_agent_id_as_filter_or_target(outer_input,inner_flat)
     for field in PROOF_FIELDS:
+        if field=="agent_id" and skip_agent_id:
+            continue
         v_outer = outer_flat.get(field)
         v_inner = inner_flat.get(field)
         has_outer = v_outer is not None and not (
@@ -1081,6 +1094,8 @@ def _merge_agy_gateway_inner_args(
     merged = dict(inner_flat)
     copy_fields=_SERVER_FORWARDED_USE_TOOL_FIELDS if server_forwarded_only else PROOF_FIELDS
     for field in copy_fields:
+        if field=="agent_id" and skip_agent_id:
+            continue
         v_outer=outer_flat.get(field)
         has_outer=v_outer is not None and not(isinstance(v_outer,str)and not v_outer.strip())
         if not has_outer:
