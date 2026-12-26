@@ -746,10 +746,11 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
         _prune_stale_subagent_proof_files(parent,now)
     return ok
 
-def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str)->tuple[str,Optional[str]]:
+def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str]]:
     """Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``."""
     csid_clean=(client_session_id or '').strip()
-    if not csid_clean:
+    uuid_clean=(agent_uuid or '').strip()
+    if not csid_clean and not uuid_clean:
         return('absent',None)
     path=_subagent_proof_ledger_path(_raw_nonconflicting_hook_slot(stdin_payload))
     if path is None:
@@ -763,7 +764,7 @@ def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str)
         return('unavailable',None)
     if stat.S_ISLNK(pst.st_mode) or(not stat.S_ISDIR(pst.st_mode)):
         return('unavailable',None)
-    digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
+    digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32] if csid_clean else ''
     lock_fd:Optional[int]=None
     try:
         lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.5)
@@ -786,13 +787,19 @@ def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str)
             return('unavailable',None)
         now=time.time()
         cur=_load_subagent_proof_entries(path,now)
-        rec=cur.get(digest)
+        matched_key=digest if(digest and digest in cur) else ''
+        if not matched_key and uuid_clean:
+            for k_u,rec_u in cur.items():
+                if str(rec_u.get('uuid') or '').strip()==uuid_clean:
+                    matched_key=k_u
+                    break
+        rec=cur.get(matched_key) if matched_key else None
         if not rec:
             return('absent',None)
         found_uuid=str(rec.get('uuid') or '').strip()
         if not found_uuid:
             return('absent',None)
-        cur[digest]={'ts':now,'uuid':found_uuid,'kind':'co_resident' if rec.get('kind')=='co_resident' else 'child'}
+        cur[matched_key]={'ts':now,'uuid':found_uuid,'kind':'co_resident' if rec.get('kind')=='co_resident' else 'child'}
         _write_subagent_proof_entries_unlocked(path,cur)
         return('present',found_uuid)
     except OSError:

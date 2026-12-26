@@ -1291,6 +1291,8 @@ def _agy_unreadable_identity_reason(data: dict) -> str | None:
 
 def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     binding,state,_evicted=_agy_effective_binding_with_eviction(data,raw)
+    if "_in_turn_subagent_proofs" in binding:
+        binding={k:v for k,v in binding.items() if k!="_in_turn_subagent_proofs"}
     return binding,state
 
 
@@ -1383,6 +1385,14 @@ def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:s
             )
             last_step=inspection.last_step
             turn_fp=inspection.turn_fp
+            in_turn_sub_pairs=tuple(getattr(inspection,"subagent_proofs",())or())
+            def _attach_in_turn_sub_proofs(b_rec:dict)->dict:
+                if not b_rec or not in_turn_sub_pairs:
+                    return b_rec
+                bu=str(b_rec.get("uuid")or "").strip()
+                bc=str(b_rec.get("client_session_id")or "").strip()
+                smap={sc:su for sc,su in in_turn_sub_pairs if sc and su and sc!=bc and su!=bu}
+                return {**b_rec,"_in_turn_subagent_proofs":smap} if smap else b_rec
             prior_is_rejected = bool(isinstance(prior_cached, dict) and prior_cached.get("prior_process") is True and str(prior_cached.get("prior_process_reason") or "").strip() == "server_rejected"
             )
             if inspection.corrupt_or_gapped:
@@ -1413,25 +1423,25 @@ def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:s
                         and str(chosen.get("uuid") or "").strip()
                         and str(chosen.get("client_session_id") or "").strip()
                     ):
-                        return chosen,"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
+                        return _attach_in_turn_sub_proofs(chosen),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
                     if matched:
-                        return cached,"live",None,slot_str,in_flight_call_id,last_step,turn_fp
+                        return _attach_in_turn_sub_proofs(cached),"live",None,slot_str,in_flight_call_id,last_step,turn_fp
                 elif is_idle_cache and cached and (candidates or refusal_steps):
                     chosen_idle,matched_idle=resolve_agy_turn_candidates(candidates,current=cached,inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True,)
                     if chosen_idle and chosen_idle.get("prior_process") is True:
                         return {},"truncated",chosen_idle,slot_str,in_flight_call_id,last_step,turn_fp
                     if (chosen_idle and str(chosen_idle.get("uuid") or "").strip() and str(chosen_idle.get("client_session_id") or "").strip()):
-                        return chosen_idle,"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
+                        return _attach_in_turn_sub_proofs(chosen_idle),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
                     if matched_idle:
-                        return cached,"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
+                        return _attach_in_turn_sub_proofs(cached),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
                 elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
                     chosen_tr,_=resolve_agy_turn_candidates(candidates,current=(prior_cached or None),inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True,)
                     if chosen_tr and chosen_tr.get("prior_process") is True:
                         return {},"truncated",chosen_tr,slot_str,in_flight_call_id,last_step,turn_fp
                 if is_live_cache and cached:
-                    return cached,"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
+                    return _attach_in_turn_sub_proofs(cached),"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
                 if is_idle_cache and cached:
-                    return cached,"truncated_idle",None,slot_str,in_flight_call_id,last_step,turn_fp
+                    return _attach_in_turn_sub_proofs(cached),"truncated_idle",None,slot_str,in_flight_call_id,last_step,turn_fp
                 return ({},"truncated",(prior_cached if prior_is_rejected else None),slot_str,in_flight_call_id,last_step,turn_fp,)
             if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
                 chosen, matched = resolve_agy_turn_candidates(
@@ -1448,9 +1458,13 @@ def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:s
                     and str(chosen.get("uuid") or "").strip()
                     and str(chosen.get("client_session_id") or "").strip()
                 ):
-                    return chosen,"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
+                    return _attach_in_turn_sub_proofs(chosen),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
                 if matched and (is_live_cache or is_idle_cache) and cached:
-                    return (cached,("live" if is_live_cache else "turn_transcript"),None,slot_str,in_flight_call_id,last_step,turn_fp,)
+                    return (_attach_in_turn_sub_proofs(cached),("live" if is_live_cache else "turn_transcript"),None,slot_str,in_flight_call_id,last_step,turn_fp,)
+            if is_live_cache and cached:
+                return _attach_in_turn_sub_proofs(cached),"live",None,slot_str,in_flight_call_id,last_step,turn_fp
+            if is_idle_cache and cached:
+                return _attach_in_turn_sub_proofs(cached),"idle",None,slot_str,in_flight_call_id,last_step,turn_fp
         except Exception:
             if is_live_cache and cached:
                 return cached,"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
@@ -1864,12 +1878,15 @@ def _foreign_slot_proof_reason(
                 and isinstance(value, str)
                 and value.strip()
             ):
-                try:
-                    from _session_lookup import lookup_subagent_session_proof
+                in_turn_sub_map=(session.get("_in_turn_subagent_proofs")if isinstance(session.get("_in_turn_subagent_proofs"),dict)else{})
+                rec_sub_uuid=in_turn_sub_map.get(value.strip())
+                if not rec_sub_uuid:
+                    try:
+                        from _session_lookup import lookup_subagent_session_proof
 
-                    rec_sub_uuid=lookup_subagent_session_proof(raw,value.strip())
-                except Exception:
-                    rec_sub_uuid=None
+                        rec_sub_uuid=lookup_subagent_session_proof(raw,value.strip())
+                    except Exception:
+                        rec_sub_uuid=None
                 if rec_sub_uuid:
                     req_u=inspect_input.get("agent_uuid")
                     if req_u is None or (

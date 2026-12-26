@@ -863,12 +863,19 @@ if suffix == "bind_session" and not _cached_uuid and not _resolved_csid:
 try:
     from _session_lookup import check_subagent_session_proof_status
 
-    for _cand_sub_csid in (
-        _req_csid,
-        _resolved_csid,
+    _check_sub_uuid = (
+        ""
+        if _creates_new_identity or (_cached_uuid and str(uuid_val) == _cached_uuid)
+        else str(uuid_val)
+    )
+    for _cand_sub_csid, _cand_sub_u in (
+        (_req_csid, ""),
+        (_resolved_csid, _check_sub_uuid),
     ):
-        if _cand_sub_csid:
-            _sub_st, _ = check_subagent_session_proof_status(raw_stdin, _cand_sub_csid)
+        if _cand_sub_csid or _cand_sub_u:
+            _sub_st, _ = check_subagent_session_proof_status(
+                raw_stdin, _cand_sub_csid, agent_uuid=_cand_sub_u
+            )
             if _sub_st == "present":
                 _skip("subagent_proof_not_cached_as_driver")
             if _sub_st == "unavailable":

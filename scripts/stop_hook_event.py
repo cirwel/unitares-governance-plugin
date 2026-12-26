@@ -3092,6 +3092,7 @@ class _AgyTurnOnboardInspection(NamedTuple):
     turn_fp:str=""
     unreadable_tail:bool=False
     has_contradictory_onboard:bool=False
+    subagent_proofs:tuple[tuple[str,str],...]=()
 
 
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
@@ -3505,16 +3506,25 @@ def _inspect_current_turn_agy_onboards_internal(
         else:
             batch_discontinuity=True
 
-    if persist_subagent_proofs and turn_subagent_pairs and is_slot_bound_tx and session_id and not(slice_corrupt_or_gapped or batch_discontinuity):
-        _final_drv_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd,_ in candidates))if u}
-        _final_drv_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd,_ in candidates))if c}
-        try:
-            from _session_lookup import record_subagent_session_proof
-            for _psc,_psu in turn_subagent_pairs:
-                if _psu not in _final_drv_u and _psc not in _final_drv_c:
+    in_turn_sub_out:list[tuple[str,str]]=[]
+    if is_slot_bound_tx and session_id and not(slice_corrupt_or_gapped or batch_discontinuity):
+        _non_sub_cands=[cd for cd,cm in candidates if cm.get("spawn_reason")not in("dispatch","dialectic_reviewer")or not(drv_auth_uuid or len(candidates)>1)]
+        _final_drv_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get("uuid"))for cd in _non_sub_cands))if u}
+        _final_drv_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get("client_session_id"))for cd in _non_sub_cands))if c}
+        _raw_sub_pairs=list(turn_subagent_pairs)
+        for cd_s,cm_s in candidates:
+            if cm_s.get("spawn_reason")in("dispatch","dialectic_reviewer")and cd_s.get("_positive_mint")is True and not cd_s.get("_non_binding"):
+                _raw_sub_pairs.append((_strict_str_id(cd_s.get("client_session_id")),_strict_str_id(cd_s.get("uuid"))))
+        for _psc,_psu in _raw_sub_pairs:
+            if _psc and _psu and _psu not in _final_drv_u and _psc not in _final_drv_c:
+                in_turn_sub_out.append((_psc,_psu))
+        if persist_subagent_proofs and in_turn_sub_out:
+            try:
+                from _session_lookup import record_subagent_session_proof
+                for _psc,_psu in in_turn_sub_out:
                     record_subagent_session_proof(session_id,_psc,_psu)
-        except Exception:
-            pass
+            except Exception:
+                pass
 
     return _AgyTurnOnboardInspection(
         candidates=candidates,
@@ -3527,6 +3537,7 @@ def _inspect_current_turn_agy_onboards_internal(
         refusal_steps=tuple(refusal_steps),
         turn_fp=cur_turn_fp,
         has_contradictory_onboard=saw_contradictory_onboard,
+        subagent_proofs=tuple(in_turn_sub_out),
     )
 
 
