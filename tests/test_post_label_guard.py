@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
@@ -38,6 +39,26 @@ def _run(command, cwd="/nonexistent", env=ON):
     "cat > /tmp/none.md <<'EOF'\n{}\nEOF\ngh pr comment 5 --body-file /tmp/none.md",
     "gh pr comment 5 -F - <<EOF\n{}\nEOF",
     "gh pr comment 5 -F - <<EOF\n{}\nEOF\necho done",
+    "cat <<'EOF' | gh pr comment 5 -F -\n{}\nEOF",
+    "gh pr comment 5 -F - <<< '{}'",
+    "gh pr comment 5 --body $'{}\\n\\nIt\\'s fine'",
+    "gh pr review 5 -rb '{}'",
+    "gh --repo=o/r pr comment 5 -b '{}'",
+    "gh -Ro/r issue comment 5 -b '{}'",
+    "gh pr -R o/r comment 5 -b '{}'",
+    "gh issue create -t -b -b '{}'",
+    "gh api https://api.github.com/repos/o/r/issues -f title=x -f body='{}'",
+    "for n in 1 2; do gh pr comment $n -b '{}'; done",
+    "if gh pr comment 5 -b '{}'; then :; fi",
+    "{ gh pr comment 5 -b '{}'; }",
+    "nohup gh pr comment 5 -b '{}' > log 2>&1 &",
+    "gh pr close 5 -c '{}'",
+    "gh issue close 5 --reason completed --comment '{}'",
+    "gh pr reopen 5 -c '{}'",
+    "# post the reviewer's findings\ngh pr comment 5 -b '{}'",
+    "gh issue create -t '-broken thing' -b '{}'",
+    "gh api repos/o/r/pulls/5/reviews --input - <<'EOF'\n{\"event\": \"COMMENT\", \"body\": \"{}\"}\nEOF",
+    "gh api repos/o/r/issues --input - <<'EOF'\n{\"title\": \"" + LABEL + "\", \"body\": \"{}\"}\nEOF",
 ])
 def test_unlabelled_post_is_refused_and_labelled_one_allowed(command):
     assert _run(command.replace("{}", "Looks good")) == guard.BLOCK
@@ -58,6 +79,15 @@ def test_unlabelled_post_is_refused_and_labelled_one_allowed(command):
     "make-body | gh pr comment 5 -F -",
     "gh pr comment 5 --body-file missing.md",
     "gh pr comment 5 -b 'unbalanced",
+    "gh pr comment 5 --body \"$(./render.sh)\"",
+    "ls # later; gh pr comment 5 -b hi",
+    "cat > notes.md <<\\EOF\ngh pr comment 5 -b hi\nEOF",
+    "cat > notes.md <<'END-OF-DOC'\ngh pr comment 5 -b hi\nEND-OF-DOC",
+    "gh api repos/o/r/pulls/5/reviews -f event=APPROVE",
+    "gh api repos/o/r/pulls/5/reviews --input - <<'EOF'\n{\"event\": \"APPROVE\"}\nEOF",
+    "gh api -X GET repos/o/r/issues/5/comments -f body=hi",
+    "gh pr close 5 --delete-branch",
+    "echo $((1<<2)) && ls",
 ])
 def test_everything_else_is_allowed(command):
     assert _run(command) == guard.ALLOW
@@ -83,6 +113,67 @@ def test_api_body_from_files(tmp_path):
     (tmp_path / "b.json").write_text(json.dumps({"body": LABEL}))
     assert _run("gh api repos/o/r/issues/5/comments -F body=@b.md", tmp_path) == guard.BLOCK
     assert _run("gh api repos/o/r/issues/5/comments --input b.json", tmp_path) == guard.ALLOW
+    (tmp_path / "b.json").write_text(json.dumps({"body": "hi"}))
+    assert _run("gh api repos/o/r/issues/5/comments --input b.json", tmp_path) == guard.BLOCK
+
+
+@pytest.mark.parametrize("before", [
+    "git commit -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\" && git push && ",
+    "python3 - <<'PY'\nprint(1)\nPY\n",
+])
+def test_an_unrelated_heredoc_does_not_decide(tmp_path, before):
+    (tmp_path / "reply.md").write_text(LABEL)
+    assert _run(before + "gh pr comment 5 -F reply.md", tmp_path) == guard.ALLOW
+    assert _run(before + 'gh pr comment 5 --body "$BODY"', tmp_path) == guard.ALLOW
+    (tmp_path / "reply.md").write_text("hi")
+    assert _run(before.replace("fix: x", LABEL).replace("print(1)", LABEL)
+                + "gh pr comment 5 -F reply.md", tmp_path) == guard.BLOCK
+
+
+def test_each_heredoc_belongs_to_its_own_command():
+    two = "gh pr comment 5 -F - <<'A'\n{}\nA\ngh pr comment 6 -F - <<'B'\n{}\nB"
+    assert _run(two.replace("{}", LABEL)) == guard.ALLOW
+    assert _run(two.replace("{}", LABEL, 1)) == guard.BLOCK
+    assert _run(two.replace("{}", "hi", 1).replace("{}", LABEL)) == guard.BLOCK
+
+
+@pytest.mark.parametrize("edit", [
+    "printf '%s\\n\\nhi\\n' '" + LABEL + "' > b.md && ",
+    "sed -i '' '1s/^/" + LABEL + "/' b.md && ",
+    "echo hi | tee b.md && ",
+    "./render b.md && ",
+    "python3 - <<'PY'\nopen('b.md', 'w').write('x')\nPY\n",
+])
+def test_a_file_the_command_may_have_changed_is_not_judged(tmp_path, edit):
+    (tmp_path / "b.md").write_text("hi")
+    assert _run("gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+    assert _run(edit + "gh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
+
+
+def test_reading_the_file_first_does_not_hide_it(tmp_path):
+    (tmp_path / "b.md").write_text("hi")
+    assert _run("cat b.md && gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+
+
+def test_directory_changes_are_followed(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.md").write_text("hi")
+    (tmp_path / "b.md").write_text(LABEL)
+    assert _run("gh pr view 5 && cd sub && gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+    assert _run("(cd sub && ls); gh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
+    assert _run('cd "$DIR" && gh pr comment 5 -F b.md', tmp_path / "sub") == guard.ALLOW
+
+
+@pytest.mark.parametrize("body", ["`run()` fails", "```\ncode\n```", "$5 off", "Costs $5"])
+def test_literal_markdown_is_not_taken_for_an_expansion(body):
+    assert _run(f"gh pr comment 5 -b '{body}'") == guard.BLOCK
+
+
+def test_a_large_command_is_read_quickly():
+    started = time.monotonic()
+    assert _run("echo <<A\n" * 5000) == guard.ALLOW
+    assert _run("gh pr comment 5 -b '" + "word " * 100_000 + "'") == guard.BLOCK
+    assert time.monotonic() - started < 3
 
 
 def test_every_post_in_a_command_is_checked():
@@ -97,7 +188,7 @@ def test_off_by_default(env):
 def test_the_suggested_line_satisfies_the_guard():
     line = next(l for l in guard.refusal_text("claude").splitlines() if l.startswith(">"))
     assert _run(f"gh pr comment 5 -b '{line.replace('LOGIN', 'octocat')}'") == guard.ALLOW
-    assert _run(f"gh pr comment 5 -b '{line.replace('@LOGIN', '')}'") == guard.BLOCK
+    assert _run(f"gh pr comment 5 -b '{line}'") == guard.BLOCK
 
 
 def _hook(command, **env):
@@ -112,6 +203,24 @@ def test_hook_refuses_only_when_switched_on():
     assert refused.returncode == 2
     assert "on behalf of @LOGIN" in refused.stderr
     assert _hook("gh pr comment 5 -b hi").returncode == 0
+    assert _hook("gh pr comment 5 -b hi", UNITARES_POST_LABEL="True").returncode == 2
     assert _hook("ls", **ON).returncode == 0
     # A command that also mentions a push still reaches this check.
     assert _hook("gh pr comment 5 -b 'please push'", **ON).returncode == 2
+
+
+def test_hook_still_refuses_a_push_to_a_merged_branch(tmp_path):
+    """The two checks share the hook; drive the older one through it."""
+    subprocess.run(["git", "init", "-q", "-b", "feature/x", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "x"], check=True)
+    fake = tmp_path / "bin" / "gh"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\necho '" + json.dumps(
+        [{"number": 7, "state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z"}]) + "'\n")
+    fake.chmod(0o755)
+    path = f"{fake.parent}:{os.environ['PATH']}"
+    for command in ("git push", f"git push && gh pr comment 5 -b '{LABEL}'"):
+        result = _hook(f"cd {tmp_path} && {command}", PATH=path, **ON)
+        assert result.returncode == 2
+        assert "#7" in result.stderr

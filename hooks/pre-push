@@ -52,7 +52,11 @@ run_guard() {
 if [[ "${HOOK_INPUT}" == *push* ]]; then
   run_guard merged_pr_guard.py pre-push
 fi
-if [[ -n "${UNITARES_POST_LABEL:-}" && "${HOOK_INPUT}" == *gh* ]]; then
-  run_guard post_label_guard.py
-fi
+case "${UNITARES_POST_LABEL:-}" in
+  1|[Tt]*|[Yy]*|[Oo][Nn])
+    if [[ "${HOOK_INPUT}" == *gh* ]]; then
+      run_guard post_label_guard.py
+    fi
+    ;;
+esac
 exit 0
