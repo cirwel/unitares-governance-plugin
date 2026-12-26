@@ -199,7 +199,15 @@ def _inline_unwrap_use_tool(outer_flat):
     else:
         raise ValueError("invalid arguments")
     inner_flat = _inline_flatten(inner_dict)
-    for pk in ("client_session_id", "agent_uuid", "continuity_token"):
+    skip_aid = target in {
+        "bind_session", "search_knowledge_graph", "search_shared_memory", "dialectic",
+        "request_review", "request_dialectic_review", "submit_thesis", "submit_antithesis",
+        "submit_synthesis", "get_dialectic_session", "list_dialectic_sessions", "agent",
+        "archive_agent", "delete_agent", "list_agents", "detect_stuck_agents",
+        "archive_old_test_agents", "operator_resume_agent", "dashboard",
+    } or (target == "knowledge" and str(inner_flat.get("action") or "").strip().casefold() in {"search", "list", "stats", "details", "get"})
+    chk_keys = ("client_session_id", "agent_uuid", "continuity_token") if skip_aid else ("client_session_id", "agent_uuid", "continuity_token", "agent_id")
+    for pk in chk_keys:
         ov = outer_flat.get(pk)
         iv = inner_flat.get(pk)
         has_ov = ov is not None and not (isinstance(ov, str) and not ov.strip())
@@ -207,10 +215,13 @@ def _inline_unwrap_use_tool(outer_flat):
         if has_ov and has_iv and (not isinstance(ov, str) or not isinstance(iv, str) or ov.strip() != iv.strip()):
             raise ValueError("conflicting proof")
     merged = dict(inner_flat)
-    ov_csid = outer_flat.get("client_session_id")
-    has_ov_csid = ov_csid is not None and not (isinstance(ov_csid, str) and not ov_csid.strip())
-    if "client_session_id" not in merged and has_ov_csid:
-        merged["client_session_id"] = ov_csid
+    for fk in ("client_session_id", "continuity_token", "agent_id"):
+        if fk == "agent_id" and skip_aid:
+            continue
+        ov_f = outer_flat.get(fk)
+        has_ov_f = ov_f is not None and not (isinstance(ov_f, str) and not ov_f.strip())
+        if fk not in merged and has_ov_f:
+            merged[fk] = ov_f
     return target, merged
 
 _flatten_fn = _inline_flatten

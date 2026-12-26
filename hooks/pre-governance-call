@@ -170,15 +170,26 @@ def _inline_unwrap_use_tool(outer_flat):
     inner_flat = _inline_flatten(inner_dict)
     if inner_flat is None:
         return "", None
-    for pk in ("client_session_id", "continuity_token", "agent_uuid"):
+    skip_aid = target in {
+        "bind_session", "search_knowledge_graph", "search_shared_memory", "dialectic",
+        "request_review", "request_dialectic_review", "submit_thesis", "submit_antithesis",
+        "submit_synthesis", "get_dialectic_session", "list_dialectic_sessions", "agent",
+        "archive_agent", "delete_agent", "list_agents", "detect_stuck_agents",
+        "archive_old_test_agents", "operator_resume_agent", "dashboard",
+    } or (target == "knowledge" and str(inner_flat.get("action") or "").strip().casefold() in {"search", "list", "stats", "details", "get"})
+    chk_keys = ("client_session_id", "continuity_token", "agent_uuid") if skip_aid else ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
+    for pk in chk_keys:
         ha, va = _non_empty(outer_flat, pk)
         hb, vb = _non_empty(inner_flat, pk)
         if ha and hb and (not isinstance(va, str) or not isinstance(vb, str) or va.strip() != vb.strip()):
             return "", None
     merged = dict(inner_flat)
-    has_outer_csid, outer_csid = _non_empty(outer_flat, "client_session_id")
-    if "client_session_id" not in merged and has_outer_csid:
-        merged["client_session_id"] = outer_csid
+    for fk in ("client_session_id", "continuity_token", "agent_id"):
+        if fk == "agent_id" and skip_aid:
+            continue
+        has_ov, ov_v = _non_empty(outer_flat, fk)
+        if fk not in merged and has_ov:
+            merged[fk] = ov_v
     return target, merged
 
 def _truthy(val):
