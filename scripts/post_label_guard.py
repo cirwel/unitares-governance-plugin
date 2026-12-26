@@ -30,9 +30,21 @@ MAX_BODY_BYTES = 1_000_000
 
 HOST_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 
-# The template's own @LOGIN is not a login.
+# On the first or last line, naming an AI, agent or bot. The template's own
+# @LOGIN is not a login; UNKNOWN stands for one the shell will fill in.
+UNKNOWN = "\0"
 LABEL_RE = re.compile(
-    r"\bposted by [^\n]{1,80}? on behalf of \[?@(?!(?-i:LOGIN)\b)[a-z0-9][a-z0-9-]*", re.IGNORECASE)
+    r"\W*(?:<sub>)?\W*posted by (?=[^\n]*\b(?:ai|agent|bot)\b)[^\n]{1,80}? on behalf of "
+    r"\[?@(?:\0|(?!(?-i:LOGIN)\b)[a-z0-9])", re.IGNORECASE)
+_MAY_BE_LABEL_RE = re.compile(r"[^\w\0]*\0")  # starts with something unknown
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def is_unlabelled(text: str) -> bool:
+    """True when the text is certain to be posted without a label."""
+    lines = [line for line in _HTML_COMMENT_RE.sub("", text).splitlines() if line.strip()]
+    return bool(lines) and not any(
+        LABEL_RE.match(line) or _MAY_BE_LABEL_RE.match(line) for line in (lines[0], lines[-1]))
 
 
 # --- reading a shell command ------------------------------------------------
@@ -49,10 +61,13 @@ class Command:
         self.scope = scope                       # nested (sub)shells, outermost first
         self.words: list[list[Part]] = []
         self.stdin: Optional[list[Part]] = None
-        self.writes: list[tuple[list[Part], bool]] = []  # (path, append)
+        self.piped = False
+        self.writes: list[tuple[list[Part], bool]] = []  # (path, whether it gets exactly stdout)
 
 
-_PLAIN_RE = re.compile(r"[^\s'\"\\$`;&|()<>#]+")
+_BLANK = " \t\r\n"  # what separates words; other Unicode spaces are ordinary text
+_PLAIN_RE = re.compile(r"[^ \t\r\n'\"\\$`;&|()<>#]+")
+_HEREDOC_EXPANSION_RE = re.compile(r"\\[$`\\]|\$\([^)]*\)|\$\{[^}]*\}|\$[A-Za-z_0-9@*#?!]\w*|`[^`]*`")
 _NAME_RE = re.compile(r"\{[^{}]*\}|[A-Za-z_]\w*|[0-9@*#?!$-]")
 _ANSI_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 
@@ -64,7 +79,7 @@ class _Reader:
     def __init__(self, text: str) -> None:
         self.text, self.at = text, 0
         self.commands: list[Command] = []
-        self.heredocs: list[tuple[Command, str, bool]] = []
+        self.heredocs: list[tuple[Command, str, bool, bool]] = []
         self.scopes = 0
 
     def read(self) -> list[Command]:
@@ -89,13 +104,14 @@ class _Reader:
                 self.commands.append(done)
                 if piped:
                     command.stdin = [Part("output", [done])]
+                    command.piped = True
 
         while self.at < len(self.text):
             char = self.text[self.at]
             if char == "\n":
                 self.at += 1
                 self._heredoc_bodies()
-                if command.words:
+                if command.words or not command.piped:  # a line may end after |
                     finish()
             elif char in " \t\r":
                 self.at += 1
@@ -118,7 +134,7 @@ class _Reader:
                 self.at += 2 if self._peek("|&") else 1
                 finish(piped=True)
             elif char in "<>" or self._peek("&>"):
-                self._redirect(command, scope)
+                self._redirect(command, scope, "")
             elif char in ";&|":
                 self.at += 1
                 finish()
@@ -126,14 +142,15 @@ class _Reader:
                 word = self._word(scope)
                 if char.isdigit() and self.at < len(self.text) and self.text[self.at] in "<>" \
                         and word[0].value.isdigit():
-                    continue  # a file descriptor, as in 2>&1
+                    self._redirect(command, scope, word[0].value)  # as in 2>&1
+                    continue
                 command.words.append(word)
         if closing:
             raise ValueError("unclosed (")
         finish()
         return mine
 
-    def _redirect(self, command: Command, scope: tuple[int, ...]) -> None:
+    def _redirect(self, command: Command, scope: tuple[int, ...], descriptor: str) -> None:
         operator = re.compile(r"<<<|<<-?|&>>?|>>|>\||[<>]&|[<>]").match(self.text, self.at).group()
         if self.text[self.at + len(operator):self.at + len(operator) + 1] == "(" and operator in "<>":
             command.words.append(self._word(scope))  # <(command)
@@ -141,20 +158,24 @@ class _Reader:
         self.at += len(operator)
         while self.at < len(self.text) and self.text[self.at] in " \t":
             self.at += 1
+        start = self.at
         target = self._word(scope)
+        if operator[0] == "<" and descriptor not in ("", "0"):
+            command = Command(scope)  # not its standard input; read and ignored
         if operator in ("<<", "<<-"):
-            self.heredocs.append((command, _text(target), operator == "<<-"))
+            quoted = any(mark in self.text[start:self.at] for mark in "'\"\\")
+            self.heredocs.append((command, _text(target), operator == "<<-", quoted))
             command.stdin = []
         elif operator == "<<<":
             command.stdin = target
         elif operator == "<":
             command.stdin = [Part("file", target)]
         elif operator not in ("<&", ">&"):
-            command.writes.append((target, operator.endswith(">>")))
+            command.writes.append((target, operator in (">", ">|") and descriptor in ("", "1")))
 
     def _heredoc_bodies(self) -> None:
         waiting, self.heredocs = self.heredocs, []
-        for command, tag, strip_tabs in waiting:
+        for index, (command, tag, strip_tabs, quoted) in enumerate(waiting, start=1):
             lines = []
             while self.at < len(self.text):
                 end = self.text.find("\n", self.at)
@@ -167,8 +188,9 @@ class _Reader:
                     break
                 self.at = min(end + 1, len(self.text))
                 lines.append(line)
-            command.stdin = [Part("text", "\n".join(lines))]
-            if self._peek("\n") and command is not waiting[-1][0]:
+            body = "\n".join(lines)
+            command.stdin = [Part("text", body)] if quoted else _expanded(body)
+            if self._peek("\n") and index < len(waiting):
                 self.at += 1
 
     def _word(self, scope: tuple[int, ...]) -> list[Part]:
@@ -181,7 +203,7 @@ class _Reader:
                 self.scopes += 1
                 self._list(scope + (self.scopes,), closing=True)
                 parts.append(Part("unknown"))
-            elif char.isspace() or char in ";&|()<>":
+            elif char in _BLANK or char in ";&|()<>":
                 break
             elif char == "'":
                 end = self.text.index("'", self.at + 1)
@@ -261,6 +283,17 @@ class _Reader:
             parts.append(Part("unknown") if name else Part("text", "$"))
 
 
+def _expanded(body: str) -> list[Part]:
+    """An unquoted heredoc, in which the shell still fills in variables."""
+    parts, at = [], 0
+    for match in _HEREDOC_EXPANSION_RE.finditer(body):
+        parts.append(Part("text", body[at:match.start()]))
+        escaped = match.group().startswith("\\")
+        parts.append(Part("text", match.group()[1:]) if escaped else Part("unknown"))
+        at = match.end()
+    return [part for part in parts if part.value != ""] + [Part("text", body[at:])]
+
+
 def _text(word: list[Part]) -> str:
     """A word for matching names and options; unknown pieces show as ``$``."""
     return "".join(part.value if part.kind == "text" else "$" for part in word)
@@ -275,10 +308,12 @@ def _literal(word: list[Part]) -> str | None:
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
 _WRAPPERS = {"command", "env", "exec", "nohup", "sudo", "time", "timeout", "unitares-github", "xargs"}
-_READERS = {"cat", "git", "head", "less", "ls", "tail", "wc", "grep", "rg"}
+#: Programs that never write a file they are given by name.
+_READERS = {"cat", "cd", "diff", "echo", "file", "git", "grep", "head", "less", "ls", "printf",
+            "popd", "pushd", "rg", "stat", "tail", "test", "wc", "[", "[["}
 _API_POST_RE = re.compile(
     r"(?:^|/)(?:issues|pulls|commits)/[^/\s]+/(?:comments|reviews)$"
-    r"|(?:^|/)comments/[^/\s]+/replies$|(?:^|/)repos/[^/\s]+/[^/\s]+/issues$")
+    r"|(?:^|/)comments/[^/\s]+/replies$|(?:^|/)reviews/[^/\s]+/events$|(?:^|/)repos/[^/\s]+/[^/\s]+/issues$")
 
 _REPO = {"-R": "", "--repo": ""}
 _BODY = {**_REPO, "-b": "text", "--body": "text", "-F": "file", "--body-file": "file"}
@@ -300,16 +335,23 @@ _API = {
         "--cache", "--hostname"), "")}
 
 
-def _gh_words(command: Command) -> list[list[Part]] | None:
-    """The words after ``gh`` when this command runs it, else None."""
-    names = [_text(word) for word in command.words]
+def _program(names: list[str]) -> int:
+    """Where the program name is, after shell keywords and assignments."""
     start = 0
     while start < len(names) and (names[start] in _KEYWORDS or _ASSIGNMENT_RE.match(names[start])):
         start += 1
+    return start
+
+
+def _gh_words(command: Command) -> list[list[Part]] | None:
+    """The words after ``gh`` when this command runs it, else None."""
+    names = [_text(word) for word in command.words]
+    start = _program(names)
     for index in range(start, len(names)):
         if os.path.basename(names[index]) == "gh":
-            if index == start or os.path.basename(names[start]) in _WRAPPERS:
-                return command.words[index + 1:]
+            return command.words[index + 1:]
+        program = os.path.basename(names[index])
+        if program in _READERS or index == start and program not in _WRAPPERS:
             return None
     return None
 
@@ -334,6 +376,7 @@ def _options(words: list[list[Part]], spec: Mapping[str, str]) -> tuple[list[tup
         text = _text(word)
         index += 1
         if text == "--":
+            positional += map(_text, words[index:])
             break
         flag, used = None, 0
         if text.startswith("--"):
@@ -421,6 +464,7 @@ class _State:
     def __init__(self, cwd: str) -> None:
         self.cwd: dict[tuple[int, ...], str | None] = {(): cwd}
         self.files: dict[str, str | None] = {}  # None: changed in a way not known
+        self.programs: list[str] = []  # what the programs run so far were told
 
     def directory(self, scope: tuple[int, ...]) -> str | None:
         while scope not in self.cwd:
@@ -436,68 +480,79 @@ class _State:
             return None
         return os.path.normpath(os.path.join(base or "/", name))
 
-    def content(self, parts: list[Part], scope: tuple[int, ...]) -> tuple[str, bool]:
-        """(the text known now, whether its start is known)."""
-        out, starts_known = "", True
+    def content(self, parts: list[Part], scope: tuple[int, ...]) -> str:
+        """The text as far as it is known now, with UNKNOWN for the rest."""
+        out = []
         for part in parts:
-            piece, known = part.value, True
+            piece = part.value
             if part.kind == "unknown":
-                piece, known = "", False
+                piece = UNKNOWN
             elif part.kind == "file":
                 path = self.path(part.value, scope)
-                piece = None if path is None else self.files[path] if path in self.files else _read(path)
-                piece, known = piece or "", piece is not None
+                piece = None if path is None else self._file(path)
             elif part.kind == "output":
-                piece, known = self.output(part.value)
-            if not out.strip() and not known:
-                starts_known = False
-            out += piece
-        return out, starts_known
+                piece = self.output(part.value)
+            out.append(UNKNOWN if piece is None else piece)
+        return "".join(out)
 
-    def output(self, commands: list[Command]) -> tuple[str, bool]:
+    def _file(self, path: str) -> str | None:
+        if path in self.files:
+            return self.files[path]
+        if any(os.path.basename(path) in told for told in self.programs):
+            return None
+        return _read(path)
+
+    def output(self, commands: list[Command]) -> str:
         """What ``cat`` or ``$(< file)`` prints; any other program is unknown."""
         if len(commands) != 1:
-            return "", False
+            return UNKNOWN
         command = commands[0]
         names = [_text(word) for word in command.words]
-        if not names and command.stdin:
-            return self.content(command.stdin, command.scope)
-        if names[:1] != ["cat"] or command.writes or any(name.startswith("-") for name in names[1:]):
-            return "", False
-        if len(names) == 1:
+        if any(gets_stdout for _, gets_stdout in command.writes):
+            return UNKNOWN
+        if not names or names == ["cat"]:
             return self.content(command.stdin or [Part("unknown")], command.scope)
+        if names[0] != "cat" or any(name.startswith("-") for name in names):
+            return UNKNOWN
         return self.content([Part("file", word) for word in command.words[1:]], command.scope)
 
     def after(self, command: Command) -> None:
         """Record what running this command changes."""
         names = [_text(word) for word in command.words]
-        if names[:1] == ["cd"]:
-            target = command.words[1] if len(names) == 2 else [Part("unknown")]
-            self.cwd[command.scope] = self.path(target, command.scope)
-        for word, append in command.writes:
+        start = _program(names)
+        if names[start:start + 1] in (["cd"], ["pushd"], ["popd"]):
+            plain = names[start] != "popd" and len(names) == start + 2 and names[-1][:1] not in ("-", "+")
+            self.cwd[command.scope] = self.path(command.words[-1], command.scope) if plain else None
+        if start < len(names) and os.path.basename(names[start]) not in _READERS and _gh_words(command) is None:
+            # sed -i, tee, a script, python3 - <<PY: may write any file it names.
+            told = [*names[start + 1:], *(part.value for part in command.stdin or [] if part.kind == "text")]
+            self.programs += told
+            for path in self.files:
+                if any(os.path.basename(path) in text for text in told):
+                    self.files[path] = None
+        for word, gets_stdout in command.writes:
             path = self.path(word, command.scope)
             if path is not None:
-                quiet = Command(command.scope)
-                quiet.words, quiet.stdin = command.words, command.stdin
-                text, known = self.output([quiet])
-                self.files[path] = text if known and not append else None
-        if names and os.path.basename(names[0]) not in _READERS and _gh_words(command) is None:
-            for word in command.words[1:]:  # sed -i, tee, a script: may edit it
-                path = self.path(word, command.scope)
-                if path is not None and path not in self.files:
-                    self.files[path] = None
+                written = command.stdin if names == ["cat"] and gets_stdout else None
+                literal = written and all(part.kind == "text" for part in written)
+                self.files[path] = _text(written) if literal else None
 
     def is_unlabelled(self, post: _Post, scope: tuple[int, ...]) -> bool:
-        text, starts_known = self.content(post.body, scope)
-        if post.is_json:
-            if not starts_known:
-                return False
-            try:
-                body = json.loads(text)["body"]
-            except (ValueError, KeyError, TypeError):
-                return False
-            text = body if isinstance(body, str) else ""
-        return bool(starts_known and text.strip() and not LABEL_RE.search(text))
+        text = self.content(post.body, scope)
+        if not post.is_json:
+            return is_unlabelled(text)
+        try:
+            request = json.loads(text)  # UNKNOWN is not valid JSON: allowed
+        except ValueError:
+            return False
+        if not isinstance(request, dict):
+            return False
+        # One label covers a review: its inline comments are shown with it.
+        comments = request.get("comments")
+        texts = [request, *(comments if isinstance(comments, list) else [])]
+        texts = [item.get("body") for item in texts if isinstance(item, dict)]
+        texts = [body for body in texts if isinstance(body, str) and body.strip()]
+        return bool(texts) and all(map(is_unlabelled, texts))
 
 
 def _read(path: str) -> str | None:
@@ -540,24 +595,14 @@ def evaluate(payload: Mapping[str, Any] | None, *, cwd: str, env: Mapping[str, s
         commands = _Reader(text).read()
     except (ValueError, RecursionError):
         return ALLOW, ""
-    heredoc_text = [part.value for command in commands for part in command.stdin or [] if part.kind == "text"]
+    if not any(map(_posts, commands)):
+        return ALLOW, ""
     state = _State(cwd)
     for command in commands:
-        for post in _posts(command):
-            if state.is_unlabelled(post, command.scope) and not _may_be_written(post, heredoc_text, state):
-                return BLOCK, refusal_text(host)
+        if any(state.is_unlabelled(post, command.scope) for post in _posts(command)):
+            return BLOCK, refusal_text(host)
         state.after(command)
     return ALLOW, ""
-
-
-def _may_be_written(post: _Post, heredocs: list[str], state: _State) -> bool:
-    """A program fed by a heredoc (``python3 - <<PY``) may write the body file."""
-    for part in post.body:
-        name = _literal(part.value) if part.kind == "file" else None
-        if name and not any(path.endswith(os.path.basename(name)) for path in state.files):
-            if any(os.path.basename(name) in text for text in heredocs):
-                return True
-    return False
 
 
 def main(argv: Iterable[str] | None = None, stdin_text: str | None = None) -> int:

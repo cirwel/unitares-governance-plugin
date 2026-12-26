@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import time
@@ -41,6 +42,11 @@ def _run(command, cwd="/nonexistent", env=ON):
     "gh pr comment 5 -F - <<EOF\n{}\nEOF\necho done",
     "cat <<'EOF' | gh pr comment 5 -F -\n{}\nEOF",
     "gh pr comment 5 -F - <<< '{}'",
+    "gh pr comment 5 -F - 3</dev/null <<'EOF'\n{}\nEOF",
+    "cat 2>/dev/null <<'EOF' |\n{}\nEOF\n  gh pr comment 5 -F -",
+    "gh pr comment 5 -F - <<'A' 3<<'B'\n{}\nA\nother\nB",
+    "timeout 30 gh pr comment 5 -b '{}'",
+    "gh api -f body='{}' -- repos/o/r/issues/5/comments",
     "gh pr comment 5 --body $'{}\\n\\nIt\\'s fine'",
     "gh pr review 5 -rb '{}'",
     "gh --repo=o/r pr comment 5 -b '{}'",
@@ -88,6 +94,12 @@ def test_unlabelled_post_is_refused_and_labelled_one_allowed(command):
     "gh api -X GET repos/o/r/issues/5/comments -f body=hi",
     "gh pr close 5 --delete-branch",
     "echo $((1<<2)) && ls",
+    "gh pr comment 5 -F - <<EOF\n$BODY\nEOF",
+    "gh pr comment 5 -b \"Looks good\n\n$FOOTER\"",
+    "gh api repos/o/r/issues/5/comments --input - <<< \"{\\\"body\\\": \\\"$TEXT\\\"}\"",
+    "time echo gh pr comment 5 -b hi",
+    "gh pr comment 5 -b \"> Posted by Claude Code (AI agent) on behalf of @$LOGIN\n\nhi\"",
+    "gh pr comment 5 -F - <<EOF\n> Posted by Claude Code (AI agent) on behalf of @${LOGIN}\n\nhi\nEOF",
 ])
 def test_everything_else_is_allowed(command):
     assert _run(command) == guard.ALLOW
@@ -150,9 +162,71 @@ def test_a_file_the_command_may_have_changed_is_not_judged(tmp_path, edit):
     assert _run(edit + "gh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
 
 
-def test_reading_the_file_first_does_not_hide_it(tmp_path):
+@pytest.mark.parametrize("before", ["cat b.md", "test -s b.md", "if [ -s b.md ]; then echo b.md; fi"])
+def test_reading_the_file_first_does_not_hide_it(tmp_path, before):
     (tmp_path / "b.md").write_text("hi")
-    assert _run("cat b.md && gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+    assert _run(before + " && gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+
+
+def test_only_what_runs_before_the_post_can_have_changed_its_file(tmp_path):
+    (tmp_path / "b.md").write_text("hi")
+    later = "\npython3 - <<'PY'\nprint('b.md')\nPY"
+    assert _run("gh pr comment 5 -F b.md" + later, tmp_path) == guard.BLOCK
+    write = "cat > b.md <<'EOF'\nhi\nEOF\n"
+    assert _run(write + "gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+    assert _run(write + "./render b.md\ngh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
+
+
+def test_an_empty_redirect_line_is_its_own_command(tmp_path):
+    (tmp_path / "b.md").write_text("hi")
+    assert _run("> b.md\ngh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
+    assert _run("> other.md\ngh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+
+
+def test_files_are_read_only_for_a_post(tmp_path, monkeypatch):
+    read = []
+    monkeypatch.setattr(guard, "_read", lambda path: read.append(Path(path).name) or "hi")
+    _run("cat secret.txt > copy.txt && gh pr view 5", tmp_path)
+    _run("cat secret.txt > copy.txt && gh pr comment 5 -F note.md", tmp_path)
+    assert read == ["note.md"]
+
+
+@pytest.mark.parametrize("body,expected", [
+    (LABEL + "\n\nhi", guard.ALLOW),
+    ("hi\n\n<sub>Posted by Codex (AI agent) on behalf of @octocat</sub>\n", guard.ALLOW),
+    ("\U0001f916 *Posted by a bot on behalf of [@octocat](https://github.com/octocat)*\n\nhi", guard.ALLOW),
+    ("<!-- " + LABEL + " -->\nhi", guard.BLOCK),
+    ("Use this line:\n\n" + LABEL + "\n\nas the label", guard.BLOCK),
+    ("The note was posted by an agent on behalf of @octocat", guard.BLOCK),
+    ("Posted by Mallory on behalf of @octocat\n\nhi", guard.BLOCK),
+])
+def test_the_label_has_to_be_visible_and_name_an_agent(tmp_path, body, expected):
+    (tmp_path / "b.md").write_text(body)
+    assert _run("gh pr comment 5 -F b.md", tmp_path) == expected
+
+
+def test_inline_review_comments_are_covered_by_one_label(tmp_path):
+    def review(**fields):
+        (tmp_path / "r.json").write_text(json.dumps({"event": "COMMENT", **fields}))
+        return _run("gh api repos/o/r/pulls/5/reviews --input r.json", tmp_path)
+    inline = [{"path": "a.py", "line": 1, "body": "hi"}]
+    assert review(comments=inline) == guard.BLOCK
+    assert review(comments=inline, body=LABEL) == guard.ALLOW
+    assert _run("gh api repos/o/r/pulls/5/reviews/9/events -f event=COMMENT -f body=hi") == guard.BLOCK
+
+
+@pytest.mark.parametrize("odd", ["\u00a0", "\u2003", "\x0b", "\x0c", "\x00", "\u2028"])
+def test_unusual_characters_do_not_stall_the_reader(odd):
+    assert _run(f"echo a{odd}b {odd} && gh pr comment 5 -b hi") == guard.BLOCK
+
+
+def test_random_input_always_finishes():
+    pick = random.Random(7)
+    pieces = list("'\"\\$`;&|()<>#{}\n\t -=ab1") + ["<<EOF\n", "EOF\n", "$(", "<(", "gh pr comment 5 -b ", "\u00a0"]
+    started = time.monotonic()
+    for _ in range(3000):
+        _run("".join(pick.choices(pieces, k=40)))
+    assert time.monotonic() - started < 10
 
 
 def test_directory_changes_are_followed(tmp_path):
@@ -161,7 +235,10 @@ def test_directory_changes_are_followed(tmp_path):
     (tmp_path / "b.md").write_text(LABEL)
     assert _run("gh pr view 5 && cd sub && gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
     assert _run("(cd sub && ls); gh pr comment 5 -F b.md", tmp_path) == guard.ALLOW
-    assert _run('cd "$DIR" && gh pr comment 5 -F b.md', tmp_path / "sub") == guard.ALLOW
+    for enter in ("{ cd sub; ", "pushd sub && ", "if cd sub; then "):
+        assert _run(enter + "gh pr comment 5 -F b.md", tmp_path) == guard.BLOCK
+    for unsure in ('cd "$DIR"', "cd -", "popd", "cd"):
+        assert _run(unsure + " && gh pr comment 5 -F b.md", tmp_path / "sub") == guard.ALLOW
 
 
 @pytest.mark.parametrize("body", ["`run()` fails", "```\ncode\n```", "$5 off", "Costs $5"])
@@ -203,7 +280,7 @@ def test_hook_refuses_only_when_switched_on():
     assert refused.returncode == 2
     assert "on behalf of @LOGIN" in refused.stderr
     assert _hook("gh pr comment 5 -b hi").returncode == 0
-    assert _hook("gh pr comment 5 -b hi", UNITARES_POST_LABEL="True").returncode == 2
+    assert _hook("gh pr comment 5 -b hi", UNITARES_POST_LABEL=" True").returncode == 2
     assert _hook("ls", **ON).returncode == 0
     # A command that also mentions a push still reaches this check.
     assert _hook("gh pr comment 5 -b 'please push'", **ON).returncode == 2
