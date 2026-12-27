@@ -1066,7 +1066,7 @@ class IdentitySidecar:
             if weak_assur and(not creates_new):
              if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):decision='refused_weak_assurance';return None
             eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else'')
-            if not eff_sid and not prev_csid:
+            if not eff_sid and(not prev_csid or creates_new):
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"

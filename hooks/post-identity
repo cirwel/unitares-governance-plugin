@@ -70,25 +70,29 @@ fi
 # generation under this exact tool ID; the cache helper consumes it as a CAS.
 # Extract TOOL_USE_ID first via stdin (never argv) so the EXIT trap is armed
 # even if the main extraction step fails unexpectedly.
-TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
-import json
-import sys
-
+SNAP_PRE=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+import json,os,sys
+sys.path.insert(0,os.path.realpath(sys.argv[1]))
+raw=sys.stdin.read()
+try:payload=json.loads(raw or"{}")
+except Exception:payload={}
+if not isinstance(payload,dict):payload={}
+print(str(payload.get("tool_use_id")or payload.get("tool_call_id")or"").strip())
 try:
-    payload = json.loads(sys.stdin.read() or "{}")
-except Exception:
-    payload = {}
-if not isinstance(payload, dict):
-    payload = {}
-print(str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip())
+ from _slot_from_stdin import slot_from_payload;print(str(slot_from_payload(raw)or"").strip())
+except Exception:print("")
 PY
-)" 2>/dev/null || true)
+)" "${PLUGIN_ROOT}/scripts" 2>/dev/null || true)
+TOOL_USE_ID="${SNAP_PRE%%$'\n'*}"
+SNAP_SLOT="${SNAP_PRE#*$'\n'}"; [[ "${SNAP_PRE}" != *$'\n'* ]] && SNAP_SLOT=""
 
 _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
   [[ -d "${PWD}/.unitares/session-snapshots" || -d "${HOME}/.unitares/session-snapshots" ]] || return 0
+  local _ds_slot="${SLOT:-${SNAP_SLOT:-}}"
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
+    ${_ds_slot:+--slot="${_ds_slot}"} \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 }
 if [[ -n "${TOOL_USE_ID}" ]]; then
@@ -470,6 +474,7 @@ if _existing.get('prior_process')is not True and bool(_cached_uuid)and bool(_cac
  except Exception:_slot_idle_post=False
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
 _has_server_rejected_reason=(_existing.get("prior_process")is True and _prior_reason=="server_rejected")
+_slot_marked_idle=(_existing.get("prior_process")is True and _prior_reason=="idle")
 _current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
 _slot_is_server_rejected = (
     _existing.get("prior_process") is True
@@ -533,7 +538,7 @@ if suffix in ("identity", "bind_session"):
         and not _host_subagent_event
         and suffix=="identity"
         and(_identity_status=="created"or _positive_mint)
-        and((_slot_is_server_rejected and not str((_effective_input or{}).get("parent_agent_id")or"").strip())if _has_server_rejected_reason else(_existing.get("prior_process")is True or _slot_idle_post))
+        and((_slot_is_server_rejected and not str((_effective_input or{}).get("parent_agent_id")or"").strip())if _has_server_rejected_reason else(_existing.get("prior_process")is True or _slot_idle_post or not _cached_csid))
     )
     if (
         _cached_uuid
@@ -555,7 +560,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _idle_unmarked_replacement=(
         not _pre_readonly_subagent
         and not _has_server_rejected_reason
-        and _slot_idle_post
+        and(_slot_idle_post or _slot_marked_idle or not _cached_csid)
         and _positive_mint
         and _spawn_reason!="subagent"
         and not _host_subagent_event
@@ -713,6 +718,7 @@ except Exception:_skip('subagent_proof_check_failed')
 
 if suffix=='bind_session'and(not _cached_uuid)and(not _resolved_csid):_skip('bind_session_empty_slot_unverified')
 if _cached_uuid and str(uuid_val)!=_cached_uuid and(not _resolved_csid):_skip('replacement_mint_missing_csid')
+if _creates_new_identity and(not _resolved_csid):_skip('fresh_mint_missing_csid')
 
 _was_server_rejected = (
     _slot_is_server_rejected
@@ -823,7 +829,9 @@ elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
 _eff_cs=_resolved_csid or(_cached_csid if str(uuid_val)==_cached_uuid else"")
 if suffix=="identity"and(_identity_status=="created"or _positive_mint):_sm=resp.get("state_summary")if isinstance(resp.get("state_summary"),dict)else{};_csm=canonical.get("state_summary")if isinstance(canonical.get("state_summary"),dict)else{};payload.update(prior_process=False,onboard_origin=str(_sm.get("onboard_origin")or _csm.get("onboard_origin")or _response_field("onboard_origin")or"agent"),onboard_origin_basis=str(_sm.get("onboard_origin_basis")or _csm.get("onboard_origin_basis")or _response_field("onboard_origin_basis")or""))
 if _refresh_binding.endswith("\t")and _eff_cs:_refresh_binding=f"{uuid_val}\t{_eff_cs}"
-if _slot_idle_post and not _refresh_binding and _eff_cs and(payload.get("prior_process")is False or(str(uuid_val)==_cached_uuid and(bool((not _assurance_explicitly_weak)and(resp.get("bound")is True or canonical.get("bound")is True)and not bool(resp.get("rebind_refused")or canonical.get("rebind_refused")))if suffix=="bind_session"else _server_proven_identity))):_refresh_binding=f"{uuid_val}\t{_eff_cs}"
+_idle_same_u_proven=bool(str(uuid_val)==_cached_uuid and(bool((not _assurance_explicitly_weak)and(resp.get("bound")is True or canonical.get("bound")is True)and not bool(resp.get("rebind_refused")or canonical.get("rebind_refused")))if suffix=="bind_session"else _server_proven_identity))
+if _slot_marked_idle and _idle_same_u_proven and _eff_cs:payload["prior_process"]=False
+if(_slot_idle_post or _slot_marked_idle)and not _refresh_binding and _eff_cs and(payload.get("prior_process")is False or _idle_same_u_proven):_refresh_binding=f"{uuid_val}\t{_eff_cs}"
 
 # Only wipe rejection metadata when `prior_process` transitions to False;
 # never erase `rejected_*` while leaving `prior_process: True`.

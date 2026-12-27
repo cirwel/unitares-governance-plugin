@@ -768,9 +768,12 @@ def _discard_session_snapshot_file(
     *,
     event_id: str,
     generation: int | None = None,
+    slot: str | None = None,
 ) -> bool:
     snapshot = _read_json(path)
     if snapshot.get("event_id") != event_id:
+        return False
+    if slot and _slot_suffix(str(snapshot.get("slot") or "")) != _slot_suffix(slot):
         return False
     if generation is not None and snapshot.get("generation") != generation:
         return False
@@ -781,9 +784,10 @@ def _discard_session_snapshot_file(
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
  snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
  if not snap_id or not clean_raw_slot or(not safe_slot):return False
- ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
+ ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path);slot_matched=bool(snapshot.get('schema_version')==1 and snapshot.get('event_id')==snap_id and _slot_suffix(str(snapshot.get('slot')or''))==safe_slot)
+ if not slot_matched:return False
  try:
-  if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or''))!=safe_slot or(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
+  if(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
   exp_owner=str(snapshot.get('owner_uuid')or'').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
   def _commit_proof(current:dict[str,Any])->bool:
    is_inact=bool(current.get(K_PPROC)is True);drv_c=''if is_inact else str(current.get(K_CSID)or'').strip();drv_u=''if is_inact else str(current.get('uuid')or'').strip()
@@ -831,6 +835,7 @@ def cmd_discard_session_snapshot(args: argparse.Namespace) -> int:
     _discard_session_snapshot_file(
         _session_snapshot_path(workspace, args.event_id),
         event_id=args.event_id,
+        slot=getattr(args, "slot", None) or None,
     )
     return 0
 
@@ -1146,6 +1151,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Discard one identity-call generation snapshot",
     )
     p_discard_session_snapshot.add_argument("--workspace")
+    p_discard_session_snapshot.add_argument("--slot", default="")
     p_discard_session_snapshot.add_argument("--event-id", required=True)
     p_discard_session_snapshot.set_defaults(func=cmd_discard_session_snapshot)
 

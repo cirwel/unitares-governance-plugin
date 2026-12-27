@@ -400,9 +400,10 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
     With ``idle_is_inherited``, a binding idle past the server's session
     lifetime is treated like one marked ``prior_process``: an earlier process
     whose resume the host did not report (``binding_activity.py``). Only the
-    force_new guard uses it. A mint through start_session or onboard always
-    replaces the cache; a bare identity() over an unmarked binding is
-    discarded by post-identity, so that guard keeps refusing.
+    force_new guard uses it. A mint through start_session or onboard replaces
+    the cache; bare identity() stays refused over an unmarked binding with
+    idle-aware guidance, while post-identity caches an identity() creation
+    if one reaches the server over an idle or prior_process slot.
     """
     try:
         from _session_lookup import (
@@ -491,10 +492,17 @@ def _is_unbound_safe_read(target,args):
 def _idle_proofless_deny_msg(target,uuid):return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
 def _idle_unmarked_slot_uuid(raw):
  try:
-  from _session_lookup import _extract_slot,load_usable_session_for_hook,resolve_proof_session_file;from binding_activity import is_idle;sess=load_usable_session_for_hook(Path.cwd(),raw)or{};u,c=str(sess.get('uuid')or'').strip(),str(sess.get(K_CSID)or'').strip()
+  from _session_lookup import _extract_slot,load_authoritative_session_for_hook,load_usable_session_for_hook,resolve_proof_session_file;from binding_activity import is_idle;auth=load_authoritative_session_for_hook(Path.cwd(),raw)or{};au,ac=str(auth.get('uuid')or'').strip(),str(auth.get(K_CSID)or'').strip()
+  if au and ac and auth.get(K_PPROC)is True and str(auth.get(K_PPRSN)or'').strip()=='idle':return au
+  sess=load_usable_session_for_hook(Path.cwd(),raw)or{};u,c=str(sess.get('uuid')or'').strip(),str(sess.get(K_CSID)or'').strip()
   if not u or not c or sess.get(K_PPROC)is True:return''
   sl=_extract_slot(raw);pp=resolve_proof_session_file(sl)if sl else None;return u if(pp is not None and is_idle(pp,sl,u,c))else''
  except Exception:return''
+def _has_caller_identity_proof(target,args):
+ fl=_flatten_proof_input(args)if isinstance(args,dict)else None
+ if not isinstance(fl,dict):return False
+ pfs=(K_CSID,'continuity_token','agent_uuid')if(target in _AGENT_ID_FILTER_OR_TARGET_TOOLS or(target=='knowledge'and str(fl.get('action')or'').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS))else PROOF_FIELDS
+ return any((fl.get(f)is not None and(not(isinstance(fl.get(f),str)and not fl.get(f).strip()))for f in pfs))
 def _identity_call_mints_without_proof(tool_input):
  eff=_flatten_proof_input(tool_input)
  if eff is None:return True
@@ -555,6 +563,8 @@ def _proofless_identity_reason(
     csid = str(sess.get("client_session_id") or "").strip()
     if not uuid or not csid:
         return ""
+    if binding is None and _idle_unmarked_slot_uuid(raw):
+        return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id="{csid}", resume=true), or start a new governed session with start_session(force_new=true).'
     return (
         f"This process is already bound to governance as agent_uuid {uuid}. "
         "Bare identity() has no read-only meaning: the server treats it as "
@@ -1980,7 +1990,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
          gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex'or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get(K_PAID)or'').strip());gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
          if gw_mismatch:return _deny_output(gw_mismatch)
          if not is_sub_evt and gw_target_c in IDENTITY_ASSERT_SUFFIXES and isinstance(gw_fwd_c,dict)and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(_gw_rej_id:=_agy_rejected_slot_identity_mint_reason(gw_fwd_c,raw)):return _deny_output(_gw_rej_id)
-        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_fwd_c))and not(isinstance(gw_fwd_c,dict)and _flatten_proof_input(gw_fwd_c)is not None and _has_flattened_proof_field(gw_fwd_c)):
+        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_fwd_c))and(not _has_caller_identity_proof(gw_target_c,gw_fwd_c)):
          if(_idl_u:=_idle_unmarked_slot_uuid(raw)):return _deny_output(_idle_proofless_deny_msg(gw_target_c,_idl_u))
         if not _gateway_target_injectable(tool_input):
          if host=="claude":
@@ -2043,7 +2053,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             return None
         return _hook_output(updated, host)
 
-    if not is_sub_evt and suffix not in GATEWAY_SUFFIXES and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(not _is_unbound_safe_read(suffix,tool_input))and not(_flatten_proof_input(tool_input)is not None and _has_flattened_proof_field(tool_input)):
+    if not is_sub_evt and suffix not in GATEWAY_SUFFIXES and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(not _is_unbound_safe_read(suffix,tool_input))and(not _has_caller_identity_proof(suffix,tool_input)):
      if(_idl_u2:=_idle_unmarked_slot_uuid(raw)):return _deny_output(_idle_proofless_deny_msg(suffix,_idl_u2))
     if host=="codex"and suffix not in CODEX_REWRITE_SUFFIXES:return None
     # Tag normalization runs independently of identity injection: it applies

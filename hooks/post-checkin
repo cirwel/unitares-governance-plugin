@@ -162,7 +162,7 @@ def explicit_success(value, depth=0):
         return True if True in verdicts else None
     if not isinstance(value, dict):
         return None
-    if value.get("isError")is True or value.get("is_error")is True or"Err"in value or value.get("refused")is True or value.get("archived")is True or value.get("error")not in(None,False,"")or bool(str(value.get("error_code")or"").strip())or str(value.get("identity_status")or"").strip().lower()in("unbound","archived")or str(value.get("status")or"").strip().lower()in("error","failed","refused","rejected"):
+    if value.get("isError")is True or value.get("is_error")is True or"Err"in value or value.get("refused")is True or value.get("archived")is True or value.get("resume_failed")is True or value.get("rebind_refused")is True or bool(value.get("unbound_reason"))or value.get("error")not in(None,False,"")or bool(str(value.get("error_code")or"").strip())or str(value.get("identity_status")or"").strip().lower()in("unbound","archived")or str(value.get("status")or"").strip().lower()in("error","failed","refused","rejected")or str(value.get("status")or"").strip().lower().endswith("unbound")or(isinstance(value.get("state_summary"),dict)and str(value["state_summary"].get("status")or"").strip().lower().endswith("unbound")):
         return False
     current = value.get("success")
     if current is False:
