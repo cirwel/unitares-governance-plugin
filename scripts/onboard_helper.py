@@ -377,22 +377,29 @@ def unwrap_tool_response(raw: dict) -> dict:
                             cands.append(dec)
                         elif "{" in s or not cands: return {}
         if not cands: return {}
-    base_d = cands[0] if cands else result;env_d = [raw] if result is raw else [raw, result];all_d: list[dict[str, Any]] = [];id_layers: list[dict[str, Any]] = []
-    for layer in (*env_d, *cands):
-        rg = layer.get("raw_governance")
+    base_d = cands[0] if cands else result;env_d = [raw] if result is raw else [raw, result];all_d: list[dict[str, Any]] = [];id_layers: list[dict[str, Any]] = [];cand_groups: list[list[dict[str, Any]]] = [];env_id_layers: list[dict[str, Any]] = []
+    for idx_l, layer in enumerate((*env_d, *cands)):
+        is_cand_l = idx_l >= len(env_d);rg = layer.get("raw_governance")
         if rg is not None and not isinstance(rg, dict): return {}
         bi = layer.get("bound_identity");rbi = rg.get("bound_identity") if isinstance(rg, dict) else None
         if (bi is not None and not isinstance(bi, dict)) or (rbi is not None and not isinstance(rbi, dict)): return {}
-        all_d.append(layer);id_layers.append(layer)
-        if isinstance(bi, dict): id_layers.append(bi)
+        grp = [layer];all_d.append(layer);id_layers.append(layer)
+        if isinstance(bi, dict): id_layers.append(bi);grp.append(bi)
         if isinstance(rg, dict):
-            all_d.append(rg);id_layers.append(rg)
-            if isinstance(rbi, dict): id_layers.append(rbi)
+            all_d.append(rg);id_layers.append(rg);grp.append(rg)
+            if isinstance(rbi, dict): id_layers.append(rbi);grp.append(rbi)
+        if is_cand_l: cand_groups.append(grp)
+        elif layer not in cands: env_id_layers.extend(grp)
     for id_d in id_layers:
         for id_k in ("uuid", "agent_uuid", "client_session_id"):
             if id_k in id_d and id_d[id_k] is not None and not isinstance(id_d[id_k], str): return {}
     u_set = {v.strip() for id_d in id_layers for v in (id_d.get("uuid"), id_d.get("agent_uuid")) if isinstance(v, str) and v.strip()};c_set = {v.strip() for id_d in id_layers for v in (id_d.get("client_session_id"),) if isinstance(v, str) and v.strip()}
     if len(u_set) > 1 or len(c_set) > 1: return {}
+    if cand_groups:
+        rep_u = {tuple(sorted({v.strip() for g_d in grp for v in (g_d.get("uuid"), g_d.get("agent_uuid")) if isinstance(v, str) and v.strip()})) for grp in cand_groups};rep_c = {tuple(sorted({v.strip() for g_d in grp for v in (g_d.get("client_session_id"),) if isinstance(v, str) and v.strip()})) for grp in cand_groups}
+        if len(rep_u) > 1 or len(rep_c) > 1: return {}
+        env_u = {v.strip() for g_d in env_id_layers for v in (g_d.get("uuid"), g_d.get("agent_uuid")) if isinstance(v, str) and v.strip()};env_c = {v.strip() for g_d in env_id_layers for v in (g_d.get("client_session_id"),) if isinstance(v, str) and v.strip()}
+        if (env_u and not any(rep_u)) or (env_c and not any(rep_c)): return {}
     for d in all_d:
         if _tool_layer_failed(d): return {**base_d, **d, "success": False}
     return base_d
@@ -508,18 +515,17 @@ def run_onboard(
     """
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
-    raw_req_candidate=(raw_host_session_id or host_session_id or "").strip()
+    raw_req_candidate=(raw_host_session_id or host_session_id or "").strip();has_hook_harness=bool((host_harness or "").strip());raw_slot_str=(slot or "").strip()
     try:
-        from _slot_from_stdin import canonical_vendor_owner_id as _canon_owner_id;clean_req_hsid=_canon_owner_id(raw_req_candidate)
+        from _slot_from_stdin import canonical_vendor_owner_id as _canon_owner_id,slot_key_for_vendor_id as _slot_key_vid;clean_req_hsid=_canon_owner_id(raw_req_candidate);standalone_hsid=_canon_owner_id(raw_slot_str)if(not has_hook_harness and not clean_req_hsid and raw_host_session_id is None and raw_slot_str)else ''
+        if not has_hook_harness and raw_slot_str and len(raw_slot_str)>256: slot=_slot_key_vid(raw_slot_str,sanitize=False)or slot
     except Exception:
-        clean_req_hsid='' if(len(raw_req_candidate)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_req_candidate)))else raw_req_candidate
-    has_hook_harness=bool((host_harness or "").strip())
+        clean_req_hsid='' if(len(raw_req_candidate)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_req_candidate)))else raw_req_candidate;standalone_hsid='' if(not raw_slot_str or has_hook_harness or clean_req_hsid or raw_host_session_id is not None or len(raw_slot_str)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_slot_str)))else raw_slot_str
 
     def _is_active_slot_collision(cur_cache:Any)->str:
         if not isinstance(cur_cache,dict): return ''
         if cur_cache.get('prior_process')is True or not str(cur_cache.get('uuid')or '').strip()or(not str(cur_cache.get('client_session_id')or '').strip()): return ''
-        cur_hsid=str(cur_cache.get('host_session_id')or '').strip();cur_slot=str(cur_cache.get('slot')or '').strip();req_slot=(slot or '').strip();is_agy_harness=(host_harness or '').strip().casefold()in('antigravity','agy')
-        is_codex_fallback_slot=bool(re.fullmatch('codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}',cur_slot));agy_pending_notice_ok=False
+        cur_hsid=str(cur_cache.get('host_session_id')or '').strip();cur_slot=str(cur_cache.get('slot')or '').strip();req_slot=(slot or '').strip();is_agy_harness=(host_harness or '').strip().casefold()in('antigravity','agy');is_codex_fallback_slot=bool(re.fullmatch('codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}',cur_slot));agy_pending_notice_ok=False
         if is_agy_harness and clean_req_hsid and cur_slot:
             try:
                 from _session_lookup import _has_matching_agy_pending_notice;agy_pending_notice_ok=bool(_has_matching_agy_pending_notice(clean_req_hsid,cur_slot,str(cur_cache.get('uuid')or '').strip()))
@@ -530,8 +536,7 @@ def run_onboard(
                 if cur_hsid==clean_req_hsid: return ''
             elif not(has_hook_harness and(not force_new))and req_slot==cur_hsid: return ''
             owner_id=cur_hsid
-        elif cur_slot and(not agy_pending_notice_ok)and(not req_slot or _slot_filename(cur_slot)==_slot_filename(req_slot))and(clean_req_hsid and cur_slot!=clean_req_hsid or(has_hook_harness and(not is_codex_fallback_slot)and('_' in cur_slot or len(cur_slot)>=64))or(not clean_req_hsid and(not is_codex_fallback_slot)and has_hook_harness and(not force_new))or(req_slot and cur_slot!=req_slot)):
-            owner_id=cur_slot
+        elif cur_slot and(not agy_pending_notice_ok)and(not req_slot or _slot_filename(cur_slot)==_slot_filename(req_slot))and(clean_req_hsid and cur_slot!=clean_req_hsid or(has_hook_harness and(not is_codex_fallback_slot)and('_' in cur_slot or len(cur_slot)>=64))or(not clean_req_hsid and(not is_codex_fallback_slot)and has_hook_harness and(not force_new))or(req_slot and cur_slot!=req_slot)): owner_id=cur_slot
         else: return ''
         check_slot=cur_slot or req_slot
         if check_slot:
@@ -636,8 +641,8 @@ def run_onboard(
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
     }
-    now_iso=datetime.now(timezone.utc).isoformat();new_cache["cache_bound_at"]=now_iso
-    if clean_req_hsid: new_cache["host_session_id"]=clean_req_hsid
+    now_iso=datetime.now(timezone.utc).isoformat();new_cache["cache_bound_at"]=now_iso;eff_cache_hsid=clean_req_hsid or standalone_hsid
+    if eff_cache_hsid: new_cache["host_session_id"]=eff_cache_hsid
     if parsed.get('is_new')is not False and effective_origin not in{HARNESS_BACKSTOP_ORIGIN,ORCHESTRATED_RESUME_ORIGIN}: new_cache['bound_at']=now_iso
     if origin_str:
         # Cache only what the server reports, not what this helper requested.
@@ -688,8 +693,7 @@ def run_onboard(
         sup_hsid=str(new_cache.get('host_session_id')or '').strip();sup_slot=str(new_cache.get('slot')or '').strip();req_slot_s=(slot or '').strip()
         if clean_req_hsid: lossless_req='_' not in clean_req_hsid and len(clean_req_hsid)<64 and(not req_slot_s or req_slot_s==clean_req_hsid);same_owner=sup_hsid==clean_req_hsid if sup_hsid else(lossless_req and(not sup_slot or sup_slot==clean_req_hsid))
         else:
-            lossless_slot=not req_slot_s or('_' not in req_slot_s and len(req_slot_s)<64)
-            same_owner=(not sup_hsid or(sup_hsid==req_slot_s and(not has_hook_harness or lossless_slot)))and(not sup_slot or not req_slot_s or sup_slot==req_slot_s)and(not has_hook_harness or req_is_codex_fallback or(lossless_slot and(not sup_slot or('_' not in sup_slot and len(sup_slot)<64))))
+            lossless_slot=not req_slot_s or('_' not in req_slot_s and len(req_slot_s)<64);same_owner=(not sup_hsid or(sup_hsid==req_slot_s and(not has_hook_harness or lossless_slot)))and(not sup_slot or not req_slot_s or sup_slot==req_slot_s)and(not has_hook_harness or req_is_codex_fallback or(lossless_slot and(not sup_slot or('_' not in sup_slot and len(sup_slot)<64))))
         if not same_owner: return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
         sup_chk_slot=sup_slot or req_slot_s
         if has_hook_harness and sup_chk_slot:

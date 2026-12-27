@@ -373,10 +373,8 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal payload, result_code, was_unbound_slot;prev_uuid=str(existing.get("uuid")or "").strip();was_unbound_slot=not prev_uuid;prev_csid=str(existing.get("client_session_id")or "").strip();prev_bound_at=existing.get("bound_at");prev_inactive=bool(existing.get("prior_process")is True);prev_hsid=str(existing.get("host_session_id")or "").strip()
-        prev_slot=str(existing.get("slot")or "").strip();req_slot=(slot or "").strip();incoming_has_bound_at="bound_at" in payload;incoming_has_hsid="host_session_id" in payload;incoming_hsid=str(payload.get('host_session_id')or '').strip();new_u_probe=str(payload.get('uuid')or '').strip();new_c_probe=str(payload.get('client_session_id')or '').strip()
-        changes_identity=bool('uuid' in payload and new_u_probe!=prev_uuid or('client_session_id' in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get('prior_process')is not True))
-        same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot)
-        same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
+        prev_slot=str(existing.get("slot")or "").strip();req_slot=(slot or "").strip();incoming_has_bound_at="bound_at" in payload;incoming_has_hsid="host_session_id" in payload;incoming_hsid=str(payload.get('host_session_id')or '').strip();new_u_probe=str(payload.get('uuid')or '').strip();new_c_probe=str(payload.get('client_session_id')or '').strip();changes_identity=bool('uuid' in payload and new_u_probe!=prev_uuid or('client_session_id' in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get('prior_process')is not True))
+        same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot);same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
         if not prev_hsid and prev_slot and incoming_hsid and(incoming_hsid!=prev_slot)and(not same_identity_pre_sanitized_upgrade):
             legacy_hsid_mismatch=True
             if prev_uuid:
@@ -385,8 +383,7 @@ def cmd_set(args: argparse.Namespace) -> int:
                     if _has_matching_agy_pending_notice(incoming_hsid,prev_slot,prev_uuid): legacy_hsid_mismatch=False
                 except Exception:
                     pass
-        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))))
-        has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
+        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))));has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
         if has_owner_collision and(not prev_inactive)and prev_uuid and prev_csid:
             slot_is_idle=False;check_slot=prev_slot or req_slot
             if check_slot:
@@ -395,11 +392,9 @@ def cmd_set(args: argparse.Namespace) -> int:
                     if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid): slot_is_idle=True
                 except Exception:
                     slot_is_idle=False
-            if not slot_is_idle:
-                owner_label=prev_hsid or prev_slot;op_label='merge' if args.merge else 'write';print(f'session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}',file=sys.stderr);result_code=4;return None
+            if not slot_is_idle: owner_label=prev_hsid or prev_slot;op_label='merge' if args.merge else 'write';print(f'session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}',file=sys.stderr);result_code=4;return None
         if args.merge:
-            if has_owner_collision:
-                existing={};prev_uuid="";prev_csid="";prev_bound_at=None;prev_inactive=False;prev_hsid="";prev_slot=""
+            if has_owner_collision: existing={};prev_uuid="";prev_csid="";prev_bound_at=None;prev_inactive=False;prev_hsid="";prev_slot=""
             if not incoming_has_hsid and prev_hsid and(not eff_incoming_owner)and(new_u_probe and new_u_probe!=prev_uuid or(new_c_probe and new_c_probe!=prev_csid)): existing.pop('host_session_id',None)
             # Auto-migrate v1 legacy tokens during merge: a pre-existing
             # slot file from before S11/S20 may carry a real continuity_token
@@ -451,8 +446,7 @@ def cmd_set(args: argparse.Namespace) -> int:
             return None
 
         if args.stamp:
-            now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or "").strip();new_csid=str(payload.get("client_session_id")or "").strip();identity_changed=bool(new_uuid and new_uuid!=prev_uuid or(new_csid and new_csid!=prev_csid))
-            restored_from_inactive=bool(prev_inactive and payload.get("prior_process")is not True)
+            now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or "").strip();new_csid=str(payload.get("client_session_id")or "").strip();identity_changed=bool(new_uuid and new_uuid!=prev_uuid or(new_csid and new_csid!=prev_csid));restored_from_inactive=bool(prev_inactive and payload.get("prior_process")is not True)
             if not incoming_has_bound_at:
                 if identity_changed or restored_from_inactive: payload["bound_at"]=now_iso
                 elif isinstance(prev_bound_at,str)and prev_bound_at.strip(): payload["bound_at"]=prev_bound_at
@@ -586,12 +580,9 @@ def cmd_clear(args: argparse.Namespace) -> int:
                             if os.path.lexists(c_path)or os.path.lexists(m_path): outcomes_cleared=False
                 except Exception:
                     outcomes_cleared=False
-    if conflict_owner:
-        safe_owner=''.join((ch if 32<=ord(ch)<127 else '?' for ch in str(conflict_owner)[:128]));print(f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",file=sys.stderr);return 1
-    if not sub_proofs_cleared:
-        print(f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",file=sys.stderr);return 1
-    if not outcomes_cleared:
-        print(f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",file=sys.stderr);return 1
+    if conflict_owner: safe_owner=''.join((ch if 32<=ord(ch)<127 else '?' for ch in str(conflict_owner)[:128]));print(f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",file=sys.stderr);return 1
+    if not sub_proofs_cleared: print(f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",file=sys.stderr);return 1
+    if not outcomes_cleared: print(f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",file=sys.stderr);return 1
     return 0
 
 
@@ -810,8 +801,7 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
   if not snap_id or not clean_raw_slot or(not safe_slot): return False
   ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
   try:
-    if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or ''))!=safe_slot or(not isinstance(snapshot.get('clear_generation'),int))or isinstance(snapshot.get('clear_generation'),bool)or(not isinstance(snapshot.get('mirror_clear_generation'),int))or isinstance(snapshot.get('mirror_clear_generation'),bool)or(not csid_clean)or(not uuid_clean):
-      return False
+    if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or ''))!=safe_slot or(not isinstance(snapshot.get('clear_generation'),int))or isinstance(snapshot.get('clear_generation'),bool)or(not isinstance(snapshot.get('mirror_clear_generation'),int))or isinstance(snapshot.get('mirror_clear_generation'),bool)or(not csid_clean)or(not uuid_clean): return False
     exp_owner=str(snapshot.get('owner_uuid')or '').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
 
     def _commit_proof(current:dict[str,Any])->bool:

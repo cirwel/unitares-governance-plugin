@@ -523,8 +523,7 @@ def _agy_rejected_slot_identity_mint_reason(tool_input,raw,*,binding=None,evicte
     except Exception:
       cur_host_anchor=''
     slot_matches_live_rejection=str(auth_rec.get('rejected_binding')or '').strip()== f'{rej_uuid}:{rej_csid}' and bool(cur_host_anchor)and(str(auth_rec.get('rejected_host_proc')or '').strip()==cur_host_anchor)
-    if not slot_matches_live_rejection:
-      return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented identity() mint cannot silently replace the slot owner. Recover explicitly with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit"), or pass spawn_reason="subagent" only when spawning a separate subagent.'
+    if not slot_matches_live_rejection: return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented identity() mint cannot silently replace the slot owner. Recover explicitly with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit"), or pass spawn_reason="subagent" only when spawning a separate subagent.'
   return ''
 
 def _proofless_identity_reason(
@@ -536,8 +535,7 @@ def _proofless_identity_reason(
         sess_bad=binding if binding is not None else _current_slot_binding(raw)
         if str(sess_bad.get('uuid')or '').strip()and str(sess_bad.get('client_session_id')or '').strip(): return 'Refusing identity call with unparseable or conflicting kwargs.'
         return ""
-    if _has_flattened_proof_field(tool_input):
-        return ""
+    if _has_flattened_proof_field(tool_input): return ""
     name=eff.get("name")
     if isinstance(name, str) and name.strip():
         return ""
@@ -749,8 +747,7 @@ def _agy_claim_turn_mint_guard(
         prior_for_guard:dict|None=None;prior_inherited=True
         try:
             from _session_lookup import _extract_slot as _g_slot_fn,load_authoritative_session_for_hook,resolve_proof_session_file as _g_proof_fn;auth_rec=load_authoritative_session_for_hook(Path.cwd(),raw)or{};g_uuid=str(auth_rec.get('uuid')or '').strip();g_csid=str(auth_rec.get('client_session_id')or '').strip()
-            if auth_rec.get('prior_process')is True:
-                prior_for_guard=auth_rec if g_uuid and g_csid else None;prior_inherited=True
+            if auth_rec.get('prior_process')is True: prior_for_guard=auth_rec if g_uuid and g_csid else None;prior_inherited=True
             elif g_uuid and g_csid:
                 prior_for_guard=auth_rec;prior_inherited=False
                 try:
@@ -791,8 +788,7 @@ def _agy_claim_turn_mint_guard(
                     'calls, or pass spawn_reason="subagent" only when spawning a '
                     "separate subagent."
                 )
-        if getattr(inspection,'has_contradictory_onboard',False):
-            return f'This Antigravity turn already contains a start_session/onboard response with contradictory or ambiguous identity fields, so the hook cannot verify whether an identity was already minted. Finish this turn or reuse the returned client_session_id instead of issuing a second {kind} mint (or pass spawn_reason="subagent" only when spawning a separate subagent).'
+        if getattr(inspection,'has_contradictory_onboard',False): return f'This Antigravity turn already contains a start_session/onboard response with contradictory or ambiguous identity fields, so the hook cannot verify whether an identity was already minted. Finish this turn or reuse the returned client_session_id instead of issuing a second {kind} mint (or pass spawn_reason="subagent" only when spawning a separate subagent).'
     except Exception:
         _agy_turn_mint_marker_path = None  # type: ignore[assignment]
 
@@ -811,8 +807,7 @@ def _agy_claim_turn_mint_guard(
     else:
         safe=''.join((c if c.isalnum()or c in('-','_')else '_' for c in raw_marker_id))[:64]
         if '_' not in raw_marker_id and len(raw_marker_id)<64 and(safe==raw_marker_id): marker_path=Path.home()/'.unitares'/ f'.agy-turn-mint-{raw_marker_id}.json'
-        else:
-            digest=hashlib.sha256(raw_marker_id.encode('utf-8')).hexdigest()[:16];marker_path=Path.home()/'.unitares'/ f'.agy-turn-mint-{safe}-{digest}.json'
+        else: digest=hashlib.sha256(raw_marker_id.encode('utf-8')).hexdigest()[:16];marker_path=Path.home()/'.unitares'/ f'.agy-turn-mint-{safe}-{digest}.json'
 
     tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
     call_id = str(tool_call.get("id") or "").strip()
@@ -951,8 +946,7 @@ def _agy_duplicate_mint_reason(
     if reason == "subagent":
         return ""
     if binding_unresolved and evicted_binding is not None:
-        rej_u=str(evicted_binding.get('uuid')or '').strip()or 'current'
-        return f"""The current Antigravity turn's transcript exceeds the scan window after evicting slot binding {rej_u}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn so Stop records the eviction, then run start_session at the start of the next turn (or pass spawn_reason="subagent" only when spawning a separate subagent)."""
+        rej_u=str(evicted_binding.get('uuid')or '').strip()or 'current';return f"""The current Antigravity turn's transcript exceeds the scan window after evicting slot binding {rej_u}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn so Stop records the eviction, then run start_session at the start of the next turn (or pass spawn_reason="subagent" only when spawning a separate subagent)."""
     parent_raw=eff.get("parent_agent_id")
     parent = parent_raw.strip() if isinstance(parent_raw, str) else ""
     has_parent = bool(parent)
@@ -1009,8 +1003,7 @@ def _agy_duplicate_mint_reason(
                 auth_rec={}
         rej_uuid=str(auth_rec.get('uuid')or '').strip();rej_csid=str(auth_rec.get('client_session_id')or '').strip()
         if auth_rec.get('prior_process')is True and str(auth_rec.get('prior_process_reason')or '').strip()=='server_rejected' and rej_uuid and rej_csid:
-            if binding_unresolved:
-                return f"""The current Antigravity turn's transcript exceeds the scan window on server_rejected slot {rej_uuid}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn and run start_session at the start of the next turn (or pass spawn_reason="subagent" only when spawning a separate subagent)."""
+            if binding_unresolved: return f"""The current Antigravity turn's transcript exceeds the scan window on server_rejected slot {rej_uuid}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn and run start_session at the start of the next turn (or pass spawn_reason="subagent" only when spawning a separate subagent)."""
             if has_parent:
                 if parent!=rej_uuid: return f'Slot binding {rej_uuid} is marked server_rejected, so parent_agent_id={parent} does not match the evicted slot owner. Pass parent_agent_id="{rej_uuid}" with spawn_reason="explicit", or pass spawn_reason="subagent" only when spawning a separate subagent.'
                 if reason not in('explicit','compaction','dispatch','dialectic_reviewer'): return f'Recovery on server_rejected slot {rej_uuid} with parent_agent_id="{rej_uuid}" requires an explicit lineage spawn_reason ("explicit", "compaction", "dispatch", or "dialectic_reviewer") so Stop caches the successor binding.'
@@ -1026,8 +1019,7 @@ def _agy_duplicate_mint_reason(
                         cur_host_anchor=''
                     slot_matches_live_rejection=str(auth_rec.get('rejected_binding')or '').strip()== f'{rej_uuid}:{rej_csid}' and bool(cur_host_anchor)and(str(auth_rec.get('rejected_host_proc')or '').strip()==cur_host_anchor)
                     if not slot_matches_live_rejection: return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented mint would not be cached for this Antigravity slot. Pass explicit lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit").'
-                if reason not in('','new_session'):
-                    return f'Unparented recovery on server_rejected slot {rej_uuid} does not accept spawn_reason="{reason}" without parent_agent_id (Stop recovery would refuse to cache it). Omit spawn_reason (or pass spawn_reason="new_session"), or declare lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit").'
+                if reason not in('','new_session'): return f'Unparented recovery on server_rejected slot {rej_uuid} does not accept spawn_reason="{reason}" without parent_agent_id (Stop recovery would refuse to cache it). Omit spawn_reason (or pass spawn_reason="new_session"), or declare lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit").'
     if has_parent and has_deliberate_reason:
         return ""
     return _agy_claim_turn_mint_guard(data, raw, kind=kind)
@@ -1083,8 +1075,7 @@ def _handle_agy_mint_call(
     return None, None
 
 
-_SERVER_FORWARDED_USE_TOOL_FIELDS=("client_session_id","continuity_token","agent_id")
-_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"})
+_SERVER_FORWARDED_USE_TOOL_FIELDS=("client_session_id","continuity_token","agent_id");_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"})
 _KNOWLEDGE_BROWSE_ACTIONS=frozenset({"search","list","stats","details","get"})
 
 def _gateway_target_treats_agent_id_as_filter_or_target(outer_input,inner_flat):
@@ -1173,8 +1164,7 @@ def _extract_agy_gateway_inner_tool(tool_input):
   for cand_map in(outer_flat,tool_input,peeled):
     if isinstance(cand_map,dict):
       val=cand_map.get('tool_name')or cand_map.get('name')
-      if isinstance(val,str)and val.strip():
-        raw_gw_name=val;break
+      if isinstance(val,str)and val.strip(): raw_gw_name=val;break
   if not(isinstance(raw_gw_name,str)and raw_gw_name.strip()): return ''
   raw_clean=raw_gw_name.strip()
   try:
@@ -1187,8 +1177,7 @@ def _extract_agy_gateway_inner_tool(tool_input):
     norm=raw_clean.casefold()
   for h in('agy','claude','codex'):
     suf=governance_tool_suffix(norm,host=h)
-    if suf:
-      norm=suf.casefold();break
+    if suf: norm=suf.casefold();break
   if norm.startswith('mcp_unitares_'): norm=norm[len('mcp_unitares_'):]
   return norm
 
@@ -1235,8 +1224,7 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
 def _set_in_kwargs_chain(container,field_key,encoded_inner,*,_depth=0):
   if _depth>10: return None
   updated=dict(container)
-  if field_key in container or 'kwargs' not in container:
-    updated[field_key]=encoded_inner;return updated
+  if field_key in container or 'kwargs' not in container: updated[field_key]=encoded_inner;return updated
   raw_kw=container.get('kwargs')
   if isinstance(raw_kw,dict):
     rewritten_kw=_set_in_kwargs_chain(raw_kw,field_key,encoded_inner,_depth=_depth+1)
@@ -1333,8 +1321,7 @@ def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
         from stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
       except ModuleNotFoundError:
         from scripts.stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
-      inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False)
-      last_step=inspection.last_step;turn_fp=inspection.turn_fp;in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
+      inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False);last_step=inspection.last_step;turn_fp=inspection.turn_fp;in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
       def _attach_sub(b_rec):
         if not b_rec or not in_turn_sub_pairs: return b_rec
         bu=str(b_rec.get('uuid')or '').strip();bc=str(b_rec.get('client_session_id')or '').strip();smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)};return{**b_rec,'_in_turn_subagent_proofs':smap}if smap else b_rec
@@ -1419,8 +1406,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
         gw_parsed_inner_args,_,_=_parse_agy_gateway_args(tool_input);gw_norm_inner_tool=_extract_agy_gateway_inner_tool(tool_input)
         if gw_norm_inner_tool and gw_norm_inner_tool!="use_tool": eff_in_flight_suffix=gw_norm_inner_tool
     is_agy_sub_evt=bool(str(data.get('agent_id')or '').strip())or os.environ.get('UNITARES_ORCHESTRATED_SUBAGENT')=='1';binding,binding_state,evicted_binding,obs_slot,obs_call_id,obs_last_step,obs_turn_fp=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=eff_in_flight_suffix)
-    if binding_state.startswith('colliding_slot:')and(not is_agy_sub_evt):
-        owner_cid=binding_state.split(':',1)[1];collide_msg= f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{owner_cid}'.";return _deny_output(collide_msg,host='agy')if _is_colliding_driver_slot_call(suffix,tool_input,inner_tool=gw_norm_inner_tool)else allow
+    if binding_state.startswith('colliding_slot:')and(not is_agy_sub_evt): owner_cid=binding_state.split(':',1)[1];collide_msg= f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{owner_cid}'.";return _deny_output(collide_msg,host='agy')if _is_colliding_driver_slot_call(suffix,tool_input,inner_tool=gw_norm_inner_tool)else allow
     if binding_state == "conflicting_slot":
         ambiguous_msg = (
             "Refusing governance identity or proof call because hook payload "
@@ -1452,8 +1438,7 @@ def _decide_agy(data: dict, raw: str) -> dict:
     def _check_agy_id_assert(t_name:str,fwd_args:dict,prf_args:dict)->dict:
         if binding_unresolved:
             if evicted_binding is not None and t_name=="identity" and _identity_call_mints_without_proof(fwd_args):
-                rej_u=str(evicted_binding.get("uuid")or "").strip()or "current"
-                return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window after evicting slot binding {rej_u}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn so Stop records the eviction, then mint at the start of the next turn.",host="agy")
+                rej_u=str(evicted_binding.get("uuid")or "").strip()or "current";return _deny_output(f"The current Antigravity turn's transcript exceeds the scan window after evicting slot binding {rej_u}, so Stop cannot commit a replacement identity until this turn ends. Finish the current turn so Stop records the eviction, then mint at the start of the next turn.",host="agy")
             trunc_err=_truncated_proof_reason(prf_args,binding=binding)
             if trunc_err: return _deny_output(trunc_err,host="agy")
         for err_msg in(_foreign_slot_proof_reason(prf_args,raw,binding=proof_binding,binding_idle=binding_idle),_agy_rejected_slot_identity_mint_reason(fwd_args,raw,binding=binding,evicted_binding=evicted_binding),_proofless_identity_reason(fwd_args,raw,binding=binding)):
@@ -2036,8 +2021,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 if _carries_proof(tool_input): return _deny_output('Refusing use_tool call with unparseable or conflicting identity arguments.')
         elif gw_target_c in PROOF_GUARD_SUFFIXES: return None
         else:
-            gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex' or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get('spawn_reason')or '').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get('parent_agent_id')or '').strip())
-            gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
+            gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex' or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get('spawn_reason')or '').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get('parent_agent_id')or '').strip());gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
             if gw_mismatch: return _deny_output(gw_mismatch)
         if not _gateway_target_injectable(tool_input):
             if host == "claude":

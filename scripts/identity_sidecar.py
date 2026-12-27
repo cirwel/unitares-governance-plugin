@@ -969,7 +969,7 @@ class IdentitySidecar:
                         cands.append(dc_c)
             if not cands: return 'no_identity'
         else: cands=[res_d]
-        flat_c=[];top_c=[];layers_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
+        flat_c=[];top_c=[];layers_c=[];cand_full_c=[];cand_groups=[];env_top_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
         for ed in env_c:
             if ed not in cands:
                 erg=ed.get('raw_governance')
@@ -977,14 +977,14 @@ class IdentitySidecar:
                 ecn=erg if isinstance(erg,dict)else{};eb1,eb2=(ed.get('bound_identity'),ecn.get('bound_identity'))
                 if(eb1 is not None and(not isinstance(eb1,dict)))or(eb2 is not None and(not isinstance(eb2,dict))):
                     return 'refused_malformed_identity'
-                flat_c.extend((ed,ecn));layers_c.extend((ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{}))
+                flat_c.extend((ed,ecn));env_top_c.extend((ed,ecn));layers_c.extend((ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{}))
         for cd in cands:
             rg_c=cd.get('raw_governance')
             if rg_c is not None and(not isinstance(rg_c,dict)): return 'refused_malformed_identity'
             cn_c=rg_c if isinstance(rg_c,dict)else{};b1,b2=(cd.get('bound_identity'),cn_c.get('bound_identity'))
             if(b1 is not None and(not isinstance(b1,dict)))or(b2 is not None and(not isinstance(b2,dict))):
                 return 'refused_malformed_identity'
-            flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));layers_c.extend((cd,cn_c,b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{}))
+            b1d,b2d=(b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{});flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));cand_full_c.extend((cd,cn_c,b1d,b2d));layers_c.extend((cd,cn_c,b1d,b2d));cand_groups.append(((cd,cn_c),(cd,cn_c,b1d,b2d)))
         for resp_d in flat_c:
             surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
             if 'Err' in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get('identity_status')or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
@@ -996,15 +996,18 @@ class IdentitySidecar:
         if len(set(all_u))>1: return 'refused_malformed_identity'
         all_c=[v.strip()for d_l in layers_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         if len(set(all_c))>1: return 'refused_malformed_identity'
-        assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)]
-        weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get('identity_status')or '').strip().lower()=='created' for d in flat_c))
+        assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)];weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get('identity_status')or '').strip().lower()=='created' for d in flat_c))
         any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c))
         if any_new and any_res: return 'refused_malformed_identity'
-        creates_new=bool(any_new and(not any_res));any_bound_true=any((d.get('bound')is True for d in flat_c));is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'));eff_layers=layers_c if is_bound_ok else top_c;parsed={}
+        creates_new=bool(any_new and(not any_res));any_bound_true=any((d.get('bound')is True for d in flat_c));is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'));eff_layers=cand_full_c if is_bound_ok else top_c;rep_u_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
+        rep_c_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
+        if len(rep_u_sets)>1 or len(rep_c_sets)>1: return 'refused_malformed_identity'
+        parsed={}
         for cd in reversed(cands):
             parsed.update(cd)
-        canonical=parsed.get('raw_governance')if isinstance(parsed.get('raw_governance'),dict)else{};u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()];c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
-        uuid=u_cands[0]if u_cands else '';sid=c_cands[0]if c_cands else ''
+        canonical=parsed.get('raw_governance')if isinstance(parsed.get('raw_governance'),dict)else{};u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()];c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()];uuid=u_cands[0]if u_cands else '';sid=c_cands[0]if c_cands else ''
+        env_u=[v.strip()for d_l in env_top_c for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()];env_cs=[v.strip()for d_l in env_top_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
+        if(env_u and not uuid)or(env_cs and not sid): return 'refused_malformed_identity'
         if not uuid and not sid:
             return 'refused_weak_assurance' if(weak_assur and(all_u or all_c))else 'no_identity'
         if not uuid:
@@ -1024,26 +1027,21 @@ class IdentitySidecar:
                 decision = "refused_owner_mismatch"
                 return None
             if req_csid and sid and(sid!=req_csid):
-                if tool_name=='bind_session' or(not tool_name and(parsed.get('bound')is True or canonical.get('bound')is True)and(not creates_new)):
-                    decision='refused_failed_response';return None
+                if tool_name=='bind_session' or(not tool_name and(parsed.get('bound')is True or canonical.get('bound')is True)and(not creates_new)): decision='refused_failed_response';return None
                 if not creates_new:
-                    prim_a=assur_list[0]if assur_list else{};res_src=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or prim_a.get('session_source')or '').strip().lower()
-                    srv_proven=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
+                    prim_a=assur_list[0]if assur_list else{};res_src=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or prim_a.get('session_source')or '').strip().lower();srv_proven=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
                     u_low,c_low=(uuid.lower(),sid.lower());p12=f'agent-{u_low[:12]}' if len(u_low)>=12 else ''
-                    if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))):
-                        decision='refused_failed_response';return None
+                    if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))): decision='refused_failed_response';return None
             prev_csid=str(existing.get('client_session_id')or '').strip()
             if weak_assur and(not creates_new):
-                if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):
-                    decision='refused_weak_assurance';return None
+                if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True): decision='refused_weak_assurance';return None
             eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else '')
             if not eff_sid and not prev_csid:
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"
                 return None
-            if req_csid and(not eff_sid)and(prev_csid!=req_csid):
-                decision='refused_failed_response';return None
+            if req_csid and(not eff_sid)and(prev_csid!=req_csid): decision='refused_failed_response';return None
             decision = "updated"
             new_csid=eff_sid or prev_csid;now_ts=_now_iso()
             payload: dict[str, Any] = {
@@ -1072,13 +1070,11 @@ class IdentitySidecar:
                 if key in existing:
                     payload[key] = existing[key]
             payload.setdefault('host_session_id',hsid)
-            if new_csid and prev_csid and(new_csid!=prev_csid):
-                payload['bound_at']=now_ts;payload['cache_bound_at']=now_ts
+            if new_csid and prev_csid and(new_csid!=prev_csid): payload['bound_at']=now_ts;payload['cache_bound_at']=now_ts
             else:
                 for key in('bound_at','cache_bound_at'):
                     if key in existing: payload[key]=existing[key]
-                if new_csid and(not prev_csid)and('bound_at' not in payload):
-                    payload['bound_at']=now_ts;payload.setdefault('cache_bound_at',now_ts)
+                if new_csid and(not prev_csid)and('bound_at' not in payload): payload['bound_at']=now_ts;payload.setdefault('cache_bound_at',now_ts)
             return payload
 
         _authoritative, committed = _update_cache_transaction(
@@ -1286,6 +1282,12 @@ class IdentitySidecar:
                 return key, arguments, lifecycle
             ensured = self.ensure_session(slot)
             lifecycle["ensure_session"] = {k: v for k, v in ensured.items() if k != "session"}
+            if ensured.get("status") == "invalid_protected_binding":
+                raise ForeignSlotProofError(
+                    "sidecar slot's protected HOME session binding is invalid; "
+                    "clear it explicitly (session_cache.py clear) or send "
+                    "POST /session/start with replace_existing: true"
+                )
             sid = ensured.get("client_session_id")
             authority = ensured.get("session")
             if not isinstance(authority, dict):

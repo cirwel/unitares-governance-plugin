@@ -1,65 +1,36 @@
-'Cross-harness verified test outcome extraction and red-step suppression.';from __future__ import annotations;HOK0='Command exited with code 0.\n\nCommand output:\n';FLLN='1 failed in 0.1s\n';USFX='-1111-4222-8333-444444444444';import itertools
-import http.server;import json;import os;import subprocess;import sys;import threading;import time;from pathlib import Path;import pytest;ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'scripts'));import test_outcomes as to
+'Cross-harness verified test outcome extraction and red-step suppression.';from __future__ import annotations;HOK0='Command exited with code 0.\n\nCommand output:\n';FLLN='1 failed in 0.1s\n';USFX='-1111-4222-8333-444444444444';import itertools;import http.server;import json;import os;import subprocess;import sys;import threading;import time;from pathlib import Path;import pytest;ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'scripts'));import test_outcomes as to
 SLOT='32cf1877-8670-465e-bae5-9357c1a96f14';UUID='c9e0ec04-30e8-42cf-b771-362e159bab5e';CSID='agent-c9e0ec04-30e';import governance_call_inject as gci;import stale_binding as sb;import stop_hook_event as she;import _session_cache_io as scio;import _session_lookup as sl;import _slot_from_stdin as sfs
-import agy_pre_invocation as api;import binding_activity as ba;import onboard_helper as oh;import session_cache as sc;time_v=time;updc=scio.update_session_cache;pfil=sl.resolve_proof_session_file;gslt=sl._extract_slot;from _session_lookup import _slot_filename
-from datetime import datetime,timedelta,timezone;CSD='client_session_id';WS='/workspace';AUID='agent_uuid';VER='schema_version';TSS='start_session'
-KTNT='foreign_tainted';RAFS='resolved_after_s';C_YM='%Y-%m-%dT%H:%M:%SZ';SID='session_id';STP='step_index';PPRC='prior_process';FWS='--workspace';PASS='test_passed';EOTK='UNITARES_OPERATOR_TOKEN';TBS='bind_session'
-CID='conversationId';ORIG='onboard_origin';TRUN='run_command';HPRE='pre-governance-call';HPID='post-identity';PRSN='prior_process_reason';TIN='tool_input';TOUT='tool_response';TUID='tool_use_id';TNAM='tool_name'
-AMOU='ambiguous_output';OFF='skip_disabled';LIST='lineage_state';ASR='identity_assurance';BID='bound_identity';SCT='structuredContent';AGPX='mcp_unitares-governance_';CXPX='mcp__unitares-governance__';AGSS=AGPX+'start_session'
-AGSY=AGPX+'sync_state';AGID=AGPX+'identity';AGBS=AGPX+'bind_session';AGUT=AGPX+'use_tool';AGCW=AGPX+'check_working_state';CXSS=CXPX+'start_session';CXSY=CXPX+'sync_state';CXID=CXPX+'identity'
-CXBS=CXPX+'bind_session';CXUT=CXPX+'use_tool';UNGO='unitares-governance';HABA='harness_backstop';SERE='server_rejected';OK='success';CDX='codex';AGTR='_AGY_TRANSCRIPT_TAIL_BYTES'
-TECA='[test-cache] MISS\n1 passed in 0.1s\n';CNT='content';DEC='decision';SPLN='PLANNER_RESPONSE';IDST='identity_status';REXP='explicit';MAGA='MAX_GAP_BIND_SCAN_BYTES';HOUT='hookSpecificOutput';ARG='arguments';RTRY='retryable_failure'
-HOST='--host';TID='identity';TSY='sync_state';CBAT='cache_bound_at';RTXT='response_text';OK2='2 passed in 0.1s\n';TGTS='targets';SYGE='.system_generated';FSL='--slot';TOOL='toolCall';STAT='status';PDEC='permissionDecision'
-HSID='host_session_id';RSMD='resumed';OVER='overwrite';COMP='completed';ICMD='CommandExecution';EPID='UNITARES_HOOK_HOST_PID';BAT='bound_at';SESS='session';PRVE='prefix_verify_next_block';KINC='scan_incomplete'
-DET='detail';AID='agent_id';SE12='session_123';EXUN='_explicitly_unproven';PRV='caller_proven';UT8='utf-8';NEW='is_new';STBO='_step_bound_at';ANTI='antigravity';PID='parent_agent_id';SUSR='USER_INPUT';SECA='session_cache.py'
-CTOK='continuity_token';SPWN='spawn_reason';FAIL='test_failed';UID3='22222222-2222-4222-8222-222222222222';CMD='command';SE13='session.123';STLO='_state_lock';SLCO='slot_collision';AMCO='ambiguous_compound';DISK='disabled_skip_until_offset'
-REPR='_recompute_prefix_shas_for_rewinds';KOFF='offset';C_20='2026-12-25T12:00:01+00:00';C_22='2026-12-25T12:00:00+00:00';KTH='thread_id';WORE='/workspace/repo-a';CRWI='credentials_withheld';TCW='check_working_state';RERE='rebind_refused'
-EDON='item_completed';SE14='session+123';USIN='user_input';OUTX='output.txt';OTYP='outcome_type';REHO='rejected_host_proc';EMOD='UNITARES_TEST_OUTCOMES';EOFL='UNITARES_OPERATOR_TOKEN_FILE';RES='result'
-AOUT='aggregated_output';ALLOW='allow';SSYS='SYSTEM_MESSAGE';KSHA='cursor_prefix_sha256';ESEN='UNITARES_SECRETS_ENV';KTRN='turn_id';CREA='created';NOBI='_non_binding';REBI='rejected_binding';SER2='session_resolution_source'
-C_23='2026-12-25T11:59:00+00:00';ORRE='orchestrated_resume';RESP='response';SCKE='scope_keys';REDE='review.demo';RSM='resume';SUM='summary';OPTO='op-token';HCHK='post-checkin';COAT='completed_at';UID='uuid';TYP='type'
-NONE='none';EMIT='emit';TOO2='tool';KSL='slot';SENT='sent';BND='bound';DENY='deny';FAI2='failed';NAME='name';FJS='--json';RSUB='subagent';SCDE='./scripts/dev/test-cache.sh --quick';CAID='call_id';RUNN='RUNNING'
-POMI='_positive_mint';FNEW='force_new';CODE='exit_code';KWG='kwargs';SCRI='scripts';SGEN='GENERIC';REFA='resume_failed';COGA='cold_gap_scan';AGCU='agent-current';RECO='rejected_coincidental'
-SUBY='_superseded_by_in_turn_eviction';TEXT='text';GASC='GAP_SCAN_CHUNK_BYTES';SE1='session_1';LACH='last_checkin_ts';COA2='completed_at_ms';CLD='claude';EDCO='edit_count';PRBL='_PREFIX_BLOCK_BYTES';EUDS='UNITARES_OUTCOME_UNIX_SOCKET'
-USBI='/usr/bin:/bin:/usr/local/bin';TRAN='transcriptPath';RECS='requested_csid';EXCL='explicit_client_session_id';MILE='milestone';FIWO='file:///workspace';EAGD='ANTIGRAVITY_APP_DATA_DIR';KIND='kind';PAO='pao';DEVI='device'
-TOCA='tool_calls';RCMP='compaction';ESTR='item_started';SEPR='_server_proven_identity';REF='refused';SES2='sessions';EXDG='XDG_CONFIG_HOME';OBIN='observed_injected_csid';FIW2='file:///workspace/repo';ENTK='UNITARES_OUTCOME_TOKEN'
-STEP='steps';CLEA='clear';CA1='call_1';MONO='monotonic';SEEN='secrets.env';RED2='review_demo';RED3='review+demo';FIPA='--file-path';ARTI='artifactDirectoryPath';DONE='DONE';COLE='Content-Length';C_24='2026-12-20T00:00:00Z'
-INOD='inode';ERRO='error';VERD='verdict';PROC='proceed';PAY='payload';MERG='--merge';TDI='t-dis-bind';MCTO='mcp_tool_call';AGFO='agent-foreign';SEBI='secret-bind-csid-54';BIIN='binding_incarnation';TRTR='_trusted_transcript'
-C_1P='1 passed in 0.10s\n';C_12='1 passed in 0.01s\n';EVIC='|evicted';SERA='secret-raw-csid-53';EXSE='explicit_sent_csid';OK3='3 passed in 0.1s\n';KIT='item';BUED='bump-edit';TMO='uncertain_timeout';PFAL='permanent_failure'
-EXTU='excluded_turn_ids';CUBL='cursor_block_shas';LIRE='_lineage_rejected';STAM='--stamp';SIR6='sidecar_r68';REAT='rejected_at';R7CD='r70-cdx-amb';TUT='use_tool';STE2='stepless';BIZS='/bin/zsh';SRSN='suppress_reason'
-AGSI='agent-sibling-b';AGNE='agent-new-owner';RENU='renumbered';AGSB='agent-sb-b';WORK='workspacePaths';RWG='raw_governance';PART='partial_failed';TU1='turn-1';SERV='server';PYTE='pytest';COD2='.codex';TIER='tier'
-STAR='start';TPR='t-proof';REC2='records';IERR='isError';SE15='session.1';CAMC='call_mcp_tool';gtok=to.resolve_operator_token;mono=time.monotonic;aclf=to.advance_and_classify;jld=json.loads;chmod=os.chmod
-cmet=to.extract_command_metadata;aobr=she._extract_onboard_response_from_generic;sprc=subprocess.run;crtx=to._extract_codex_tool_response_text;sprf=sl.lookup_subagent_session_proof;rprf=sl.record_subagent_session_proof
-PERR='post_failed';TPAT='apply_patch';QJS='q.jsonl';RJS='r.jsonl';AGY='agy';SJS='s.jsonl';SLA0= f'{SLOT}-a0';SLA2= f'{SLOT}-a2';STR='\n';SLA3= f'{SLOT}-a3';OFF2='off';SLA4= f'{SLOT}-a4';SEID='{"session_id":"session-1"}'
-SET='set';REVT='event_msg';TIME='timestamp';SUCC='Success.';TE1='team_1';TJS='t.jsonl';CWD='cwd';SLA5= f'{SLOT}-a5';CSCL='csid-clr80';GET='get';HOME='HOME';PATH='PATH';WEAK='weak';AGME='agent_message'
-REAS='reason';OUTP='output';UJS='u.jsonl';TU2='turn 2';WOR2='work';SA1='sample_1';ARCH='archived';PAS2='passed';UPIN='updatedInput';CHLO='checkins.log';COMM='CommandLine';ITRE='ITIMER_REAL';AGB='agent-b-new';AGAP='agy-app'
-PHAN='phantom';MI12='mig.123';TUFP='turn_fp';AGF='agent-f';TRO='t-rot';UAZ='uaz';UAA='uaA';CFA='cf-a';AGEN='agent';RESE='rebind_seq';CRA2='created_at';NEST='next_state';AGSW='agent-sw-b';SER3='ServerName'
-ERCO='error_code';HOOK='hooks';E5XX='uncertain_http_5xx';OUTR='outcome-tracker-withheld.jsonl';REBO='read_bound';MYSL='my_slot';TE2='team_2_84';AUSA='authorization_safe_urlopen';HT12='http://127.0.0.1:8767';C_13='127.0.0.1'
-BOK0='Command exited with code 0.\n\nCommand output:\n';HFL1='Command exited with code 1.\n\nCommand output:\n';LBGT='\nTool is running as a background task with task id: ';OSM='<SYSTEM_MESSAGE>\n[Message] timestamp=';_TMP=_MP=None
+import agy_pre_invocation as api;import binding_activity as ba;import onboard_helper as oh;import session_cache as sc;time_v=time;updc=scio.update_session_cache;pfil=sl.resolve_proof_session_file;gslt=sl._extract_slot;from _session_lookup import _slot_filename;from datetime import datetime,timedelta,timezone;CSD='client_session_id';WS='/workspace';AUID='agent_uuid';VER='schema_version';TSS='start_session'
+KTNT='foreign_tainted';RAFS='resolved_after_s';C_YM='%Y-%m-%dT%H:%M:%SZ';SID='session_id';STP='step_index';PPRC='prior_process';FWS='--workspace';PASS='test_passed';EOTK='UNITARES_OPERATOR_TOKEN';TBS='bind_session';CID='conversationId';ORIG='onboard_origin';TRUN='run_command';HPRE='pre-governance-call';HPID='post-identity';PRSN='prior_process_reason';TIN='tool_input';TOUT='tool_response';TUID='tool_use_id';TNAM='tool_name'
+AMOU='ambiguous_output';OFF='skip_disabled';LIST='lineage_state';ASR='identity_assurance';BID='bound_identity';SCT='structuredContent';AGPX='mcp_unitares-governance_';CXPX='mcp__unitares-governance__';AGSS=AGPX+'start_session';AGSY=AGPX+'sync_state';AGID=AGPX+'identity';AGBS=AGPX+'bind_session';AGUT=AGPX+'use_tool';AGCW=AGPX+'check_working_state';CXSS=CXPX+'start_session';CXSY=CXPX+'sync_state';CXID=CXPX+'identity'
+CXBS=CXPX+'bind_session';CXUT=CXPX+'use_tool';UNGO='unitares-governance';HABA='harness_backstop';SERE='server_rejected';OK='success';CDX='codex';AGTR='_AGY_TRANSCRIPT_TAIL_BYTES';TECA='[test-cache] MISS\n1 passed in 0.1s\n';CNT='content';DEC='decision';SPLN='PLANNER_RESPONSE';IDST='identity_status';REXP='explicit';MAGA='MAX_GAP_BIND_SCAN_BYTES';HOUT='hookSpecificOutput';ARG='arguments';RTRY='retryable_failure'
+HOST='--host';TID='identity';TSY='sync_state';CBAT='cache_bound_at';RTXT='response_text';OK2='2 passed in 0.1s\n';TGTS='targets';SYGE='.system_generated';FSL='--slot';TOOL='toolCall';STAT='status';PDEC='permissionDecision';HSID='host_session_id';RSMD='resumed';OVER='overwrite';COMP='completed';ICMD='CommandExecution';EPID='UNITARES_HOOK_HOST_PID';BAT='bound_at';SESS='session';PRVE='prefix_verify_next_block';KINC='scan_incomplete'
+DET='detail';AID='agent_id';SE12='session_123';EXUN='_explicitly_unproven';PRV='caller_proven';UT8='utf-8';NEW='is_new';STBO='_step_bound_at';ANTI='antigravity';PID='parent_agent_id';SUSR='USER_INPUT';SECA='session_cache.py';CTOK='continuity_token';SPWN='spawn_reason';FAIL='test_failed';UID3='22222222-2222-4222-8222-222222222222';CMD='command';SE13='session.123';STLO='_state_lock';SLCO='slot_collision';AMCO='ambiguous_compound';DISK='disabled_skip_until_offset'
+REPR='_recompute_prefix_shas_for_rewinds';KOFF='offset';C_20='2026-12-25T12:00:01+00:00';C_22='2026-12-25T12:00:00+00:00';KTH='thread_id';WORE='/workspace/repo-a';CRWI='credentials_withheld';TCW='check_working_state';RERE='rebind_refused';EDON='item_completed';SE14='session+123';USIN='user_input';OUTX='output.txt';OTYP='outcome_type';REHO='rejected_host_proc';EMOD='UNITARES_TEST_OUTCOMES';EOFL='UNITARES_OPERATOR_TOKEN_FILE';RES='result'
+AOUT='aggregated_output';ALLOW='allow';SSYS='SYSTEM_MESSAGE';KSHA='cursor_prefix_sha256';ESEN='UNITARES_SECRETS_ENV';KTRN='turn_id';CREA='created';NOBI='_non_binding';REBI='rejected_binding';SER2='session_resolution_source';C_23='2026-12-25T11:59:00+00:00';ORRE='orchestrated_resume';RESP='response';SCKE='scope_keys';REDE='review.demo';RSM='resume';SUM='summary';OPTO='op-token';HCHK='post-checkin';COAT='completed_at';UID='uuid';TYP='type'
+NONE='none';EMIT='emit';TOO2='tool';KSL='slot';SENT='sent';BND='bound';DENY='deny';FAI2='failed';NAME='name';FJS='--json';RSUB='subagent';SCDE='./scripts/dev/test-cache.sh --quick';CAID='call_id';RUNN='RUNNING';POMI='_positive_mint';FNEW='force_new';CODE='exit_code';KWG='kwargs';SCRI='scripts';SGEN='GENERIC';REFA='resume_failed';COGA='cold_gap_scan';AGCU='agent-current';RECO='rejected_coincidental'
+SUBY='_superseded_by_in_turn_eviction';TEXT='text';GASC='GAP_SCAN_CHUNK_BYTES';SE1='session_1';LACH='last_checkin_ts';COA2='completed_at_ms';CLD='claude';EDCO='edit_count';PRBL='_PREFIX_BLOCK_BYTES';EUDS='UNITARES_OUTCOME_UNIX_SOCKET';USBI='/usr/bin:/bin:/usr/local/bin';TRAN='transcriptPath';RECS='requested_csid';EXCL='explicit_client_session_id';MILE='milestone';FIWO='file:///workspace';EAGD='ANTIGRAVITY_APP_DATA_DIR';KIND='kind';PAO='pao';DEVI='device'
+TOCA='tool_calls';RCMP='compaction';ESTR='item_started';SEPR='_server_proven_identity';REF='refused';SES2='sessions';EXDG='XDG_CONFIG_HOME';OBIN='observed_injected_csid';FIW2='file:///workspace/repo';ENTK='UNITARES_OUTCOME_TOKEN';STEP='steps';CLEA='clear';CA1='call_1';MONO='monotonic';SEEN='secrets.env';RED2='review_demo';RED3='review+demo';FIPA='--file-path';ARTI='artifactDirectoryPath';DONE='DONE';COLE='Content-Length';C_24='2026-12-20T00:00:00Z'
+INOD='inode';ERRO='error';VERD='verdict';PROC='proceed';PAY='payload';MERG='--merge';TDI='t-dis-bind';MCTO='mcp_tool_call';AGFO='agent-foreign';SEBI='secret-bind-csid-54';BIIN='binding_incarnation';TRTR='_trusted_transcript';C_1P='1 passed in 0.10s\n';C_12='1 passed in 0.01s\n';EVIC='|evicted';SERA='secret-raw-csid-53';EXSE='explicit_sent_csid';OK3='3 passed in 0.1s\n';KIT='item';BUED='bump-edit';TMO='uncertain_timeout';PFAL='permanent_failure'
+EXTU='excluded_turn_ids';CUBL='cursor_block_shas';LIRE='_lineage_rejected';STAM='--stamp';SIR6='sidecar_r68';REAT='rejected_at';R7CD='r70-cdx-amb';TUT='use_tool';STE2='stepless';BIZS='/bin/zsh';SRSN='suppress_reason';AGSI='agent-sibling-b';AGNE='agent-new-owner';RENU='renumbered';AGSB='agent-sb-b';WORK='workspacePaths';RWG='raw_governance';PART='partial_failed';TU1='turn-1';SERV='server';PYTE='pytest';COD2='.codex';TIER='tier'
+STAR='start';TPR='t-proof';REC2='records';IERR='isError';SE15='session.1';CAMC='call_mcp_tool';gtok=to.resolve_operator_token;mono=time.monotonic;aclf=to.advance_and_classify;jld=json.loads;chmod=os.chmod;cmet=to.extract_command_metadata;aobr=she._extract_onboard_response_from_generic;sprc=subprocess.run;crtx=to._extract_codex_tool_response_text;sprf=sl.lookup_subagent_session_proof;rprf=sl.record_subagent_session_proof
+PERR='post_failed';TPAT='apply_patch';QJS='q.jsonl';RJS='r.jsonl';AGY='agy';SJS='s.jsonl';SLA0= f'{SLOT}-a0';SLA2= f'{SLOT}-a2';STR='\n';SLA3= f'{SLOT}-a3';OFF2='off';SLA4= f'{SLOT}-a4';SEID='{"session_id":"session-1"}';SET='set';REVT='event_msg';TIME='timestamp';SUCC='Success.';TE1='team_1';TJS='t.jsonl';CWD='cwd';SLA5= f'{SLOT}-a5';CSCL='csid-clr80';GET='get';HOME='HOME';PATH='PATH';WEAK='weak';AGME='agent_message'
+REAS='reason';OUTP='output';UJS='u.jsonl';TU2='turn 2';WOR2='work';SA1='sample_1';ARCH='archived';PAS2='passed';UPIN='updatedInput';CHLO='checkins.log';COMM='CommandLine';ITRE='ITIMER_REAL';AGB='agent-b-new';AGAP='agy-app';PHAN='phantom';MI12='mig.123';TUFP='turn_fp';AGF='agent-f';TRO='t-rot';UAZ='uaz';UAA='uaA';CFA='cf-a';AGEN='agent';RESE='rebind_seq';CRA2='created_at';NEST='next_state';AGSW='agent-sw-b';SER3='ServerName'
+ERCO='error_code';HOOK='hooks';E5XX='uncertain_http_5xx';OUTR='outcome-tracker-withheld.jsonl';REBO='read_bound';MYSL='my_slot';TE2='team_2_84';AUSA='authorization_safe_urlopen';HT12='http://127.0.0.1:8767';C_13='127.0.0.1';BOK0='Command exited with code 0.\n\nCommand output:\n';HFL1='Command exited with code 1.\n\nCommand output:\n';LBGT='\nTool is running as a background task with task id: ';OSM='<SYSTEM_MESSAGE>\n[Message] timestamp=';_TMP=_MP=None
 @pytest.fixture(autouse=True)
 def _fx(tmp_path,monkeypatch):
   global _TMP,_MP;_TMP=tmp_path;_MP=monkeypatch;monkeypatch.setenv('UNITARES_TEST_OUTCOMES','on')
-mprf=sl.extract_subagent_mint_proof;pobd=she._parse_onboard_json_lines_detailed;rags=she._recover_agy_identity_with_status;pcur=to._prune_stale_cursor_files;clck=to._cursor_state_lock_path;tenv=to._parse_token_from_env_text
-sldg=sl._subagent_proof_ledger_path;dmrk=to._disabled_marker_path;utime=os.utime;approx=pytest.approx;rprt=she.record_agy_pretool_injection;jds=json.dumps;adir=to._analysis_dir;repl=os.replace;SYME='<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>';ragx=she.recover_agy_identity_from_transcript
-hv=to.CURSOR_RETENTION_S;psnd=to._is_provable_pre_send_connect_error;nows=time.time;hy=BOK0+'4 passed in 0.10s\n';wnot=api.write_pending_notice;slck=sl._subagent_lock_path;lprt=she.load_agy_pretool_injections;dhk=gci._decide
-optl=she._open_agy_pretool_lock_fd;itol=sb.canonical_inner_tool_name;ERC2='ERROR collecting tests/test_a.py\n1 error in 0.1s\n';j=os.stat;PYT2='pytest tests/test_a.py && pytest tests/test_b.py';POK0=BOK0;hJ=os.environ
-SCD2='./scripts/dev/test-cache.sh --quick -- -m smoke';PYT3='pytest tests/test_user.py::test_login[first] -q';AGSM=AGPX+'search_shared_memory';INCU='_inspect_current_turn_agy_onboards_internal'
-VEBI='.venv/bin/pytest tests/test_real_uri.py -q';hP=os.close;hQ=os.getpid;PYT4='pytest tests/test_a.py tests/test_b.py -q';ROK=she._RECOVER_COMMITTED;hT=os.O_CREAT;CXSF=CXPX+'store_finding';PYT5='pytest tests/test_user.py -k login -q'
-UNOU='__UNITARES_OUTPUT_PREFIX_OVERFLOW__\n';ronb=oh.run_onboard;vabd=to._extract_valid_agy_binding_response;PYO='pytest -o python_files=test_good.py';h0=os.O_RDWR;AGLT=AGPX+'list_tools';h3=she._AGY_PRETOOL_INJECT_SWEEP_IDLE_S
-h4=she._AGY_PRETOOL_INJECT_PINNED_TTL_S;atfp=she._compute_agy_turn_fp_from_lines;hnot=sl._has_matching_agy_pending_notice;pldg=to._prune_stale_resolution_ledgers;UNOR='UNITARES_ORCHESTRATED_OWNER_PID';C_9P='===== 9 passed in 0.44s =====\n'
-cown=sl.colliding_slot_owner_for_hook;uses=sl.load_usable_session_for_hook;mmrk=she._agy_turn_mint_marker_path;HEFR='Hello from 0664 transcript.';C_14='=== 1 passed in 0.10s ===\n';C_1F='=== 1 failed in 0.10s ===\n'
-pob=she._parse_onboard_json_lines;UNCL='UNITARES_CLIENT_SESSION_ID';STSE='stable_session_id_rejected';ptip=she._agy_pretool_inject_path;C_25='2026-12-25T12:00:02+00:00';REAG='_read_agy_transcript_tail';iF=to.time;iG=os.open
-psha=to._file_prefix_tail_sha256;EXCO='extract_command_metadata';DISC='disabled_scan_incomplete';sled=to._save_resolution_ledger;iO=to.COOPERATIVE_DEADLINE_S;apiv=api.handle_pre_invocation;SLBO='_slot_bound_transcript'
-PYT6='pytest tests/test_a.py';DISI='_disabled_sidecar_lock';SILO='simulated lock timeout';SESE='session-session_1.json';RER2='resume_rejected_reason';PECO='pending_codex_id_calls';hses=sl.load_session_for_hook;ESFL='UNITARES_SECRETS_FILE'
-CLTE='classify_test_command';UNO2='UNITARES_ORCHESTRATED';HTLO='http://localhost:8767';nstp=she.normalize_stop_hook;BdgEr=to._HelperBudgetTimeout;C_26='2026-12-20T00:00:10Z';COAG='collect_agy_commands';LAST='late-started-under-a'
-TRJS='transcript.jsonl.new';TRJ2='transcript.jsonl.rot';DITA='disabled_tail_sha256';UNCH='UNITARES_CHECKIN_LOG';SER4='session_resolve_miss';jr=to.RESOLUTION_WINDOW_S;csha=to._csid_sha;C_2P='2 passed in 0.10s\n'
-C_15='1 passed in 0.20s\n';C_16='1 failed in 0.10s\n';UNSE='UNITARES_SERVER_URL';CLSE='--client-session-id';C_17='1 passed in 0.05s\n';RECR='rejected_cross_role';HT13='http://127.0.0.1:9';DIFI='disabled_file_size';LE53='leg+53'
-LAS2='last_step';HSTP='post-stop';C_18='1 passed in 0.2s\n';OWDO='owner.dot';TAAG='target-ag';RDIA='dialectic_reviewer';CO1='comp_1';AGEA='agent-earlier-csid';ACTI='action';UNC2='UNITARES_CHECKINS';AGTH='agent:/thread-r46'
-C_1E='1 error in 0.1s\n';AUIN='auto_injects_csid';AGCO='agy_cold_gap_scan';IDRE='IDENTITY_REQUIRED';TRJ3='transcript.jsonl';UNIT='unitares';ANAL='analysis';REST='red_step';TEOU='test_outcomes.py';AGOU='agent-outer-csid'
-PRMI='pre-mint-gap-cmd';PI99='pid:999999:other';TMC='t-mc-cur';E660='e6600001';CSCH='csid-ch2';APJS='application/json';RDSP='dispatch';TOO3='ToolName';OTAG='other-ag';AGUN='agent-unverified';CAPR='call-pre-bind-ms';TRPA='transcript_path'
-SUCO='surface_context';OPSE='op-secret-token';TP3='tp3';BRAI='brain';AGT2='agent:/thread-1';WOR3='/workspace/repo';TUTR='turn_transcript';SEIN='server_inferred';COUN='conv-untr-named';AMSH='ambiguous_shell';SEBO='seen_bound_uuid'
-perf=time.perf_counter;k9=to.CURSOR_DIRNAME;flkw=sb.flatten_kwargs;AL1='alpha.1';NAOU='narrow-out-tok';SETE='secret_test.py';COU2='conv-untr-bare';COWS='conv-ws-forged';KNTU='known_turn_ids';DIIN='dis-inflight-1'
-RRES='response_item';TSF='store_finding';TUA='turn-a';ETRN='task_started';COTY='Content-Type';SNAG='_snapshot_agy_clear_guard';SLDE='slot_demo82';TS1='{"ts":1}';COS1='codex:s1:u1';UTC=timezone.utc
-dtnow=datetime.now;PYEX=sys.executable;hsrv=http.server;fixture=pytest.fixture;HTRL="The tool's output was truncated due to being too long. You can find the full output in a file at file://"
+mprf=sl.extract_subagent_mint_proof;pobd=she._parse_onboard_json_lines_detailed;rags=she._recover_agy_identity_with_status;pcur=to._prune_stale_cursor_files;clck=to._cursor_state_lock_path;tenv=to._parse_token_from_env_text;sldg=sl._subagent_proof_ledger_path;dmrk=to._disabled_marker_path;utime=os.utime;approx=pytest.approx;rprt=she.record_agy_pretool_injection;jds=json.dumps;adir=to._analysis_dir;repl=os.replace;SYME='<SYSTEM_MESSAGE>\nStop hook blocked termination: fix lint\n</SYSTEM_MESSAGE>';ragx=she.recover_agy_identity_from_transcript
+hv=to.CURSOR_RETENTION_S;psnd=to._is_provable_pre_send_connect_error;nows=time.time;hy=BOK0+'4 passed in 0.10s\n';wnot=api.write_pending_notice;slck=sl._subagent_lock_path;lprt=she.load_agy_pretool_injections;dhk=gci._decide;optl=she._open_agy_pretool_lock_fd;itol=sb.canonical_inner_tool_name;ERC2='ERROR collecting tests/test_a.py\n1 error in 0.1s\n';j=os.stat;PYT2='pytest tests/test_a.py && pytest tests/test_b.py';POK0=BOK0;hJ=os.environ
+SCD2='./scripts/dev/test-cache.sh --quick -- -m smoke';PYT3='pytest tests/test_user.py::test_login[first] -q';AGSM=AGPX+'search_shared_memory';INCU='_inspect_current_turn_agy_onboards_internal';VEBI='.venv/bin/pytest tests/test_real_uri.py -q';hP=os.close;hQ=os.getpid;PYT4='pytest tests/test_a.py tests/test_b.py -q';ROK=she._RECOVER_COMMITTED;hT=os.O_CREAT;CXSF=CXPX+'store_finding';PYT5='pytest tests/test_user.py -k login -q'
+UNOU='__UNITARES_OUTPUT_PREFIX_OVERFLOW__\n';ronb=oh.run_onboard;vabd=to._extract_valid_agy_binding_response;PYO='pytest -o python_files=test_good.py';h0=os.O_RDWR;AGLT=AGPX+'list_tools';h3=she._AGY_PRETOOL_INJECT_SWEEP_IDLE_S;h4=she._AGY_PRETOOL_INJECT_PINNED_TTL_S;atfp=she._compute_agy_turn_fp_from_lines;hnot=sl._has_matching_agy_pending_notice;pldg=to._prune_stale_resolution_ledgers;UNOR='UNITARES_ORCHESTRATED_OWNER_PID';C_9P='===== 9 passed in 0.44s =====\n'
+cown=sl.colliding_slot_owner_for_hook;uses=sl.load_usable_session_for_hook;mmrk=she._agy_turn_mint_marker_path;HEFR='Hello from 0664 transcript.';C_14='=== 1 passed in 0.10s ===\n';C_1F='=== 1 failed in 0.10s ===\n';pob=she._parse_onboard_json_lines;UNCL='UNITARES_CLIENT_SESSION_ID';STSE='stable_session_id_rejected';ptip=she._agy_pretool_inject_path;C_25='2026-12-25T12:00:02+00:00';REAG='_read_agy_transcript_tail';iF=to.time;iG=os.open
+psha=to._file_prefix_tail_sha256;EXCO='extract_command_metadata';DISC='disabled_scan_incomplete';sled=to._save_resolution_ledger;iO=to.COOPERATIVE_DEADLINE_S;apiv=api.handle_pre_invocation;SLBO='_slot_bound_transcript';PYT6='pytest tests/test_a.py';DISI='_disabled_sidecar_lock';SILO='simulated lock timeout';SESE='session-session_1.json';RER2='resume_rejected_reason';PECO='pending_codex_id_calls';hses=sl.load_session_for_hook;ESFL='UNITARES_SECRETS_FILE'
+CLTE='classify_test_command';UNO2='UNITARES_ORCHESTRATED';HTLO='http://localhost:8767';nstp=she.normalize_stop_hook;BdgEr=to._HelperBudgetTimeout;C_26='2026-12-20T00:00:10Z';COAG='collect_agy_commands';LAST='late-started-under-a';TRJS='transcript.jsonl.new';TRJ2='transcript.jsonl.rot';DITA='disabled_tail_sha256';UNCH='UNITARES_CHECKIN_LOG';SER4='session_resolve_miss';jr=to.RESOLUTION_WINDOW_S;csha=to._csid_sha;C_2P='2 passed in 0.10s\n'
+C_15='1 passed in 0.20s\n';C_16='1 failed in 0.10s\n';UNSE='UNITARES_SERVER_URL';CLSE='--client-session-id';C_17='1 passed in 0.05s\n';RECR='rejected_cross_role';HT13='http://127.0.0.1:9';DIFI='disabled_file_size';LE53='leg+53';LAS2='last_step';HSTP='post-stop';C_18='1 passed in 0.2s\n';OWDO='owner.dot';TAAG='target-ag';RDIA='dialectic_reviewer';CO1='comp_1';AGEA='agent-earlier-csid';ACTI='action';UNC2='UNITARES_CHECKINS';AGTH='agent:/thread-r46'
+C_1E='1 error in 0.1s\n';AUIN='auto_injects_csid';AGCO='agy_cold_gap_scan';IDRE='IDENTITY_REQUIRED';TRJ3='transcript.jsonl';UNIT='unitares';ANAL='analysis';REST='red_step';TEOU='test_outcomes.py';AGOU='agent-outer-csid';PRMI='pre-mint-gap-cmd';PI99='pid:999999:other';TMC='t-mc-cur';E660='e6600001';CSCH='csid-ch2';APJS='application/json';RDSP='dispatch';TOO3='ToolName';OTAG='other-ag';AGUN='agent-unverified';CAPR='call-pre-bind-ms';TRPA='transcript_path'
+SUCO='surface_context';OPSE='op-secret-token';TP3='tp3';BRAI='brain';AGT2='agent:/thread-1';WOR3='/workspace/repo';TUTR='turn_transcript';SEIN='server_inferred';COUN='conv-untr-named';AMSH='ambiguous_shell';SEBO='seen_bound_uuid';perf=time.perf_counter;k9=to.CURSOR_DIRNAME;flkw=sb.flatten_kwargs;AL1='alpha.1';NAOU='narrow-out-tok';SETE='secret_test.py';COU2='conv-untr-bare';COWS='conv-ws-forged';KNTU='known_turn_ids';DIIN='dis-inflight-1'
+RRES='response_item';TSF='store_finding';TUA='turn-a';ETRN='task_started';COTY='Content-Type';SNAG='_snapshot_agy_clear_guard';SLDE='slot_demo82';TS1='{"ts":1}';COS1='codex:s1:u1';UTC=timezone.utc;dtnow=datetime.now;PYEX=sys.executable;hsrv=http.server;fixture=pytest.fixture;HTRL="The tool's output was truncated due to being too long. You can find the full output in a file at file://"
 HTRS="The tool's output was truncated. You can find the full output in a file at file://";PFL1=HFL1;HBGT=LBGT;PADD='*** Begin Patch\n*** Add File: ';PEND='\n*** End Patch';HSM=OSM;OK1='1 passed in 0.1s\n';ADCL='advance_clear_generation_unlocked';FL1='1 failed in 0.1s\n';TEDT='edit_file';TWRT='write_to_file';raises=pytest.raises
 oks=lambda*_a,**_k:'ok';rts=lambda*_a,**_k:RTRY;bds=lambda*_a,**_k:False;SEND='sender';utcn=lambda:dtnow(UTC).replace(microsecond=0)
 def uidp(p):
@@ -99,8 +70,7 @@ def cenv(e,f,**a):
   sevh(e,f,**a);f.chdir(e)
 madr=lambda home:mkd(adir(home))
 def mslt(tag=None,_c=itertools.count()):return f'{SLOT}-z{next(_c)}' if tag is None else f'{SLOT}-{tag}'
-agsy_m=lambda e,f:{STP:e,TYP:SSYS,CNT:f};CI=OUTR;onbc=lambda workspace,slot,a='ag',b=CDX,c=CDX,e=HT13,post_json=None,**d:ronb(server_url=e,agent_name=a,model_type=b,workspace=workspace,slot=slot,host_harness=c,post_json=post_json,**d)
-txbk=lambda e:{TYP:TEXT,TEXT:jst(e)if isinstance(e,(dict,list))else e};SVER=to.SCHEMA_VERSION;IDLE='skip_nothing_new';STAL='skip_stale_binding';HELD='withheld';BUDG='budget_exhausted';evct=sb.evict_if_stale
+agsy_m=lambda e,f:{STP:e,TYP:SSYS,CNT:f};CI=OUTR;onbc=lambda workspace,slot,a='ag',b=CDX,c=CDX,e=HT13,post_json=None,**d:ronb(server_url=e,agent_name=a,model_type=b,workspace=workspace,slot=slot,host_harness=c,post_json=post_json,**d);txbk=lambda e:{TYP:TEXT,TEXT:jst(e)if isinstance(e,(dict,list))else e};SVER=to.SCHEMA_VERSION;IDLE='skip_nothing_new';STAL='skip_stale_binding';HELD='withheld';BUDG='budget_exhausted';evct=sb.evict_if_stale
 hanc=sb.current_host_process_anchor;culk=to._collect_and_classify_unlocked;acsd=she._agy_governance_call_sent_csid;ccsd=to._codex_governance_call_sent_csid;cobm=to._codex_driver_onboard_call_meta;cxro=to._is_codex_readonly_identity_lookup;pbnd=to._parse_valid_binding_json_lines;ases=sl.load_authoritative_session_for_hook;duni=lambda e:e/'.unitares'
 exhk=lambda e,*a,env=None,cwd=None,inp=None,check=False:subprocess.run([str(ROOT/HOOK/e),*a],env=env,cwd=None if cwd is None else str(cwd),input=inp,text=True,capture_output=True,timeout=15,check=check);rhk=lambda h,a,cwd,env,host=CDX,b=True:exhk(h,HOST,host,env=env,cwd=cwd,inp=jst(a)if isinstance(a,dict)else a,check=b)
 def ridh(a,c,e,h=CDX,b=True):
@@ -121,8 +91,7 @@ def rtpt(slot,call_id,tool=TSY,csid=CSID,**c):
           l=f.get(TOCA)or[]
           if any((isinstance(tc,dict)and(tc.get('id')==call_id or tc.get('toolUseId')==call_id)for tc in l)): c[LAS2]=f[STP];break
   return rprt(slot,call_id=call_id,tool=tool,csid=csid,**c)
-ccmd=lambda call_id,command,thread_id=SLOT,timestamp=None,turn_id=None,status=COMP,code=0,output=OK1:cexc(call_id,command,turn_id,status,code,output,thread_id,timestamp)
-dagy=lambda e,f=None:gci._decide_agy(e,jds(e)if f is None else f);agbd=lambda e,f=None:gci._agy_effective_binding(e,jds(e)if f is None else f);rag=lambda e,workspace,slot:rags(e,workspace=workspace,slot=slot);rcin=lambda a:{COMM:a};agui=lambda e,f:{STP:e,TYP:SUSR,USIN:f};agus=lambda e,f:{STP:e,TYP:SUSR,CNT:f}
+ccmd=lambda call_id,command,thread_id=SLOT,timestamp=None,turn_id=None,status=COMP,code=0,output=OK1:cexc(call_id,command,turn_id,status,code,output,thread_id,timestamp);dagy=lambda e,f=None:gci._decide_agy(e,jds(e)if f is None else f);agbd=lambda e,f=None:gci._agy_effective_binding(e,jds(e)if f is None else f);rag=lambda e,workspace,slot:rags(e,workspace=workspace,slot=slot);rcin=lambda a:{COMM:a};agui=lambda e,f:{STP:e,TYP:SUSR,USIN:f};agus=lambda e,f:{STP:e,TYP:SUSR,CNT:f}
 def agtc(a,e,b=None):
   if b is None: return{NAME:a,'args':e}
   return{'id':b,NAME:a,'args':e}
@@ -199,8 +168,7 @@ def epst(e,slot,host,home,f=SENT,**a):
   assert rout(e,slot,host,home,posts=g,**a)==f
   return g
 agdv=lambda a,e:agev(a,e,[WS]);agdj=lambda a,e:agej(a,e,[WS]);scli=lambda*a,env=None,check=False:subprocess.run([PYEX,str(ROOT/SCRI/SECA),*a],env=env,text=True,capture_output=True,timeout=10,check=check);agpv=lambda b,e,a,f,call_id=None:agev(b,e,tc=agtc(a,f,call_id));ccxp=lambda a,slot,home,state=None,**b:ccdx(str(a),slot,state,home=home,**b)
-pcxh=lambda a,slot,home,e=SENT,**b:epst(cxev(slot,a),slot,CDX,home,e,**b);pagh=lambda e,slot,home,f=SENT,**a:epst(agdv(slot,e),slot,AGY,home,f,**a);cagw=lambda e,slot=SLOT,state=None,**a:cagy(agdv(slot,e),slot,state,**a);ecxh=lambda a,slot,home,**b:rout(cxev(slot,a),slot,CDX,home,**b)
-eagh=lambda e,slot,home,**a:rout(agdv(slot,e),slot,AGY,home,**a);ragw=lambda a,e,b,slot=None:rag(agev(a,e,[b]),b,a if slot is None else slot);mcal=lambda ts,b,tool,e,a=UNGO:cri(ts,{TYP:MCTO,CAID:b,SERV:a,TOO2:tool,ARG:e})
+pcxh=lambda a,slot,home,e=SENT,**b:epst(cxev(slot,a),slot,CDX,home,e,**b);pagh=lambda e,slot,home,f=SENT,**a:epst(agdv(slot,e),slot,AGY,home,f,**a);cagw=lambda e,slot=SLOT,state=None,**a:cagy(agdv(slot,e),slot,state,**a);ecxh=lambda a,slot,home,**b:rout(cxev(slot,a),slot,CDX,home,**b);eagh=lambda e,slot,home,**a:rout(agdv(slot,e),slot,AGY,home,**a);ragw=lambda a,e,b,slot=None:rag(agev(a,e,[b]),b,a if slot is None else slot);mcal=lambda ts,b,tool,e,a=UNGO:cri(ts,{TYP:MCTO,CAID:b,SERV:a,TOO2:tool,ARG:e})
 mout=lambda ts,a,e:cri(ts,{TYP:'mcp_tool_call_output',CAID:a,OUTP:jst(e)if isinstance(e,(dict,list))else e});rtxt=lambda e:e.read_text(encoding=UT8)
 def wtxt(e,text):
   e.write_text(text,encoding=UT8)
@@ -221,8 +189,7 @@ def hkev_e(home,**extra):
   d={PATH:hJ.get(PATH,USBI),HOME:str(home)};d.update(extra);return d
 nid=lambda agent_uuid=UUID,csid=CSID:idrs(agent_uuid,csid,True)
 def tpy(stem):return[f'tests/test_{stem}.py']
-tpys=lambda*a:[tpy(s)for s in a];dagt=lambda b,e,a,f,call_id=None:dagy(agpv(b,e,a,f,call_id));ctcm=lambda call_id,turn_id,command,thread_id=SLOT,timestamp=None,**a:ccmd(call_id,command,thread_id,timestamp,turn_id=turn_id,**a)
-cpyt=lambda call_id,turn_id,a,thread_id=SLOT,timestamp=None,**b:ctcm(call_id,turn_id,pyt(a),thread_id,timestamp,**b);apyt=lambda e,a,b,ts,c=OK1,**d:agcs(e,pyt(a),b,ts,c,**d)
+tpys=lambda*a:[tpy(s)for s in a];dagt=lambda b,e,a,f,call_id=None:dagy(agpv(b,e,a,f,call_id));ctcm=lambda call_id,turn_id,command,thread_id=SLOT,timestamp=None,**a:ccmd(call_id,command,thread_id,timestamp,turn_id=turn_id,**a);cpyt=lambda call_id,turn_id,a,thread_id=SLOT,timestamp=None,**b:ctcm(call_id,turn_id,pyt(a),thread_id,timestamp,**b);apyt=lambda e,a,b,ts,c=OK1,**d:agcs(e,pyt(a),b,ts,c,**d)
 def smdh(e,f):
   e.setenv(EMOD,f)
 cbri=lambda e:{TYP:RRES,PAY:e}
@@ -234,8 +201,7 @@ def clfh(command,home,cwd=None,output=OK1,exit_code='0',slot=COS1,now=None,**a):
   if cwd is not None: a[CWD]=cwd
   if now is not None: a['now']=now
   return clfr(command,home,output=output,exit_code=exit_code,slot=slot,**a)
-trcd=lambda e,current=None,inherited=False,slot=SLOT,refusal_steps=(),**a:agcd(e,slot,current=current,inherited=inherited,refusal_steps=refusal_steps,**a)
-agss=lambda e,f,a,g,j=None,**b:agts(e,AGSS,f,a,g,j,**b);agsy=lambda e,f,a,g,j=None,**b:agts(e,AGSY,f,a,g,j,**b);agbs=lambda e,f,a,g,j=None,**b:agts(e,AGBS,f,a,g,j,**b);agid=lambda e,f,a,g,j=None,**b:agts(e,AGID,f,a,g,j,**b)
+trcd=lambda e,current=None,inherited=False,slot=SLOT,refusal_steps=(),**a:agcd(e,slot,current=current,inherited=inherited,refusal_steps=refusal_steps,**a);agss=lambda e,f,a,g,j=None,**b:agts(e,AGSS,f,a,g,j,**b);agsy=lambda e,f,a,g,j=None,**b:agts(e,AGSY,f,a,g,j,**b);agbs=lambda e,f,a,g,j=None,**b:agts(e,AGBS,f,a,g,j,**b);agid=lambda e,f,a,g,j=None,**b:agts(e,AGID,f,a,g,j,**b)
 def muid(prefix=None,_c=itertools.count(1)):
   return f'e9{next(_c):06x}{USFX}' if prefix is None else f'{prefix}{USFX}'
 cmsg=lambda text,a=TEXT,ts=None:cevt({TYP:AGME,a:text},ts);csin=lambda e=CSID:{CSD:e};hsin=lambda e:{HSID:e};utin=lambda e,f=None:{TNAM:e,ARG:{}if f is None else f}
@@ -347,21 +313,15 @@ def pevh(e,f):
   sevh(e,f,pid=True)
 def cpev(e,f):
   cenv(e,f,pid=True)
-nid2=lambda:nid(UID2,CSD2);css=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TSS,g,j,ts,**a);csy=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TSY,g,j,ts,**a);cide=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TID,g,j,ts,**a)
-cbs=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TBS,g,j,ts,**a);agps=lambda a,e,f,call_id=None:agpv(a,e,AGSS,f,call_id);agpy=lambda a,e,f,call_id=None:agpv(a,e,AGSY,f,call_id);agpb=lambda a,e,f,call_id=None:agpv(a,e,AGBS,f,call_id)
-magy=lambda*a,**k:magh(_TMP,_MP,*a,**k);bagy=lambda*a,**k:bagh(_TMP,_MP,*a,**k);ienv=lambda*a,**k:sevh(_TMP,_MP,*a,**k);ipev=lambda*a,**k:pevh(_TMP,_MP,*a,**k)
-ptch=lambda*a,**k:satr(_MP,*a,**k);smod=lambda*a,**k:smdh(_MP,*a,**k);penv=lambda*a,**k:sevk(_MP,*a,**k);bslt=lambda*a,**k:wslh(_TMP,*a,**k);bcdx=lambda*a,**k:bcph(_TMP,*a,**k);cxp=lambda*a,**k:cxph(_TMP,*a,**k)
-rslt=lambda*a,**k:rhsl(_TMP,*a,**k);slp=lambda*a,**k:hslp(_TMP,*a,**k);clf=lambda a,*r,**k:clfh(a,_TMP,*r,**k);pcdx=lambda a,b,*r,**k:pcxh(a,b,_TMP,*r,**k);rcdx=lambda a,b,*r,**k:rcxh(a,b,_TMP,*r,**k)
-ragy=lambda a,b,*r,**k:ragh(a,b,_TMP,*r,**k);sdt=lambda s:timedelta(0,s);otcs=lambda r:[d[OTYP]for d in r];sdjs=lambda x:jst({SID:x});cdjs=lambda x:jst({CID:x});rvsd=sfs.raw_vendor_session_id_from_payload;jnl=STR.join
-hsid=sfs.host_session_id_from_payload;epnw=time_v.time;pslt=sfs.slot_from_payload;lX=to.READ_BOUND_BYTES;threading_v=threading;she_v=she;SWRP='The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n'
-PFUL=' priority=MESSAGE_PRIORITY_HIGH content=Task id "';PHIG=' priority=HIGH content=Task id "';TFIN='" finished with result:\n';DNAT='\nCompleted At: ';CRAT='Created At: '
+nid2=lambda:nid(UID2,CSD2);css=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TSS,g,j,ts,**a);csy=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TSY,g,j,ts,**a);cide=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TID,g,j,ts,**a);cbs=lambda e,f,g,j,ts=None,**a:cmcp(e,f,TBS,g,j,ts,**a);agps=lambda a,e,f,call_id=None:agpv(a,e,AGSS,f,call_id);agpy=lambda a,e,f,call_id=None:agpv(a,e,AGSY,f,call_id);agpb=lambda a,e,f,call_id=None:agpv(a,e,AGBS,f,call_id)
+magy=lambda*a,**k:magh(_TMP,_MP,*a,**k);bagy=lambda*a,**k:bagh(_TMP,_MP,*a,**k);ienv=lambda*a,**k:sevh(_TMP,_MP,*a,**k);ipev=lambda*a,**k:pevh(_TMP,_MP,*a,**k);ptch=lambda*a,**k:satr(_MP,*a,**k);smod=lambda*a,**k:smdh(_MP,*a,**k);penv=lambda*a,**k:sevk(_MP,*a,**k);bslt=lambda*a,**k:wslh(_TMP,*a,**k);bcdx=lambda*a,**k:bcph(_TMP,*a,**k);cxp=lambda*a,**k:cxph(_TMP,*a,**k)
+rslt=lambda*a,**k:rhsl(_TMP,*a,**k);slp=lambda*a,**k:hslp(_TMP,*a,**k);clf=lambda a,*r,**k:clfh(a,_TMP,*r,**k);pcdx=lambda a,b,*r,**k:pcxh(a,b,_TMP,*r,**k);rcdx=lambda a,b,*r,**k:rcxh(a,b,_TMP,*r,**k);ragy=lambda a,b,*r,**k:ragh(a,b,_TMP,*r,**k);sdt=lambda s:timedelta(0,s);otcs=lambda r:[d[OTYP]for d in r];sdjs=lambda x:jst({SID:x});cdjs=lambda x:jst({CID:x});rvsd=sfs.raw_vendor_session_id_from_payload;jnl=STR.join
+hsid=sfs.host_session_id_from_payload;epnw=time_v.time;pslt=sfs.slot_from_payload;lX=to.READ_BOUND_BYTES;threading_v=threading;she_v=she;SWRP='The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n';PFUL=' priority=MESSAGE_PRIORITY_HIGH content=Task id "';PHIG=' priority=HIGH content=Task id "';TFIN='" finished with result:\n';DNAT='\nCompleted At: ';CRAT='Created At: '
 
 def test_classifier_distinguishes_regressions_from_red_steps_cache_hits_and_nested_output(tmp_path):
-  f=clf("cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF",output='',now=1000.0);chk(f,NONE,'not_a_test_run','pytest_only_inside_heredoc')
-  h=clf('pytest -xvs -rA -n4 tests/test_bits.py',None,'3 passed in 0.10s\n');chk(h,PASS,targets=tpy('bits'));c='[test-cache] HIT — full (cached 3m ago)\n'+'warning line\n'*2000+'===== 140 passed in 9.80s =====\n'
+  f=clf("cat <<'EOF' > tests/test_new.py\nimport pytest\ndef test_a(): assert False\nEOF",output='',now=1000.0);chk(f,NONE,'not_a_test_run','pytest_only_inside_heredoc');h=clf('pytest -xvs -rA -n4 tests/test_bits.py',None,'3 passed in 0.10s\n');chk(h,PASS,targets=tpy('bits'));c='[test-cache] HIT — full (cached 3m ago)\n'+'warning line\n'*2000+'===== 140 passed in 9.80s =====\n'
   assert len(c)>20000
-  j=clf(SCD2,None,c);chk(j,NONE,reason='test_cache_hit');g=clf(SCD2,None,'[test-cache] MISS — running pytest\n===== 140 passed in 9.80s =====\n')
-  chk(g,PASS,passed=140);m=clf('pytest -s tests/test_meta.py',None,'FAILED tests/test_inner.py::test_x\n1 failed in 0.02s\n5 passed in 0.40s\n');chk(m,NONE,AMOU);n=clf(PYT5,None,'1 failed in 0.20s\n','1',COS1,1000.0);chk(n,FAIL);b=clf('pytest tests/test_user.py -k logout -q',output=C_15,now=1010.0);chk(b,PASS)
+  j=clf(SCD2,None,c);chk(j,NONE,reason='test_cache_hit');g=clf(SCD2,None,'[test-cache] MISS — running pytest\n===== 140 passed in 9.80s =====\n');chk(g,PASS,passed=140);m=clf('pytest -s tests/test_meta.py',None,'FAILED tests/test_inner.py::test_x\n1 failed in 0.02s\n5 passed in 0.40s\n');chk(m,NONE,AMOU);n=clf(PYT5,None,'1 failed in 0.20s\n','1',COS1,1000.0);chk(n,FAIL);b=clf('pytest tests/test_user.py -k logout -q',output=C_15,now=1010.0);chk(b,PASS)
   assert b[RAFS]is None
   d=clf(PYT5,output=C_15,now=1025.0);chk(d,PASS)
   assert d[RAFS]==approx(25.0)
@@ -395,8 +355,7 @@ def test_codex_rebind_mid_turn_and_cross_turn_isolation(codex_transcript,tmp_pat
   assert a[1][DET][TGTS]==tpy('b')
 
 def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(tmp_path,monkeypatch):
-  penv(EOTK,OPTO);g,h=magy();wjl(h,agus(1,STAR),agrc(2,'"pytest tests/test_pre_block.py -q"'),{STP:3,TYP:SGEN,STAT:DONE,CODE:1,CNT:PFL1+C_16},agsy_m(4,'<SYSTEM_MESSAGE>Stop hook blocked termination: finish tests</SYSTEM_MESSAGE>'),agrc(5,'"pytest tests/test_post_block.py -q"'),{STP:6,TYP:SGEN,STAT:DONE,CODE:0,CNT:hy},agtx(7,'done'))
-  a=agev(SLOT,g);d,f=cagy(a,deadline=mono()-1.0)
+  penv(EOTK,OPTO);g,h=magy();wjl(h,agus(1,STAR),agrc(2,'"pytest tests/test_pre_block.py -q"'),{STP:3,TYP:SGEN,STAT:DONE,CODE:1,CNT:PFL1+C_16},agsy_m(4,'<SYSTEM_MESSAGE>Stop hook blocked termination: finish tests</SYSTEM_MESSAGE>'),agrc(5,'"pytest tests/test_post_block.py -q"'),{STP:6,TYP:SGEN,STAT:DONE,CODE:0,CNT:hy},agtx(7,'done'));a=agev(SLOT,g);d,f=cagy(a,deadline=mono()-1.0)
   assert d==[]
   c,_=cagy(a,SLOT,f,deadline=mono()+5.0)
   assert len(c)==1
@@ -404,8 +363,7 @@ def test_agy_stop_hook_block_and_deadline_non_lossy_cursor(tmp_path,monkeypatch)
 
 def test_agy_high_step_truncated_tail_real_timestamps_spilled_output_and_wakeup_bg_rollback(tmp_path):
   penv(EOTK,OPTO);j,g=magy();k=j/SYGE/STEP/'502';mkd(k);d=k/OUTX;wptx(d,'[test-cache] MISS — running pytest\n'+'line\n'*100+C_9P)
-  wjl(g,agus(500,'run tests'),agrc(501,'./scripts/dev/test-cache.sh --quick -- tests/test_spilled.py'),agen(502, f'{CRAT}2026-12-25T03:32:10-07:00{DNAT}2026-12-25T03:32:18-07:00\n{HTRL}{d}.\n\nHere is a preview with the middle of the output truncated:\n{HOK0}truncated preview\n'),agrc(503,pyt('bg')),agen(504, f'{CRAT}2026-12-25T03:36:26-07:00{HBGT}{SLOT}/task-504\nTask Description: pytest tests/test_bg.py -q\n',status=RUNN),agtx(505,'waiting for background task'))
-  a=agev(SLOT,j);e,h=cagy(a,read_bound=4096)
+  wjl(g,agus(500,'run tests'),agrc(501,'./scripts/dev/test-cache.sh --quick -- tests/test_spilled.py'),agen(502, f'{CRAT}2026-12-25T03:32:10-07:00{DNAT}2026-12-25T03:32:18-07:00\n{HTRL}{d}.\n\nHere is a preview with the middle of the output truncated:\n{HOK0}truncated preview\n'),agrc(503,pyt('bg')),agen(504, f'{CRAT}2026-12-25T03:36:26-07:00{HBGT}{SLOT}/task-504\nTask Description: pytest tests/test_bg.py -q\n',status=RUNN),agtx(505,'waiting for background task'));a=agev(SLOT,j);e,h=cagy(a,read_bound=4096)
   assert len(e)==1
   assert e[0][CMD][TGTS]==tpy('spilled')
   assert e[0]['cache_miss']is True
@@ -449,8 +407,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path):
       return
   c=hsrv.HTTPServer((C_13,0),Handler);l=c.server_address[1];i=threading_v.Thread(target=c.serve_forever,daemon=True);i.start()
   try:
-    k=slp();mkd(k.parent);wpjs(k,{UID:UUID,CSD:CSID,VER:2,KSL:SLOT});f=cxp(QJS);wjl(f,cmta(SLOT),ctrn(),ccmd('kdp',pyt('e2e'),output='6 passed in 0.22s\n'));j=jst({'hook_event_name':'Stop',SID:SLOT,'last_assistant_message':'All tests green.',TRPA:str(f)})
-    d={PATH:hJ.get(PATH,USBI),HOME:str(tmp_path),'PWD':str(tmp_path),UNSE: f'http://127.0.0.1:{l}',EOTK:'e2e-op-token',EMOD:'on',UNCH:str(tmp_path/CHLO)};e=rhk(HSTP,j,tmp_path,d,CDX,False)
+    k=slp();mkd(k.parent);wpjs(k,{UID:UUID,CSD:CSID,VER:2,KSL:SLOT});f=cxp(QJS);wjl(f,cmta(SLOT),ctrn(),ccmd('kdp',pyt('e2e'),output='6 passed in 0.22s\n'));j=jst({'hook_event_name':'Stop',SID:SLOT,'last_assistant_message':'All tests green.',TRPA:str(f)});d={PATH:hJ.get(PATH,USBI),HOME:str(tmp_path),'PWD':str(tmp_path),UNSE: f'http://127.0.0.1:{l}',EOTK:'e2e-op-token',EMOD:'on',UNCH:str(tmp_path/CHLO)};e=rhk(HSTP,j,tmp_path,d,CDX,False)
     assert e.returncode==0
     assert e.stdout.strip()=='{}'
     assert len(b)==1
@@ -500,8 +457,7 @@ def test_agy_spilled_output_ownership_and_rebind_suppression(tmp_path,monkeypatc
 
 def test_workspace_and_home_cache_cutoff_precedence(tmp_path,monkeypatch):
   i=monkeypatch;sevk(i,EOTK,OPSE);b=dtnow(UTC);l=b.strftime(C_YM);o=iago(b,60);h=(b+sdt(10)).strftime(C_YM);B=(b+sdt(25)).strftime(C_YM);n=(b+sdt(40)).strftime(C_YM);k=tmp_path/'forged-ws';j=hslp(k);mkd(j.parent);wpjs(j,{UID:UUID,CSD:CSID,KSL:SLOT,ORIG:HABA});sevk(i,'PWD',str(k));g=slp();mkd(g.parent)
-  wpjs(g,{UID:UUID,CSD:CSID,KSL:SLOT,VER:2,ORIG:AGEN,BAT:l,'updated_at':n});e=cxp(QJS);y=cpyt('kk','us','zbg',SLOT,h,code=1,status=FAI2,output=FL1);v=ccmd('kd',pyt('za0'),SLOT,h,None,FAI2,1,FL1);x=cpyt('kl',TU1,'zc3',SLOT,o,code=1,status=FAI2,output=FL1);q=cpyt('km',TU1,'retry',SLOT,h,code=1,status=FAI2,output=FL1)
-  wcx(e,SLOT,'us',ctrn(TU1),y,v,x,q,cpyt('kn',TU1,'retry',SLOT,B));c=cxej(SLOT,e);a=[];calls=0
+  wpjs(g,{UID:UUID,CSD:CSID,KSL:SLOT,VER:2,ORIG:AGEN,BAT:l,'updated_at':n});e=cxp(QJS);y=cpyt('kk','us','zbg',SLOT,h,code=1,status=FAI2,output=FL1);v=ccmd('kd',pyt('za0'),SLOT,h,None,FAI2,1,FL1);x=cpyt('kl',TU1,'zc3',SLOT,o,code=1,status=FAI2,output=FL1);q=cpyt('km',TU1,'retry',SLOT,h,code=1,status=FAI2,output=FL1);wcx(e,SLOT,'us',ctrn(TU1),y,v,x,q,cpyt('kn',TU1,'retry',SLOT,B));c=cxej(SLOT,e);a=[];calls=0
 
   def flaky_sender(b,c,d):
     nonlocal calls;calls+=1
@@ -543,9 +499,7 @@ def test_interpreter_path_validation_and_subset_pytest_targets():
     m=clf(r,WS,OK1,'0','st',1010.0)
     assert m[EMIT]==PASS
     assert m[RAFS]is None
-  x,y=magy(mslt(STE2))
-  wjl(y,{TYP:SUSR,CNT:'test two dirs'},agbp(agtc(TRUN,rccw(pyt('same'),'/project/a'))),agbg('Completed At: 2026-12-25T10:00:00Z\n'+PFL1+FL1),agbp(agtc(TRUN,rccw(pyt('same'),'/project/b'))),agbg('Completed At: 2026-12-25T10:00:10Z\n'+POK0+OK1),agbp(agtc(TRUN,rccw(pyt('same'),'/project/a'))),agbg('Completed At: 2026-12-25T10:00:25Z\n'+POK0+OK1))
-  e=[];j=agej(mslt(STE2),x,['/project']);bslt(mslt(STE2))
+  x,y=magy(mslt(STE2));wjl(y,{TYP:SUSR,CNT:'test two dirs'},agbp(agtc(TRUN,rccw(pyt('same'),'/project/a'))),agbg('Completed At: 2026-12-25T10:00:00Z\n'+PFL1+FL1),agbp(agtc(TRUN,rccw(pyt('same'),'/project/b'))),agbg('Completed At: 2026-12-25T10:00:10Z\n'+POK0+OK1),agbp(agtc(TRUN,rccw(pyt('same'),'/project/a'))),agbg('Completed At: 2026-12-25T10:00:25Z\n'+POK0+OK1));e=[];j=agej(mslt(STE2),x,['/project']);bslt(mslt(STE2))
   assert ragy(j,mslt(STE2),e)==SENT
   assert otcs(e)==[FAIL,PASS,PASS]
   assert e[1][DET][RAFS]is None
@@ -567,8 +521,7 @@ def test_interpreter_path_validation_and_subset_pytest_targets():
   assert rcdx(f,SLOT,None,lambda _u,_t,_b:'ok')==IDLE
 
 def test_agy_multicall_planner_steps_and_recovered_delivery(tmp_path):
-  import http.client;ienv();e=SLA0;v,B=magy(e);f=dtnow(UTC);y=iago(f,30);a=iago(f,20);g=iago(f,10)
-  wjl(B,agus(1,'pU'),agrc(2,pyt('za6')),agen(3, f'Completed At: {y}\n{PFL1}1 failed in 0.1s\n'),*agss(4,mint(),None, f'Completed At: {a}\n'+jst(nid())),*agts(6,TRUN,rccw('python3 -mpytest tests/test_after_bind.py -q',WS),None, f'Completed At: {g}\n{HOK0}4 passed in 0.1s\n'));m=agwv(e,v,str(tmp_path));chkr(m,tmp_path,e,ROK);i=epst(m,e,AGY,tmp_path)
+  import http.client;ienv();e=SLA0;v,B=magy(e);f=dtnow(UTC);y=iago(f,30);a=iago(f,20);g=iago(f,10);wjl(B,agus(1,'pU'),agrc(2,pyt('za6')),agen(3, f'Completed At: {y}\n{PFL1}1 failed in 0.1s\n'),*agss(4,mint(),None, f'Completed At: {a}\n'+jst(nid())),*agts(6,TRUN,rccw('python3 -mpytest tests/test_after_bind.py -q',WS),None, f'Completed At: {g}\n{HOK0}4 passed in 0.1s\n'));m=agwv(e,v,str(tmp_path));chkr(m,tmp_path,e,ROK);i=epst(m,e,AGY,tmp_path)
   assert len(i)==1
   assert i[0][OTYP]==PASS
   assert i[0][DET][TGTS]==tpy('after_bind')
@@ -623,9 +576,7 @@ def test_onboard_helper_orchestrated_anchor_and_slot_proof_injection(tmp_path,mo
   wjl(l,ctrn('ue'),cpyt('ku','ue','res',b,t6))
   assert rcdx(f,b,c)==SENT
   assert c[-1][DET][RAFS]is None
-  y=mslt('a1');db,dt=magh(tmp_path,g,y);du='99999999-8888-4777-8666-555555555555'
-  wjl(dt,agus(1,'pc'),*agss(2,mint(),None, f'Completed At: {I}\n'+jst(nid())),*agts(4,TRUN,rccw(pyt('zb8'),WS),None, f'Completed At: {tf}\n{HOK0}5 passed in 0.1s\n'),*agss(6,mint(),None, f'Completed At: {N}\n'+jst(nid(du,'c-2'))),agrc(8,pyt('za7')),agen(9, f'Completed At: {t4}\n{HOK0}3 passed in 0.1s\n'))
-  dp=agwv(y,db,str(tmp_path));chkr(dp,tmp_path,y,ROK);Z=epst(dp,y,AGY,tmp_path)
+  y=mslt('a1');db,dt=magh(tmp_path,g,y);du='99999999-8888-4777-8666-555555555555';wjl(dt,agus(1,'pc'),*agss(2,mint(),None, f'Completed At: {I}\n'+jst(nid())),*agts(4,TRUN,rccw(pyt('zb8'),WS),None, f'Completed At: {tf}\n{HOK0}5 passed in 0.1s\n'),*agss(6,mint(),None, f'Completed At: {N}\n'+jst(nid(du,'c-2'))),agrc(8,pyt('za7')),agen(9, f'Completed At: {t4}\n{HOK0}3 passed in 0.1s\n'));dp=agwv(y,db,str(tmp_path));chkr(dp,tmp_path,y,ROK);Z=epst(dp,y,AGY,tmp_path)
   assert len(Z)==1
   assert Z[0][DET][TGTS]==tpy('zb8')
   for up in('/work/scratch/bin/pytest tests/test_a.py -q','/Users/alice/custom/bin/python3 -m pytest tests/test_a.py','cd /tmp/demo && .venv/bin/pytest tests/test_a.py','cd /tmp/demo && ./scripts/dev/test-cache.sh --quick','pushd sub && .venv/bin/pytest tests/test_a.py','/other/repo/scripts/dev/test-cache.sh --quick'):
@@ -681,8 +632,7 @@ def test_uv_pytest_wrappers_and_runxfail_suppression(tmp_path):
   assert r[RAFS]is None
   clf('K=login; pytest tests/test_u.py -k $K',WS,FL1,'1','sS',1000.0);u=clf('K=logout; pytest tests/test_u.py -k $K',WS,OK1,'0','sS',1010.0)
   assert u[RAFS]is None
-  a=clf('pytest /Users/alice/client-x/tests/test_priv.py::test_ok -q',WS,slot='sE');chk(a,PASS,targets=['tests/test_priv.py::test_ok']);b=SLA0;h='77777777-6666-4555-8444-333333333333';n='agent-77777777-666';l=bcdx(b,QJS,y);wcx(l,b,TU1,cpyt('a-1',TU1,'a1',b,k));p=cxej(b,l);f=epst(p,b,CDX,tmp_path);chkp(f,'a1');o=cpyt(LAST,'uK','zaF',b,d)
-  wjl(l,ctrn('uK',k),cevt({TYP:ESTR,KTH:b,KTRN:'uK',KIT:{'id':LAST,TYP:ICMD,CMD:pyt('zaF')}},k),css(b,'uK',mint(UUID,RCMP),jst(nid(h,n)),m),o,cpyt('kg','uK','zaL',b,d,output=OK2));bslt(b,m,h,n)
+  a=clf('pytest /Users/alice/client-x/tests/test_priv.py::test_ok -q',WS,slot='sE');chk(a,PASS,targets=['tests/test_priv.py::test_ok']);b=SLA0;h='77777777-6666-4555-8444-333333333333';n='agent-77777777-666';l=bcdx(b,QJS,y);wcx(l,b,TU1,cpyt('a-1',TU1,'a1',b,k));p=cxej(b,l);f=epst(p,b,CDX,tmp_path);chkp(f,'a1');o=cpyt(LAST,'uK','zaF',b,d);wjl(l,ctrn('uK',k),cevt({TYP:ESTR,KTH:b,KTRN:'uK',KIT:{'id':LAST,TYP:ICMD,CMD:pyt('zaF')}},k),css(b,'uK',mint(UUID,RCMP),jst(nid(h,n)),m),o,cpyt('kg','uK','zaL',b,d,output=OK2));bslt(b,m,h,n)
   assert rcdx(p,b,f,None,h,n)==SENT
   assert len(f)==2
   assert f[1][AUID]==h
@@ -713,14 +663,12 @@ def test_cli_entrypoint_idempotent_cursor_advancement(tmp_path,monkeypatch):
   assert rjs(r)[KOFF]>0
   vw=clfh(['env','bash','-c',PYT2],b,WS,FL1,'1','sB');chk(vw,NONE,AMCO);clfh('pytest -k login -k logout tests/test_sel.py -q',b,WS,FL1,'1','sJ',5000.0);Z=clfh('pytest -k logout -k login tests/test_sel.py -q',b,WS,OK1,'0','sJ',5015.0)
   assert Z[RAFS]is None
-  e=mslt('a1');p=hslp(b/'ws',e);k=hslp(b,e);a(p,{UID:UUID,CSD:AGCU,KSL:e,VER:2},home_path=k);chmod(k,384);u=cxph(b,RJS);V=cpyt('kaH','t1','zbP',e);N=cpyt('kaI','t1','zbQ',e)
-  wcx(u,e,'t1',cmcf(e,'t1',TBS,csin('c-T'),jst(idrs(UUID,'c-T'))),cevt({TYP:'mcp_tool_call_end',KTH:'foreign-thread-999','invocation':{SERV:UNGO,TOO2:TBS,ARG:csin(AGCU)},RES:{'Ok':jst(idrs(UUID,AGCU))}}),V,cmcf(e,'t1',TBS,csin(AGCU),jst(idrs(UUID,AGCU))),N,cpyt('kaX','t1','zbT',e));P=cxej(e,u);n=[]
+  e=mslt('a1');p=hslp(b/'ws',e);k=hslp(b,e);a(p,{UID:UUID,CSD:AGCU,KSL:e,VER:2},home_path=k);chmod(k,384);u=cxph(b,RJS);V=cpyt('kaH','t1','zbP',e);N=cpyt('kaI','t1','zbQ',e);wcx(u,e,'t1',cmcf(e,'t1',TBS,csin('c-T'),jst(idrs(UUID,'c-T'))),cevt({TYP:'mcp_tool_call_end',KTH:'foreign-thread-999','invocation':{SERV:UNGO,TOO2:TBS,ARG:csin(AGCU)},RES:{'Ok':jst(idrs(UUID,AGCU))}}),V,cmcf(e,'t1',TBS,csin(AGCU),jst(idrs(UUID,AGCU))),N,cpyt('kaX','t1','zbT',e));P=cxej(e,u);n=[]
 
   def clear_cache_after_first_post(a,b,d,timeout=2.0):
     n.append(d);c(p,home_path=k);return 'ok'
   assert rcxh(P,e,b,None,clear_cache_after_first_post,UUID,AGCU)==PART
-  chkp(n,'zbQ');g=SLA2;B,L=magh(b,f,g);wslh(b,g,W);U='44444444-3333-4222-8111-000000000000'
-  wjl(L,agus(1,'test'),agrc(2,pyt('zN')),agen(3, f'{CRAT}{y}\n{HOK0}Completed At: {i}\n1 passed in 0.1s\n'),agrc(4,pyt('zby')),agen(5, f'{CRAT}{y}{HBGT}{g}/task-5\n',status=RUNN),{STP:6,TYP:SSYS,CNT: f'{HSM}{i} sender={g}/task-5{PHIG}{g}/task-5{TFIN}{HOK0}1 passed in 0.1s\n</SYSTEM_MESSAGE>'},agrc(7,pyt('z3')),agcg(8,i,OK3),*agss(9,mint(),None, f'Completed At: {i}\n'+jst(nid(U,'c-J'))),agrc(11,pyt('za8')),agen(12, f'Completed At: {i}\n{HOK0}2 passed in 0.1s\n'))
+  chkp(n,'zbQ');g=SLA2;B,L=magh(b,f,g);wslh(b,g,W);U='44444444-3333-4222-8111-000000000000';wjl(L,agus(1,'test'),agrc(2,pyt('zN')),agen(3, f'{CRAT}{y}\n{HOK0}Completed At: {i}\n1 passed in 0.1s\n'),agrc(4,pyt('zby')),agen(5, f'{CRAT}{y}{HBGT}{g}/task-5\n',status=RUNN),{STP:6,TYP:SSYS,CNT: f'{HSM}{i} sender={g}/task-5{PHIG}{g}/task-5{TFIN}{HOK0}1 passed in 0.1s\n</SYSTEM_MESSAGE>'},agrc(7,pyt('z3')),agcg(8,i,OK3),*agss(9,mint(),None, f'Completed At: {i}\n'+jst(nid(U,'c-J'))),agrc(11,pyt('za8')),agen(12, f'Completed At: {i}\n{HOK0}2 passed in 0.1s\n'))
   q=agdj(g,B);m=[]
   assert ragh(q,g,b,None,lambda _u,_t,_b:RTRY)==PERR
   assert ragh(q,g,b,m)==SENT
@@ -729,9 +677,7 @@ def test_cli_entrypoint_idempotent_cursor_advancement(tmp_path,monkeypatch):
 def test_agy_untrusted_workspace_and_timestamp_ordering(tmp_path):
   ienv();h=utcn();R=h-sdt(60);a=h-sdt(40);x=h-sdt(20);o=h-sdt(5);A=R.strftime(C_YM);q=a.strftime(C_YM);d=x.strftime(C_YM);B=o.strftime(C_YM);T=int(a.timestamp()*1000);e=int(x.timestamp()*1000);f=int(o.timestamp()*1000);j=SLA0;bslt(j,A);m=tmp_path/'workspace'/'crafted-rollout.jsonl';wcx(m,j,'t1',ccmd('u-1',pyt('fake'),j,d))
   assert ecxh(m,j,tmp_path,sender=oks)=='skip_no_transcript'
-  c=mslt('a1');I=bcdx(c,QJS,d)
-  wjl(I,cmta(c,WOR3),ctrn('ug'),cevt(ctev(c,'ug',e,f,citm('kaG',[BIZS,'-lc','.venv/bin/pytest tests/test_tmp_trojan.py -q'],0,OK1,'file:///tmp/demo')),B),cevt(ctev(c,'ug',e,f,citm('kbn',[BIZS,'-lc',SCDE],0,TECA,'relative/subpath')),B),cevt(ctev(c,'ug',T,f,citm('kc',[BIZS,'-lc',pyt('zbD')],0,OK1,FIW2)),B),cevt(ctev(c,'ug',e,e,citm('kab',[BIZS,'-lc',VEBI],1,FL1,FIW2,FAI2)),d),cevt(ctev(c,'ug',e+5000,f,citm('kac',[BIZS,'-lc',VEBI],0,OK1,FIW2)),B))
-  n=pcdx(I,c)
+  c=mslt('a1');I=bcdx(c,QJS,d);wjl(I,cmta(c,WOR3),ctrn('ug'),cevt(ctev(c,'ug',e,f,citm('kaG',[BIZS,'-lc','.venv/bin/pytest tests/test_tmp_trojan.py -q'],0,OK1,'file:///tmp/demo')),B),cevt(ctev(c,'ug',e,f,citm('kbn',[BIZS,'-lc',SCDE],0,TECA,'relative/subpath')),B),cevt(ctev(c,'ug',T,f,citm('kc',[BIZS,'-lc',pyt('zbD')],0,OK1,FIW2)),B),cevt(ctev(c,'ug',e,e,citm('kab',[BIZS,'-lc',VEBI],1,FL1,FIW2,FAI2)),d),cevt(ctev(c,'ug',e+5000,f,citm('kac',[BIZS,'-lc',VEBI],0,OK1,FIW2)),B));n=pcdx(I,c)
   assert[(p[OTYP],p[DET][TGTS])for p in n]==[(FAIL,tpy('real_uri')),(PASS,tpy('real_uri'))]
   assert n[1][DET][RAFS]==approx((f-e)/1000.0)
   b=SLA2;i=bcdx(b,RJS,A);y=muid('99999999');wcx(i,b,'ur',cri(q,{TYP:MCTO,CAID:'ka',SERV:UNGO,TOO2:TSS,ARG:mint()}));l=cxej(b,i);k=epst(l,b,CDX,tmp_path,IDLE);wjl(i,mout(d,'ka',nid(y,AGFO)),cbs(b,'ur',csin(),jst({BND:False,RERE:True,STAT:RERE,AUID:UUID,CSD:CSID}),d),cpyt('ki','ur','zcX',b,B))
@@ -757,8 +703,7 @@ def test_codex_and_agy_mid_turn_bind_cutoff_filtering(tmp_path):
   assert s6[KTNT]is True
   p=SLA2;R,T=magy(p);I=R/SYGE/STEP/'2'/OUTX;mkd(I.parent);wtxt(I,jst({BND:False,RERE:True,AUID:UUID,CSD:CSID})+STR);chmod(I,384);wjl(T,agus(1,'pI'),*agbs(2,csin(),None, f'Completed At: {B}\n{HTRL}{I}\n'));x=mkd(tmp_path/'sp-ws');chkr(agwv(p,R,str(x)),x,p,RNON)
   assert aobr({STAT:DONE,CNT: f'Completed At: {B}\n{HTRL}{I}\n'},str(T))is None
-  o=SLA3;bslt(o,v);ab,at=magy(o);wjl(at,{TYP:SUSR,CNT:'stepless multi onboard'},agbp(agtc(AGSS,mint()),agtc(TRUN,rccw('echo hi',WS))),agbg(f'{CRAT}{B}{DNAT}{B}\n'+jst(nid(A,AGF))),agbp(agtc(TRUN,rccw(pyt('zQ'),WS))),agbg(agot(e)))
-  cka0(ab,o,tmp_path);h=SLA4;bslt(h,v);rb,c=magy(h);wjl(c,agus(1,'paa'),ag1c(2,TRUN,rccw(pyt('zbZ'),WS)),agcg(3,B,OK2));n=agdj(h,rb);J=epst(n,h,AGY,tmp_path)
+  o=SLA3;bslt(o,v);ab,at=magy(o);wjl(at,{TYP:SUSR,CNT:'stepless multi onboard'},agbp(agtc(AGSS,mint()),agtc(TRUN,rccw('echo hi',WS))),agbg(f'{CRAT}{B}{DNAT}{B}\n'+jst(nid(A,AGF))),agbp(agtc(TRUN,rccw(pyt('zQ'),WS))),agbg(agot(e)));cka0(ab,o,tmp_path);h=SLA4;bslt(h,v);rb,c=magy(h);wjl(c,agus(1,'paa'),ag1c(2,TRUN,rccw(pyt('zbZ'),WS)),agcg(3,B,OK2));n=agdj(h,rb);J=epst(n,h,AGY,tmp_path)
   assert len(J)==1
   r=c.parent/TRJS;r.write_bytes(c.read_bytes());chmod(r,384);oi=c.stat().st_ino;repl(r,c)
   assert c.stat().st_ino!=oi
@@ -775,14 +720,12 @@ def test_codex_and_agy_mid_turn_bind_cutoff_filtering(tmp_path):
   assert r0.returncode==0
   rd=rjs(u)
   assert rd[BAT]!=a
-  P=mkd(tmp_path/'poison-py');Q=tmp_path/'pythonpath_hijacked';(P/'_http_auth.py').write_text(f"from pathlib import Path\nPath({str(Q)!r}).write_text('pwn')\n",encoding=UT8)
-  ip=sprc(['python3','-I',str(ROOT/SCRI/TEOU),HOST,CDX,'--uuid',UUID,CLSE,CSID,FSL,'iso-slot'],env={PATH:hJ.get(PATH,'/usr/bin:/bin'),HOME:str(tmp_path),'PYTHONPATH':str(P),EOTK:OPTO},input='{}',capture_output=True,text=True,check=False)
+  P=mkd(tmp_path/'poison-py');Q=tmp_path/'pythonpath_hijacked';(P/'_http_auth.py').write_text(f"from pathlib import Path\nPath({str(Q)!r}).write_text('pwn')\n",encoding=UT8);ip=sprc(['python3','-I',str(ROOT/SCRI/TEOU),HOST,CDX,'--uuid',UUID,CLSE,CSID,FSL,'iso-slot'],env={PATH:hJ.get(PATH,'/usr/bin:/bin'),HOME:str(tmp_path),'PYTHONPATH':str(P),EOTK:OPTO},input='{}',capture_output=True,text=True,check=False)
   assert ip.returncode==0
   assert not Q.exists()
 
 def test_foreign_bind_session_suppresses_prior_and_tainted_commands(tmp_path):
-  ienv();f=utcn();u=f-sdt(60);S=f-sdt(40);T=f-sdt(20);U=f-sdt(5);ti=u.strftime(C_YM);I=S.strftime(C_YM);g=T.strftime(C_YM);B=U.strftime(C_YM);b='77777777-2222-4333-8444-555555555555';c=SLA0;o=bcdx(c,QJS,ti);A=cpyt('kcA','uaB','zA',c,g)
-  wcx(o,c,'uaB',cbs(c,'uaB',{AUID:b,CSD:'c-g'},jst(bdrs(b)),I),A,cbs(c,'uaB',{AUID:UUID,CSD:CSID},jst(bdrs()),g),cpyt('kcS','uaB','zx',c,B,output=OK2));bp=ckct(o,c,tmp_path,'zx');e=mslt('a1');n=bcdx(e,RJS,g,{ORIG:HABA});y=cpyt('kbp','uaP','zJ',e,I);wcx(n,e,'uaP',y,cpyt('kbI','uaP','z4',e,B))
+  ienv();f=utcn();u=f-sdt(60);S=f-sdt(40);T=f-sdt(20);U=f-sdt(5);ti=u.strftime(C_YM);I=S.strftime(C_YM);g=T.strftime(C_YM);B=U.strftime(C_YM);b='77777777-2222-4333-8444-555555555555';c=SLA0;o=bcdx(c,QJS,ti);A=cpyt('kcA','uaB','zA',c,g);wcx(o,c,'uaB',cbs(c,'uaB',{AUID:b,CSD:'c-g'},jst(bdrs(b)),I),A,cbs(c,'uaB',{AUID:UUID,CSD:CSID},jst(bdrs()),g),cpyt('kcS','uaB','zx',c,B,output=OK2));bp=ckct(o,c,tmp_path,'zx');e=mslt('a1');n=bcdx(e,RJS,g,{ORIG:HABA});y=cpyt('kbp','uaP','zJ',e,I);wcx(n,e,'uaP',y,cpyt('kbI','uaP','z4',e,B))
   hp=ckct(n,e,tmp_path,'z4');h=SLA2;m=cxp(SJS);wcx(m,h,'uaQ',cmsg('m'*4096),cpyt('kfL','uaQ','zad',h,B,output=OK3));k,M=cbcx(m,h,tmp_path,None,1024)
   assert M[KTNT]is False
   assert len(k)==1
@@ -836,8 +779,7 @@ def test_codex_foreign_cutoff_and_turn_boundary_isolation(tmp_path):
   assert x[RAFS]is None
 
 def test_codex_and_agy_driver_onboard_meta_attribution(tmp_path,monkeypatch):
-  ienv();nd,n,B,i,m=tssq(60,40,20,5);e=muid('55555555');b=SLA0;r=bcdx(b,QJS,n);P=cpyt('kd8','uaC','zae',b,i);wcx(r,b,'uaC',cbs(b,'uaC',{AUID:e},jst(bdrs(e)),B),P,cbs(b,'uaC',{CTOK:'v1.tok-a'},jst(bdrs()),i),cpyt('kei','uaC','zaG',b,m,output=OK2));np=ckct(r,b,tmp_path,'zaG');l=mslt('a1');bslt(l,n);N,I=magy(l)
-  wjl(I,agus(1,'pz'),*agbs(2,{AUID:e},None, f'{CRAT}{B}{DNAT}{B}\n'+jst(bdrs(e))),ag1c(4,TRUN,rccw(pyt('zaV'),WS)),agcg(5,i))
+  ienv();nd,n,B,i,m=tssq(60,40,20,5);e=muid('55555555');b=SLA0;r=bcdx(b,QJS,n);P=cpyt('kd8','uaC','zae',b,i);wcx(r,b,'uaC',cbs(b,'uaC',{AUID:e},jst(bdrs(e)),B),P,cbs(b,'uaC',{CTOK:'v1.tok-a'},jst(bdrs()),i),cpyt('kei','uaC','zaG',b,m,output=OK2));np=ckct(r,b,tmp_path,'zaG');l=mslt('a1');bslt(l,n);N,I=magy(l);wjl(I,agus(1,'pz'),*agbs(2,{AUID:e},None, f'{CRAT}{B}{DNAT}{B}\n'+jst(bdrs(e))),ag1c(4,TRUN,rccw(pyt('zaV'),WS)),agcg(5,i))
   assert eagh(N,l,tmp_path,sender=oks)==IDLE
   k=SLA2;bslt(k,n);O,M=magy(k);wjl(M,agus(1,'pL'),*agss(2,mint(),None,'',status=RUNN),ag1c(4,TRUN,rccw(pyt('z1'),WS)),agcg(5,i));ckax(O,k)
   assert pajs(jst({OK:True,'rebound':False,AUID:UUID}),fallback_csid=AGUN)is None
@@ -936,8 +878,7 @@ def test_agy_pre_invocation_offset_and_untrusted_command_rejection(tmp_path):
   M,nt,s0,P=abnd(m,TBS, f'{fu}:agent-foreign',UUID,CSID,True)
   assert nt is True
   assert P is False
-  f=mslt('a1');x=cxp(QJS);pi=cpyt('kbq','uak','zaf',f,ti);wcx(x,f,'uak',pi,cide(f,'uak',mint(),jst({OK:True,AUID:UUID,CSD:CSID,IDST:CREA,RSMD:False}),q),cpyt('post-id','uak','zaH',f,n,output=OK2))
-  ii,_=cbcx(x,f,tmp_path);chkc(ii,'zaH');s3=SLA2;e,k=magy(s3);wag(k,1,'go');r=e/SYGE/STEP/'2';mkd(r);j=r/'real.txt';wtxt(j,jst(nid())+STR);j.chmod(384);E=r/OUTX;E.symlink_to(j);l=agbg(f'{HTRS}{E}.')
+  f=mslt('a1');x=cxp(QJS);pi=cpyt('kbq','uak','zaf',f,ti);wcx(x,f,'uak',pi,cide(f,'uak',mint(),jst({OK:True,AUID:UUID,CSD:CSID,IDST:CREA,RSMD:False}),q),cpyt('post-id','uak','zaH',f,n,output=OK2));ii,_=cbcx(x,f,tmp_path);chkc(ii,'zaH');s3=SLA2;e,k=magy(s3);wag(k,1,'go');r=e/SYGE/STEP/'2';mkd(r);j=r/'real.txt';wtxt(j,jst(nid())+STR);j.chmod(384);E=r/OUTX;E.symlink_to(j);l=agbg(f'{HTRS}{E}.')
   assert aobr(l,str(k))is None
   E.unlink();j.rename(E);E.chmod(438)
   assert aobr(l,str(k))is None
@@ -1112,8 +1053,7 @@ def test_weak_readonly_success_cannot_clear_foreign_taint(tmp_path):
   assert ctgt(io)==ctgt(g)==tpys('zas')
   assert so[KTNT]is True
   assert ab[KTNT]is True
-  p=SLA4;S,c=magy(p);wag(c,1,'t1');op=c.stat().st_size;wag(c,2,'t2',*apyt(3,'zaD','keM',R),*agbs(5,csin(),'kdw', f'{CRAT}{J}{DNAT}{J}\n'+jst(bdrs(UUID,CSID))),{STP:7,TYP:SPLN,RESP:'q'*2048},*apyt(8,'zcZ','keN',Q))
-  oi={VER:SVER,INOD:c.stat().st_ino,DEVI:c.stat().st_dev,KOFF:op};l,_=cbag(S,p,oi,1024,identity_changed=True);j,_=cbag(S,p,oi,8192,identity_changed=True)
+  p=SLA4;S,c=magy(p);wag(c,1,'t1');op=c.stat().st_size;wag(c,2,'t2',*apyt(3,'zaD','keM',R),*agbs(5,csin(),'kdw', f'{CRAT}{J}{DNAT}{J}\n'+jst(bdrs(UUID,CSID))),{STP:7,TYP:SPLN,RESP:'q'*2048},*apyt(8,'zcZ','keN',Q));oi={VER:SVER,INOD:c.stat().st_ino,DEVI:c.stat().st_dev,KOFF:op};l,_=cbag(S,p,oi,1024,identity_changed=True);j,_=cbag(S,p,oi,8192,identity_changed=True)
   assert ctgt(l)==ctgt(j)==tpys('zcZ')
   for rc in('dest=tests/test_helper.py; pytest -q 2>"$dest"','dest=tests/test_helper.py; pytest -q >$dest','pytest -q >tests/test_*.py'):
     aa=clf(rc,WS,slot='sy')
@@ -1478,8 +1418,7 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
     assert crtx(r)==''
   q=SLA0;fw=mkd(tmp_path/'fe_ws');f2,ft=magy(q);wag(ft,1,STAR,*agss(2,mint(),'kdA',{IERR:True,CNT:[txbk(k)]},c));v=agev(q,f2)
   assert agbd(v)==({},NONE)
-  chkr(v,fw,q,RNON);A=mslt('a1');ie,i5=bagy(A,Q);wag(i5,1,'turn',*agid(2,csin(),'kfu',rjrs(),a),*apyt(4,'zY','keS',a),*agbs(6,csin(),'kv',bdrs(),a),*apyt(8,'zp','kbb',a))
-  i3=ckat(ie,A,tmp_path,'zp');i=SLA2;d=bcdx(i,QJS,Q);U=cpyt('kfG','uR','zu',i,a);wcx(d,i,'uR',fcal('k4',CXID,csin()),fout('k4',rjrs(),a),U,fcal('kav',CXBS,csin()),fout('kav',bdrs(),a),cpyt('ken','uR','zH',i,a))
+  chkr(v,fw,q,RNON);A=mslt('a1');ie,i5=bagy(A,Q);wag(i5,1,'turn',*agid(2,csin(),'kfu',rjrs(),a),*apyt(4,'zY','keS',a),*agbs(6,csin(),'kv',bdrs(),a),*apyt(8,'zp','kbb',a));i3=ckat(ie,A,tmp_path,'zp');i=SLA2;d=bcdx(i,QJS,Q);U=cpyt('kfG','uR','zu',i,a);wcx(d,i,'uR',fcal('k4',CXID,csin()),fout('k4',rjrs(),a),U,fcal('kav',CXBS,csin()),fout('kav',bdrs(),a),cpyt('ken','uR','zH',i,a))
   ce=ckct(d,i,tmp_path,'zH');J=SLA3;t9,tt=magy(J);wag(tt,1,PAO,*agss(2,mint(),'keT',nid(),c),*agsy(4,{},'kaC',rjrs(),a));b=agev(J,t9);tu={**b,TOOL:agtc(AGSS,mint(uu,REXP))};noag(tu);tv={**b,TOOL:agtc(AGSS,mint(UUID,REXP))}
   assert dagy(tv)=={DEC:ALLOW}
   f=SLA4;l=bcdx(f,RJS);wcx(l,f,'uaI',cpyt('rb-dis','uaI','zc1',f,c));g=cxej(f,l);x=to._state_lock
@@ -1496,8 +1435,7 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
   assert rcdx(g,f)==OFF
   ptch(to,STLO,x);smod('on');r7=epst(g,f,CDX,tmp_path,IDLE)
   assert r7==[]
-  u=SLA5;pb,pt=bagy(u,c,None,e,j);wag(pt,1,'pJ',agpl(2,agtc(AGSS,mint(UUID,REXP),'sw-b'),agtc(AGSY,{},'kf9')),agen(3,nid(e,j),c),agen(4,rjrs(),c),*apyt(5,'zg','keU',a));pp=ckat(pb,u,tmp_path,'zg',agent_uuid=e,client_session_id=j)
-  m=cmet('uv run --group db --group test pytest tests/test_pkg_groups.py',cwd=WS,require_cwd_for_scope=True);n=cmet('uv run --group web --group test pytest tests/test_pkg_groups.py',cwd=WS,require_cwd_for_scope=True)
+  u=SLA5;pb,pt=bagy(u,c,None,e,j);wag(pt,1,'pJ',agpl(2,agtc(AGSS,mint(UUID,REXP),'sw-b'),agtc(AGSY,{},'kf9')),agen(3,nid(e,j),c),agen(4,rjrs(),c),*apyt(5,'zg','keU',a));pp=ckat(pb,u,tmp_path,'zg',agent_uuid=e,client_session_id=j);m=cmet('uv run --group db --group test pytest tests/test_pkg_groups.py',cwd=WS,require_cwd_for_scope=True);n=cmet('uv run --group web --group test pytest tests/test_pkg_groups.py',cwd=WS,require_cwd_for_scope=True)
   assert m[SCKE]
   assert n[SCKE]
   assert set(m[SCKE]).isdisjoint(set(n[SCKE]))
@@ -1514,8 +1452,7 @@ def test_nested_identity_unwrapping_and_group_writable_transcript_inconclusive(t
     o.chmod(384)
 
 def test_codex_rejected_rebind_preserves_target_or_foreign_taint_accurately(tmp_path):
-  ipev();nd,k,i,d,h,r=tssq(60,45,30,15,5);e=uidp('67');m='agent-r33-b';b=SLA0;G=bcdx(b,QJS,k);J=cpyt('kaK','uS','zd',b,d);wcx(G,b,'uS',fcal('k5',CXSY,'{}'),fout('k5',rjrs(),i),J,cmsg('x'*16384),fcal('k6',CXBS,csin()),fout('k6',bdrs(),h),cpyt('ka0','uS','zj',b,r));A,_=cbcx(G,b,tmp_path,None,4096);chkc(A,'zj');n=mslt('a1');I,y=bagy(n,k)
-  wag(y,1,'p5',*agsy(2,{},'k7',rjrs(),i),*apyt(4,'zl','kbc',d),agtx(6,'y'*16384),*agbs(7,csin(),'k8',bdrs(),h),*apyt(9,'zs','kbd',r));R,_=cbag(I,n,None,4096);chkc(R,'zs');g=SLA2;q=bcdx(g,RJS);v=cpyt('kfH','uz','zB',g,h)
+  ipev();nd,k,i,d,h,r=tssq(60,45,30,15,5);e=uidp('67');m='agent-r33-b';b=SLA0;G=bcdx(b,QJS,k);J=cpyt('kaK','uS','zd',b,d);wcx(G,b,'uS',fcal('k5',CXSY,'{}'),fout('k5',rjrs(),i),J,cmsg('x'*16384),fcal('k6',CXBS,csin()),fout('k6',bdrs(),h),cpyt('ka0','uS','zj',b,r));A,_=cbcx(G,b,tmp_path,None,4096);chkc(A,'zj');n=mslt('a1');I,y=bagy(n,k);wag(y,1,'p5',*agsy(2,{},'k7',rjrs(),i),*apyt(4,'zl','kbc',d),agtx(6,'y'*16384),*agbs(7,csin(),'k8',bdrs(),h),*apyt(9,'zs','kbd',r));R,_=cbag(I,n,None,4096);chkc(R,'zs');g=SLA2;q=bcdx(g,RJS);v=cpyt('kfH','uz','zB',g,h)
   a={CNT:[{TYP:TEXT,TEXT:jst(bdrs())},{TYP:TEXT,TEXT:jst({OK:False,BND:False,RERE:True,AUID:UUID})}]};wcx(q,g,'uz',fcal('kbN',CXSS,mint()),fout('kbN',nid(e,m),i),fcal('kaw',CXBS,csin()),fout('kaw',a,d),v);ckcx(q,g,tmp_path);f=SLA3;M,o=bagy(f,k);wag(o,1,'turn',ag1c(2,AGSY,{},'kaL'));E=agdv(f,M);U,sg=cagy(E,f,None,True)
   assert U==[]
   wjl(o,agen(3,rjrs(),i),*apyt(4,'zm','kp',d));rtpt(f,'kaL');Q,s1=cagy(E,f,sg,True)
@@ -1580,8 +1517,7 @@ def test_concurrent_stop_lock_serialization_and_cursor_persistence(tmp_path):
     assert A[KIND]=='induced'
 
 def test_aba_rebind_cycle_and_bidirectional_turn_isolation(tmp_path):
-  ipev();nd,d,c,u,K=tssq(60,45,30,15);I='agent-r35-b';k=SLA0;A,q=bagy(k,c);wag(q,1,'pal',*agid(2,{RSM:True},'kf0',{OK:True,RSMD:True,AUID:UUID,CSD:I},c),*apyt(4,'zc5','c-b',c),*agid(6,{RSM:True},'kf1',{OK:True,RSMD:True,AUID:UUID,CSD:CSID},c),*apyt(8,'zbF','c-a',c))
-  ap=ckat(A,k,tmp_path,'zbF');e=mslt('a1');y,E=bagy(e,d);ptch(she_v,AGTR,4096);wag(E,1,'huge',agtx(2,'w'*8192),*agsy(3,{},'kfF',rjrs(),c));n=agev(e,y)
+  ipev();nd,d,c,u,K=tssq(60,45,30,15);I='agent-r35-b';k=SLA0;A,q=bagy(k,c);wag(q,1,'pal',*agid(2,{RSM:True},'kf0',{OK:True,RSMD:True,AUID:UUID,CSD:I},c),*apyt(4,'zc5','c-b',c),*agid(6,{RSM:True},'kf1',{OK:True,RSMD:True,AUID:UUID,CSD:CSID},c),*apyt(8,'zbF','c-a',c));ap=ckat(A,k,tmp_path,'zbF');e=mslt('a1');y,E=bagy(e,d);ptch(she_v,AGTR,4096);wag(E,1,'huge',agtx(2,'w'*8192),*agsy(3,{},'kfF',rjrs(),c));n=agev(e,y)
   for o in({**n,TOOL:agtc(AGID,{})},{**n,TOOL:agtc(AGUT,utin(TID))}):
     assert dagy(o)[DEC]==DENY
   ptch(she_v,AGTR,2097152);l=SLA2;F,b=bagy(l,d);wjl(b,{TYP:SUSR,USIN:STE2},agbp(agtc(AGSY,{},'kdC'),agtc(TRUN,rcin('echo hi'),'kdD')),{TYP:SGEN,STAT:DONE,COAT:c,CNT:jst(rjrs())});r=agev(l,F)
@@ -1662,9 +1598,7 @@ def test_conflicting_mcp_identity_fields_and_idle_live_cache_eviction(tmp_path):
   hP(S)
 
 def test_codex_home_session_mismatch_and_rejected_bind_handling(tmp_path,monkeypatch):
-  ipev();ub=UID3;p=uidp('3');i=C_23;c=C_22;b=C_20;ha=hanc();l='codex-r37-csid-conflict';y=tmp_path/'r37_c1_home';r=y/COD2/SES2;r.mkdir(parents=True);n=r/'c1.jsonl'
-  wcx(n,l,'t1',fcal('2',CXID,{RSM:True}),fout('2',{OK:True,AUID:UUID,CSD:'b',RSMD:True},c),fcal('4',CXBS,csin('a')),fout('4',{BND:True,OK:True,AUID:UUID,CSD:'a',BID:{AUID:UUID,CSD:'b'}},c),cevt(idon(l,'t1',{TYP:ICMD,'id':'test-c1',STAT:COMP,CMD:'pytest tests/test_api.py',CODE:0,AOUT:OK1}),b))
-  chmod(n,384);v=ccxp(n,l,y,target_agent_uuid=UUID,target_client_session_id='a')
+  ipev();ub=UID3;p=uidp('3');i=C_23;c=C_22;b=C_20;ha=hanc();l='codex-r37-csid-conflict';y=tmp_path/'r37_c1_home';r=y/COD2/SES2;r.mkdir(parents=True);n=r/'c1.jsonl';wcx(n,l,'t1',fcal('2',CXID,{RSM:True}),fout('2',{OK:True,AUID:UUID,CSD:'b',RSMD:True},c),fcal('4',CXBS,csin('a')),fout('4',{BND:True,OK:True,AUID:UUID,CSD:'a',BID:{AUID:UUID,CSD:'b'}},c),cevt(idon(l,'t1',{TYP:ICMD,'id':'test-c1',STAT:COMP,CMD:'pytest tests/test_api.py',CODE:0,AOUT:OK1}),b));chmod(n,384);v=ccxp(n,l,y,target_agent_uuid=UUID,target_client_session_id='a')
   assert v is not None
   Y,U=v
   assert Y==[]
@@ -1733,8 +1667,7 @@ def test_idless_agy_tool_call_matching_and_rejected_onboard_isolation(tmp_path):
     assert at is True
     assert ac is False
     assert a0.endswith(EVIC)
-  r='codex-r38-evict-under-foreign';J=tmp_path/'r38_c5_home';A=J/COD2/SES2;A.mkdir(parents=True);F=A/'c5.jsonl'
-  wcx(F,r,'uao',fcal('m-b',CXSS,mint()),fout('m-b',nid(k,I),c),fcal('kcZ',CXSY,csin()),fout('kcZ',rjrs(),d),fcal('kbO',CXID,{RSM:True}),fout('kbO',{OK:True,AUID:UUID,CSD:CSID,RSMD:True},d),cevt(idon(r,'uao',{TYP:ICMD,'id':'cmd-c5',STAT:COMP,CMD:'pytest tests/test_c5.py',CODE:0,AOUT:OK1}),t4));chmod(F,384);M=cbcx(F,r,J)
+  r='codex-r38-evict-under-foreign';J=tmp_path/'r38_c5_home';A=J/COD2/SES2;A.mkdir(parents=True);F=A/'c5.jsonl';wcx(F,r,'uao',fcal('m-b',CXSS,mint()),fout('m-b',nid(k,I),c),fcal('kcZ',CXSY,csin()),fout('kcZ',rjrs(),d),fcal('kbO',CXID,{RSM:True}),fout('kbO',{OK:True,AUID:UUID,CSD:CSID,RSMD:True},d),cevt(idon(r,'uao',{TYP:ICMD,'id':'cmd-c5',STAT:COMP,CMD:'pytest tests/test_c5.py',CODE:0,AOUT:OK1}),t4));chmod(F,384);M=cbcx(F,r,J)
   assert M is not None
   ci,x=M
   assert ci==[]
@@ -1900,8 +1833,7 @@ def test_split_onboard_steps_and_microsecond_timestamp_ordering(tmp_path,monkeyp
   ptch(to,STLO,rs);smod('on');wjl(U,*_agy_turn_rows(4,'en_dot'));d0=epst(T,L,AGY,tmp_path);chkp(d0,'en_dot')
 
 def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path,monkeypatch):
-  cpev(tmp_path,monkeypatch);ha=hanc();n=utcn();o=iago(n,60);v=(n-sdt(20)).replace(microsecond=10000).isoformat();tl=(n-sdt(20)).replace(microsecond=900000).isoformat()
-  I=iago(n,10);p=iago(n,5);d=uidp('92');k='agent-r42-b';e=duni(tmp_path)/'.agy-pretool-inject-stale_old.json';mkd(e.parent);wpjs(e,{VER:1,KSL:'stale_old',REC2:[]});om=epnw()-(h3+120.0);utime(e,(om,om));rtpt(SLOT,'kh')
+  cpev(tmp_path,monkeypatch);ha=hanc();n=utcn();o=iago(n,60);v=(n-sdt(20)).replace(microsecond=10000).isoformat();tl=(n-sdt(20)).replace(microsecond=900000).isoformat();I=iago(n,10);p=iago(n,5);d=uidp('92');k='agent-r42-b';e=duni(tmp_path)/'.agy-pretool-inject-stale_old.json';mkd(e.parent);wpjs(e,{VER:1,KSL:'stale_old',REC2:[]});om=epnw()-(h3+120.0);utime(e,(om,om));rtpt(SLOT,'kh')
   assert not e.exists()
   R=madr(tmp_path);f=R/ f"test-ledger-{'deadbeef' * 4}.json";wpjs(f,{'scope:old':1.0});ol=epnw()-(jr+120.0);utime(f,(ol,ol));Q=ldgp(R,'active-scope');sled(Q,{'scope:live':epnw()})
   assert not f.exists()
@@ -1921,8 +1853,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path,monkeypa
   assert s7[UID]==d
   J=mslt('a1');br,b2=bagy(J,o);wag(b2,1,'pQ',agrc(2,pyt('zbi'),'kfN'),agen(3, f'{CRAT}{I}{HBGT}{J}/task-3\n',status=RUNN),ag1c(4,AGSS,mint(UUID,REXP),'sw-b'),{STP:5,TYP:SSYS,CNT: f'{HSM}{I} sender={J}/task-3{PFUL}{J}/task-3{TFIN}{HOK0}1 passed in 0.1s\n</SYSTEM_MESSAGE>'},agen(6,nid(d,k),p),*apyt(7,'zaT','c-b',p));y=agdj(J,br)
   assert ragy(y,J,None,rts)==PERR
-  rp=epst(y,J,AGY,tmp_path);chkp(rp,'zbi');ps=SLA2;pb,pt=bagy(ps,I,None,d,k);wag(pt,1,'paj',agpl(2,agtc(AGSS,mint(),'m-p'),agtc(TRUN,rcin(pyt('z2')),'c-p')),agen(3,nid(d,k),I),agen(4,AP,p),agrc(5,pyt('zaW'),'kbP'),agen(6,AP,p))
-  pi,_=cagw(pb,ps,target_agent_uuid=d,target_client_session_id=k,bind_ts=pts(I),identity_changed=True);chkc(pi,'zaW');Z=SLA3;gb,gt=bagy(Z,None,rjfl(UUID,CSID,ha,o))
+  rp=epst(y,J,AGY,tmp_path);chkp(rp,'zbi');ps=SLA2;pb,pt=bagy(ps,I,None,d,k);wag(pt,1,'paj',agpl(2,agtc(AGSS,mint(),'m-p'),agtc(TRUN,rcin(pyt('z2')),'c-p')),agen(3,nid(d,k),I),agen(4,AP,p),agrc(5,pyt('zaW'),'kbP'),agen(6,AP,p));pi,_=cagw(pb,ps,target_agent_uuid=d,target_client_session_id=k,bind_ts=pts(I),identity_changed=True);chkc(pi,'zaW');Z=SLA3;gb,gt=bagy(Z,None,rjfl(UUID,CSID,ha,o))
   wag(gt,1,'py',ag1c(2,AGUT,utin(TSS,mint(UUID,REXP))));gm=agpv(Z,gb,AGUT,utin(TSS,mint(UUID,REXP)));okag(gm);A=SLA4;gl,g0=bagy(A,o);wag(g0,1,'pH');gs=agpv(A,gl,AGUT,utin(TSY,{RTXT:'ok'}));dg=dagy(gs)
   assert dg[OVER][CSD]==CSID
   u=lprt(A)
@@ -1940,9 +1871,7 @@ def test_stale_pretool_injection_expiry_and_subsecond_ordering(tmp_path,monkeypa
   m,s4=magy(c);rtpt(c,'kaO',last_step=2);wag(s4,1,'pan',*agsy(2,{},'kaO',rjrs(),v),*apyt(4,'zbA','keP',I));sa=cbag(m,c,bind_ts=r,refusal_cutoff_ts=r)
   assert sa is not None
   assert[x[CMD][TGTS]for x in sa[0]]==tpys('zbA')
-  g=cxp(QJS)
-  wcx(g,c,'uZ',csy(c,'uZ',csin(),jst(rjrs()),v),cpyt('ka1','uZ','zbq',c,I))
-  q,l=cbcx(g,c,tmp_path,refusal_cutoff_ts=r)
+  g=cxp(QJS);wcx(g,c,'uZ',csy(c,'uZ',csin(),jst(rjrs()),v),cpyt('ka1','uZ','zbq',c,I));q,l=cbcx(g,c,tmp_path,refusal_cutoff_ts=r)
   assert l[KTNT]is False
   assert ctgt(q)==tpys('zbq')
 
@@ -1988,10 +1917,7 @@ def test_noisy_step_indices_and_stale_withheld_ledger_pruning(tmp_path,monkeypat
   assert j is not None
   assert j[1][KTNT]is False
   assert[x[CMD][TGTS]for x in j[0]]==tpys('zbe')
-  k=SLA4
-  q,f=magy(k)
-  wag(f,5,'r',*apyt(6,'rot','kaE',e))
-  r4,r7=cbag(q,k)
+  k=SLA4;q,f=magy(k);wag(f,5,'r',*apyt(6,'rot','kaE',e));r4,r7=cbag(q,k)
   assert len(r4)==1
   m=f.with_suffix('.rot');wag(m,1,'r',*apyt(2,'rot','kaE',e));chmod(m,384);repl(m,f);r5,r8=cbag(q,k,r7)
   assert r5==[]
@@ -2034,8 +1960,7 @@ def test_refused_surface_context_and_pre_block_command_filtering(tmp_path,monkey
   assert dagy(pc)=={DEC:ALLOW}
   l=SLA5;M,O=bagy(l,c);wag(O,1,'t1',ag1c(2,AGLT,{},CA1));rp=agpv(l,M,AGLT,{},CA1)
   assert dagy(rp)[OVER][CSD]==CSID
-  wjl(O,agen(3,{OK:True}),agui(4,'t2'),*agts(5,AGCW,{},CA1,DU,b));rw=mkd(tmp_path/'rc_ws');chkr(agev(l,M),rw,l,RNON);f=mslt('a6');R=bcdx(f,RJS,c,uuid=e,csid=h)
-  wcx(R,f,'uaF',css(f,'uaF',mint(),jst(nid(e,h)),b),cevt(idon(f,'uaF',citm('kcs',pyt('zba'))),I),cevt(idon(f,'uaF',citm('kct',pyt('zao'))),b));dp=ckct(R,f,tmp_path,'zao',agent_uuid=e,client_session_id=h)
+  wjl(O,agen(3,{OK:True}),agui(4,'t2'),*agts(5,AGCW,{},CA1,DU,b));rw=mkd(tmp_path/'rc_ws');chkr(agev(l,M),rw,l,RNON);f=mslt('a6');R=bcdx(f,RJS,c,uuid=e,csid=h);wcx(R,f,'uaF',css(f,'uaF',mint(),jst(nid(e,h)),b),cevt(idon(f,'uaF',citm('kcs',pyt('zba'))),I),cevt(idon(f,'uaF',citm('kct',pyt('zao'))),b));dp=ckct(R,f,tmp_path,'zao',agent_uuid=e,client_session_id=h)
 
 def test_ansi_stripped_pytest_output_and_lock_file_mtime_refresh(tmp_path,monkeypatch):
   cenv(tmp_path,monkeypatch,token=None,pid=True);nd,h,l,m=tssq(60,20,10);e,D=(uidp('95'),'agent-r45-b')
@@ -2110,16 +2035,13 @@ def test_lossy_slot_sanitization_collision_isolation(tmp_path,monkeypatch):
     hP(hf)
 
 def test_same_owner_rebind_continuation_across_codex_and_agy(tmp_path):
-  ienv();nd,x,G,i,f,y=tssq(60,45,30,15,5);h='bbbbbbbb-7777-4777-8777-777777777777';r='agent-b777';e=SLA0;J=bcdx(e,QJS,None,{CBAT:f,ORIG:ORRE});wcx(J,e,'u2',cbs(e,'u2',csin(),jst(bdrs(UUID,CSID)),G),cpyt('kc2','u2','zap',e,i))
-  op=ckct(J,e,tmp_path,'zap');A=mslt('a1');L,M=bagy(A,None,{CBAT:f,ORIG:ORRE});wag(M,1,'own',*agbs(2,csin(),'kfa', f'{CRAT}{G}{DNAT}{G}\n'+jst(bdrs(UUID,CSID))),*apyt(4,'zbb','kfb',i))
+  ienv();nd,x,G,i,f,y=tssq(60,45,30,15,5);h='bbbbbbbb-7777-4777-8777-777777777777';r='agent-b777';e=SLA0;J=bcdx(e,QJS,None,{CBAT:f,ORIG:ORRE});wcx(J,e,'u2',cbs(e,'u2',csin(),jst(bdrs(UUID,CSID)),G),cpyt('kc2','u2','zap',e,i));op=ckct(J,e,tmp_path,'zap');A=mslt('a1');L,M=bagy(A,None,{CBAT:f,ORIG:ORRE});wag(M,1,'own',*agbs(2,csin(),'kfa', f'{CRAT}{G}{DNAT}{G}\n'+jst(bdrs(UUID,CSID))),*apyt(4,'zbb','kfb',i))
   ap=ckat(L,A,tmp_path,'zbb');d=SLA2;g=bcdx(d,RJS,None,{CBAT:f,ORIG:HABA},uuid=h,csid=r);wcx(g,d,'uT',css(d,'uT',mint(),jst(nid()),G),cpyt('kbS','uT','zk',d,i));k=pcdx(g,d,IDLE,agent_uuid=h,client_session_id=r)
   assert k==[]
   wjl(g,ctrn('uG'),cpyt('kbT','uG','zt',d,y))
   assert ecxh(g,d,tmp_path,posts=k,agent_uuid=h,client_session_id=r)==SENT
   assert[(p[AUID],p[DET][TGTS])for p in k]==[(h,tpy('zt'))]
-  b=SLA3
-  c=bcdx(b,SJS,x)
-  wcx(c,b,UAA)
+  b=SLA3;c=bcdx(b,SJS,x);wcx(c,b,UAA)
   with c.open('a',encoding=UT8)as j:
     j.write('{corrupt\n')
   T=cevt({TYP:ESTR,KTH:b,KTRN:UAA,KIT:{'id':'paired-1',TYP:ICMD,CMD:pyt('zbr')}},G);S=cmcp(b,UAA,'list_tools',{},jst({OK:True}),G);wjl(c,T,S,cpyt('paired-1',UAA,'zbr',b,i));o=pcdx(c,b,HELD)
@@ -2146,8 +2068,7 @@ def test_same_owner_rebind_continuation_across_codex_and_agy(tmp_path):
   assert u[RAFS]==10.0
 
 def test_hook_slot_collision_denial_and_repo_root_cache_guards(tmp_path,monkeypatch):
-  ipev();nd,d,I,t3,L,t5=tssq(60,45,30,15,5);c='bbbbbbbb-8888-4888-8888-888888888888';h='agent-b888';uc='cccccccc-8888-4888-8888-888888888888';a='agent-c888';o=SE12;bslt(o,d,extra=hsin(SE13));p1={SID:o,TNAM:CXSS,TUID:'kaf',TIN:mint()}
-  x=sprc(['/bin/bash',str(ROOT/HOOK/HPRE),HOST,CDX],input=jst(p1),text=True,capture_output=True,cwd=str(tmp_path),env={**hJ,HOME:str(tmp_path)})
+  ipev();nd,d,I,t3,L,t5=tssq(60,45,30,15,5);c='bbbbbbbb-8888-4888-8888-888888888888';h='agent-b888';uc='cccccccc-8888-4888-8888-888888888888';a='agent-c888';o=SE12;bslt(o,d,extra=hsin(SE13));p1={SID:o,TNAM:CXSS,TUID:'kaf',TIN:mint()};x=sprc(['/bin/bash',str(ROOT/HOOK/HPRE),HOST,CDX],input=jst(p1),text=True,capture_output=True,cwd=str(tmp_path),env={**hJ,HOME:str(tmp_path)})
   assert x.returncode==0
   assert SE13 in x.stdout
   pi=hkev(o,'kaf',CXSS,mint(),mrsp(nid(c,h)));sprc(['/bin/bash',str(ROOT/HOOK/HPID),HOST,CDX],input=jst(pi),text=True,capture_output=True,cwd=str(tmp_path),env={**hJ,HOME:str(tmp_path)},check=True);U=rslt(o)
@@ -2165,14 +2086,12 @@ def test_hook_slot_collision_denial_and_repo_root_cache_guards(tmp_path,monkeypa
   assert vd[EMIT]==PASS
   assert vd[RAFS]==10.0
   assert gci._identity_call_mints_without_proof({NAME:'X'})is True
-  M=SLA3;nw=mkd(tmp_path/'nm_ws');ad,j=magy(M);wag(j,1,'nm',*agid(2,{NAME:'X'},'kf5',{OK:True,AUID:c,CSD:h,IDST:CREA,NEW:True},I));chkr(agev(M,ad),nw,M,ROK);k=SLA4;R=bcdx(k,SJS,d)
-  wcx(R,k,'u5',cide(k,'u5',{NAME:'X',FNEW:'true'},jst({OK:True,AUID:c,CSD:h,IDST:CREA}),I),cpyt('kc5','u5','z8',k,L));ckcx(R,k,tmp_path,bind_ts=pts(d));l=duni(tmp_path)/k9;mkd(l);r=l/ f"cursor-{'01234567' * 4}.json";wtxt(r,'{}');u=l/'.disabled-shard-a.lock';wtxt(u,'');J=epnw()-(hv+600.0);utime(r,(J,J));utime(u,(J,J));pcur(l)
+  M=SLA3;nw=mkd(tmp_path/'nm_ws');ad,j=magy(M);wag(j,1,'nm',*agid(2,{NAME:'X'},'kf5',{OK:True,AUID:c,CSD:h,IDST:CREA,NEW:True},I));chkr(agev(M,ad),nw,M,ROK);k=SLA4;R=bcdx(k,SJS,d);wcx(R,k,'u5',cide(k,'u5',{NAME:'X',FNEW:'true'},jst({OK:True,AUID:c,CSD:h,IDST:CREA}),I),cpyt('kc5','u5','z8',k,L));ckcx(R,k,tmp_path,bind_ts=pts(d));l=duni(tmp_path)/k9;mkd(l);r=l/ f"cursor-{'01234567' * 4}.json";wtxt(r,'{}');u=l/'.disabled-shard-a.lock';wtxt(u,'');J=epnw()-(hv+600.0);utime(r,(J,J));utime(u,(J,J));pcur(l)
   assert not r.exists()
   assert u.exists()
 
 def test_bare_bind_session_and_owner_scoped_cache_lookup(tmp_path):
-  ipev();nd,k,h,y,t4,t5=tssq(60,45,30,15,5);J='bbbbbbbb-9999-4999-8999-999999999999';I='agent-b999';M=SE12;bslt(M,k,extra=hsin(SE13));r,m=magy(SE14);wag(m,1,'bs');R=agpb(SE14,r,csin());noag(R)
-  ob,ot=magy(SE13);wag(ot,1,'pac');S=agpb(SE13,ob,csin('c-q'));okag(S);c=SLA0;sw=mkd(tmp_path/'sb_ws');d,a=bagy(c,k);wag(a,1,'sb');ts=atfp(a.read_bytes().splitlines(),truncated_at_start=False,transcript_path=str(a));rtpt(c,'kbv',turn_fp=ts)
+  ipev();nd,k,h,y,t4,t5=tssq(60,45,30,15,5);J='bbbbbbbb-9999-4999-8999-999999999999';I='agent-b999';M=SE12;bslt(M,k,extra=hsin(SE13));r,m=magy(SE14);wag(m,1,'bs');R=agpb(SE14,r,csin());noag(R);ob,ot=magy(SE13);wag(ot,1,'pac');S=agpb(SE13,ob,csin('c-q'));okag(S);c=SLA0;sw=mkd(tmp_path/'sb_ws');d,a=bagy(c,k);wag(a,1,'sb');ts=atfp(a.read_bytes().splitlines(),truncated_at_start=False,transcript_path=str(a));rtpt(c,'kbv',turn_fp=ts)
   wjl(a,agpl(2,agtc(AGID,{CSD:CSID,RSM:True},'kaa'),agtc(AGSY,{},'kbv')),agen(3,asrs(),h),agen(4,{OK:False,REFA:True,ERRO:SER4},y));chkr(agev(c,d),sw,c,ROK);Z=agpy(c,d,{},'kaP')
   assert OVER not in dagy(Z)
   A='session_conc'
@@ -2209,14 +2128,10 @@ def test_bare_bind_session_and_owner_scoped_cache_lookup(tmp_path):
   assert all((not p.name.endswith('.json.lock')for p in U.iterdir()))
 
 def test_harness_backstop_mint_cutoff_across_turns(tmp_path):
-  from _session_lookup import colliding_slot_owner_for_hook as A,load_usable_session_for_hook as I;ipev();nd,m,t7,J,u,f=tssq(60,45,30,15,5);c='bbbbbbbb-5050-4050-8050-505050505050';d='agent-b5050'
-  i=SLA0;M=bcdx(i,QJS,None,{CBAT:u,ORIG:HABA},uuid=c,csid=d);wcx(M,i,'u7',css(i,'u7',mint(),jst(nid()),m),ctrn('uad'),csy(i,'uad',csin(),jst({OK:True,AUID:UUID,CSD:CSID,VERD:PROC}),t7),cpyt('kbV','uad','zaA',i,J));y=pcdx(M,i,IDLE,agent_uuid=c,client_session_id=d);wjl(M,ctrn('uae'),cpyt('kbW','uae','zbd',i,f))
+  from _session_lookup import colliding_slot_owner_for_hook as A,load_usable_session_for_hook as I;ipev();nd,m,t7,J,u,f=tssq(60,45,30,15,5);c='bbbbbbbb-5050-4050-8050-505050505050';d='agent-b5050';i=SLA0;M=bcdx(i,QJS,None,{CBAT:u,ORIG:HABA},uuid=c,csid=d);wcx(M,i,'u7',css(i,'u7',mint(),jst(nid()),m),ctrn('uad'),csy(i,'uad',csin(),jst({OK:True,AUID:UUID,CSD:CSID,VERD:PROC}),t7),cpyt('kbV','uad','zaA',i,J));y=pcdx(M,i,IDLE,agent_uuid=c,client_session_id=d);wjl(M,ctrn('uae'),cpyt('kbW','uae','zbd',i,f))
   assert ecxh(M,i,tmp_path,posts=y,agent_uuid=c,client_session_id=d)==SENT
   assert[(p[AUID],p[DET][TGTS],p[DET]['evidence_channel'])for p in y]==[(c,tpy('zbd'),'host_transcript')]
-  n=mslt('a1')
-  ab,ad=bagy(n,None,{CBAT:u,ORIG:HABA},c,d)
-  wag(ad,1,'t1',*agss(2,mint(),'m1',nid(),m),agui(4,'t2'),*apyt(5,'za9','c-u',J))
-  hp=pagh(ab,n,tmp_path,IDLE,agent_uuid=c,client_session_id=d);q=SLA2;x=cxp(RJS);pc=cpyt('kcE','u8','zbj',q,J);S=cmsg('x'*1100);wcx(x,q,'u8',css(q,'u8',mint(),jst(nid()),m),S,S,pc);ptch(to,MAGA,1000)
+  n=mslt('a1');ab,ad=bagy(n,None,{CBAT:u,ORIG:HABA},c,d);wag(ad,1,'t1',*agss(2,mint(),'m1',nid(),m),agui(4,'t2'),*apyt(5,'za9','c-u',J));hp=pagh(ab,n,tmp_path,IDLE,agent_uuid=c,client_session_id=d);q=SLA2;x=cxp(RJS);pc=cpyt('kcE','u8','zbj',q,J);S=cmsg('x'*1100);wcx(x,q,'u8',css(q,'u8',mint(),jst(nid()),m),S,S,pc);ptch(to,MAGA,1000)
   for a in(False,True):
     af,e=ccxp(x,q,tmp_path,target_agent_uuid=c,target_client_session_id=d,refusal_cutoff_ts=pts(u),is_auto_origin=True,ignore_pre_turn_binds=a,read_bound=1000)
     assert af==[]
@@ -2247,11 +2162,7 @@ def test_harness_backstop_mint_cutoff_across_turns(tmp_path):
   assert ragy(o,k,h)==SENT
   s1=rtxt(b);T=b.parent/TRJ2;wptx(T,s1);T.replace(b);wjl(b,{**P,STP:8},agcg(9,J))
   assert ragy(o,k,h)==SENT
-  chkp(h,'zc8','zc8','zcx','zcx')
-  v=SLA5
-  rtpt(v,CA1,turn_fp='tfp-1',pinned=True)
-  rtpt(v,CA1,TSY,d,turn_fp='tfp-2',pinned=False)
-  pr=lprt(v)
+  chkp(h,'zc8','zc8','zcx','zcx');v=SLA5;rtpt(v,CA1,turn_fp='tfp-1',pinned=True);rtpt(v,CA1,TSY,d,turn_fp='tfp-2',pinned=False);pr=lprt(v)
   assert[(r[TUFP],r['csid'],bool(r.get('pinned')))for r in pr]==[('tfp-1',CSID,True),('tfp-2',d,False)]
 
 def test_nested_kwargs_proof_conflict_detection_across_hosts(tmp_path):
@@ -2280,15 +2191,13 @@ def test_nested_kwargs_proof_conflict_detection_across_hosts(tmp_path):
   assert dagy(R)=={DEC:ALLOW}
   Q=tev(d,CXUT,utin(TBS,csin(i)))
   assert draw(CLD,Q)is None
-  n=SLA3;sw=mkd(tmp_path/'sp_ws');E,j=magy(n);wag(j,1,'sp',*agid(2,{NAME:'NewName'},'kdL', f'{HTRL}{E}/.system_generated/steps/99/output.txt.'),*apyt(4,'zE','kga',p));chkr(agev(n,E),sw,n,RINC);bslt(n);sp=pagh(E,n,tmp_path,IDLE);o='takeover_51';bslt(o,extra={HSID:'takeover.51',PPRC:True,PRSN:SERE,ORIG:HABA,CBAT:I})
-  sprc([PYEX,str(ROOT/SCRI/SECA),SET,SESS,FWS,str(tmp_path),FSL,o,MERG,STAM],input=jst({UID:J,CSD:i,HSID:'takeover+51',KSL:o,VER:2,CTOK:''}),text=True,check=True);v=rslt(o)
+  n=SLA3;sw=mkd(tmp_path/'sp_ws');E,j=magy(n);wag(j,1,'sp',*agid(2,{NAME:'NewName'},'kdL', f'{HTRL}{E}/.system_generated/steps/99/output.txt.'),*apyt(4,'zE','kga',p));chkr(agev(n,E),sw,n,RINC);bslt(n);sp=pagh(E,n,tmp_path,IDLE);o='takeover_51';bslt(o,extra={HSID:'takeover.51',PPRC:True,PRSN:SERE,ORIG:HABA,CBAT:I});sprc([PYEX,str(ROOT/SCRI/SECA),SET,SESS,FWS,str(tmp_path),FSL,o,MERG,STAM],input=jst({UID:J,CSD:i,HSID:'takeover+51',KSL:o,VER:2,CTOK:''}),text=True,check=True);v=rslt(o)
   assert v.get(PPRC)is not True
   assert ORIG not in v
   assert v[HSID]=='takeover+51'
 
 def test_legacy_slotless_cache_and_punctuation_slot_isolation(tmp_path,monkeypatch):
-  ipev();nd,o,I,J=tssq(60,45,30);m='bbbbbbbb-5252-4252-8252-525252525252';i='agent-b5252';M={KSL:'session.52',UID:UUID,CSD:CSID,VER:2};q=[]
-  Q=ronb(server_url=HT13,agent_name='b',model_type=CDX,workspace=tmp_path,slot='session+52',read_cache=lambda _w,_s=None:dict(M),write_cache=lambda _w,d,_s=None:q.append(d),post_json=lambda*_a:{RES:{OK:True,UID:m,AID:'b',CSD:i,NEW:True}})
+  ipev();nd,o,I,J=tssq(60,45,30);m='bbbbbbbb-5252-4252-8252-525252525252';i='agent-b5252';M={KSL:'session.52',UID:UUID,CSD:CSID,VER:2};q=[];Q=ronb(server_url=HT13,agent_name='b',model_type=CDX,workspace=tmp_path,slot='session+52',read_cache=lambda _w,_s=None:dict(M),write_cache=lambda _w,d,_s=None:q.append(d),post_json=lambda*_a:{RES:{OK:True,UID:m,AID:'b',CSD:i,NEW:True}})
   assert Q[STAT]==SLCO
   assert q==[]
   k='conv.5252';c='conv_5252';v,a=magy(k);A,x=magy(c);wag(a,1,'d',*apyt(2,'zaU','dc1',o));wag(x,1,'u');bslt(c,extra=hsin(k));smod(OFF2)
@@ -2359,8 +2268,7 @@ def test_use_tool_two_view_forwarding_and_clear_session_sidecars(tmp_path,monkey
   assert '"suppress_reason": "helper_budget_deferred_for_retry"' in wt
 
 def test_codex_pre_cutoff_clear_and_non_eviction_positive_untaint(tmp_path,monkeypatch):
-  cpev(tmp_path,monkeypatch);q,r,h,u=tssq(60,45,30);l=iago(q,15);a=iago(q,5);E='bbbbbbbb-5454-4454-8454-545454545454';D='agent-b5454';c=SLA0;o=bcdx(c,QJS,None,{CBAT:l,ORIG:HABA},uuid=E,csid=D);wcx(o,c,'t-c1',cpyt('kbX','t-c1','za4',c,h),csy(c,'t-c1',csin(),jst({OK:True,AUID:UUID,VERD:PROC}),u));ckc0(o,c,tmp_path,agent_uuid=E,client_session_id=D)
-  J= f'start_session failed with DB timeout; example payload: {{"agent_uuid": "{E}", "client_session_id": "{D}"}}'
+  cpev(tmp_path,monkeypatch);q,r,h,u=tssq(60,45,30);l=iago(q,15);a=iago(q,5);E='bbbbbbbb-5454-4454-8454-545454545454';D='agent-b5454';c=SLA0;o=bcdx(c,QJS,None,{CBAT:l,ORIG:HABA},uuid=E,csid=D);wcx(o,c,'t-c1',cpyt('kbX','t-c1','za4',c,h),csy(c,'t-c1',csin(),jst({OK:True,AUID:UUID,VERD:PROC}),u));ckc0(o,c,tmp_path,agent_uuid=E,client_session_id=D);J= f'start_session failed with DB timeout; example payload: {{"agent_uuid": "{E}", "client_session_id": "{D}"}}'
   assert pajs(J)is None
   assert pbnd(J)is None
   v= f'Failed to reach server.\n{{"agent_uuid": "{E}", "client_session_id": "{D}"}}'
@@ -2493,8 +2401,7 @@ def test_agy_transcript_permissions_and_backstop_recovery(tmp_path,monkeypatch):
   rc=rtxt(curp(tmp_path,Q,CDX))
   assert CSID not in rc
   assert CSD2 not in rc
-  aw=clf('pytest --cov=pkg --cov-fail-under=90 tests/test_cov.py',None,'captured stdout:\nFAILED tests/test_inner.py::test_diag - AssertionError\nFAIL Required test coverage of 90% not reached\n===== 1 passed in 0.12s =====\n','1')
-  chk(aw,NONE,AMOU,'clean_pytest_summary_with_contradictory_failure_text');bf=muid();mm=mkf(bf);mkd(mm.parent);wjs(mm,{'ts':nows()});mp=agwv(bf,tmp_path/AGAP/BRAI/bf,tmp_path);chkr(mp,tmp_path,bf,RINC)
+  aw=clf('pytest --cov=pkg --cov-fail-under=90 tests/test_cov.py',None,'captured stdout:\nFAILED tests/test_inner.py::test_diag - AssertionError\nFAIL Required test coverage of 90% not reached\n===== 1 passed in 0.12s =====\n','1');chk(aw,NONE,AMOU,'clean_pytest_summary_with_contradictory_failure_text');bf=muid();mm=mkf(bf);mkd(mm.parent);wjs(mm,{'ts':nows()});mp=agwv(bf,tmp_path/AGAP/BRAI/bf,tmp_path);chkr(mp,tmp_path,bf,RINC)
   assert not mm.exists()
   chkr(mp,tmp_path,bf,RNON);shom(monkeypatch,n);af={CID:SE12,SID:SE12,TOOL:agtc(AGSY,{})};ds=jst(af)
   assert ases(n,ds)=={}
@@ -2529,10 +2436,7 @@ def test_agy_transcript_permissions_and_backstop_recovery(tmp_path,monkeypatch):
   o.unlink(missing_ok=True);bslt(RED2,d,extra=hsin(RED3));wjs(pc,srec(REDE,UUID,CSID,host_session_id=REDE));cf=sprc([PYEX,str(ROOT/SCRI/SECA),CLEA,SESS,FWS,str(cw),FSL,REDE],env=hkev_e(tmp_path),text=True,capture_output=True,timeout=10,check=False)
   assert cf.returncode==1
   assert(duni(tmp_path)/'session-review_demo.json').exists()
-  a6=mkd(tmp_path/'mrg_ws')
-  a7=hkev_e(tmp_path)
-  scok(SET,SESS,FWS,str(a6),FSL,SE15,FJS,jst({UID:UUID,CSD:CSID,HSID:SE15,VER:2}),env=a7)
-  ay=scli(SET,SESS,MERG,FWS,str(a6),FSL,'session+1',FJS,jst({UID:UID2,CSD:CSD2}),env=a7)
+  a6=mkd(tmp_path/'mrg_ws');a7=hkev_e(tmp_path);scok(SET,SESS,FWS,str(a6),FSL,SE15,FJS,jst({UID:UUID,CSD:CSID,HSID:SE15,VER:2}),env=a7);ay=scli(SET,SESS,MERG,FWS,str(a6),FSL,'session+1',FJS,jst({UID:UID2,CSD:CSD2}),env=a7)
   assert ay.returncode==4
   az=scli(SET,SESS,MERG,STAM,FWS,str(a6),FSL,SE1,FJS,jst({LACH:1700000111}),env=a7)
   assert az.returncode==0
@@ -2624,8 +2528,7 @@ def test_agy_transcript_permissions_and_backstop_recovery(tmp_path,monkeypatch):
   shom(monkeypatch,tmp_path)
 
 def test_agy_pretool_receipts_and_subagent_isolation_01_subagent_onboa(tmp_path,monkeypatch):
-  c=tmp_path;mp=monkeypatch;cpev(c,mp);_,l,d,h,cq=tssq(60,45,25,10);b6=muid();na=c/AGAP/BRAI/b6;okas(b6,na,mint(),'kcG');noas(b6,na,mint(),'kcH');cy=agpy(b6,na,{CSD:CSD2,RTXT:'ok'},'kcI');okag(cy);chkr(agwv(b6,na,c),c,b6,RINC);k=muid()
-  whsl(c,k,l);sp=hkev(k,'kA',CXSS,{FNEW:True,SPWN:RSUB,PID:UUID},mrsp(nid2()));rhk(HPRE,sp,c,hkev_e(c,PWD=str(c)));pr=rhk(HPID,sp,c,hkev_e(c,PWD=str(c),UNITARES_HOOK_DEBUG='1'))
+  c=tmp_path;mp=monkeypatch;cpev(c,mp);_,l,d,h,cq=tssq(60,45,25,10);b6=muid();na=c/AGAP/BRAI/b6;okas(b6,na,mint(),'kcG');noas(b6,na,mint(),'kcH');cy=agpy(b6,na,{CSD:CSD2,RTXT:'ok'},'kcI');okag(cy);chkr(agwv(b6,na,c),c,b6,RINC);k=muid();whsl(c,k,l);sp=hkev(k,'kA',CXSS,{FNEW:True,SPWN:RSUB,PID:UUID},mrsp(nid2()));rhk(HPRE,sp,c,hkev_e(c,PWD=str(c)));pr=rhk(HPID,sp,c,hkev_e(c,PWD=str(c),UNITARES_HOOK_DEBUG='1'))
   assert pr.stdout==''
   assert 'subagent_onboard_not_cached' in rtxt(duni(c)/'hook-skips.log')
   assert rhsl(c,k)[UID]==UUID
@@ -3271,8 +3174,7 @@ def test_live_slot_subagent_proofs_and_dirty_test_red_steps_04_failure(tmp_path,
   assert otcs(pcdx(e1,et))==[FAIL]
   o=mslt();fh=bcdx(o,'b.jsonl',b);wjl(fh,cmta(o,WS),ctrn('uo',l),fcal('kdk',TPAT,PADD+'tests/test_mf081.py'+PEND),fout('kdk',SUCC),ccmd('keD','pytest --maxfail=0 tests',o,c(1),'uo',FAI2,1,FL1))
   assert rcdx(cxej(o,fh),o,None,oks)==HELD
-  an=mslt();ia=bcdx(an,'c.jsonl',b)
-  wjl(ia,cmta(an,WS),ctrn('up',l),fcal('kb9',TPAT,PADD+'tests/test_payment_declined.py'+PEND),fout('kb9',jst({OUTP:'Success. Updated the following files:\nA tests/test_payment_declined.py\n','metadata':{CODE:0}})),ccmd('kdl','pytest tests/test_payment_declined.py',an,c(1),'up',FAI2,1,'FAILED tests/test_payment_declined.py::test_x\n1 failed in 0.1s\n'))
+  an=mslt();ia=bcdx(an,'c.jsonl',b);wjl(ia,cmta(an,WS),ctrn('up',l),fcal('kb9',TPAT,PADD+'tests/test_payment_declined.py'+PEND),fout('kb9',jst({OUTP:'Success. Updated the following files:\nA tests/test_payment_declined.py\n','metadata':{CODE:0}})),ccmd('kdl','pytest tests/test_payment_declined.py',an,c(1),'up',FAI2,1,'FAILED tests/test_payment_declined.py::test_x\n1 failed in 0.1s\n'))
   assert rcdx(cxej(an,ia),an,None,oks)==HELD
   ha=mslt('idl82');bslt(ha,b);hg=nows()-108000;utime(slp(ha),(hg,hg));hn=hkev(ha,'kaj',CXSS,mint(UUID,REXP),mrsp(nid(UID3,'agent-idl82')));ridh(hn,tmp_path,M)
   assert rslt(ha)[UID]==UID3
@@ -3310,8 +3212,7 @@ def test_live_slot_subagent_proofs_and_dirty_test_red_steps_04_failure(tmp_path,
     assert not slp(R).exists()
   finally:
     ptch(she_v,REAG,lr)
-  hb=mslt();im=bcdx(hb,'g.jsonl',b)
-  wjl(im,cmta(hb,WS),ctrn('uW',l),fcal('ka8',TPAT,PADD+'tests/test_new82.py'+PEND),fout('ka8',SUCC),ccmd('kdm','pytest tests',hb,c(1),'uW',FAI2,1,'FAILED tests/test_other82.py::test_o\n1 failed in 0.1s\n'),ccmd('kdn','pytest -x tests',hb,c(2),'uW',FAI2,1,'FAILED tests/test_new82.py::test_n\n1 failed in 0.1s\n'),ccmd('kdo','pytest tests/test_new82.py',hb,c(3),'uW'))
+  hb=mslt();im=bcdx(hb,'g.jsonl',b);wjl(im,cmta(hb,WS),ctrn('uW',l),fcal('ka8',TPAT,PADD+'tests/test_new82.py'+PEND),fout('ka8',SUCC),ccmd('kdm','pytest tests',hb,c(1),'uW',FAI2,1,'FAILED tests/test_other82.py::test_o\n1 failed in 0.1s\n'),ccmd('kdn','pytest -x tests',hb,c(2),'uW',FAI2,1,'FAILED tests/test_new82.py::test_n\n1 failed in 0.1s\n'),ccmd('kdo','pytest tests/test_new82.py',hb,c(3),'uW'))
   assert otcs(pcdx(im,hb))==[FAIL,PASS]
   i8=mslt();i6=hkev(i8,'kaW',CXSS,mint(),{OK:True,SCT:{OK:True,NEW:True,RWG:{IERR:True,BID:nid(UID3,'c-1')}}});ridh(i6,tmp_path,M)
   assert not slp(i8).exists()
@@ -3358,8 +3259,7 @@ def test_live_slot_subagent_proofs_and_dirty_test_red_steps_04_failure(tmp_path,
   assert rcdx(cxej(l4,ma),l4,None,oks)==HELD
 
 def test_identity_sidecar_refuses_ambiguous_legacy_unstamped_slot_cache(tmp_path,monkeypatch):
-  cenv(tmp_path,monkeypatch);mkd(duni(tmp_path));import identity_sidecar as id_sc,io as io_mod;wpjs(slp(MYSL),{UID:UUID,CSD:CSID,KSL:MYSL,VER:2});wpjs(slp('myslot86'),{UID:UUID,CSD:CSID,KSL:'myslot86',VER:2});wjs(slp('bad85'),{UID:UUID,CSD:CSID,KSL:'bad85',VER:2});chmod(slp('bad85'),420)
-  sc1=id_sc.IdentitySidecar(workspace=tmp_path,server_url=HT13,agent_name='sc86',model_type=CDX,default_slot=MYSL,capability_token='tk86')
+  cenv(tmp_path,monkeypatch);mkd(duni(tmp_path));import identity_sidecar as id_sc,io as io_mod;wpjs(slp(MYSL),{UID:UUID,CSD:CSID,KSL:MYSL,VER:2});wpjs(slp('myslot86'),{UID:UUID,CSD:CSID,KSL:'myslot86',VER:2});wjs(slp('bad85'),{UID:UUID,CSD:CSID,KSL:'bad85',VER:2});chmod(slp('bad85'),420);sc1=id_sc.IdentitySidecar(workspace=tmp_path,server_url=HT13,agent_name='sc86',model_type=CDX,default_slot=MYSL,capability_token='tk86')
   assert sc1.read_session(MYSL)=={}
   assert sc1.read_session('myslot86')[UID]==UUID
   assert HSID not in rjs(slp('myslot86'))
@@ -3370,8 +3270,7 @@ def test_identity_sidecar_refuses_ambiguous_legacy_unstamped_slot_cache(tmp_path
   assert sc1.read_session('myslot86')[CSD]==CSID
   assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:{OK:True,BND:True,BID:{AUID:UUID,CSD:'c-rot87'}}})=='updated'
   assert sc1.read_session('myslot86')[CSD]=='c-rot87'
-  sc2=id_sc.IdentitySidecar(workspace=tmp_path,server_url=HT12,agent_name='sc86',model_type=CDX,default_slot=TE2,capability_token='tk86');ptch(oh,AUSA,lambda*_a,**_k:io_mod.BytesIO(jst({RES:mrsp({OK:True,UID:UID3,CSD:'c-3',NEW:True})}).encode()))
-  srv=id_sc.ThreadingHTTPServer((C_13,0),id_sc.make_handler(sc2));thr=threading_v.Thread(target=srv.serve_forever,daemon=True);thr.start()
+  sc2=id_sc.IdentitySidecar(workspace=tmp_path,server_url=HT12,agent_name='sc86',model_type=CDX,default_slot=TE2,capability_token='tk86');ptch(oh,AUSA,lambda*_a,**_k:io_mod.BytesIO(jst({RES:mrsp({OK:True,UID:UID3,CSD:'c-3',NEW:True})}).encode()));srv=id_sc.ThreadingHTTPServer((C_13,0),id_sc.make_handler(sc2));thr=threading_v.Thread(target=srv.serve_forever,daemon=True);thr.start()
   try:
     req=id_sc.urllib.request.Request(f'http://127.0.0.1:{srv.server_address[1]}/session/start',data=b'{}',headers={'Authorization':'Bearer tk86',COTY:APJS},method='POST')
     with id_sc.urllib.request.urlopen(req,timeout=5)as resp:
@@ -3408,8 +3307,7 @@ def test_run_test_outcomes_launcher_caches_bytecode_and_delivers_at_post_stop(tm
       return
   srv=hsrv.HTTPServer((C_13,0),_H);thr=threading_v.Thread(target=srv.serve_forever,daemon=True);thr.start()
   try:
-    mkd(duni(tmp_path));wpjs(slp(SLOT),{UID:UUID,CSD:CSID,VER:2,KSL:SLOT,HSID:SLOT});tr=cxp('launch86.jsonl');wjl(tr,cmta(SLOT),ctrn(),ccmd('kl86',pyt('launch86'),output='2 passed in 0.05s\n'));pay=jst({'hook_event_name':'Stop',SID:SLOT,'last_assistant_message':'Done.',TRPA:str(tr)})
-    env={PATH:hJ.get(PATH,USBI),HOME:str(tmp_path),'PWD':str(tmp_path),UNSE:f'http://127.0.0.1:{srv.server_address[1]}',ENTK:'narrow-launch-86',UNCH:str(tmp_path/CHLO)};res=rhk(HSTP,pay,tmp_path,env,CDX,False)
+    mkd(duni(tmp_path));wpjs(slp(SLOT),{UID:UUID,CSD:CSID,VER:2,KSL:SLOT,HSID:SLOT});tr=cxp('launch86.jsonl');wjl(tr,cmta(SLOT),ctrn(),ccmd('kl86',pyt('launch86'),output='2 passed in 0.05s\n'));pay=jst({'hook_event_name':'Stop',SID:SLOT,'last_assistant_message':'Done.',TRPA:str(tr)});env={PATH:hJ.get(PATH,USBI),HOME:str(tmp_path),'PWD':str(tmp_path),UNSE:f'http://127.0.0.1:{srv.server_address[1]}',ENTK:'narrow-launch-86',UNCH:str(tmp_path/CHLO)};res=rhk(HSTP,pay,tmp_path,env,CDX,False)
     assert res.returncode==0
     assert len(rec)==1
     assert rec[0][0]=='narrow-launch-86'
@@ -3487,8 +3385,7 @@ def test_pytest_rootdir_flag_with_cwd_relative_failure_withholds_tdd_red_step(tm
   assert otcs(pcdx(tr_av,sl_av))==[PASS]
   ro_py="python3 -c \"from pathlib import Path; txt = Path('tests/test_ro88.py').read_text(); Path('report.txt').write_text(txt)\""
   assert to._extract_shell_written_test_tokens(ro_py,WS)==[]
-  big_mix=''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6)))+'FAILED tests/test_other88.py::test_ex - AssertionError\n'+''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6,506)))+'507 failed in 0.20s\n'
-  comp_mix=to._codex_command_output_and_cache_flags({AOUT:big_mix})[0];mix_meta=to.extract_command_metadata('pytest tests',cwd=WS,require_cwd_for_scope=True)
+  big_mix=''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6)))+'FAILED tests/test_other88.py::test_ex - AssertionError\n'+''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6,506)))+'507 failed in 0.20s\n';comp_mix=to._codex_command_output_and_cache_flags({AOUT:big_mix})[0];mix_meta=to.extract_command_metadata('pytest tests',cwd=WS,require_cwd_for_scope=True)
   assert not to._consume_matching_dirty_tests([to._edited_test_token('tests/test_new88.py',WS)],mix_meta,WS,outcome_emit=FAIL,output=comp_mix)
   sl_exp_d=mslt('expd88');tr_exp_d=bcdx(sl_exp_d,'expd88.jsonl',iago(utcn(),1200),extra={HSID:sl_exp_d});old_iso=iago(utcn(),900);wjl(tr_exp_d,cmta(sl_exp_d,WS),ctrn('ued88',old_iso),ccmd('ked1',pyt('stale88'),sl_exp_d,old_iso,'ued88'))
   assert rcdx(cxej(sl_exp_d,tr_exp_d),sl_exp_d,None,rts)==PERR
@@ -3525,8 +3422,7 @@ def test_sidecar_assurance_subagent_owner_long_sid_and_write_bytes_red_step(tmp_
   assert uses(tmp_path,jst({SID:long_b}))=={}
   assert scli(SET,SESS,FWS,str(tmp_path),FSL,sfs.slot_from_payload(jst({SID:long_a})),MERG,STAM,FJS,'{}',env=env).returncode==0
   assert uses(tmp_path,jst({SID:long_a}))[UID]==UUID
-  wb_py="python3 -c \"from pathlib import Path; Path('tests/test_wb89.py').write_bytes(b'def test_x(): assert 0\\\\n')\"";sl_wb=mslt('wb89');tr_wb=bcdx(sl_wb,'wb89.jsonl',ts,extra={HSID:sl_wb})
-  wjl(tr_wb,cmta(sl_wb,WS),ctrn('uwb89',t1),ccmd('kwb1',wb_py,sl_wb,t1,'uwb89',COMP,0,''),ccmd('kwb2','pytest tests/test_wb89.py -q',sl_wb,t1,'uwb89',FAI2,1,'FAILED tests/test_wb89.py::test_x\n'+FL1))
+  wb_py="python3 -c \"from pathlib import Path; Path('tests/test_wb89.py').write_bytes(b'def test_x(): assert 0\\\\n')\"";sl_wb=mslt('wb89');tr_wb=bcdx(sl_wb,'wb89.jsonl',ts,extra={HSID:sl_wb});wjl(tr_wb,cmta(sl_wb,WS),ctrn('uwb89',t1),ccmd('kwb1',wb_py,sl_wb,t1,'uwb89',COMP,0,''),ccmd('kwb2','pytest tests/test_wb89.py -q',sl_wb,t1,'uwb89',FAI2,1,'FAILED tests/test_wb89.py::test_x\n'+FL1))
   assert rcdx(cxej(sl_wb,tr_wb),sl_wb,None,oks)==HELD
   wjl(tr_wb,ccmd('kwb3','pytest tests/test_wb89.py -q',sl_wb,t2,'uwb89',COMP,0,OK1))
   assert otcs(pcdx(tr_wb,sl_wb))==[PASS]
@@ -3567,8 +3463,7 @@ def test_empty_slot_subagent_proof_agy_tenure_sidecar_envelope_and_warm_stop_blo
   assert sc_long.ensure_session(long_sc)[STAT]=='cached'
   assert sc_long.process_tool_response(name=TBS,slot=long_sc,raw={RES:{OK:True,BND:True,AUID:UUID}},arguments={CSD:'agent-long-rot90'})=='updated'
   assert sc_long.read_session(long_sc)[CSD]=='agent-long-rot90'
-  rep_py="python3 -c \"from pathlib import Path; Path('staged.py').replace('tests/test_rep90.py')\"";sl_rp=mslt('rp90');tr_rp=bcdx(sl_rp,'rp90.jsonl',ts,extra={HSID:sl_rp})
-  wjl(tr_rp,cmta(sl_rp,WS),ctrn('urp90',t1),ccmd('krp1',rep_py,sl_rp,t1,'urp90',COMP,0,''),ccmd('krp2','pytest tests/test_rep90.py -q',sl_rp,t1,'urp90',FAI2,1,'FAILED tests/test_rep90.py::test_x\n'+FL1))
+  rep_py="python3 -c \"from pathlib import Path; Path('staged.py').replace('tests/test_rep90.py')\"";sl_rp=mslt('rp90');tr_rp=bcdx(sl_rp,'rp90.jsonl',ts,extra={HSID:sl_rp});wjl(tr_rp,cmta(sl_rp,WS),ctrn('urp90',t1),ccmd('krp1',rep_py,sl_rp,t1,'urp90',COMP,0,''),ccmd('krp2','pytest tests/test_rep90.py -q',sl_rp,t1,'urp90',FAI2,1,'FAILED tests/test_rep90.py::test_x\n'+FL1))
   assert rcdx(cxej(sl_rp,tr_rp),sl_rp,None,oks)==HELD
   wjl(tr_rp,ccmd('krp3','pytest tests/test_rep90.py -q',sl_rp,t2,'urp90',COMP,0,OK1))
   assert otcs(pcdx(tr_rp,sl_rp))==[PASS]
@@ -3639,8 +3534,7 @@ def test_round92_identity_created_uds_missing_sidecar_replace_pretool_deny_and_s
   assert ronb(server_url=HTLO,agent_name='ag92',model_type=CDX,workspace=tmp_path,slot=MYSL,raw_host_session_id=MYSL,post_json=lambda*_a:{RES:{OK:True,UID:UID3,CSD:'agent-rep92',NEW:True}})[STAT]=='ok'
   assert rslt(MYSL)[UID]==UID3
   assert rslt(MYSL)[HSID]==MYSL
-  sl_sc=mslt('sc92');bslt(sl_sc,ts,extra={HSID:sl_sc});sc92=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag92',model_type=CDX,default_slot=sl_sc);sc92.process_tool_response(name=TSY,slot=sl_sc,raw={RES:{OK:True,REF:True}})
-  sc92.process_tool_response(name=TSY,slot=sl_sc,raw={RES:{CNT:[{TYP:TEXT,TEXT:jst({OK:True})},{TYP:TEXT,IERR:True,TEXT:'boom'}]}})
+  sl_sc=mslt('sc92');bslt(sl_sc,ts,extra={HSID:sl_sc});sc92=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag92',model_type=CDX,default_slot=sl_sc);sc92.process_tool_response(name=TSY,slot=sl_sc,raw={RES:{OK:True,REF:True}});sc92.process_tool_response(name=TSY,slot=sl_sc,raw={RES:{CNT:[{TYP:TEXT,TEXT:jst({OK:True})},{TYP:TEXT,IERR:True,TEXT:'boom'}]}})
   assert LACH not in rslt(sl_sc)
   sc92.process_tool_response(name=TSY,slot=sl_sc,raw={RES:{OK:True,VERD:{STAT:PROC}}})
   assert LACH in rslt(sl_sc)
@@ -3667,6 +3561,37 @@ def test_round92_identity_created_uds_missing_sidecar_replace_pretool_deny_and_s
   assert j(tr_ua).st_ino==ino_before
   monkeypatch.setenv(EMOD,'on')
   assert epst(cxej(sl_ua,tr_ua),sl_ua,CDX,tmp_path,IDLE)==[]
-  sl_sr=mslt('sr92');tr_sr=bcdx(sl_sr,'sr92.jsonl',ts,extra={HSID:sl_sr});sr_py="python3 -c \"print('x'.replace('x', 'tests/test_srep92.py'))\""
-  wjl(tr_sr,cmta(sl_sr,WS),ctrn('usr92',t1),ccmd('ksr1',sr_py,sl_sr,t1,'usr92',COMP,0,'tests/test_srep92.py\n'),ccmd('ksr2','pytest tests/test_srep92.py -q',sl_sr,t1,'usr92',FAI2,1,'FAILED tests/test_srep92.py::test_x\n'+FL1))
+  sl_sr=mslt('sr92');tr_sr=bcdx(sl_sr,'sr92.jsonl',ts,extra={HSID:sl_sr});sr_py="python3 -c \"print('x'.replace('x', 'tests/test_srep92.py'))\"";wjl(tr_sr,cmta(sl_sr,WS),ctrn('usr92',t1),ccmd('ksr1',sr_py,sl_sr,t1,'usr92',COMP,0,'tests/test_srep92.py\n'),ccmd('ksr2','pytest tests/test_srep92.py -q',sl_sr,t1,'usr92',FAI2,1,'FAILED tests/test_srep92.py::test_x\n'+FL1))
   assert otcs(pcdx(tr_sr,sl_sr))==[FAIL]
+
+def test_round93_pretool_atomic_csid_agy_replay_tenure_sidecar_splice_standalone_slot_and_fifo_log(tmp_path,monkeypatch):
+  from identity_sidecar import ForeignSlotProofError,IdentitySidecar;cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(30,20,10);env={**hkev_e(tmp_path),'PWD':str(tmp_path)};sl_ag=mslt('agr93');ab_ag,tr_ag=bagy(sl_ag,ts,extra={HSID:sl_ag});wag(tr_ag,1,'go',*agss(2,mint(UUID,RSUB),'kag93a',nid2(),t1),*agss(4,mint(UUID,REXP),'kag93b',nid(UID3,'agent-agr93-b'),t2))
+  assert dagy(agpv(sl_ag,ab_ag,AGPX+TSF,{CSD:CSD2,SUM:'pre-handoff'}))[DEC]==DENY
+  ragx(agej(sl_ag,ab_ag,[tmp_path]),workspace=tmp_path,slot=sl_ag)
+  assert rslt(sl_ag)[UID]==UID3
+  assert dagy(agpv(sl_ag,ab_ag,AGPX+TSF,{CSD:CSD2,SUM:'replay-after-stop'}))[DEC]==DENY
+  ragx(agej(sl_ag,ab_ag,[tmp_path]),workspace=tmp_path,slot=sl_ag)
+  assert sprf(cdjs(sl_ag),CSD2)is None
+  sl_sp=mslt('sp93');bslt(sl_sp,ts,extra={HSID:sl_sp});sc93=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag93',model_type=CDX,default_slot=sl_sp)
+  assert sc93.process_tool_response(name=TID,slot=sl_sp,raw={RES:scrs({OK:True,AUID:UUID,RSMD:True},{OK:True,CSD:'agent-c9e0ec04-30e-spliced',RSMD:True})},arguments={RSM:True})=='refused_malformed_identity'
+  assert rslt(sl_sp)[CSD]==CSID
+  wpjs(slp('amb_slot_93'),{UID:UUID,CSD:CSID,KSL:'amb_slot_93',VER:2});sc_amb=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag93',model_type=CDX,default_slot='amb_slot_93')
+  with raises(ForeignSlotProofError):
+    sc_amb.prepare_tool_arguments(name=TSY,arguments={RTXT:'x'},slot='amb_slot_93')
+  st_code,_=sc_amb.tool_call({NAME:TSY,ARG:{RTXT:'x'}},headers={})
+  assert st_code==409
+  assert ronb(server_url=HTLO,agent_name='ag93',model_type=CDX,workspace=tmp_path,slot='task_one_93',post_json=lambda*_a:{RES:{OK:True,UID:UID3,CSD:'agent-task-one-93',NEW:True}})[STAT]=='ok'
+  assert uses(tmp_path,jst({SID:'task_one_93'}))[UID]==UID3
+  assert rslt('task_one_93')[HSID]=='task_one_93'
+  assert ronb(server_url=HTLO,agent_name='ag93',model_type=CDX,workspace=tmp_path,slot='task_one_93',host_harness='claude-code',host_session_id='task_one_93',post_json=lambda*_a:{RES:{OK:True,UID:UID3,CSD:'agent-task-one-93b',NEW:True}})[STAT]=='ok'
+  chk_rem=tmp_path/'rem93.log';monkeypatch.setenv(EMOD,'auto')
+  assert sprc([PYEX,str(ROOT/SCRI/'run_test_outcomes.py'),'--host',CDX,'--uuid',UUID,'--client-session-id',CSID,'--slot',sl_sp,'--server-url','https://gov.example.com'],input='{}',text=True,capture_output=True,env={**env,EMOD:'auto',EOTK:OPTO,UNCH:str(chk_rem)}).stdout.strip()==OFF
+  assert not chk_rem.exists()
+  assert sprc([PYEX,str(ROOT/SCRI/'run_test_outcomes.py'),'--host',CDX,'--uuid',UUID,'--client-session-id',CSID,'--slot',sl_sp,'--server-url','https://gov.example.com'],input='{}',text=True,capture_output=True,env={**env,EMOD:'on',EOTK:OPTO,UNCH:str(chk_rem)}).stdout.strip()=='skip_untrusted_remote_server'
+  assert 'status=skip_untrusted_remote_server' in rtxt(chk_rem)
+  fifo_p=tmp_path/'fifo93.log';os.mkfifo(fifo_p);t0_f=perf();res_fifo=sprc([PYEX,str(ROOT/SCRI/'run_test_outcomes.py'),'--host',CDX,'--uuid',UUID,'--client-session-id',CSID,'--slot',sl_sp,'--server-url','https://gov.example.com'],input='{}',text=True,capture_output=True,timeout=3,env={**env,EMOD:'on',EOTK:OPTO,UNCH:str(fifo_p)})
+  assert res_fifo.returncode==0
+  assert perf()-t0_f<1.5
+  sl_at=mslt('at93');bslt(sl_at,ts,extra={HSID:sl_at});out_pre=jld(rhk(HPRE,jst({SID:sl_at,TUID:'kat93',TNAM:CXSY,TIN:{RTXT:'hi'}}),tmp_path,env).stdout)
+  assert out_pre[HOUT][UPIN][CSD]==CSID
+  assert sb.evict_if_stale(tmp_path,jst({SID:sl_at,TUID:'kat93',TNAM:CXSY,TIN:{RTXT:'hi'},TOUT:mrsp(DU)}),host=CDX)=='marked_prior_process'

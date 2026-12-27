@@ -175,18 +175,15 @@ def canonical_inner_tool_name(value: object) -> str:
         raise InvalidCallArgumentsError("tool_name is not a string")
     stripped = value.strip()
     parsed = parse_mcp_tool_name(stripped)
-    if parsed:
-        name=parsed[1].casefold()
+    if parsed: name=parsed[1].casefold()
     else:
-        lower_s=stripped.casefold()
-        name=lower_s
+        lower_s=stripped.casefold();name=lower_s
         if lower_s.startswith('mcp_'):
             rest=lower_s[4:]
             for alias in sorted(governance_server_aliases('agy'),key=len,reverse=True):
                 prefix= f'{alias}_'
                 if rest.startswith(prefix)and len(rest)>len(prefix):
-                    name=rest[len(prefix):]
-                    break
+                    name=rest[len(prefix):];break
     if name.startswith(UPSTREAM_NAME_PREFIX):
         name = name[len(UPSTREAM_NAME_PREFIX):]
     if not name or name.startswith("mcp_") or name != name.strip() or len(name) > 100:
@@ -244,8 +241,7 @@ def flatten_kwargs(
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
-        if wrapped is None or(isinstance(wrapped,str)and(not wrapped.strip())):
-            return flat
+        if wrapped is None or(isinstance(wrapped,str)and(not wrapped.strip())): return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
             if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
@@ -292,16 +288,13 @@ def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]
     return None, False
 
 
-_USE_TOOL_FORWARDED_FIELDS=('client_session_id','continuity_token','agent_id')
-_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({'bind_session','search_knowledge_graph','search_shared_memory','dialectic','request_review','request_dialectic_review','submit_thesis','submit_antithesis','submit_synthesis','get_dialectic_session','list_dialectic_sessions','agent','archive_agent','delete_agent','list_agents','detect_stuck_agents','archive_old_test_agents','operator_resume_agent','dashboard'})
+_USE_TOOL_FORWARDED_FIELDS=('client_session_id','continuity_token','agent_id');_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({'bind_session','search_knowledge_graph','search_shared_memory','dialectic','request_review','request_dialectic_review','submit_thesis','submit_antithesis','submit_synthesis','get_dialectic_session','list_dialectic_sessions','agent','archive_agent','delete_agent','list_agents','detect_stuck_agents','archive_old_test_agents','operator_resume_agent','dashboard'})
 _KNOWLEDGE_BROWSE_ACTIONS=frozenset({'search','list','stats','details','get'})
 
 
 def _target_treats_agent_id_as_filter_or_target(target:str,inner_flat:dict[str,Any])->bool:
-  if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
-    return True
-  if target=='knowledge':
-    return str(inner_flat.get('action')or '').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS
+  if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS: return True
+  if target=='knowledge': return str(inner_flat.get('action')or '').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS
   return False
 
 
@@ -341,18 +334,14 @@ def unwrap_use_tool_arguments(
     _check_layer_proof_conflicts(outer_flat, inner_flat)
     skip_agent_id=_target_treats_agent_id_as_filter_or_target(target,inner_flat)
     if not skip_agent_id:
-        has_oa,val_oa=_non_empty_value(outer_flat,'agent_id')
-        has_ia,val_ia=_non_empty_value(inner_flat,'agent_id')
-        if has_oa and has_ia and(not isinstance(val_oa,str)or not isinstance(val_ia,str)or val_oa.strip()!=val_ia.strip()):
-            raise InvalidCallArgumentsError('conflicting agent_id across argument layers')
+        has_oa,val_oa=_non_empty_value(outer_flat,'agent_id');has_ia,val_ia=_non_empty_value(inner_flat,'agent_id')
+        if has_oa and has_ia and(not isinstance(val_oa,str)or not isinstance(val_ia,str)or val_oa.strip()!=val_ia.strip()): raise InvalidCallArgumentsError('conflicting agent_id across argument layers')
 
     merged = dict(inner_flat)
     for fwd_key in _USE_TOOL_FORWARDED_FIELDS:
-        if fwd_key=='agent_id' and skip_agent_id:
-            continue
+        if fwd_key=='agent_id' and skip_agent_id: continue
         has_outer,outer_val=_non_empty_value(outer_flat,fwd_key)
-        if fwd_key not in merged and has_outer:
-            merged[fwd_key]=outer_val
+        if fwd_key not in merged and has_outer: merged[fwd_key]=outer_val
     return target, merged
 
 

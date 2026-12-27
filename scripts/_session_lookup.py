@@ -200,14 +200,12 @@ def _has_host_session_id_mismatch(data,stdin_payload):
   cached_hsid=str(data.get('host_session_id')or '').strip()
   if not cached_hsid: return False
   raw_in_sid=_raw_vendor_session_id(stdin_payload)
-  if not raw_in_sid:
-    fb_slot=_extract_slot(stdin_payload)or '';return not(bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(fb_slot))and cached_hsid==fb_slot and str(data.get('slot')or '').strip()==fb_slot)
+  if not raw_in_sid: fb_slot=_extract_slot(stdin_payload)or '';return not(bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(fb_slot))and cached_hsid==fb_slot and str(data.get('slot')or '').strip()==fb_slot)
   return cached_hsid!=raw_in_sid
 
 def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
   if not raw_cid or not data_slot or(not uuid_str): return False
-  safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in raw_cid))[:48];slot_safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in data_slot))[:48];digest=hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:12]
-  unitares_dir=Path.home()/'.unitares';notice_path=unitares_dir/ f'.agy-pending-notice-{safe_prefix}-{digest}.json';uid=os.getuid()
+  safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in raw_cid))[:48];slot_safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in data_slot))[:48];digest=hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:12];unitares_dir=Path.home()/'.unitares';notice_path=unitares_dir/ f'.agy-pending-notice-{safe_prefix}-{digest}.json';uid=os.getuid()
   try:
     st=os.lstat(notice_path)
     if not stat.S_ISREG(st.st_mode)or st.st_mode&63 or st.st_uid!=uid: return False
@@ -375,14 +373,12 @@ def _raw_nonconflicting_hook_slot(stdin_payload):
   if not isinstance(parsed,dict): return ''
   sid=parsed.get('session_id');cid=parsed.get('conversationId');sid_s=sid.strip()if isinstance(sid,str)else '';cid_s=cid.strip()if isinstance(cid,str)else ''
   if sid_s and cid_s and(sid_s!=cid_s): return ''
-  if sid_s or cid_s:
-    chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else ''
+  if sid_s or cid_s: chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else ''
   return str(_extract_slot(stdin_payload)or '').strip()
 
 def _envelope_dict_failed(d):
   surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{}
-  if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err' in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or '').strip()):
-    return True
+  if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err' in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or '').strip()): return True
   if str(d.get('identity_status')or '').strip().lower()in('unbound','archived'): return True
   if str(d.get('status')or '').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'): return True
   return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or '').strip())
@@ -412,8 +408,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
     if not isinstance(resp,dict): break
     if not _collect_env_ids(resp): return None
     for wk in('result','Ok'):
-      if wk in resp and 'success' not in resp and isinstance(resp.get(wk),(dict,list)):
-        resp=resp[wk];break
+      if wk in resp and 'success' not in resp and isinstance(resp.get(wk),(dict,list)): resp=resp[wk];break
     else: break
   if isinstance(resp,dict)and(not _collect_env_ids(resp)or('structuredContent' in resp and resp['structuredContent']is not None and(not isinstance(resp['structuredContent'],dict)))): return None
   candidates:list[dict[str,Any]]=[resp['structuredContent']]if isinstance(resp,dict)and isinstance(resp.get('structuredContent'),dict)else[];parts=resp if isinstance(resp,list)else resp.get('content')if isinstance(resp,dict)and isinstance(resp.get('content'),list)else None
@@ -508,8 +503,7 @@ def _acquire_subagent_lock(lock_path,timeout_s=0.5):
         try:
           fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
         except BlockingIOError:
-          if time.monotonic()>=end_t:
-            os.close(fd);return None
+          if time.monotonic()>=end_t: os.close(fd);return None
           time.sleep(0.005)
       try:
         if os.fstat(fd).st_ino==os.lstat(str(lock_path)).st_ino: return fd
@@ -646,8 +640,7 @@ def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='
     now=time.time();cur={k:v for(k,v)in _load_subagent_proof_entries(path,now).items()if str(v.get('owner_uuid')or '')==active_owner};matched_key=digest if digest and digest in cur else ''
     if not matched_key and uuid_clean:
       for k_u,rec_u in cur.items():
-        if str(rec_u.get('uuid')or '').strip()==uuid_clean:
-          matched_key=k_u;break
+        if str(rec_u.get('uuid')or '').strip()==uuid_clean: matched_key=k_u;break
     rec=cur.get(matched_key)if matched_key else None
     if not rec: return('absent',None,'')
     found_uuid=str(rec.get('uuid')or '').strip()

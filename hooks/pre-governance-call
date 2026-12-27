@@ -55,24 +55,8 @@ fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
 
-INJECT_OUT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host "${HOOK_HOST}" 2>/dev/null || true)
-if [[ "${INJECT_OUT}" == '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"'* \
-      || "${INJECT_OUT}" == '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"'* ]]; then
-  printf '%s\n' "${INJECT_OUT}"
-  exit 0
-fi
-
-# Classify the governance call via stdin (never passing HOOK_INPUT on argv)
-# only after `governance_call_inject.py` confirms the call is not denied, so
-# denied calls never advance `authority_generation` or clobber in-flight mints:
-# - reads the authoritative HOME slot cache ONCE and passes `session_record`
-#   directly into `record_call_generation` so the pre-call digest and
-#   `used_cached_csid` always come from the exact same atomic read;
-# - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
-# - suppresses `kind = "identity"` on subagents (`agent_id` or
-#   `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
-# - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
-#   and `server_rejected` unparented `force_new` / `spawn_reason` guards.
+# Single-process PreToolUse classification + injection: exits before reserving
+# snapshots on any deny and synchronizes injected CSID with record_call_generation.
 PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
@@ -217,12 +201,30 @@ def _emit_deny(msg):
     sys.exit(0)
 
 raw_stdin = sys.stdin.read()
+_parse_ok = True
 try:
-    payload = json.loads(raw_stdin)
+    payload = json.loads(raw_stdin or "{}")
 except Exception:
-    payload = {}
+    _parse_ok = False; payload = {}
+_gci_d = _gci_ho = _gci_ins = _gci_unr = None
+try:
+    from governance_call_inject import _decide as _gci_d, _hook_output as _gci_ho, _insecure_bundled_transport_reason as _gci_ins, _unreadable_call_reason as _gci_unr
+except Exception:
+    pass
+if not _parse_ok:
+    if _gci_unr is not None and (_u_msg := _gci_unr(host)): _emit_deny(_u_msg)
+    sys.exit(0)
 if not isinstance(payload, dict):
-    payload = {}
+    sys.exit(0)
+_inj_out = None
+if _gci_d is not None:
+    try:
+        _inj_out = _gci_d(host, payload, raw_stdin)
+    except Exception:
+        _inj_out = None
+if _gci_ins is not None and (_i_msg := _gci_ins(host, payload, _inj_out)): _emit_deny(_i_msg)
+if isinstance(_inj_out, dict) and (_inj_out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+    print("deny"); print(json.dumps(_inj_out)); sys.exit(0)
 
 tool_name = str(payload.get("tool_name") or "")
 tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip()
@@ -530,6 +532,19 @@ def _will_auto_inject():
             return False
     return True
 
+_auto_inj = _will_auto_inject()
+if _auto_inj and _gci_ho is not None and isinstance(raw_dict, dict):
+    if existing_usable:
+        if isinstance(_inj_out, dict) and isinstance((_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict):
+            _inj_out["hookSpecificOutput"]["updatedInput"]["client_session_id"] = cached_csid
+        elif _inj_out is None:
+            _inj_out = _gci_ho({**raw_dict, "client_session_id": cached_csid}, host)
+        if _gci_ins is not None and (_i_msg2 := _gci_ins(host, payload, _inj_out)): _emit_deny(_i_msg2)
+    elif isinstance(_inj_out, dict) and isinstance((_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict):
+        _u_d = dict(_inj_out["hookSpecificOutput"]["updatedInput"])
+        if "client_session_id" in _u_d and "client_session_id" not in raw_dict:
+            _u_d.pop("client_session_id", None); _inj_out = _gci_ho(_u_d, host) if _u_d != raw_dict else None
+
 used_cached_csid = False
 matched_cached_token=False
 matched_cached_uuid=False
@@ -539,7 +554,7 @@ if existing_usable and isinstance(effective_args, dict):
         outer_ok, _ = _args_match_slot(flat_input)
     eff_ok, eff_has_csid = _args_match_slot(effective_args)
     if outer_ok and eff_ok:
-        used_cached_csid = eff_has_csid or _will_auto_inject()
+        used_cached_csid = eff_has_csid or _auto_inj
         ht_ck,tv_ck=_non_empty(effective_args,'continuity_token')
         matched_cached_token=bool(not is_subagent and cached_token and ht_ck and isinstance(tv_ck,str)and(tv_ck.strip()==cached_token))
         hu_ck,uv_ck=_non_empty(effective_args,'agent_uuid')
@@ -565,6 +580,7 @@ if existing_usable and suffix is not None and tool_use_id and slot and _record_f
 print(kind)
 print(tool_use_id)
 print(slot)
+print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "")
 PY
 )" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 
@@ -575,6 +591,7 @@ if [[ "${PRE_KIND}" == "deny" ]]; then
 fi
 PRE_EVENT_ID=$(printf '%s\n' "${PRE_META}" | sed -n '2p')
 HOOK_SLOT=$(printf '%s\n' "${PRE_META}" | sed -n '3p')
+INJECT_OUT=$(printf '%s\n' "${PRE_META}" | sed -n '4p')
 
 SESSION_CACHE_HELPER="${PLUGIN_ROOT}/scripts/session_cache.py"
 
