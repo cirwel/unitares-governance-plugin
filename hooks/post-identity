@@ -599,15 +599,22 @@ if suffix == "bind_session" and (
 # session's identity.
 _declared_successor = False
 _resume_uuid_mismatch=False
+_pre_readonly_subagent=False
+if _tool_event_id and _cached_uuid!=str(uuid_val):
+    try:
+        from session_cache import _read_json as _sc_read_json,_session_snapshot_path as _sc_snap_path
+        _pre_readonly_subagent=bool(_sc_read_json(_sc_snap_path(Path(os.getcwd()),_tool_event_id)).get('read_only')is True)
+    except Exception:
+        _pre_readonly_subagent=False
 if suffix in ("identity", "bind_session"):
-    # A new process may inherit the predecessor's lineage anchor and make one
-    # proofless identity() call to establish its own identity. The server marks
-    # that response as created. Accept that one transition even though its UUID
-    # necessarily differs; all other resume-shaped mismatches remain rejected.
+    # A new process may inherit the predecessor's lineage anchor (or an idle
+    # slot past the session lifetime) and mint a new identity via identity().
     _inherited_identity_creation = (
-        suffix == "identity"
-        and _identity_status == "created"
-        and _existing.get("prior_process") is True
+        not _pre_readonly_subagent
+        and not _host_subagent_event
+        and suffix == "identity"
+        and (_identity_status == "created" or _positive_mint)
+        and (_existing.get("prior_process") is True or _slot_idle_post)
     )
     if (
         _cached_uuid
@@ -618,13 +625,6 @@ if suffix in ("identity", "bind_session"):
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
-    _pre_readonly_subagent=False
-    if _tool_event_id:
-        try:
-            from session_cache import _read_json as _sc_read_json,_session_snapshot_path as _sc_snap_path
-            _pre_readonly_subagent=bool(_sc_read_json(_sc_snap_path(Path(os.getcwd()),_tool_event_id)).get('read_only')is True)
-        except Exception:
-            _pre_readonly_subagent=False
     _declared_successor = (
         not _pre_readonly_subagent
         and (_existing.get("prior_process") is True or _slot_idle_post)
@@ -720,7 +720,7 @@ else:
         )
     )
 
-_creates_new_identity=suffix in('onboard','start_session')and _positive_mint or(suffix=='identity' and _identity_status=='created')
+_creates_new_identity=(suffix in('onboard','start_session')or suffix=='identity')and _positive_mint
 
 def _truthy_id_flag(val):
   if isinstance(val,bool):
@@ -789,6 +789,19 @@ def _maybe_record_subagent_rebind(sub_kind):
 
 
 if _resume_uuid_mismatch:
+  if suffix=='identity' and _creates_new_identity and(not _colliding_owner)and(_pre_readonly_subagent or(_existing.get('prior_process')is not True and(not _slot_idle_post))):
+    try:
+      from _session_lookup import _raw_nonconflicting_hook_slot,extract_subagent_mint_proof
+      from session_cache import consume_snapshot_and_record_subagent_proof
+      _id_sub_slot=_raw_nonconflicting_hook_slot(raw_stdin)
+      if _id_sub_slot:
+        _id_proof=extract_subagent_mint_proof(data.get('tool_response'))
+        _ip_c,_ip_u=_id_proof if _id_proof is not None else('','')
+        if consume_snapshot_and_record_subagent_proof(os.getcwd(),_id_sub_slot,_tool_event_id,_ip_c,_ip_u,kind='co_resident'):
+          print('__SKIP_NO_SNAPSHOT__:co_resident_identity_mint_recorded')
+          sys.exit(0)
+    except Exception:
+      pass
   try:
     from _session_lookup import check_subagent_session_proof_entry
     _mm_st,_,_mm_kind=check_subagent_session_proof_entry(raw_stdin,'',agent_uuid=str(uuid_val))
@@ -928,11 +941,13 @@ if suffix in ("onboard", "start_session"):
     elif _proven_rebind_after_rejection:
         payload["prior_process"] = False
         _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
-elif suffix == "identity" and _identity_status == "created":
+elif suffix == "identity" and (_identity_status == "created" or _positive_mint):
     # Positive server evidence that this process minted the returned UUID.
     # Consume the inherited-slot exemption so a second bare identity() is
     # denied by pre-governance-call instead of minting again.
     payload["prior_process"] = False
+    if _slot_idle_post and _resolved_csid:
+        _refresh_binding = f"{uuid_val}\t{_resolved_csid}"
 elif suffix in ("identity", "bind_session") and _proven_rebind_after_rejection:
     payload["prior_process"] = False
     _refresh_binding = f"{uuid_val}\t{_resolved_csid}"

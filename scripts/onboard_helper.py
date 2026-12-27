@@ -313,6 +313,29 @@ def _update_cache(
 
 # --- Response unwrap -------------------------------------------------------
 
+def _tool_layer_failed(d: dict[str, Any]) -> bool:
+    surf = d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
+    return bool(
+        d.get("success") is False
+        or d.get("isError") is True
+        or d.get("is_error") is True
+        or "Err" in d
+        or d.get("refused") is True
+        or d.get("resume_failed") is True
+        or d.get("rebound") is False
+        or d.get("bound") is False
+        or d.get("rebind_refused")
+        or d.get("credentials_withheld")
+        or d.get("archived")
+        or isinstance(d.get("unbound_reason"), dict)
+        or str(surf.get("resume_rejected_reason") or "").strip()
+        or d.get("error") not in (None, False, "")
+        or str(d.get("error_code") or "").strip()
+        or str(d.get("identity_status") or "").strip().lower() in {"unbound", "archived"}
+        or str(d.get("status") or "").strip().lower() in {"error", "failed", "refused", "rebind_refused", "duplicate_mint_refused", "rejected"}
+    )
+
+
 def unwrap_tool_response(raw: dict) -> dict:
     """Unwrap the REST ``/v1/tools/call`` envelope.
 
@@ -328,51 +351,62 @@ def unwrap_tool_response(raw: dict) -> dict:
     result = raw.get("result", raw)
     if not isinstance(result, dict) or result.get("isError") is True or result.get("is_error") is True or "Err" in result:
         return {}
-    cands: list[dict[str, Any]] = []
-    sc = result.get("structuredContent")
-    if sc is not None:
-        if not isinstance(sc, dict):
-            return {}
-        cands.append(sc)
-    content = result.get("content")
-    if isinstance(content, list) and content:
-        for item in content:
-            if not isinstance(item, dict) or item.get("isError") is True or item.get("is_error") is True:
+    has_sc = "structuredContent" in result and result.get("structuredContent") is not None;has_cnt = "content" in result and result.get("content") is not None;cands: list[dict[str, Any]] = []
+    if has_sc or has_cnt:
+        if has_sc:
+            sc = result.get("structuredContent")
+            if not isinstance(sc, dict):
                 return {}
-            txt = item.get("text")
-            if isinstance(txt, str) and txt.strip():
-                s = txt.strip()
-                if s.startswith("{") and s.endswith("}"):
-                    try:
-                        dec = json.loads(s)
-                    except (json.JSONDecodeError, TypeError):
-                        return {}
-                    if not isinstance(dec, dict):
-                        return {}
-                    cands.append(dec)
-                elif "{" in s or not cands:
-                    return {}
-    if not cands:
-        return result
-    all_d = [raw, result, *cands]
-    u_set = {str(v).strip() for d in all_d for v in (d.get("uuid"), d.get("agent_uuid"), (d.get("bound_identity") or {}).get("uuid") if isinstance(d.get("bound_identity"), dict) else None, (d.get("bound_identity") or {}).get("agent_uuid") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
-    c_set = {str(v).strip() for d in all_d for v in (d.get("client_session_id"), (d.get("bound_identity") or {}).get("client_session_id") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
-    if len(u_set) > 1 or len(c_set) > 1:
-        return {}
-    base_d = cands[0]
+            cands.append(sc)
+        if has_cnt:
+            content = result.get("content")
+            if not isinstance(content, list) or not content:
+                if not cands: return {}
+            else:
+                for item in content:
+                    if not isinstance(item, dict) or item.get("isError") is True or item.get("is_error") is True: return {}
+                    txt = item.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        s = txt.strip()
+                        if s.startswith("{") and s.endswith("}"):
+                            try:
+                                dec = json.loads(s)
+                            except (json.JSONDecodeError, TypeError):
+                                return {}
+                            if not isinstance(dec, dict): return {}
+                            cands.append(dec)
+                        elif "{" in s or not cands: return {}
+        if not cands: return {}
+    base_d = cands[0] if cands else result;env_d = [raw] if result is raw else [raw, result];all_d: list[dict[str, Any]] = [];id_layers: list[dict[str, Any]] = []
+    for layer in (*env_d, *cands):
+        rg = layer.get("raw_governance")
+        if rg is not None and not isinstance(rg, dict): return {}
+        bi = layer.get("bound_identity");rbi = rg.get("bound_identity") if isinstance(rg, dict) else None
+        if (bi is not None and not isinstance(bi, dict)) or (rbi is not None and not isinstance(rbi, dict)): return {}
+        all_d.append(layer);id_layers.append(layer)
+        if isinstance(bi, dict): id_layers.append(bi)
+        if isinstance(rg, dict):
+            all_d.append(rg);id_layers.append(rg)
+            if isinstance(rbi, dict): id_layers.append(rbi)
+    for id_d in id_layers:
+        for id_k in ("uuid", "agent_uuid", "client_session_id"):
+            if id_k in id_d and id_d[id_k] is not None and not isinstance(id_d[id_k], str): return {}
+    u_set = {v.strip() for id_d in id_layers for v in (id_d.get("uuid"), id_d.get("agent_uuid")) if isinstance(v, str) and v.strip()};c_set = {v.strip() for id_d in id_layers for v in (id_d.get("client_session_id"),) if isinstance(v, str) and v.strip()}
+    if len(u_set) > 1 or len(c_set) > 1: return {}
     for d in all_d:
-        if d.get("success") is False or d.get("isError") is True or d.get("is_error") is True or "Err" in d or d.get("refused") is True or d.get("bound") is False or (d.get("error") not in (None, False, "")):
-            return {**base_d, **d, "success": False}
+        if _tool_layer_failed(d): return {**base_d, **d, "success": False}
     return base_d
 
 
 def is_successful_onboard(parsed: dict) -> bool:
-    """Onboard is successful iff the response has ``success != False`` and a uuid."""
+    """Onboard is successful iff the response has no failure marker and a uuid."""
     if not isinstance(parsed, dict):
         return False
-    if parsed.get("success") is False:
+    rg = parsed.get("raw_governance")
+    if rg is not None and not isinstance(rg, dict):
         return False
-    return bool(parsed.get("uuid"))
+    if _tool_layer_failed(parsed) or (isinstance(rg, dict) and _tool_layer_failed(rg)): return False
+    u_val = parsed.get("uuid");return isinstance(u_val, str) and bool(u_val.strip())
 
 
 def trajectory_required(parsed: dict) -> bool:
@@ -476,57 +510,41 @@ def run_onboard(
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
     raw_req_candidate=(raw_host_session_id or host_session_id or "").strip()
     try:
-        from _slot_from_stdin import canonical_vendor_owner_id as _canon_owner_id
-        clean_req_hsid=_canon_owner_id(raw_req_candidate)
+        from _slot_from_stdin import canonical_vendor_owner_id as _canon_owner_id;clean_req_hsid=_canon_owner_id(raw_req_candidate)
     except Exception:
         clean_req_hsid='' if(len(raw_req_candidate)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_req_candidate)))else raw_req_candidate
     has_hook_harness=bool((host_harness or "").strip())
 
     def _is_active_slot_collision(cur_cache:Any)->str:
-        if not isinstance(cur_cache,dict):
-            return ''
-        if cur_cache.get('prior_process')is True or not str(cur_cache.get('uuid')or '').strip()or(not str(cur_cache.get('client_session_id')or '').strip()):
-            return ''
-        cur_hsid=str(cur_cache.get('host_session_id')or '').strip()
-        cur_slot=str(cur_cache.get('slot')or '').strip()
-        req_slot=(slot or '').strip()
-        is_agy_harness=(host_harness or '').strip().casefold()in('antigravity','agy')
-        is_codex_fallback_slot=bool(re.fullmatch('codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}',cur_slot))
-        agy_pending_notice_ok=False
+        if not isinstance(cur_cache,dict): return ''
+        if cur_cache.get('prior_process')is True or not str(cur_cache.get('uuid')or '').strip()or(not str(cur_cache.get('client_session_id')or '').strip()): return ''
+        cur_hsid=str(cur_cache.get('host_session_id')or '').strip();cur_slot=str(cur_cache.get('slot')or '').strip();req_slot=(slot or '').strip();is_agy_harness=(host_harness or '').strip().casefold()in('antigravity','agy')
+        is_codex_fallback_slot=bool(re.fullmatch('codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}',cur_slot));agy_pending_notice_ok=False
         if is_agy_harness and clean_req_hsid and cur_slot:
             try:
-                from _session_lookup import _has_matching_agy_pending_notice
-                agy_pending_notice_ok=bool(_has_matching_agy_pending_notice(clean_req_hsid,cur_slot,str(cur_cache.get('uuid')or '').strip()))
+                from _session_lookup import _has_matching_agy_pending_notice;agy_pending_notice_ok=bool(_has_matching_agy_pending_notice(clean_req_hsid,cur_slot,str(cur_cache.get('uuid')or '').strip()))
             except Exception:
                 agy_pending_notice_ok=False
         if cur_hsid:
             if clean_req_hsid:
-                if cur_hsid==clean_req_hsid:
-                    return ''
-            elif not(has_hook_harness and(not force_new))and req_slot==cur_hsid:
-                return ''
+                if cur_hsid==clean_req_hsid: return ''
+            elif not(has_hook_harness and(not force_new))and req_slot==cur_hsid: return ''
             owner_id=cur_hsid
-        elif cur_slot and(not agy_pending_notice_ok)and(not req_slot or _slot_filename(cur_slot)==_slot_filename(req_slot))and(clean_req_hsid and cur_slot!=clean_req_hsid or((has_hook_harness or bool(clean_req_hsid))and(not is_codex_fallback_slot)and('_' in cur_slot or len(cur_slot)>=64))or(not clean_req_hsid and(not is_codex_fallback_slot)and has_hook_harness and(not force_new))or(req_slot and cur_slot!=req_slot)):
+        elif cur_slot and(not agy_pending_notice_ok)and(not req_slot or _slot_filename(cur_slot)==_slot_filename(req_slot))and(clean_req_hsid and cur_slot!=clean_req_hsid or(has_hook_harness and(not is_codex_fallback_slot)and('_' in cur_slot or len(cur_slot)>=64))or(not clean_req_hsid and(not is_codex_fallback_slot)and has_hook_harness and(not force_new))or(req_slot and cur_slot!=req_slot)):
             owner_id=cur_slot
-        else:
-            return ''
+        else: return ''
         check_slot=cur_slot or req_slot
         if check_slot:
             try:
-                from _session_lookup import resolve_proof_session_file
-                from binding_activity import is_idle
-                proof_p=resolve_proof_session_file(check_slot)
-                if proof_p is not None and is_idle(proof_p,check_slot,str(cur_cache.get('uuid')or '').strip(),str(cur_cache.get('client_session_id')or '').strip()):
-                    return ''
+                from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;proof_p=resolve_proof_session_file(check_slot)
+                if proof_p is not None and is_idle(proof_p,check_slot,str(cur_cache.get('uuid')or '').strip(),str(cur_cache.get('client_session_id')or '').strip()): return ''
             except Exception:
                 pass
         return owner_id
 
     if native_cache_io and(clean_req_hsid or(has_hook_harness and(not force_new))):
-        peek_cache,_=_update_cache_transaction(workspace,lambda _cur:None,slot)
-        colliding_hsid=_is_active_slot_collision(peek_cache)
-        if colliding_hsid:
-            return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}'}
+        peek_cache,_=_update_cache_transaction(workspace,lambda _cur:None,slot);colliding_hsid=_is_active_slot_collision(peek_cache)
+        if colliding_hsid: return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}'}
 
     initial_generation: CacheGenerationToken | None = None
     if native_cache_io:
@@ -535,11 +553,9 @@ def run_onboard(
         cache = read_cache(workspace, slot)
 
     colliding_hsid=_is_active_slot_collision(cache)
-    if colliding_hsid:
-        return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}'}
+    if colliding_hsid: return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}'}
     req_is_codex_fallback=bool(re.fullmatch('codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}',(slot or '').strip()))
-    if has_hook_harness and raw_host_session_id is not None and(not clean_req_hsid)and(not req_is_codex_fallback):
-        return{'status':'invalid_host_session_id','error':'hook onboarding requires a valid non-conflicting host session id'}
+    if has_hook_harness and raw_host_session_id is not None and(not clean_req_hsid)and(not req_is_codex_fallback): return{'status':'invalid_host_session_id','error':'hook onboarding requires a valid non-conflicting host session id'}
 
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT
@@ -607,9 +623,7 @@ def run_onboard(
     # cached token. The fields stay in the in-process return value so a
     # caller can use them transiently within the same process if needed.
     # S20.3 — mirrors the v2 cache schema enforced by session_cache.py.
-    reported_origin=parsed.get("onboard_origin")
-    origin_str=reported_origin.strip()if isinstance(reported_origin,str)else ''
-    effective_origin=origin_str or str(arguments.get('onboard_origin')or '').strip()
+    reported_origin=parsed.get("onboard_origin");origin_str=reported_origin.strip()if isinstance(reported_origin,str)else '';effective_origin=origin_str or str(arguments.get('onboard_origin')or '').strip()
     new_cache = {
         "server_url": server_url,
         "agent_name": agent_name,
@@ -622,12 +636,9 @@ def run_onboard(
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
     }
-    now_iso=datetime.now(timezone.utc).isoformat()
-    new_cache["cache_bound_at"]=now_iso
-    if clean_req_hsid:
-        new_cache["host_session_id"]=clean_req_hsid
-    if parsed.get('is_new')is not False and effective_origin not in{HARNESS_BACKSTOP_ORIGIN,ORCHESTRATED_RESUME_ORIGIN}:
-        new_cache['bound_at']=now_iso
+    now_iso=datetime.now(timezone.utc).isoformat();new_cache["cache_bound_at"]=now_iso
+    if clean_req_hsid: new_cache["host_session_id"]=clean_req_hsid
+    if parsed.get('is_new')is not False and effective_origin not in{HARNESS_BACKSTOP_ORIGIN,ORCHESTRATED_RESUME_ORIGIN}: new_cache['bound_at']=now_iso
     if origin_str:
         # Cache only what the server reports, not what this helper requested.
         # The marker is descriptive observability, never an identity proof.
@@ -658,8 +669,7 @@ def run_onboard(
             try:
                 from _session_lookup import adopt_unbound_subagent_proofs
                 for cand_s in {raw_req_candidate, (slot or "").strip()}:
-                    if cand_s:
-                        adopt_unbound_subagent_proofs(cand_s, str(new_cache.get("uuid") or ""))
+                    if cand_s: adopt_unbound_subagent_proofs(cand_s, str(new_cache.get("uuid") or ""))
             except Exception:
                 pass
     else:
@@ -673,29 +683,19 @@ def run_onboard(
         }
     if not committed_fresh_identity:
         post_tx_collision=_is_active_slot_collision(new_cache)
-        if post_tx_collision:
-            return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}'}
-        if new_cache.get('prior_process')is True:
-            return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
-        sup_hsid=str(new_cache.get('host_session_id')or '').strip()
-        sup_slot=str(new_cache.get('slot')or '').strip()
-        req_slot_s=(slot or '').strip()
-        if clean_req_hsid:
-            lossless_req='_' not in clean_req_hsid and len(clean_req_hsid)<64 and(not req_slot_s or req_slot_s==clean_req_hsid)
-            same_owner=sup_hsid==clean_req_hsid if sup_hsid else(lossless_req and(not sup_slot or sup_slot==clean_req_hsid))
+        if post_tx_collision: return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}'}
+        if new_cache.get('prior_process')is True: return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+        sup_hsid=str(new_cache.get('host_session_id')or '').strip();sup_slot=str(new_cache.get('slot')or '').strip();req_slot_s=(slot or '').strip()
+        if clean_req_hsid: lossless_req='_' not in clean_req_hsid and len(clean_req_hsid)<64 and(not req_slot_s or req_slot_s==clean_req_hsid);same_owner=sup_hsid==clean_req_hsid if sup_hsid else(lossless_req and(not sup_slot or sup_slot==clean_req_hsid))
         else:
             lossless_slot=not req_slot_s or('_' not in req_slot_s and len(req_slot_s)<64)
             same_owner=(not sup_hsid or(sup_hsid==req_slot_s and(not has_hook_harness or lossless_slot)))and(not sup_slot or not req_slot_s or sup_slot==req_slot_s)and(not has_hook_harness or req_is_codex_fallback or(lossless_slot and(not sup_slot or('_' not in sup_slot and len(sup_slot)<64))))
-        if not same_owner:
-            return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+        if not same_owner: return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
         sup_chk_slot=sup_slot or req_slot_s
         if has_hook_harness and sup_chk_slot:
             try:
-                from _session_lookup import resolve_proof_session_file
-                from binding_activity import is_idle
-                sup_p=resolve_proof_session_file(sup_chk_slot)
-                if sup_p is not None and is_idle(sup_p,sup_chk_slot,str(new_cache.get('uuid')or '').strip(),str(new_cache.get('client_session_id')or '').strip()):
-                    return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+                from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;sup_p=resolve_proof_session_file(sup_chk_slot)
+                if sup_p is not None and is_idle(sup_p,sup_chk_slot,str(new_cache.get('uuid')or '').strip(),str(new_cache.get('client_session_id')or '').strip()): return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
             except Exception:
                 pass
 
