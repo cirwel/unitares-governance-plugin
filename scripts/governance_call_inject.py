@@ -265,7 +265,7 @@ INJECT_SUFFIXES = frozenset({
     # accept client_session_id; without injection they fell back to the
     # server's fingerprint guess and could resolve to a neighbouring session
     # (observed 2026-10-20: a consult attributed to another agent's UUID).
-    "consult", "use_tool",
+    "consult", "use_tool", "file_claim",
 })
 
 # Codex can only apply updatedInput by also allowing the tool call. Keep that
@@ -300,6 +300,88 @@ BUNDLED_CLAUDE_DEFAULT_SERVER_URL = "http://localhost:8767"
 DELIBERATE_SPAWN_REASONS = frozenset({
     "explicit", "subagent", "dialectic_reviewer", "dispatch", "compaction",
 })
+
+
+def _resolve_claim_paths(suffix: str, updated: dict) -> bool:
+    """Name claimed files as the edit hook will: links resolved, case as on disk.
+
+    ``updated`` is the caller's own copy; a nested ``use_tool`` call is copied
+    here before it changes. The server cannot do this: it may not see the files.
+    """
+    arguments = updated
+    if suffix in GATEWAY_SUFFIXES:
+        target = updated.get("tool_name")
+        nested = updated.get("arguments")
+        if not isinstance(target, str) or target.strip().casefold() != "file_claim":
+            return False
+        if not isinstance(nested, dict):
+            return False
+        arguments = dict(nested)
+    elif suffix != "file_claim":
+        return False
+    paths = arguments.get("paths")
+    if not isinstance(paths, list) or len(paths) > 50:
+        return False
+    try:
+        from file_claim_notice import on_disk_path, within
+
+        resolved = within(0.5, lambda: [
+            on_disk_path(path) if isinstance(path, str) and os.path.isabs(path) and not path.endswith("/")
+            else path
+            for path in paths
+        ])
+    except Exception:
+        # A slow disk must not cost the call its session.
+        return False
+    if resolved == paths:
+        return False
+    arguments["paths"] = resolved
+    if arguments is not updated:
+        updated["arguments"] = arguments
+    return True
+
+
+def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str | None:
+    """Refuse a subagent's ``release`` with any ``all`` but false.
+
+    It usually carries the driver's session, and would end every claim the
+    driver made. Even its own session is not told apart here: it names files.
+    """
+    # agent_id is sent for agents inside the driver's process.
+    if not data.get("agent_id") and os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") != "1":
+        return None
+    if suffix not in GATEWAY_SUFFIXES and suffix != "file_claim":
+        return None
+    unreadable = "This file_claim call could not be read. Pass plain arguments, without kwargs."
+    arguments = tool_input
+    if suffix in GATEWAY_SUFFIXES:
+        if "file_claim" not in json.dumps(tool_input, default=str).casefold():
+            return None
+        if "kwargs" in tool_input:
+            return unreadable
+        target = tool_input.get("tool_name")
+        if isinstance(target, str) and "file_claim" not in target.casefold():
+            return None
+        arguments = tool_input.get("arguments")
+        if arguments is None:
+            return None  # a plain check
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                return unreadable
+    # The server unwraps kwargs by its own rules; two readings could disagree.
+    if not isinstance(arguments, dict) or "kwargs" in arguments:
+        return unreadable
+    everything = arguments.get("all")
+    if not everything or str(everything).strip().casefold() in ("false", "0", "no", "n", "off", "f"):
+        return None
+    if str(arguments.get("action") or "").strip().casefold() != "release":
+        return None
+    return (
+        "all=true would release every file claim of the session that started you. "
+        "Release the files you claimed by name: file_claim(action='release', paths=[...])."
+    )
 
 
 def _truthy(value: object) -> bool:
@@ -1150,6 +1232,10 @@ def _decide_agy(data: dict, raw: str) -> dict:
     ):
         return allow
 
+    everything = _subagent_release_reason(data, suffix, tool_input)
+    if everything:
+        return _deny_output(everything, host="agy")
+
     binding, binding_state = _agy_effective_binding(data, raw)
     if binding_state == "conflicting_slot":
         ambiguous_msg = (
@@ -1254,6 +1340,14 @@ def _decide_agy(data: dict, raw: str) -> dict:
             )
             if mismatch:
                 return _deny_output(mismatch, host="agy")
+            resolved = dict(tool_input)
+            if _resolve_claim_paths(suffix, resolved):
+                return _hook_output(
+                    resolved,
+                    "agy",
+                    is_call_mcp_tool=is_call_mcp_tool,
+                    args_was_str=args_was_str,
+                )
             return allow
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
@@ -1319,6 +1413,9 @@ def _decide_agy(data: dict, raw: str) -> dict:
                 changed = True
         except Exception:
             updated = dict(tool_input)
+
+    if _resolve_claim_paths(suffix, updated):
+        changed = True
 
     if not _has_proof_field(tool_input) and can_inject:
         sid = str(binding.get("client_session_id") or "").strip()
@@ -1653,6 +1750,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
         return None
+    if isinstance(data.get("tool_input"), dict):
+        everything = _subagent_release_reason(data, suffix, data["tool_input"])
+        if everything:
+            return _deny_output(everything)
     if (
         host == "codex"
         and suffix not in CODEX_REWRITE_SUFFIXES
@@ -1680,7 +1781,8 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # with its model (and stripped of any model the caller supplied).
         if host == "claude":
             stamped = dict(tool_input)
-            if _stamp_model(data, suffix, stamped):
+            resolved = _resolve_claim_paths(suffix, stamped)
+            if _stamp_model(data, suffix, stamped) or resolved:
                 return _hook_output(stamped, host)
         return None
 
@@ -1748,6 +1850,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # tag normalization it never touches identity, and a failure discards only
     # its own edit.
     if host == "claude" and _stamp_model(data, suffix, updated):
+        changed = True
+
+    if host == "claude" and _resolve_claim_paths(suffix, updated):
         changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the

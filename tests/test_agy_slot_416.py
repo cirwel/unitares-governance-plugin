@@ -2640,6 +2640,8 @@ def test_agy_pre_edit_and_post_edit_release_hooks(tmp_path):
             "UNITARES_LEASE_PLANE_URL": base_url,
             "LEASE_PLANE_BEARER_TOKEN": "test-bearer",
             "UNITARES_ALLOW_INSECURE_LOOPBACK_LEASE_HTTP": "1",
+            # Leases only: without a server URL a notice would ask the default one.
+            "UNITARES_FILE_CLAIM_NOTICES": "off",
         }
         payload = {
             "conversationId": "agy-conv-live",

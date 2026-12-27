@@ -2,8 +2,8 @@
 # UNITARES Governance Plugin — SessionEnd hook
 #
 # Fires when the host session terminates (window close, etc). Both hosts use
-# this only for bounded lease cleanup: local file leases and the session's
-# governance presence lease. Claude gives plugin-provided
+# this only for bounded lease cleanup: local file leases, the session's
+# governance presence lease and its file claims. Claude gives plugin-provided
 # SessionEnd hooks a shared 1.5-second budget that a manifest timeout cannot
 # raise, so turn-level governance delivery belongs to Stop instead.
 set -uo pipefail
@@ -38,6 +38,13 @@ fi
 PRESENCE_HELPER="${PLUGIN_ROOT}/scripts/presence_release.py"
 if [[ -f "${PRESENCE_HELPER}" ]]; then
   printf '%s' "${PAYLOAD}" | python3 "${PRESENCE_HELPER}" \
+    --workspace "${PWD}" --budget 0.6 >/dev/null 2>&1 &
+fi
+
+# End the file claims this session made. Claims also expire by themselves.
+CLAIM_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
+if [[ -f "${CLAIM_HELPER}" ]]; then
+  printf '%s' "${PAYLOAD}" | python3 -I "${CLAIM_HELPER}" release \
     --workspace "${PWD}" --budget 0.6 >/dev/null 2>&1 &
 fi
 
