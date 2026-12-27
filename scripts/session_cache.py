@@ -60,8 +60,7 @@ from _session_cache_io import (  # noqa: E402
     run_under_owner_clear_guard,
     update_session_cache,
 )
-K_CGEN='clear_generation';K_CSID='client_session_id';K_HSID='host_session_id';K_MCGEN='mirror_clear_generation';K_PPROC='prior_process'
-from _session_lookup import _slot_filename;from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id
+K_CGEN='clear_generation';K_CSID='client_session_id';K_HSID='host_session_id';K_MCGEN='mirror_clear_generation';K_PPROC='prior_process';from _session_lookup import _slot_filename;from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id
 
 CACHE_DIR = ".unitares"
 CACHE_FILES = {
@@ -110,7 +109,7 @@ def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
     # Only the session cache is slot-scoped — milestone accumulator is
     # workspace-level (per the auto-checkin design).
     safe_slot = _slot_suffix(slot) if kind == "session" else ""
-    if kind=="session" and slot is not None and slot!="" and not safe_slot:raise ValueError("invalid --slot identifier")
+    if kind=="session"and slot is not None and slot!=""and not safe_slot:raise ValueError("invalid --slot identifier")
     if safe_slot:
         stem, _, ext = filename.rpartition(".")
         filename = f"{stem}-{safe_slot}.{ext}"
@@ -354,7 +353,7 @@ def cmd_set(args: argparse.Namespace) -> int:
         if (
             snapshot.get("schema_version") != 1
             or snapshot.get("event_id") != snapshot_id
-            or snapshot.get("read_only") is True
+            or snapshot.get("read_only")is True
             or _slot_suffix(str(snapshot.get("slot") or "")) != _slot_suffix(slot)
             or not isinstance(snapshot.get("generation"), int)
             or not isinstance(snapshot.get("authority_generation"), int)
@@ -370,26 +369,23 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     was_unbound_slot=False
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal payload,result_code,was_unbound_slot;prev_uuid=str(existing.get("uuid")or "").strip();prev_inactive=bool(existing.get(K_PPROC)is True);was_unbound_slot=not prev_uuid or prev_inactive;prev_csid=str(existing.get(K_CSID)or "").strip();prev_bound_at=existing.get("bound_at");prev_hsid=str(existing.get(K_HSID)or "").strip();prev_slot=str(existing.get("slot")or "").strip();req_slot=(slot or "").strip();incoming_has_bound_at="bound_at" in payload;incoming_has_hsid=K_HSID in payload;incoming_hsid=str(payload.get(K_HSID)or '').strip();new_u_probe=str(payload.get('uuid')or '').strip();new_c_probe=str(payload.get(K_CSID)or '').strip();changes_identity=bool('uuid' in payload and new_u_probe!=prev_uuid or(K_CSID in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get(K_PPROC)is not True))
-        same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot);same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
+        nonlocal payload,result_code,was_unbound_slot;prev_uuid=str(existing.get("uuid")or"").strip();prev_inactive=bool(existing.get(K_PPROC)is True);was_unbound_slot=not prev_uuid or prev_inactive;prev_csid=str(existing.get(K_CSID)or"").strip();prev_bound_at=existing.get("bound_at");prev_hsid=str(existing.get(K_HSID)or"").strip();prev_slot=str(existing.get("slot")or"").strip();req_slot=(slot or"").strip();incoming_has_bound_at="bound_at"in payload;incoming_has_hsid=K_HSID in payload;incoming_hsid=str(payload.get(K_HSID)or'').strip();new_u_probe=str(payload.get('uuid')or'').strip();new_c_probe=str(payload.get(K_CSID)or'').strip();changes_identity=bool('uuid'in payload and new_u_probe!=prev_uuid or(K_CSID in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get(K_PPROC)is not True));same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot);same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
         if not prev_hsid and prev_slot and incoming_hsid and(incoming_hsid!=prev_slot)and(not same_identity_pre_sanitized_upgrade):
-            legacy_hsid_mismatch=True
-            if prev_uuid:
-                try:
-                    from _session_lookup import _has_matching_agy_pending_notice
-                    if _has_matching_agy_pending_notice(incoming_hsid,prev_slot,prev_uuid):legacy_hsid_mismatch=False
-                except Exception:
-                    pass
+         legacy_hsid_mismatch=True
+         if prev_uuid:
+          try:
+           from _session_lookup import _has_matching_agy_pending_notice
+           if _has_matching_agy_pending_notice(incoming_hsid,prev_slot,prev_uuid):legacy_hsid_mismatch=False
+          except Exception:pass
         has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))));has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
         if has_owner_collision and(not prev_inactive)and prev_uuid and prev_csid:
-            slot_is_idle=False;check_slot=prev_slot or req_slot
-            if check_slot:
-                try:
-                    from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;proof_p=resolve_proof_session_file(check_slot)
-                    if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):slot_is_idle=True
-                except Exception:
-                    slot_is_idle=False
-            if not slot_is_idle:owner_label=prev_hsid or prev_slot;op_label='merge' if args.merge else 'write';print(f'session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}',file=sys.stderr);result_code=4;return None
+         slot_is_idle=False;check_slot=prev_slot or req_slot
+         if check_slot:
+          try:
+           from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;proof_p=resolve_proof_session_file(check_slot)
+           if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):slot_is_idle=True
+          except Exception:slot_is_idle=False
+         if not slot_is_idle:owner_label=prev_hsid or prev_slot;op_label='merge' if args.merge else 'write';print(f'session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}',file=sys.stderr);result_code=4;return None
         if args.merge:
             if has_owner_collision:existing={};prev_uuid="";prev_csid="";prev_bound_at=None;prev_inactive=False;prev_hsid="";prev_slot=""
             if not incoming_has_hsid and prev_hsid and(not eff_incoming_owner)and(new_u_probe and new_u_probe!=prev_uuid or(new_c_probe and new_c_probe!=prev_csid)):existing.pop(K_HSID,None)
@@ -443,10 +439,10 @@ def cmd_set(args: argparse.Namespace) -> int:
             return None
 
         if args.stamp:
-            now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or "").strip();new_csid=str(payload.get(K_CSID)or "").strip();identity_changed=bool(new_uuid and new_uuid!=prev_uuid or(new_csid and new_csid!=prev_csid));restored_from_inactive=bool(prev_inactive and payload.get(K_PPROC)is not True)
-            if not incoming_has_bound_at:
-                if identity_changed or restored_from_inactive:payload["bound_at"]=now_iso
-                elif isinstance(prev_bound_at,str)and prev_bound_at.strip():payload["bound_at"]=prev_bound_at
+         now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or"").strip();new_csid=str(payload.get(K_CSID)or"").strip();identity_changed=bool(new_uuid and new_uuid!=prev_uuid or(new_csid and new_csid!=prev_csid));restored_from_inactive=bool(prev_inactive and payload.get(K_PPROC)is not True)
+         if not incoming_has_bound_at:
+          if identity_changed or restored_from_inactive:payload["bound_at"]=now_iso
+          elif isinstance(prev_bound_at,str)and prev_bound_at.strip():payload["bound_at"]=prev_bound_at
         return payload
 
     def mirror_error(home_path: Path, exc: Exception) -> None:
@@ -485,12 +481,11 @@ def cmd_set(args: argparse.Namespace) -> int:
     if committed:
         payload = authoritative
         if was_unbound_slot and slot and authoritative.get(K_PPROC)is not True:
-            try:
-                from _session_lookup import adopt_unbound_subagent_proofs;new_drv_u=str(authoritative.get("uuid")or "").strip()
-                for cand_s in{slot,str(authoritative.get(K_HSID)or "").strip()}:
-                    if cand_s and not cand_s.startswith("sha256:"):adopt_unbound_subagent_proofs(cand_s,new_drv_u)
-            except Exception:
-                pass
+         try:
+          from _session_lookup import adopt_unbound_subagent_proofs;new_drv_u=str(authoritative.get("uuid")or"").strip()
+          for cand_s in{slot,str(authoritative.get(K_HSID)or"").strip()}:
+           if cand_s and not cand_s.startswith("sha256:"):adopt_unbound_subagent_proofs(cand_s,new_drv_u)
+         except Exception:pass
 
     if args.echo:
         print(json.dumps(payload))
@@ -507,73 +502,67 @@ def cmd_clear(args: argparse.Namespace) -> int:
             path.unlink(missing_ok=True)
         return 0
 
-    home_dir=Path.home();home_path=_cache_path('session',home_dir,slot)if slot else None;raw_slot=slot.strip()if isinstance(slot,str)else '';safe_slot=_slot_suffix(raw_slot)if raw_slot else ''
+    home_dir=Path.home();home_path=_cache_path('session',home_dir,slot)if slot else None;raw_slot=slot.strip()if isinstance(slot,str)else'';safe_slot=_slot_suffix(raw_slot)if raw_slot else''
     def _locked_owner_guard(locked_home:Path|None,locked_ws:Path)->str|None:
-        if not raw_slot or not safe_slot:return None
-        auth_cand=locked_home if locked_home is not None and locked_home.exists()else locked_ws if locked_ws.exists()else None
-        if auth_cand is None:return None
-        rec=_read_json(auth_cand);rec_hsid=str(rec.get(K_HSID)or '').strip();rec_slot=str(rec.get('slot')or '').strip()
-        if rec_hsid and _slot_matches_owner_hsid(safe_slot,rec_hsid):
-            canon_raw=canonical_vendor_owner_id(raw_slot)if len(raw_slot)>256 else raw_slot
-            if len(rec_hsid)==71 and rec_hsid.startswith('sha256:'):
-                if len(raw_slot)>256 and canon_raw!=rec_hsid:return rec_hsid
-                return None
-            if rec_hsid!=raw_slot:return rec_hsid
-            return None
-        if rec_slot and _slot_suffix(rec_slot)==safe_slot and(rec_slot!=raw_slot):return rec_slot
-        return None
+     if not raw_slot or not safe_slot:return None
+     auth_cand=locked_home if locked_home is not None and locked_home.exists()else locked_ws if locked_ws.exists()else None
+     if auth_cand is None:return None
+     rec=_read_json(auth_cand);rec_hsid=str(rec.get(K_HSID)or'').strip();rec_slot=str(rec.get('slot')or'').strip()
+     if rec_hsid and _slot_matches_owner_hsid(safe_slot,rec_hsid):
+      canon_raw=canonical_vendor_owner_id(raw_slot)if len(raw_slot)>256 else raw_slot
+      if len(rec_hsid)==71 and rec_hsid.startswith('sha256:'):
+       if len(raw_slot)>256 and canon_raw!=rec_hsid:return rec_hsid
+       return None
+      if rec_hsid!=raw_slot:return rec_hsid
+      return None
+     if rec_slot and _slot_suffix(rec_slot)==safe_slot and(rec_slot!=raw_slot):return rec_slot
+     return None
     sub_proofs_cleared=True
     def _clear_sub_proofs_locked()->None:
-        nonlocal sub_proofs_cleared
-        if not(raw_slot and safe_slot):return
-        try:
-            from _session_lookup import clear_subagent_session_proofs;sub_proofs_cleared=bool(clear_subagent_session_proofs(raw_slot,home=home_dir))
-        except Exception:
-            sub_proofs_cleared=False
+     nonlocal sub_proofs_cleared
+     if not(raw_slot and safe_slot):return
+     try:
+      from _session_lookup import clear_subagent_session_proofs;sub_proofs_cleared=bool(clear_subagent_session_proofs(raw_slot,home=home_dir))
+     except Exception:sub_proofs_cleared=False
     conflict_owner=clear_session_cache(path,home_path=home_path,owner_guard=_locked_owner_guard if raw_slot and safe_slot else None,on_cleared_locked=_clear_sub_proofs_locked if raw_slot and safe_slot else None);outcomes_cleared=True
     if raw_slot and safe_slot:
-        cfg_outcomes=os.environ.get('UNITARES_TEST_OUTCOMES_DIR');outcomes_root=Path(cfg_outcomes).expanduser().resolve()if cfg_outcomes else home_dir/CACHE_DIR/'test-outcomes'
-        if not conflict_owner:
-            try:
-                (home_dir/CACHE_DIR/f'.agy-turn-mint-{safe_slot}.json').unlink(missing_ok=True)
-            except OSError:
-                pass
-        inj_digest=hashlib.sha256(raw_slot.encode('utf-8')).hexdigest()[:16];raw_safe64=''.join((c if c.isalnum()or c in('-','_')else '_' for c in raw_slot))[:64]
-        for agy_pfx in dict.fromkeys((p for p in(safe_slot,raw_safe64)if p)):
-            try:
-                (home_dir/CACHE_DIR/f'.agy-turn-mint-{agy_pfx}-{inj_digest}.json').unlink(missing_ok=True)
-            except OSError:
-                pass
-            inj_path=home_dir/CACHE_DIR/'agy-pretool-inject'/f'inj-{agy_pfx}-{inj_digest}.json'
-            if os.path.lexists(inj_path):
-                try:
-                    from stop_hook_event import _close_agy_pretool_lock_fd,_open_agy_pretool_lock_fd;inj_lfd=_open_agy_pretool_lock_fd(inj_path,timeout_s=0.5)
-                    if inj_lfd is not None:
-                        try:
-                            inj_path.unlink(missing_ok=True)
-                        finally:
-                            _close_agy_pretool_lock_fd(inj_lfd)
-                    else:outcomes_cleared=False
-                except Exception:
-                    try:
-                        inj_path.unlink(missing_ok=True)
-                    except OSError:
-                        outcomes_cleared=False
-        if os.path.lexists(outcomes_root):
-            if os.path.islink(outcomes_root)or not os.path.isdir(outcomes_root):outcomes_cleared=False
-            else:
-                try:
-                    from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid;from test_outcomes import _disabled_sidecar_lock,_state_lock;cursor_keys={k for k in(raw_slot,_sk_vid(raw_slot,sanitize=False))if k}
-                    for host_tag in('codex','agy'):
-                        for ck_s in cursor_keys:
-                            c_digest=hashlib.sha256(f'{host_tag}:{ck_s}'.encode('utf-8')).hexdigest()[:32];c_path=outcomes_root/f'cursor-{c_digest}.json';m_path=outcomes_root/f'cursor-{c_digest}.json.disabled'
-                            with _state_lock(c_path,timeout_s=2.0):
-                                c_path.unlink(missing_ok=True)
-                                with _disabled_sidecar_lock(m_path,timeout_s=2.0):
-                                    m_path.unlink(missing_ok=True)
-                            if os.path.lexists(c_path)or os.path.lexists(m_path):outcomes_cleared=False
-                except Exception:
-                    outcomes_cleared=False
+     cfg_outcomes=os.environ.get('UNITARES_TEST_OUTCOMES_DIR');outcomes_root=Path(cfg_outcomes).expanduser().resolve()if cfg_outcomes else home_dir/CACHE_DIR/'test-outcomes'
+     if not conflict_owner:
+      try:
+       (home_dir/CACHE_DIR/f'.agy-turn-mint-{safe_slot}.json').unlink(missing_ok=True)
+      except OSError:pass
+     inj_digest=hashlib.sha256(raw_slot.encode('utf-8')).hexdigest()[:16];raw_safe64=''.join((c if c.isalnum()or c in('-','_')else'_'for c in raw_slot))[:64]
+     for agy_pfx in dict.fromkeys((p for p in(safe_slot,raw_safe64)if p)):
+      try:
+       (home_dir/CACHE_DIR/f'.agy-turn-mint-{agy_pfx}-{inj_digest}.json').unlink(missing_ok=True)
+      except OSError:pass
+      inj_path=home_dir/CACHE_DIR/'agy-pretool-inject'/f'inj-{agy_pfx}-{inj_digest}.json'
+      if os.path.lexists(inj_path):
+       try:
+        from stop_hook_event import _close_agy_pretool_lock_fd,_open_agy_pretool_lock_fd;inj_lfd=_open_agy_pretool_lock_fd(inj_path,timeout_s=0.5)
+        if inj_lfd is not None:
+         try:
+          inj_path.unlink(missing_ok=True)
+         finally:_close_agy_pretool_lock_fd(inj_lfd)
+        else:outcomes_cleared=False
+       except Exception:
+        try:
+         inj_path.unlink(missing_ok=True)
+        except OSError:outcomes_cleared=False
+     if os.path.lexists(outcomes_root):
+      if os.path.islink(outcomes_root)or not os.path.isdir(outcomes_root):outcomes_cleared=False
+      else:
+       try:
+        from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid;from test_outcomes import _disabled_sidecar_lock,_state_lock;cursor_keys={k for k in(raw_slot,_sk_vid(raw_slot,sanitize=False))if k}
+        for host_tag in('codex','agy'):
+         for ck_s in cursor_keys:
+          c_digest=hashlib.sha256(f'{host_tag}:{ck_s}'.encode('utf-8')).hexdigest()[:32];c_path=outcomes_root/f'cursor-{c_digest}.json';m_path=outcomes_root/f'cursor-{c_digest}.json.disabled'
+          with _state_lock(c_path,timeout_s=2.0):
+           c_path.unlink(missing_ok=True)
+           with _disabled_sidecar_lock(m_path,timeout_s=2.0):
+            m_path.unlink(missing_ok=True)
+          if os.path.lexists(c_path)or os.path.lexists(m_path):outcomes_cleared=False
+       except Exception:outcomes_cleared=False
     if conflict_owner:safe_owner=''.join((ch if 32<=ord(ch)<127 else '?' for ch in str(conflict_owner)[:128]));print(f"session_cache.py: refusing to clear session cache for slot '{raw_slot}': sanitized cache is owned by '{safe_owner}' (pass --slot '{safe_owner}')",file=sys.stderr);return 1
     if not sub_proofs_cleared:print(f"session_cache.py: failed to clear subagent proof ledger for slot '{raw_slot}'",file=sys.stderr);return 1
     if not outcomes_cleared:print(f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",file=sys.stderr);return 1
@@ -697,7 +686,7 @@ def _milestone_scope(workspace: Path, slot: str) -> str:
 
 def _milestone_path(workspace: Path, slot: str | None = None) -> Path:
     safe_slot = _slot_suffix(slot)
-    if slot is not None and slot!="" and not safe_slot:raise ValueError("invalid --slot identifier")
+    if slot is not None and slot!=""and not safe_slot:raise ValueError("invalid --slot identifier")
     if not safe_slot:
         return _cache_path("milestone", workspace)
     return Path.home() / CACHE_DIR / f"milestone-{_milestone_scope(workspace, safe_slot)}.json"
@@ -790,19 +779,18 @@ def _discard_session_snapshot_file(
 
 
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
- """Atomically validate clear/owner snapshot under cache locks and persist subagent proof.""";snap_id=str(snapshot_id or '').strip();clean_raw_slot=str(raw_slot or '').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or '').strip();uuid_clean=str(agent_uuid or '').strip()
+ """Atomically validate clear/owner snapshot under cache locks and persist subagent proof.""";snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
  if not snap_id or not clean_raw_slot or(not safe_slot):return False
  ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
  try:
-  if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or ''))!=safe_slot or(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
-  exp_owner=str(snapshot.get('owner_uuid')or '').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
+  if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or''))!=safe_slot or(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
+  exp_owner=str(snapshot.get('owner_uuid')or'').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
   def _commit_proof(current:dict[str,Any])->bool:
-   is_inact=bool(current.get(K_PPROC)is True);drv_c='' if is_inact else str(current.get(K_CSID)or '').strip();drv_u='' if is_inact else str(current.get('uuid')or '').strip()
+   is_inact=bool(current.get(K_PPROC)is True);drv_c=''if is_inact else str(current.get(K_CSID)or'').strip();drv_u=''if is_inact else str(current.get('uuid')or'').strip()
    if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u):return False
    from _session_lookup import record_subagent_session_proof;return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
   return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot[K_CGEN],expected_mirror_clear_generation=snapshot[K_MCGEN],expected_owner_uuid=exp_owner,action=_commit_proof)
- finally:
-  snapshot_path.unlink(missing_ok=True)
+ finally:snapshot_path.unlink(missing_ok=True)
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
     slot = _slot_suffix(args.slot.strip())
@@ -813,22 +801,22 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     home_path = _cache_path("session", Path.home(), slot)
     if getattr(args,'read_only',False)or getattr(args,'peek',False):current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
     else:current,generation,authority_generation,clear_gen,mirror_clear_gen=reserve_session_cache_snapshot(path,home_path=home_path,include_clear_counters=True)
-    owner_uuid = (
-        str(current.get("uuid") or "").strip()
-        if current.get(K_PPROC) is not True
-        else ""
+    owner_uuid=(
+        str(current.get("uuid")or"").strip()
+        if current.get(K_PPROC)is not True
+        else""
     )
     _prune_session_snapshots(workspace)
     snapshot = {
         "schema_version": 1,
         "event_id": args.event_id,
         "slot": slot,
-        "read_only": bool(getattr(args, "read_only", False)),
+        "read_only":bool(getattr(args,"read_only",False)),
         "generation": generation,
         "authority_generation": authority_generation,
-        K_CGEN: clear_gen,
-        K_MCGEN: mirror_clear_gen,
-        "owner_uuid": owner_uuid,
+        K_CGEN:clear_gen,
+        K_MCGEN:mirror_clear_gen,
+        "owner_uuid":owner_uuid,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json(_session_snapshot_path(workspace, args.event_id), snapshot)
