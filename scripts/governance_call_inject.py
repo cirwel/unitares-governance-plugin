@@ -323,14 +323,15 @@ def _resolve_claim_paths(suffix: str, updated: dict) -> bool:
     if not isinstance(paths, list) or len(paths) > 50:
         return False
     try:
-        from file_claim_notice import on_disk_path
+        from file_claim_notice import on_disk_path, within
 
-        resolved = [
+        resolved = within(0.5, lambda: [
             on_disk_path(path) if isinstance(path, str) and os.path.isabs(path) and not path.endswith("/")
             else path
             for path in paths
-        ]
-    except (OSError, ValueError):
+        ])
+    except Exception:
+        # A slow disk must not cost the call its session.
         return False
     if resolved == paths:
         return False
@@ -341,9 +342,10 @@ def _resolve_claim_paths(suffix: str, updated: dict) -> bool:
 
 
 def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str | None:
-    """Refuse a subagent's proofless ``release(all=true)``.
+    """Refuse a subagent's ``release`` with any ``all`` but false.
 
-    It would carry the driver's session, and so end every claim the driver made.
+    It usually carries the driver's session, and would end every claim the
+    driver made. Even its own session is not told apart here: it names files.
     """
     # agent_id is sent for agents inside the driver's process.
     if not data.get("agent_id") and os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") != "1":
@@ -365,7 +367,8 @@ def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str |
         if "file_claim" not in f"{suffix} {json.dumps(tool_input, default=str)}".casefold():
             return None
         return "This file_claim call could not be read. Pass plain arguments."
-    if _has_proof_field(arguments) or not _truthy(arguments.get("all")):
+    everything = arguments.get("all")
+    if not everything or str(everything).strip().casefold() in ("false", "0", "no", "n", "off", "f"):
         return None
     if str(arguments.get("action") or "").strip().casefold() != "release":
         return None
@@ -1223,6 +1226,10 @@ def _decide_agy(data: dict, raw: str) -> dict:
     ):
         return allow
 
+    everything = _subagent_release_reason(data, suffix, tool_input)
+    if everything:
+        return _deny_output(everything, host="agy")
+
     binding, binding_state = _agy_effective_binding(data, raw)
     if binding_state == "conflicting_slot":
         ambiguous_msg = (
@@ -1737,6 +1744,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and suffix not in IDENTITY_ASSERT_SUFFIXES
     ):
         return None
+    if isinstance(data.get("tool_input"), dict):
+        everything = _subagent_release_reason(data, suffix, data["tool_input"])
+        if everything:
+            return _deny_output(everything)
     if (
         host == "codex"
         and suffix not in CODEX_REWRITE_SUFFIXES
@@ -1750,11 +1761,6 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         tool_input = {}
     if not isinstance(tool_input, dict):
         return None
-
-    if host == "claude":
-        everything = _subagent_release_reason(data, suffix, tool_input)
-        if everything:
-            return _deny_output(everything)
 
     if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
         nested = tool_input.get("arguments")

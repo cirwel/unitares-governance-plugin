@@ -197,9 +197,13 @@ class Said:
         """Remove this session's file, and any left by a session that never ended."""
         if self.path is None:
             return
+        self.path.unlink(missing_ok=True)
         for path in self.path.parent.glob("file-claim-notices-*.txt"):
-            if path == self.path or time.time() - path.stat().st_mtime > KEEP_SECONDS:
-                path.unlink(missing_ok=True)
+            try:
+                if time.time() - path.stat().st_mtime > KEEP_SECONDS:
+                    path.unlink()
+            except OSError:
+                pass  # another session ended at the same time
 
 
 def within(budget: float, work: Callable[[], Any]) -> Any:
@@ -274,8 +278,8 @@ def hook_output(text: str, host: str) -> str:
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}})
 
 
-def release(payload: str, workspace: str, budget: float) -> None:
-    client_session_id = session_id(payload, "claude", workspace)
+def release(payload: str, host: str, workspace: str, budget: float) -> None:
+    client_session_id = session_id(payload, host, workspace)
     if client_session_id:
         _post("/v1/tools/call", {
             "name": "file_claim",
@@ -303,7 +307,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             # Claims outlive the switch that silences notices, so release anyway.
             payload = sys.stdin.read()
             try:
-                within(args.budget, lambda: release(payload, args.workspace, args.budget))
+                within(args.budget, lambda: release(payload, args.host, args.workspace, args.budget))
             finally:
                 within(0.1, lambda: Said(payload).forget())
         elif args.command == "hint":

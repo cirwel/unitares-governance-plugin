@@ -216,7 +216,7 @@ def test_the_session_start_line_needs_a_server_with_claims(health, said, host):
 def test_the_end_of_a_session_releases_only_its_claims(server, monkeypatch):
     monkeypatch.setenv("UNITARES_SERVER_URL", server.url)
     monkeypatch.setattr(notice, "load_usable_session_for_hook", lambda *a: {"client_session_id": "agent-1"})
-    notice.release("{}", "/", 1.0)
+    notice.release("{}", "claude", "/", 1.0)
     assert server.calls == [("/v1/tools/call", {"name": "file_claim", "arguments": {
         "action": "release", "all": True, "client_session_id": "agent-1"}})]
 
@@ -224,7 +224,7 @@ def test_the_end_of_a_session_releases_only_its_claims(server, monkeypatch):
 def test_without_a_session_nothing_is_released(server, monkeypatch):
     monkeypatch.setenv("UNITARES_SERVER_URL", server.url)
     monkeypatch.setattr(notice, "load_usable_session_for_hook", lambda *a: {})
-    notice.release("{}", "/", 1.0)
+    notice.release("{}", "claude", "/", 1.0)
     assert server.calls == []
 
 
@@ -311,9 +311,11 @@ def _release(gateway, agent_id="sub-1", **arguments):
 @pytest.mark.parametrize("gateway", [False, True])
 def test_a_subagent_cannot_release_everything_its_driver_claimed(project, monkeypatch, gateway):
     monkeypatch.setattr("_session_lookup.load_usable_session_for_hook", lambda *a: {"client_session_id": "agent-1"})
-    for everything in (True, "true"):
+    for everything in (True, "true", "y", "t", 1.0, "unclear"):
         refused = _release(gateway, all=everything)
         assert refused["permissionDecision"] == "deny" and "by name" in refused["permissionDecisionReason"]
+    assert _release(gateway, all=True, client_session_id="agent-1")["permissionDecision"] == "deny"
+    assert "permissionDecision" not in _release(gateway, all="false", paths=[str(project / "client.py")])
     wrapped = _release(gateway, action=None, kwargs={"action": "release", "all": True})
     assert wrapped["permissionDecision"] == "deny"
     named = _release(gateway, paths=[str(project / "client.py")])
@@ -370,7 +372,7 @@ def test_the_refusal_covers_orchestrated_agents_and_needs_no_session(monkeypatch
 def test_a_codex_claim_is_never_rewritten(project):
     (project / "link.py").symlink_to(project / "client.py")
     given = {"action": "claim", "paths": [str(project / "link.py")], "reason": "r"}
-    assert inject._decide("codex", {"tool_name": "mcp__unitares__file_claim", "tool_input": given}, "{}") is None
+    assert inject._decide("codex", {"tool_name": "mcp__unitares_governance__file_claim", "tool_input": given}, "{}") is None
 
 
 def test_edits_at_the_same_time_forget_nothing(monkeypatch, tmp_path):
@@ -423,4 +425,25 @@ def test_reading_the_payload_shares_the_deadline(monkeypatch, project):
     monkeypatch.setattr(notice, "normalize_edit_hook", lambda *a, **k: time.sleep(5))
     started = time.monotonic()
     assert notice.notice("{}", "agy", str(project)) == ("", [])
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_the_refusal_holds_on_codex_and_antigravity(monkeypatch, gateway):
+    monkeypatch.setenv("UNITARES_ORCHESTRATED_SUBAGENT", "1")
+    arguments = {"action": "release", "all": True}
+    tool, given = ("use_tool", {"tool_name": "file_claim", "arguments": arguments}) if gateway else ("file_claim", arguments)
+    codex = inject._decide("codex", {"tool_name": f"mcp__unitares_governance__{tool}", "tool_input": given}, "{}")
+    assert codex["hookSpecificOutput"]["permissionDecision"] == "deny"
+    call = {"name": "call_mcp_tool", "args": {"ServerName": "unitares", "ToolName": tool, "Arguments": given}}
+    assert inject._decide_agy({"conversationId": "c", "toolCall": call}, "{}")["decision"] == "deny"
+
+
+def test_a_slow_disk_does_not_cost_a_claim_its_session(project, monkeypatch):
+    monkeypatch.setattr(notice, "on_disk_path", lambda path: time.sleep(5))
+    monkeypatch.setattr("_session_lookup.load_usable_session_for_hook", lambda *a: {"client_session_id": "agent-1"})
+    given = {"action": "claim", "paths": [str(project / "client.py")], "reason": "r"}
+    started = time.monotonic()
+    out = inject._decide("claude", {"tool_name": "mcp__unitares__file_claim", "tool_input": given}, "{}")
+    assert out["hookSpecificOutput"]["updatedInput"] == {**given, "client_session_id": "agent-1"}
     assert time.monotonic() - started < 2
