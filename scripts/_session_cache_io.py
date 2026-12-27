@@ -1198,21 +1198,39 @@ def clear_session_cache(
             conflict_owner=owner_guard(auth_primary,secondary_mirror)
             if conflict_owner:
                 return conflict_owner
+        authority_generation = None
         if authority_path is not None and home_cache_path is not None:
-            _advance_authority_unlocked(
+            authority_generation = _advance_authority_unlocked(
                 authority_path,
                 home_cache_path,
                 mirror_valid=False,
             )
-        if locked_home is not None:
-            advance_cache_generation_unlocked(locked_home)
-            advance_clear_generation_unlocked(locked_home)
-            locked_home.unlink(missing_ok=True)
         advance_cache_generation_unlocked(path)
         advance_clear_generation_unlocked(path)
         path.unlink(missing_ok=True)
         if on_cleared_locked is not None:
             on_cleared_locked()
+        mirror_cleared = home_is_primary
+        if locked_home is not None:
+            try:
+                advance_cache_generation_unlocked(locked_home)
+                advance_clear_generation_unlocked(locked_home)
+                locked_home.unlink(missing_ok=True)
+                mirror_cleared = True
+            except OSError:
+                try:
+                    locked_home.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if authority_path is not None and authority_generation is not None and mirror_cleared:
+            try:
+                _write_authority_unlocked(
+                    authority_path,
+                    generation=authority_generation,
+                    mirror_valid=True,
+                )
+            except OSError:
+                pass
     return None
 
 

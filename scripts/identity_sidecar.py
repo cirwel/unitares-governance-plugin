@@ -986,7 +986,19 @@ class IdentitySidecar:
             cands=[res_d]
         flat_c=[]
         top_c=[]
-        layers_c=[res_d]if res_d not in cands else[]
+        layers_c=[]
+        env_c=[parsed]if res_d is parsed else[parsed,res_d]
+        for ed in env_c:
+            if ed not in cands:
+                erg=ed.get('raw_governance')
+                if erg is not None and(not isinstance(erg,dict)):
+                    return 'refused_malformed_identity'
+                ecn=erg if isinstance(erg,dict)else{}
+                eb1,eb2=(ed.get('bound_identity'),ecn.get('bound_identity'))
+                if(eb1 is not None and(not isinstance(eb1,dict)))or(eb2 is not None and(not isinstance(eb2,dict))):
+                    return 'refused_malformed_identity'
+                flat_c.extend((ed,ecn))
+                layers_c.extend((ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{}))
         for cd in cands:
             rg_c=cd.get('raw_governance')
             if rg_c is not None and(not isinstance(rg_c,dict)):

@@ -354,15 +354,16 @@ def unwrap_tool_response(raw: dict) -> dict:
                     return {}
     if not cands:
         return result
-    all_d = [result, *cands]
+    all_d = [raw, result, *cands]
     u_set = {str(v).strip() for d in all_d for v in (d.get("uuid"), d.get("agent_uuid"), (d.get("bound_identity") or {}).get("uuid") if isinstance(d.get("bound_identity"), dict) else None, (d.get("bound_identity") or {}).get("agent_uuid") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
     c_set = {str(v).strip() for d in all_d for v in (d.get("client_session_id"), (d.get("bound_identity") or {}).get("client_session_id") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
     if len(u_set) > 1 or len(c_set) > 1:
         return {}
-    for d in cands:
+    base_d = cands[0]
+    for d in all_d:
         if d.get("success") is False or d.get("isError") is True or d.get("is_error") is True or "Err" in d or d.get("refused") is True or d.get("bound") is False or (d.get("error") not in (None, False, "")):
-            return {**d, "success": False}
-    return cands[0]
+            return {**base_d, **d, "success": False}
+    return base_d
 
 
 def is_successful_onboard(parsed: dict) -> bool:

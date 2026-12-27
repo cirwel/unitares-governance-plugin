@@ -93,13 +93,9 @@ def _workspace_path(raw: str | None) -> Path:
 
 def _slot_suffix(slot: str | None) -> str:
     """Safe-filename slot suffix. Matches onboard_helper/_session_lookup."""
-    if not slot:
+    if not slot or not slot.strip():
         return ""
-    clean = slot.strip()
-    if len(clean) > 256:
-        return slot_key_for_vendor_id(clean, sanitize=True)
-    safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)
-    return safe[:64]
+    return slot_key_for_vendor_id(slot, sanitize=True)
 
 
 def _slot_matches_owner_hsid(slot_str: str, hsid_str: str) -> bool:
@@ -118,6 +114,8 @@ def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
     # Only the session cache is slot-scoped — milestone accumulator is
     # workspace-level (per the auto-checkin design).
     safe_slot = _slot_suffix(slot) if kind == "session" else ""
+    if kind == "session" and slot is not None and slot != "" and not safe_slot:
+        raise ValueError("invalid --slot identifier")
     if safe_slot:
         stem, _, ext = filename.rpartition(".")
         filename = f"{stem}-{safe_slot}.{ext}"
@@ -636,17 +634,20 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 outcomes_cleared=False
             else:
                 try:
+                    from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid
                     from test_outcomes import _disabled_sidecar_lock,_state_lock
+                    cursor_keys={k for k in(raw_slot,_sk_vid(raw_slot,sanitize=False))if k}
                     for host_tag in('codex','agy'):
-                        c_digest=hashlib.sha256(f'{host_tag}:{raw_slot}'.encode('utf-8')).hexdigest()[:32]
-                        c_path=outcomes_root/ f'cursor-{c_digest}.json'
-                        m_path=outcomes_root/ f'cursor-{c_digest}.json.disabled'
-                        with _state_lock(c_path,timeout_s=2.0):
-                            c_path.unlink(missing_ok=True)
-                            with _disabled_sidecar_lock(m_path,timeout_s=2.0):
-                                m_path.unlink(missing_ok=True)
-                        if os.path.lexists(c_path)or os.path.lexists(m_path):
-                            outcomes_cleared=False
+                        for ck_s in cursor_keys:
+                            c_digest=hashlib.sha256(f'{host_tag}:{ck_s}'.encode('utf-8')).hexdigest()[:32]
+                            c_path=outcomes_root/ f'cursor-{c_digest}.json'
+                            m_path=outcomes_root/ f'cursor-{c_digest}.json.disabled'
+                            with _state_lock(c_path,timeout_s=2.0):
+                                c_path.unlink(missing_ok=True)
+                                with _disabled_sidecar_lock(m_path,timeout_s=2.0):
+                                    m_path.unlink(missing_ok=True)
+                            if os.path.lexists(c_path)or os.path.lexists(m_path):
+                                outcomes_cleared=False
                 except Exception:
                     outcomes_cleared=False
     if conflict_owner:
@@ -779,6 +780,8 @@ def _milestone_scope(workspace: Path, slot: str) -> str:
 
 def _milestone_path(workspace: Path, slot: str | None = None) -> Path:
     safe_slot = _slot_suffix(slot)
+    if slot is not None and slot != "" and not safe_slot:
+        raise ValueError("invalid --slot identifier")
     if not safe_slot:
         return _cache_path("milestone", workspace)
     return Path.home() / CACHE_DIR / f"milestone-{_milestone_scope(workspace, safe_slot)}.json"

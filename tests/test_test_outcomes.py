@@ -4164,3 +4164,47 @@ def test_empty_slot_subagent_proof_agy_tenure_sidecar_envelope_and_warm_stop_blo
   assert rcdx(cxej(sl_rp,tr_rp),sl_rp,None,oks)==HELD
   wjl(tr_rp,ccmd('krp3','pytest tests/test_rep90.py -q',sl_rp,t2,'urp90',COMP,0,OK1))
   assert otcs(pcdx(tr_rp,sl_rp))==[PASS]
+
+def test_round91_clear_mirror_outer_envelope_invalid_slot_agy_prebind_child_and_long_clear(tmp_path,monkeypatch):
+  from identity_sidecar import IdentitySidecar
+  cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(30,20,10);env={**hkev_e(tmp_path),'PWD':str(tmp_path)}
+  ws_ro=mkd(tmp_path/'ws_ro91');sl_ro=mslt('ro91')
+  scio.replace_session_cache(ws_ro/'.unitares'/_slot_filename(sl_ro),srec(sl_ro,UUID,CSID,host_session_id=sl_ro),home_path=slp(sl_ro))
+  assert rprf(sl_ro,CSD2,UID2,owner_uuid=UUID)
+  chmod(ws_ro/'.unitares',0o500)
+  try:
+    assert scli(CLEA,SESS,FWS,str(ws_ro),FSL,sl_ro,env=env).returncode==0
+    assert not slp(sl_ro).exists()
+    assert sprf(sdjs(sl_ro),CSD2)is None
+  finally:
+    chmod(ws_ro/'.unitares',0o700)
+  assert ronb(server_url=HTLO,agent_name='ag91',model_type=CDX,workspace=tmp_path,slot='ob91',post_json=lambda*_a:{RES:{OK:False,REF:True,CNT:[txbk({OK:True,UID:UUID,CSD:CSID,NEW:True})]}})[STAT]=='onboard_failed'
+  sl_sc=mslt('sc91');bslt(sl_sc,ts,extra={HSID:sl_sc});sc91=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag91',model_type=CDX,default_slot=sl_sc)
+  assert sc91.process_tool_response(name=TBS,slot=sl_sc,raw={RES:{BND:False,SCT:{OK:True,BND:True,AUID:UUID,CSD:'agent-sc91-x'}}},arguments={CSD:'agent-sc91-x'})=='refused_failed_response'
+  assert sc91.process_tool_response(name=TID,slot=sl_sc,raw={RES:{ASR:{PRV:False},SCT:{OK:True,AUID:UUID,CSD:'agent-c9e0ec04-30e-91',RSMD:True}}},arguments={RSM:True})=='refused_weak_assurance'
+  assert rslt(sl_sc)[CSD]==CSID
+  shared_p=tmp_path/'.unitares'/'session.json';wpjs(shared_p,{UID:UUID,CSD:CSID,VER:2});bad_long='x'*16385
+  assert scli(SET,SESS,FWS,str(tmp_path),FSL,bad_long,FJS,jst(srec('x',UID2,CSD2)),env=env).returncode!=0
+  assert scli(CLEA,SESS,FWS,str(tmp_path),FSL,bad_long,env=env).returncode!=0
+  assert rjs(shared_p)[UID]==UUID
+  sl_agp=mslt('agp91');ab_agp,tr_agp=magy(sl_agp)
+  wag(tr_agp,1,'t1',*agss(2,mint(None,RSUB),'kagp1',nid2(),t1))
+  assert rag(agev(sl_agp,ab_agp,[tmp_path]),tmp_path,sl_agp)==RNON
+  assert sprf(cdjs(sl_agp),CSD2)==UID2
+  wag(tr_agp,4,'t2',*agss(5,mint(),'kagp2',nid(),t2))
+  assert rag(agev(sl_agp,ab_agp,[tmp_path]),tmp_path,sl_agp)==ROK
+  assert rslt(sl_agp)[UID]==UUID
+  assert dagy(agpv(sl_agp,ab_agp,AGPX+TSF,{CSD:CSD2,SUM:'adopted-child'}))=={DEC:ALLOW}
+  fb_slot=pslt(jst({KTH:'thr-coll-91'}));bslt(fb_slot,ts,extra={HSID:fb_slot.replace('thread_id','thread.id')})
+  assert ases(tmp_path,jst({KTH:'thr-coll-91'}))=={}
+  assert hses(tmp_path,jst({KTH:'thr-coll-91'}))=={}
+  long_cdx=('c'*256)+'91';long_key=sfs.slot_key_for_vendor_id(long_cdx,sanitize=False)
+  bslt(long_key,ts,extra={HSID:sfs.canonical_vendor_owner_id(long_cdx)});tr_lc=cxp('lc91.jsonl')
+  wjl(tr_lc,cmta(long_cdx,WS),ctrn('ulc91',t1),ccmd('klc1',pyt('lc91'),long_cdx,t1,'ulc91'))
+  assert ptgt(epst(cxev(long_cdx,tr_lc),long_key,CDX,tmp_path))==[tpy('lc91')]
+  assert curp(tmp_path,long_key,CDX).exists()
+  assert scli(CLEA,SESS,FWS,str(tmp_path),FSL,long_cdx,env=env).returncode==0
+  assert not curp(tmp_path,long_key,CDX).exists()
+  chk_log=tmp_path/'chk91.log'
+  assert sprc([PYEX,str(ROOT/SCRI/'run_test_outcomes.py'),'--host',CDX,'--uuid',UUID,'--client-session-id',CSID,'--slot',sl_sc],input='{}',text=True,capture_output=True,env={**env,EMOD:'on',UNCH:str(chk_log)}).returncode==0
+  assert 'status=skip_no_operator_token' in rtxt(chk_log)
