@@ -2662,20 +2662,26 @@ def _match_codex_gov_tool_suffix(tool_name:Any,server_hint:Any)->str:
         return rest[len(srv)+2:]
   return ''
 
+def _coerce_json_mapping(val:Any)->Mapping[str,Any]|None:
+  if val is None:
+    return{}
+  if isinstance(val,str):
+    s=val.strip()
+    if not s:
+      return{}
+    try:
+      val=json.loads(s)
+    except ValueError:
+      return None
+  return val if isinstance(val,Mapping)else None
+
 def _codex_driver_onboard_call_meta(name:Any,args_raw:Any,*,server_hint:Any=None)->dict[str,str]|None:
   raw_suffix=_match_codex_gov_tool_suffix(name,server_hint)
   if not raw_suffix:
     return None
   matched_tool=''
-  args_obj:Any=args_raw
-  if isinstance(args_raw,str)and args_raw.strip():
-    try:
-      args_obj=json.loads(args_raw)
-    except ValueError:
-      args_obj=None
+  args_obj:Any=_coerce_json_mapping(args_raw)
   if args_obj is None:
-    args_obj={}
-  if not isinstance(args_obj,Mapping):
     return None
   def _unwrap_codex_use_tool(outer_map:Mapping[str,Any])->tuple[str,dict[str,Any]]|None:
     outer_flat=_flatten_codex_args(outer_map)
@@ -2698,15 +2704,8 @@ def _codex_driver_onboard_call_meta(name:Any,args_raw:Any,*,server_hint:Any=None
             break
     if inner not in _AGY_ONBOARD_TOOLS:
       return None
-    inner_args=outer_flat.get('arguments')if 'arguments' in outer_flat else outer_flat.get('args')
-    if inner_args is None or(isinstance(inner_args,str)and(not inner_args.strip())):
-      inner_args={}
-    elif isinstance(inner_args,str)and inner_args.strip():
-      try:
-        inner_args=json.loads(inner_args)
-      except ValueError:
-        return None
-    if not isinstance(inner_args,Mapping):
+    inner_args=_coerce_json_mapping(outer_flat.get('arguments')if 'arguments' in outer_flat else outer_flat.get('args'))
+    if inner_args is None:
       return None
     inner_flat=_flatten_codex_args(inner_args)
     if inner_flat is None:
@@ -2760,13 +2759,8 @@ def _is_codex_readonly_identity_lookup(name:Any,args_raw:Any,*,server_hint:Any=N
   cmeta=_codex_driver_onboard_call_meta(name,args_raw,server_hint=server_hint)
   if cmeta is None or cmeta.get('tool')!='identity' or cmeta.get('legacy_identity_resume')=='1':
     return False
-  args_obj:Any=args_raw
-  if isinstance(args_raw,str)and args_raw.strip():
-    try:
-      args_obj=json.loads(args_raw)
-    except ValueError:
-      return False
-  if not isinstance(args_obj,Mapping):
+  args_obj=_coerce_json_mapping(args_raw)if args_raw is not None and(not(isinstance(args_raw,str)and not args_raw.strip()))else None
+  if args_obj is None:
     return False
   flat_ro=_flatten_codex_args(args_obj,check_proof_conflicts=False)
   if flat_ro is None:
@@ -2775,14 +2769,7 @@ def _is_codex_readonly_identity_lookup(name:Any,args_raw:Any,*,server_hint:Any=N
   outer_ro_lookup=False
   if 'tool_name' in flat or('name' in flat and('arguments' in flat or 'args' in flat)):
     outer_ro_lookup=bool(str(flat.get('agent_uuid')or '').strip()or str(flat.get('uuid')or '').strip())
-    nested=flat.get('arguments')if 'arguments' in flat else flat.get('args')
-    if nested is None or(isinstance(nested,str)and(not nested.strip())):
-      nested={}
-    elif isinstance(nested,str)and nested.strip():
-      try:
-        nested=json.loads(nested)
-      except ValueError:
-        nested=None
+    nested=_coerce_json_mapping(flat.get('arguments')if 'arguments' in flat else flat.get('args'))
     if isinstance(nested,Mapping):
       nested_peeled=_flatten_codex_args(nested,check_proof_conflicts=False)
       if nested_peeled is not None:
@@ -2799,19 +2786,8 @@ def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:An
   matched_tool=_match_codex_gov_tool_suffix(tool_name,server_hint)
   if not matched_tool:
     return(False,'',False)
-  args_obj=raw_args
-  if isinstance(args_obj,str):
-    args_str=args_obj.strip()
-    if not args_str:
-      args_obj={}
-    else:
-      try:
-        args_obj=json.loads(args_str)
-      except ValueError:
-        return(True,'',False)
-  elif args_obj is None:
-    args_obj={}
-  if not isinstance(args_obj,Mapping):
+  args_obj=_coerce_json_mapping(raw_args)
+  if args_obj is None:
     return(True,'',False)
   def _has_proof(m:Mapping[str,Any])->bool:
     return any((isinstance(m.get(pk),str)and bool(m[pk].strip())or(m.get(pk)is not None and(not isinstance(m.get(pk),str)))for pk in PROOF_FIELDS))
@@ -2820,21 +2796,17 @@ def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:An
     return(True,'',False)
   outer_csid=flat['client_session_id'].strip()if isinstance(flat.get('client_session_id'),str)else ''
   if matched_tool=='use_tool':
-    inner_raw=flat.get('arguments')if 'arguments' in flat else flat.get('args')
-    if isinstance(inner_raw,str)and inner_raw.strip():
-      try:
-        inner_raw=json.loads(inner_raw)
-      except ValueError:
-        return(True,'',False)
-    elif isinstance(inner_raw,str):
-      inner_raw={}
-    inner_flat=_flatten_codex_args(inner_raw)if isinstance(inner_raw,Mapping)else{}if inner_raw is None else None
+    raw_in_field=flat.get('arguments')if 'arguments' in flat else flat.get('args')
+    inner_raw=_coerce_json_mapping(raw_in_field)
+    if inner_raw is None:
+      return(True,'',False)
+    inner_flat=_flatten_codex_args(inner_raw)
     if inner_flat is None:
       return(True,'',False)
     inner_csid=inner_flat['client_session_id'].strip()if isinstance(inner_flat.get('client_session_id'),str)else ''
     if outer_csid and inner_csid and(outer_csid!=inner_csid):
       return(True,'',False)
-    inner_has_csid_key=isinstance(inner_raw,Mapping)and 'client_session_id' in inner_raw or 'client_session_id' in inner_flat
+    inner_has_csid_key='client_session_id' in inner_raw or 'client_session_id' in inner_flat
     return(True,inner_csid if inner_has_csid_key else outer_csid,False)
   def _nested_kw_has_proof(m:Mapping[str,Any])->bool:
     cur_layer:Any=m
@@ -2858,6 +2830,9 @@ def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:An
   auto_inj=bool(matched_tool in _CODEX_AUTO_INJECT_TOOLS and(not _has_proof(args_obj))and(not _has_proof(flat))and(not _nested_kw_has_proof(args_obj)))
   return(True,outer_csid,auto_inj)
 
+_CODEX_DIRECT_APP_BASE_KEYS=('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed')
+_CODEX_DIRECT_APP_ALL_KEYS=_CODEX_DIRECT_APP_BASE_KEYS+('refused','resume_failed','unbound_reason','surface_context')
+
 def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
   if _depth>4:
     return obj if isinstance(obj,str)else ''
@@ -2876,7 +2851,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
       if isinstance(decoded,Mapping):
         if decoded.get('isError')is True or decoded.get('is_error')is True or 'Err' in decoded or _binding_json_is_refused(decoded):
           return ''
-        str_is_direct_app=any((k in decoded for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed')))
+        str_is_direct_app=any((k in decoded for k in _CODEX_DIRECT_APP_BASE_KEYS))
         str_wrapper_keys=('content','structuredContent','output','result')if str_is_direct_app else('content','structuredContent','output','result','text')
         if any((k in decoded for k in str_wrapper_keys)):
           unwrapped_d=_extract_codex_tool_response_text(decoded,_depth+1)
@@ -2885,7 +2860,7 @@ def _extract_codex_tool_response_text(obj:Any,_depth:int=0)->str:
   if isinstance(obj,Mapping):
     if obj.get('isError')is True or obj.get('is_error')is True or 'Err' in obj or _binding_json_is_refused(obj):
       return ''
-    is_direct_app=any((k in obj for k in('agent_uuid','uuid','client_session_id','is_new','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context','credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed')))
+    is_direct_app=any((k in obj for k in _CODEX_DIRECT_APP_ALL_KEYS))
     combined_parts:list[str]=[]
     if is_direct_app:
       try:

@@ -36,4 +36,7 @@ def _sandbox_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv(
         "UNITARES_HOOK_DEBUG_LOG", str(home / ".unitares" / "hook-skips.log")
     )
+    # The pre-edit hook asks the default server about claims; a test that runs
+    # the hook for another reason must not reach the developer's live one.
+    monkeypatch.setenv("UNITARES_FILE_CLAIM_NOTICES", "off")
     yield

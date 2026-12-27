@@ -85,7 +85,7 @@ INJECT_SUFFIXES = frozenset({
     "observe", "calibration", "export", "config",
     "agent", "self_recovery", "archive_orphan_agents",
     "list_tools", "describe_tool", "health_check",
-    "consult", "use_tool",
+    "consult", "use_tool", "file_claim",
 })
 CODEX_REWRITE_SUFFIXES = frozenset({
     "process_agent_update", "sync_state",

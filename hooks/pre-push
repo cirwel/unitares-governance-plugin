@@ -3,7 +3,9 @@
 #
 # Refuses a push to a branch whose pull request has already merged or closed,
 # which would orphan the commit. See scripts/merged_pr_guard.py for the failure
-# mode and why nothing else in the normal loop catches it.
+# mode and why nothing else in the normal loop catches it. With
+# UNITARES_POST_LABEL on, also refuses a GitHub post that does not say an agent
+# wrote it (scripts/post_label_guard.py).
 #
 # Fail-open at every step: a missing helper, a missing python3, or an
 # unreachable forge allows the push. The guard narrows the window; it does not
@@ -32,23 +34,30 @@ if [[ ! -t 0 ]]; then
 fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 
-# Cheap reject before paying for python3. This hook runs on every shell call,
-# and the overwhelming majority are not pushes.
-if [[ "${HOOK_INPUT}" != *push* ]]; then
-  exit 0
-fi
-
-HELPER="${PLUGIN_ROOT}/scripts/merged_pr_guard.py"
-[[ -f "${HELPER}" ]] || exit 0
-command -v python3 >/dev/null 2>&1 || exit 0
-
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-push \
-  --workspace "${PWD}" --host "${HOOK_HOST}"
-HELPER_STATUS=$?
-
 # Only a deliberate refusal blocks. Any other non-zero status is a helper
-# problem, not evidence about the branch, and must not stop a delivery.
-if [[ "${HELPER_STATUS}" -eq 2 ]]; then
-  exit 2
+# problem, not evidence about the command, and must not stop a delivery.
+run_guard() {
+  local helper="${PLUGIN_ROOT}/scripts/$1"
+  shift
+  [[ -f "${helper}" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  printf '%s' "${HOOK_INPUT}" | python3 "${helper}" "$@" \
+    --workspace "${PWD}" --host "${HOOK_HOST}"
+  [[ $? -eq 2 ]] && exit 2
+  return 0
+}
+
+# Cheap rejects before paying for python3. This hook runs on every shell call,
+# and the overwhelming majority are neither pushes nor GitHub posts.
+if [[ "${HOOK_INPUT}" == *push* ]]; then
+  run_guard merged_pr_guard.py pre-push
 fi
+case "${UNITARES_POST_LABEL:-}" in
+  ""|0|[Ff]*|[Nn]*|[Oo][Ff][Ff]) ;;
+  *)
+    if [[ "${HOOK_INPUT}" == *gh* ]]; then
+      run_guard post_label_guard.py
+    fi
+    ;;
+esac
 exit 0

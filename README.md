@@ -1,7 +1,7 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.86-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.95-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
@@ -227,7 +227,8 @@ Check in when there is meaningful state to report. Findings, reviews, and
 outcomes have their own records; a turn ending is not evidence that a task is
 complete. Supply confidence only for a genuine forecast. If a response asks
 for recovery, follow its stated next step. For continuity problems, use
-`identity(client_session_id=...)`; for server problems, use `health_check`.
+`identity(client_session_id=...)`; for server problems, use `health_check`,
+which returns a status summary to callers without diagnostic access.
 
 ## What runs automatically
 

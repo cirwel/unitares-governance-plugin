@@ -143,6 +143,15 @@ Antigravity emits synchronous `PreToolUse` and `PostToolUse` per-edit lease hook
 completions) and exposes no `SessionEnd` hook event today, so cancelled or crashed
 Antigravity edits rely on the default 30-second TTL backstop.
 
+The same pre-edit hook reads file claims, which agents make with the `file_claim`
+tool, and adds a notice when someone else has claimed the file. It never blocks.
+Claude and Codex show the notice to the agent beside the edit's result;
+Antigravity receives it as the `reason` of an `allow`, and its documentation does
+not say whether the agent sees that. SessionEnd releases the claims of a Claude
+or Codex session; Antigravity's end by release or expiry. The plugin adds the
+session's identity to `file_claim` on Claude and Antigravity. On Codex a rewrite
+would also approve the call, so the agent passes `client_session_id` itself.
+
 Lifecycle hooks may release resources owned by their exact host event, but they
 must not run `git stash`, `git reset`, `git checkout`, or `git clean`. A host
 session can share a worktree with subagents and other clients, so SessionEnd is
