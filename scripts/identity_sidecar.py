@@ -1258,18 +1258,23 @@ class IdentitySidecar:
                     expected_generation=identity_generation,
                     arguments=arguments,
                 )
-        result = raw.get("result", raw)
-        if (
-            name in CHECKIN_TOOL_NAMES
-            and (arguments or {}).get("receipt_only") is not True
-            and isinstance(result, dict)
-            and result.get("isError") is not True
-            and isinstance(parsed, dict)
-            and parsed.get("success") is True
-            and parsed.get("receipt_only") is not True
-            and parsed.get("refused") is not True
-            and str(parsed.get("identity_status") or "").strip().lower() != "unbound"
-        ):
+        if name in CHECKIN_TOOL_NAMES:
+            # Both transports pass the canonical arguments they forwarded.
+            if arguments and arguments.get("receipt_only") is True:
+                return None
+            if not isinstance(parsed, dict) or parsed.get("success") is not True:
+                return None
+            for layer in (raw, raw.get("result"), parsed):
+                if not isinstance(layer, dict):
+                    continue
+                if (
+                    layer.get("isError") is True
+                    or layer.get("success") is False
+                    or layer.get("receipt_only") is True
+                    or layer.get("refused") is True
+                    or str(layer.get("identity_status") or "").strip().lower() == "unbound"
+                ):
+                    return None
             self.stamp_session(slot)
         return decision
 
