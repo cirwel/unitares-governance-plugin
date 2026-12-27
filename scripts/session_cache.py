@@ -382,23 +382,96 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     was_unbound_slot=False
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal payload,result_code,was_unbound_slot;prev_uuid=str(existing.get("uuid")or"").strip();prev_inactive=bool(existing.get(K_PPROC)is True);was_unbound_slot=not prev_uuid or prev_inactive;prev_csid=str(existing.get(K_CSID)or"").strip();prev_bound_at=existing.get("bound_at");prev_hsid=str(existing.get(K_HSID)or"").strip();prev_slot=str(existing.get("slot")or"").strip();req_slot=(slot or"").strip();incoming_has_bound_at="bound_at"in payload;incoming_has_hsid=K_HSID in payload;incoming_hsid=str(payload.get(K_HSID)or'').strip();new_u_probe=str(payload.get('uuid')or'').strip();new_c_probe=str(payload.get(K_CSID)or'').strip();changes_identity=bool('uuid'in payload and new_u_probe!=prev_uuid or(K_CSID in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get(K_PPROC)is not True));same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot);same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
-        if not prev_hsid and prev_slot and incoming_hsid and(incoming_hsid!=prev_slot)and(not same_identity_pre_sanitized_upgrade):
-         legacy_hsid_mismatch=True
-         if prev_uuid:
-          try:
-           from _session_lookup import _has_matching_agy_pending_notice
-           if _has_matching_agy_pending_notice(incoming_hsid,prev_slot,prev_uuid):legacy_hsid_mismatch=False
-          except Exception:pass
-        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(not _slot_matches_owner_hsid(prev_slot,req_slot))and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))));has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
-        if has_owner_collision and(not prev_inactive)and prev_uuid and prev_csid:
-         slot_is_idle=False;check_slot=prev_slot or req_slot
-         if check_slot:
-          try:
-           from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle;proof_p=resolve_proof_session_file(check_slot)
-           if proof_p is not None and is_idle(proof_p,check_slot,prev_uuid,prev_csid):slot_is_idle=True
-          except Exception:slot_is_idle=False
-         if not slot_is_idle:owner_label=prev_hsid or prev_slot;op_label='merge' if args.merge else 'write';print(f'session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}',file=sys.stderr);result_code=4;return None
+        nonlocal payload, result_code, was_unbound_slot
+        prev_uuid = str(existing.get("uuid") or "").strip()
+        prev_inactive = bool(existing.get(K_PPROC) is True)
+        was_unbound_slot = not prev_uuid or prev_inactive
+        prev_csid = str(existing.get(K_CSID) or "").strip()
+        prev_bound_at = existing.get("bound_at")
+        prev_hsid = str(existing.get(K_HSID) or "").strip()
+        prev_slot = str(existing.get("slot") or "").strip()
+        req_slot = (slot or "").strip()
+        incoming_has_bound_at = "bound_at" in payload
+        incoming_has_hsid = K_HSID in payload
+        incoming_hsid = str(payload.get(K_HSID) or "").strip()
+        new_u_probe = str(payload.get("uuid") or "").strip()
+        new_c_probe = str(payload.get(K_CSID) or "").strip()
+        changes_identity = bool(
+            ("uuid" in payload and new_u_probe != prev_uuid)
+            or (K_CSID in payload and new_c_probe != prev_csid)
+            or (prev_inactive and payload.get(K_PPROC) is not True)
+        )
+        same_owner_sanitized_stamp = bool(
+            args.merge
+            and not incoming_has_hsid
+            and prev_hsid
+            and req_slot
+            and _slot_matches_owner_hsid(req_slot, prev_hsid)
+            and not changes_identity
+        )
+        eff_incoming_owner = (
+            prev_hsid
+            if same_owner_sanitized_stamp
+            else incoming_hsid or (canonical_vendor_owner_id(req_slot) if len(req_slot) > 256 else req_slot)
+        )
+        same_identity_pre_sanitized_upgrade = bool(
+            not changes_identity
+            and prev_uuid
+            and prev_csid
+            and new_u_probe == prev_uuid
+            and new_c_probe == prev_csid
+            and _slot_matches_owner_hsid(prev_slot, incoming_hsid)
+        )
+        legacy_hsid_mismatch = False
+        if not prev_hsid and prev_slot and incoming_hsid and incoming_hsid != prev_slot and not same_identity_pre_sanitized_upgrade:
+            legacy_hsid_mismatch = True
+            if prev_uuid:
+                try:
+                    from _session_lookup import _has_matching_agy_pending_notice
+                    if _has_matching_agy_pending_notice(incoming_hsid, prev_slot, prev_uuid):
+                        legacy_hsid_mismatch = False
+                except Exception:
+                    pass
+        has_legacy_slot_collision = bool(
+            not prev_hsid
+            and prev_slot
+            and (
+                legacy_hsid_mismatch
+                or (
+                    not incoming_hsid
+                    and req_slot
+                    and prev_slot != req_slot
+                    and not _slot_matches_owner_hsid(prev_slot, req_slot)
+                    and _slot_filename(prev_slot) == _slot_filename(req_slot)
+                    and (changes_identity or (args.merge and req_slot != _slot_suffix(prev_slot)))
+                )
+            )
+        )
+        has_owner_collision = bool(
+            (prev_hsid and eff_incoming_owner and eff_incoming_owner != prev_hsid)
+            or has_legacy_slot_collision
+        )
+        if has_owner_collision and not prev_inactive and prev_uuid and prev_csid:
+            slot_is_idle = False
+            check_slot = prev_slot or req_slot
+            if check_slot:
+                try:
+                    from _session_lookup import resolve_proof_session_file
+                    from binding_activity import is_idle
+                    proof_p = resolve_proof_session_file(check_slot)
+                    if proof_p is not None and is_idle(proof_p, check_slot, prev_uuid, prev_csid):
+                        slot_is_idle = True
+                except Exception:
+                    slot_is_idle = False
+            if not slot_is_idle:
+                owner_label = prev_hsid or prev_slot
+                op_label = "merge" if args.merge else "write"
+                print(
+                    f"session_cache.py: refusing {op_label} onto slot {slot!r} owned by active conversation {owner_label!r}",
+                    file=sys.stderr,
+                )
+                result_code = 4
+                return None
         if args.merge:
             if has_owner_collision:existing={};prev_uuid="";prev_csid="";prev_bound_at=None;prev_inactive=False;prev_hsid="";prev_slot=""
             if not incoming_has_hsid and prev_hsid and(not eff_incoming_owner)and(new_u_probe and new_u_probe!=prev_uuid or(new_c_probe and new_c_probe!=prev_csid)):existing.pop(K_HSID,None)

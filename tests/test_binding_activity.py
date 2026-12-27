@@ -335,33 +335,59 @@ def test_the_cli_exits_non_zero_when_the_mark_fails(tmp_path, monkeypatch):
 
 def _run_mint_hooks(ws: Path, env: dict[str, str], slot: str, tid: str, inp: dict, u: str, c: str) -> None:
     ev = json.dumps({"session_id": slot, "tool_use_id": tid, "tool_name": "mcp__unitares-governance__start_session", "tool_input": inp, "tool_response": {"content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": u, "client_session_id": c, "is_new": True})}]}})
-    for hook in ("pre-governance-call", "post-identity"):
-        res = subprocess.run([str(PLUGIN_ROOT / "hooks" / hook), "--host", "codex"], input=ev, text=True, capture_output=True, timeout=10, cwd=str(ws), env=env)
-        assert res.returncode == 0 and (hook != "pre-governance-call" or not _denied(res))
+    for h in ("pre-governance-call", "post-identity"):
+        r = subprocess.run([str(PLUGIN_ROOT / "hooks" / h), "--host", "codex"], input=ev, text=True, capture_output=True, timeout=10, cwd=str(ws), env=env)
+        assert r.returncode == 0 and (h != "pre-governance-call" or not _denied(r))
 
 
-@pytest.mark.parametrize("mint_input", [{"force_new": True}, {"force_new": True, "spawn_reason": "explicit"}, {"force_new": True, "parent_agent_id": "99999999-9999-4999-8999-999999999999", "spawn_reason": "explicit"}])
-def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mint_input):
-    path, env = _cache(tmp_path, age_s=2 * DAY), _env(tmp_path)
-    new_u, new_c = "22222222-3333-4444-8555-666666666666", "agent-22222222-333-idle-rebound"
-    _run_mint_hooks(tmp_path, env, SLOT, "toolu_idle_1", mint_input, new_u, new_c)
-    cached = json.loads(path.read_text())
-    assert cached["uuid"] == new_u and cached["client_session_id"] == new_c and cached["prior_process"] is False
-    sync_res = _mint(tmp_path, env, "codex", tool="sync_state", tool_input={"response_text": "ok"})
-    assert not _denied(sync_res) and json.loads(sync_res.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == new_c
-    assert not _denied(_mint(tmp_path, env, "codex", tool="store_finding", tool_input={"client_session_id": new_c, "summary": "ok"}))
+@pytest.mark.parametrize("mi", [{"force_new": True}, {"force_new": True, "spawn_reason": "explicit"}, {"force_new": True, "parent_agent_id": "99999999-9999-4999-8999-999999999999", "spawn_reason": "explicit"}])
+def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mi):
+    p, env, u, c = _cache(tmp_path, age_s=2 * DAY), _env(tmp_path), "22222222-3333-4444-8555-666666666666", "agent-22222222-idle"
+    _run_mint_hooks(tmp_path, env, SLOT, "t1", mi, u, c)
+    d = json.loads(p.read_text())
+    assert d["uuid"] == u and d["client_session_id"] == c and d["prior_process"] is False
+    sr = _mint(tmp_path, env, "codex", tool="sync_state", tool_input={"response_text": "ok"})
+    assert not _denied(sr) and json.loads(sr.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == c and not _denied(_mint(tmp_path, env, "codex", tool="store_finding", tool_input={"client_session_id": c, "summary": "ok"}))
 
 
-@pytest.mark.parametrize("spawn_reason", ["dispatch", "dialectic_reviewer"])
-def test_dispatched_cli_caches_on_empty_slot_and_records_child_on_owned_slot(tmp_path, spawn_reason):
-    from _session_lookup import lookup_subagent_session_proof
-    env, tag = _env(tmp_path), spawn_reason[:4]
-    cu, cc, mi, es = "33333333-3333-4333-8333-333333333333", f"agent-33333333-{tag}", {"force_new": True, "spawn_reason": spawn_reason}, f"{SLOT}-e-{tag}"
-    _run_mint_hooks(tmp_path, env, es, f"tu-e-{tag}", mi, cu, cc)
+@pytest.mark.parametrize("sr", ["dispatch", "dialectic_reviewer"])
+def test_dispatched_cli_caches_on_empty_slot_and_records_child_on_owned_slot(tmp_path, sr):
+    from _session_lookup import lookup_subagent_session_proof as lkp
+    env, t, cu = _env(tmp_path), sr[:4], "33333333-3333-4333-8333-333333333333"
+    cc, mi, es = f"agent-33333333-{t}", {"force_new": True, "spawn_reason": sr}, f"{SLOT}-{t}"
+    _run_mint_hooks(tmp_path, env, es, f"e-{t}", mi, cu, cc)
     ec = json.loads((tmp_path / ".unitares" / f"session-{es}.json").read_text())
-    assert ec["uuid"] == cu and ec["client_session_id"] == cc and lookup_subagent_session_proof(json.dumps({"session_id": es}), cc) is None
+    assert ec["uuid"] == cu and ec["client_session_id"] == cc and lkp(json.dumps({"session_id": es}), cc) is None
     op = _cache(tmp_path)
-    _run_mint_hooks(tmp_path, env, SLOT, f"tu-o-{tag}", mi, cu, cc)
+    _run_mint_hooks(tmp_path, env, SLOT, f"o-{t}", mi, cu, cc)
     oc = json.loads(op.read_text())
-    assert oc["uuid"] == UUID and oc["client_session_id"] == CSID and lookup_subagent_session_proof(json.dumps({"session_id": SLOT}), cc) == cu
+    assert oc["uuid"] == UUID and oc["client_session_id"] == CSID and lkp(json.dumps({"session_id": SLOT}), cc) == cu
 
+
+def test_an_idle_anchored_binding_recovers_through_stop_and_injects_next_write(tmp_path):
+    import http.server, threading
+    path, checkins = _cache(tmp_path, age_s=2 * DAY), []
+    binding_activity.touch(SLOT, UUID, CSID, at=time.time() - 2 * DAY)
+    assert binding_activity.mark(str(tmp_path), _payload()) == "marked_prior_process"
+
+    class _Srv(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a): pass
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode() or "{}")
+            args = (req.get("params") or {}).get("arguments") or req.get("arguments") or {}
+            if "response_text" in args:
+                checkins.append(args)
+            inner = {"success": True, "verdict": "proceed"} if "response_text" in args else {"success": True, "uuid": UUID, "client_session_id": CSID, "resumed": True}
+            out = json.dumps({"result": {"content": [{"type": "text", "text": json.dumps(inner)}]}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Srv)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = _env(tmp_path, UNITARES_SERVER_URL=f"http://127.0.0.1:{srv.server_address[1]}", UNITARES_AUTO_ONBOARD="anchored", UNITARES_ORCHESTRATED="1", UNITARES_CLIENT_SESSION_ID=CSID, UNITARES_HOOK_HOST_PID="42424", UNITARES_ORCHESTRATED_OWNER_PID="42424")
+        res = subprocess.run([str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "codex"], input=_payload(), text=True, capture_output=True, timeout=15, cwd=str(tmp_path), env=env)
+        assert res.returncode == 0 and len(checkins) == 1 and checkins[0].get("client_session_id") == CSID and json.loads(path.read_text()).get("prior_process") is False
+        sync_res = _mint(tmp_path, env, "codex", tool="sync_state", tool_input={"response_text": "ok"})
+        assert not _denied(sync_res) and json.loads(sync_res.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == CSID
+    finally:
+        srv.shutdown(); srv.server_close()

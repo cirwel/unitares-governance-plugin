@@ -348,7 +348,9 @@ _SUBAGENT_PROOF_TTL_S=86400.0;_SUBAGENT_PROOF_CAP=64
 def _subagent_proof_ledger_path(raw_slot,*,home=None):
  clean=(raw_slot or'').strip()
  if not clean:return None
- key=(slot_key_for_vendor_id(clean,sanitize=False)or clean)if len(clean)>256 else clean;safe=''.join((c if c.isalnum()or c in('-','_')else '_' for c in key))[:64];digest=hashlib.sha256(key.encode('utf-8')).hexdigest()[:16];return(home or Path.home())/'.unitares'/'subagent-proofs'/f'sub-{safe}-{digest}.json'
+ if clean.startswith('sha256:')and len(clean)==71 and all(c in'0123456789abcdef'for c in clean[7:]):key=f'sid-{clean[7:23]}'
+ else:key=(slot_key_for_vendor_id(clean,sanitize=False)or clean)if len(clean)>256 else clean
+ safe=''.join((c if c.isalnum()or c in('-','_')else '_' for c in key))[:64];digest=hashlib.sha256(key.encode('utf-8')).hexdigest()[:16];return(home or Path.home())/'.unitares'/'subagent-proofs'/f'sub-{safe}-{digest}.json'
 def _raw_nonconflicting_hook_slot(stdin_payload):
  try:
   parsed=json.loads(stdin_payload or'{}')

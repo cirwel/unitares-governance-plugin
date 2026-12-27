@@ -668,6 +668,13 @@ def run_onboard(
             expected_generation=initial_generation,
         )
         new_cache = authoritative
+        if committed_fresh_identity:
+         c_u,c_c,t_slot=str(new_cache.get("uuid")or"").strip(),str(new_cache.get(K_CSID)or"").strip(),(slot or"").strip()
+         if t_slot and c_u and c_c:
+          try:
+           from binding_activity import touch
+           touch(t_slot,c_u,c_c)
+          except Exception:pass
         if committed_fresh_identity and(not str(cache.get("uuid")or"").strip()or cache.get("prior_process")is True):
          try:
           from _session_lookup import adopt_unbound_subagent_proofs;adopt_s=raw_req_candidate or(slot or"").strip()

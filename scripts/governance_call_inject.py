@@ -411,12 +411,8 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
 
     With ``idle_is_inherited``, a binding idle past the server's session
     lifetime is treated like one marked ``prior_process``: an earlier process
-    whose resume the host did not report (``binding_activity.py``). Used by the
-    ``force_new`` guard, auto-injection suppression, and the idle proofless
-    write guard. A mint through start_session or onboard replaces
-    the cache; bare identity() stays refused over an unmarked binding with
-    idle-aware guidance, while post-identity caches an identity() creation
-    if one reaches the server over an idle or prior_process slot.
+    whose resume the host did not report (``binding_activity.py``), gating
+    ``force_new``, auto-injection, and idle proofless writes.
     """
     try:
         from _session_lookup import (
@@ -1194,12 +1190,7 @@ def _extract_agy_gateway_inner_tool(tool_input):
  if norm.startswith('mcp_unitares_'):norm=norm[len('mcp_unitares_'):]
  return norm
 def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
-    """Return ``(inner_args_dict_or_None, was_json_string, field_key)`` for ``use_tool``.
-
-    ``inner_args_dict_or_None`` is ``None`` when ``arguments``/``args`` is present
-    with a non-dict, non-empty-string, or unparseable JSON string (fail closed),
-    including ``kwargs``-wrapped gateway shapes.
-    """
+    """Return ``(inner_args_or_None, was_json_str, key)`` for ``use_tool`` (None fails closed)."""
     pre_was_str=False;pre_field_key="";source_map:dict=tool_input
     if'kwargs'in tool_input:
      peeled=_peel_kwargs_only(tool_input)if'arguments'not in tool_input and'args'not in tool_input else tool_input
