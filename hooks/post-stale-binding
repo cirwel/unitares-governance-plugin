@@ -68,7 +68,7 @@ case "${HOOK_INPUT}" in
     ;;
   *)
     shopt -u nocasematch
-    exit 0
+    [[ -d "${HOME}/.unitares/call-generations" ]] || exit 0
     ;;
 esac
 

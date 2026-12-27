@@ -411,8 +411,9 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
 
     With ``idle_is_inherited``, a binding idle past the server's session
     lifetime is treated like one marked ``prior_process``: an earlier process
-    whose resume the host did not report (``binding_activity.py``). Only the
-    force_new guard uses it. A mint through start_session or onboard replaces
+    whose resume the host did not report (``binding_activity.py``). Used by the
+    ``force_new`` guard, auto-injection suppression, and the idle proofless
+    write guard. A mint through start_session or onboard replaces
     the cache; bare identity() stays refused over an unmarked binding with
     idle-aware guidance, while post-identity caches an identity() creation
     if one reaches the server over an idle or prior_process slot.

@@ -634,7 +634,7 @@ def adopt_unbound_subagent_proofs(raw_slot:str,owner_uuid:str,*,home:Optional[Pa
     if not str(v.get(K_OWNUUI)or''):v[K_OWNUUI]=u_clean
    _write_subagent_proof_entries_unlocked(path,cur)
  finally:_release_subagent_lock(lfd)
-def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool:
+def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None,evict_owner_uuid:Optional[str]=None)->bool:
  path=_subagent_proof_ledger_path(raw_slot,home=home)
  if path is None:return True
  parent=path.parent
@@ -647,6 +647,11 @@ def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool
  try:
   lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=2.0)
   if lock_fd is None:return False
+  if evict_owner_uuid is not None and os.path.lexists(path):
+   ev_u=str(evict_owner_uuid or'').strip();active_owner=_active_slot_driver_uuid(raw_slot,home=home)
+   if active_owner not in('',K_INACTI)and active_owner!=ev_u:
+    cur=_load_subagent_proof_entries(path,time.time());kept={k:v for(k,v)in cur.items()if str(v.get(K_OWNUUI)or'')==active_owner}
+    if kept:_write_subagent_proof_entries_unlocked(path,kept);return True
   path.unlink(missing_ok=True)
   if os.path.lexists(path):return False
  except OSError:return False

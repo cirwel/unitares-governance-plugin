@@ -349,8 +349,7 @@ def cmd_set(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        snapshot_path = _session_snapshot_path(workspace, snapshot_id)
-        snapshot = _read_json(snapshot_path)
+        snapshot = _read_session_snapshot(workspace, snapshot_id, slot)
         if (
             snapshot.get("schema_version") != 1
             or snapshot.get("event_id") != snapshot_id
@@ -767,27 +766,39 @@ def _prune_session_snapshots(
     return removed
 
 
-def _discard_session_snapshot_file(
-    path: Path,
-    *,
-    event_id: str,
-    generation: int | None = None,
-    slot:str|None=None,
-) -> bool:
-    snapshot = _read_json(path)
-    if snapshot.get("event_id") != event_id:
-        return False
-    if slot and _slot_suffix(str(snapshot.get("slot")or""))!=_slot_suffix(slot):return False
-    if generation is not None and snapshot.get("generation") != generation:
-        return False
-    path.unlink(missing_ok=True)
-    return True
+def _extract_snapshot_by_slot(doc:dict[str,Any],event_id:str)->dict[str,dict[str,Any]]:
+ if doc.get('event_id')!=event_id:return{}
+ raw_map=doc.get('by_slot')
+ if isinstance(raw_map,dict):return{_slot_suffix(str(k)):dict(v)for k,v in raw_map.items()if _slot_suffix(str(k))and isinstance(v,dict)and v.get('event_id')==event_id}
+ top_slot=_slot_suffix(str(doc.get('slot')or''))
+ return{top_slot:{k:v for k,v in doc.items()if k!='by_slot'}}if top_slot else{}
+def _write_session_snapshot(workspace:Path,event_id:str,slot:str,snapshot:dict[str,Any])->None:
+ path=_session_snapshot_path(workspace,event_id);safe_slot=_slot_suffix(slot)
+ with _cache_lock(path,timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
+  by_slot=_extract_snapshot_by_slot(_read_json(path),event_id);clean={k:v for k,v in snapshot.items()if k!='by_slot'};by_slot[safe_slot]=clean;_write_json(path,{**clean,'by_slot':by_slot})
+def _read_session_snapshot(workspace:Path,event_id:str,slot:str|None=None)->dict[str,Any]:
+ doc=_read_json(_session_snapshot_path(workspace,event_id))
+ if doc.get('event_id')!=event_id:return{}
+ return dict(_extract_snapshot_by_slot(doc,event_id).get(_slot_suffix(slot))or{})if slot else{k:v for k,v in doc.items()if k!='by_slot'}
+def _discard_session_snapshot_file(path:Path,*,event_id:str,generation:int|None=None,slot:str|None=None)->bool:
+ if not path.parent.is_dir():return False
+ with _cache_lock(path,timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
+  doc=_read_json(path)
+  if doc.get('event_id')!=event_id:return False
+  if slot:
+   safe_slot=_slot_suffix(slot);by_slot=_extract_snapshot_by_slot(doc,event_id);entry=by_slot.get(safe_slot)
+   if not entry or(generation is not None and entry.get('generation')!=generation):return False
+   del by_slot[safe_slot]
+   if by_slot:rem_top=max(by_slot.values(),key=lambda v:_snapshot_created_epoch(path,v));_write_json(path,{**rem_top,'by_slot':by_slot});return True
+   path.unlink(missing_ok=True);return True
+  if generation is not None and doc.get('generation')!=generation:return False
+  path.unlink(missing_ok=True);return True
 
 
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
  snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
  if not snap_id or not clean_raw_slot or(not safe_slot):return False
- ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path);slot_matched=bool(snapshot.get('schema_version')==1 and snapshot.get('event_id')==snap_id and _slot_suffix(str(snapshot.get('slot')or''))==safe_slot)
+ ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_session_snapshot(ws_path,snap_id,safe_slot);slot_matched=bool(snapshot.get('schema_version')==1 and snapshot.get('event_id')==snap_id and _slot_suffix(str(snapshot.get('slot')or''))==safe_slot)
  if not slot_matched:return False
  try:
   if(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
@@ -797,7 +808,7 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
    if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u):return False
    from _session_lookup import record_subagent_session_proof;return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
   return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot[K_CGEN],expected_mirror_clear_generation=snapshot[K_MCGEN],expected_owner_uuid=exp_owner,action=_commit_proof)
- finally:snapshot_path.unlink(missing_ok=True)
+ finally:_discard_session_snapshot_file(snapshot_path,event_id=snap_id,slot=safe_slot)
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
     slot = _slot_suffix(args.slot.strip())
@@ -829,7 +840,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if peek_seq is not None:snapshot["peek_seq"]=peek_seq
-    _write_json(_session_snapshot_path(workspace, args.event_id), snapshot)
+    _write_session_snapshot(workspace, args.event_id, slot, snapshot)
     if args.echo:
         print(json.dumps(snapshot))
     return 0
@@ -838,10 +849,11 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
 def cmd_discard_session_snapshot(args: argparse.Namespace) -> int:
     """Discard an identity-call snapshot after a non-cacheable response."""
     workspace = _workspace_path(args.workspace)
+    slot_arg = getattr(args, "slot", None) or None
     _discard_session_snapshot_file(
         _session_snapshot_path(workspace, args.event_id),
         event_id=args.event_id,
-        slot=getattr(args,"slot",None)or None,
+        slot=slot_arg,
     )
     return 0
 

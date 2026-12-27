@@ -60,6 +60,7 @@ fi
 PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
@@ -532,7 +533,7 @@ if existing_usable and isinstance(effective_args,dict):
 if kind=='checkin'and existing_usable and not(used_cached_csid or matched_cached_token or matched_cached_uuid):kind=''
 if kind=='checkin'and tool_use_id and slot:
  try:
-  import argparse as _ap;from datetime import datetime as _dt,timezone as _tz;from pathlib import Path as _Path;from _session_cache_io import reserve_session_cache_snapshot;from _session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from session_cache import _cache_path,_prune_session_snapshots,_session_snapshot_path,_slot_suffix,_workspace_path,_write_json,cmd_snapshot_milestone;_safe_ck=_slot_suffix(slot);_ws_ck=_workspace_path(os.getcwd());_p_hm=_cache_path('session',_Path.home(),_safe_ck);_lk_cur,_lk_gen,_lk_agen,_lk_cg,_lk_mcg=reserve_session_cache_snapshot(_cache_path('session',_ws_ck,_safe_ck),home_path=_p_hm,include_clear_counters=True);_lk_u=str(_lk_cur.get('uuid')or'').strip();_lk_c=str(_lk_cur.get('client_session_id')or'').strip();_pf_ck=resolve_proof_session_file(slot);_au_ck=load_authoritative_session_for_hook(os.getcwd(),raw_stdin)if _pf_ck is not None else{};_lk_ok=bool(_pf_ck is not None and _au_ck and _au_ck.get('prior_process')is not True and _lk_cur.get('prior_process')is not True and _lk_u and _lk_c and str(_au_ck.get('uuid')or'').strip()==_lk_u and str(_au_ck.get('client_session_id')or'').strip()==_lk_c);_lk_idle=slot_idle if(_lk_u==cached_uuid and _lk_c==cached_csid)else False
+  import argparse as _ap;from datetime import datetime as _dt,timezone as _tz;from pathlib import Path as _Path;from _session_cache_io import reserve_session_cache_snapshot;from _session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from session_cache import _cache_path,_prune_session_snapshots,_slot_suffix,_workspace_path,_write_session_snapshot,cmd_snapshot_milestone;_safe_ck=_slot_suffix(slot);_ws_ck=_workspace_path(os.getcwd());_p_hm=_cache_path('session',_Path.home(),_safe_ck);_lk_cur,_lk_gen,_lk_agen,_lk_cg,_lk_mcg=reserve_session_cache_snapshot(_cache_path('session',_ws_ck,_safe_ck),home_path=_p_hm,include_clear_counters=True);_lk_u=str(_lk_cur.get('uuid')or'').strip();_lk_c=str(_lk_cur.get('client_session_id')or'').strip();_pf_ck=resolve_proof_session_file(slot);_au_ck=load_authoritative_session_for_hook(os.getcwd(),raw_stdin)if _pf_ck is not None else{};_lk_ok=bool(_pf_ck is not None and _au_ck and _au_ck.get('prior_process')is not True and _lk_cur.get('prior_process')is not True and _lk_u and _lk_c and str(_au_ck.get('uuid')or'').strip()==_lk_u and str(_au_ck.get('client_session_id')or'').strip()==_lk_c);_lk_idle=slot_idle if(_lk_u==cached_uuid and _lk_c==cached_csid)else False
   if _lk_ok and not(_lk_u==cached_uuid and _lk_c==cached_csid):
    try:
     from binding_activity import is_idle as _ck_is_idle;_lk_idle=bool(_ck_is_idle(_pf_ck,slot,_lk_u,_lk_c))
@@ -544,7 +545,12 @@ if kind=='checkin'and tool_use_id and slot:
     _apply_injected_csid('');existing_usable=False;used_cached_csid=False
     if not _lk_emp:kind=''
   elif not _lk_emp and not(_lk_ok and _lk_u==cached_uuid and _lk_c==cached_csid):used_cached_csid=False;kind=''
-  if kind=='checkin':_prune_session_snapshots(_ws_ck);_write_json(_session_snapshot_path(_ws_ck,tool_use_id),{'schema_version':1,'event_id':tool_use_id,'slot':_safe_ck,'read_only':False,'generation':_lk_gen,'authority_generation':_lk_agen,'clear_generation':_lk_cg,'mirror_clear_generation':_lk_mcg,'owner_uuid':_lk_u if _lk_ok else'','created_at':_dt.now(_tz.utc).isoformat()});cmd_snapshot_milestone(_ap.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,echo=False));kind='checkin_reserved'
+  if kind=='checkin':_prune_session_snapshots(_ws_ck);_write_session_snapshot(_ws_ck,tool_use_id,_safe_ck,{'schema_version':1,'event_id':tool_use_id,'slot':_safe_ck,'read_only':False,'generation':_lk_gen,'authority_generation':_lk_agen,'clear_generation':_lk_cg,'mirror_clear_generation':_lk_mcg,'owner_uuid':_lk_u if _lk_ok else'','created_at':_dt.now(_tz.utc).isoformat()});cmd_snapshot_milestone(_ap.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,echo=False));kind='checkin_reserved'
+ except Exception:pass
+
+if kind in('identity','subagent_identity','peek_identity')and tool_use_id and slot:
+ try:
+  import argparse as _ap_id;from session_cache import cmd_snapshot_session as _cmd_snap_s;_cmd_snap_s(_ap_id.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,read_only=kind=='subagent_identity',peek=kind=='peek_identity',echo=False));kind=''
  except Exception:pass
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
@@ -559,10 +565,7 @@ if existing_usable and suffix is not None and tool_use_id and slot and _record_f
     except Exception:
         pass
 
-print(kind)
-print(tool_use_id)
-print(slot)
-print(json.dumps(_inj_out)if isinstance(_inj_out,dict)else"")
+print(kind if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(tool_use_id if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(slot if("\n"not in slot and"\r"not in slot)else"");print(json.dumps(_inj_out)if isinstance(_inj_out,dict)else"")
 PY
 )" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 

@@ -2891,7 +2891,7 @@ def _recover_agy_identity_with_status(
     if committed and chosen is not None and rec_clear_guard is not None:
       if rec_clear_guard[4]and(_strict_str_id(chosen.get('uuid'))!=rec_clear_guard[4]or chosen.get(K_PPROC)is True):
         try:
-          from _session_lookup import clear_subagent_session_proofs;clear_subagent_session_proofs(guard_slot_key)
+          from _session_lookup import clear_subagent_session_proofs;clear_subagent_session_proofs(guard_slot_key,evict_owner_uuid=rec_clear_guard[4])
         except Exception:
          pass
       elif not rec_clear_guard[4]and chosen.get(K_PPROC)is not True and _strict_str_id(chosen.get('uuid')):

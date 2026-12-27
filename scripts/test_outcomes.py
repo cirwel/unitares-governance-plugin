@@ -6,17 +6,25 @@ except ImportError:fcntl=None
 try:
  import msvcrt
 except ImportError:msvcrt=None
-sys.path.insert(0,str(Path(__file__).resolve().parent));from _http_auth import InsecureBearerTransportError,_http_origin,_is_loopback_host,authorization_safe_urlopen,governance_json_headers,read_limited_response;from _session_cache_io import home_session_mirror_is_valid,read_cache_generation_unlocked;from _session_lookup import _slot_filename,load_subagent_proof_csid_map;from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id;from activity_observer import _lock_timeout_s,_read_state;from edit_hook_event import _AGY_EDIT_TOOLS;from governance_call_inject import CODEX_REWRITE_SUFFIXES,PROOF_FIELDS;from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES;from stop_hook_event import _AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_agy_turn_fp_from_boundary,_coerce_bool_arg,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic_detailed,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_is_proven_identity_csid_canonicalization,_match_agy_pretool_injected_csid,_onboard_json_is_refused,_open_regular_transcript_fd,_parse_onboard_json_lines,_parse_onboard_json_lines_detailed,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections;from tool_outcomes import READ_BOUND_BYTES,_read_range,_slot_hash;SCHEMA_VERSION=20;K_CSID='client_session_id';K_FOLDED_MKR='last_folded_disabled_marker_id';K_DIS_INC='disabled_scan_incomplete';K_DIS_SKIP='disabled_skip_until_offset';K_DIS_EOF='disabled_pending_eof';K_DIS_SHA='disabled_tail_sha256';K_DIS_FSIZE='disabled_file_size';K_CUR_SHA='cursor_prefix_sha256';K_BLK_SHAS='cursor_block_shas';K_EXC_TURNS='excluded_turn_ids';K_DIS_TURNS='disabled_turn_ids';K_TAINT_IDS='tainted_call_ids';K_INFLIGHT='active_in_flight_ids';K_KNOWN_TURNS='known_turn_ids';K_RETRIES='post_retry_counts';K_FOREIGN_TNT='foreign_tainted';K_SYS_MSG='SYSTEM_MESSAGE';K_CORRUPT='__corrupt_jsonl__';KEY_COLD_GAP='cold_gap_scan';KEY_PREFIX_DIRTY='prefix_verify_dirty_before';KEY_LOGGED_FAILS='logged_post_failures';K_OVF='__UNITARES_OUTPUT_PREFIX_OVERFLOW__';K_CMDOUT='\n\nCommand output:\n';K_LEGRES='legacy_identity_resume';K_PCGOV='pending_codex_gov_calls';K_BSESS='bind_session';K_PCID='pending_codex_id_calls';K_TCACHE='test-cache.sh';K_ROLOOK='readonly_lookup';K_FSFILT='file_subset_filtered';K_SRVPRV='_server_proven_identity';K_TS='timestamp';K_AGCGAP='agy_cold_gap_scan';K_SUPP='suppress_reason';K_CATMS='completed_at_ms';K_DEFCK='deferred_call_keys';K_AUUID='agent_uuid';K_PTASKS='pending_tasks';K_UTMO='uncertain_timeout';K_PYHDOC='pytest_only_in_heredoc';K_DISTS='disabled_skip_until_ts';K_AWAITD='awaiting_in_delta_bind';K_CMDEX='CommandExecution';K_NONEX='non_executing_flag';K_SATMS='started_at_ms';K_HASTST='has_test_cmd';K_CSTART='cursor_start';K_REQCS='requested_csid';K_THRID='thread_id';K_SCKEYS='_scope_keys';K_AMBSH='ambiguous_shell';K_SVER='schema_version';K_SCT='structuredContent';K_RGOV='raw_governance';K_BID='bound_identity';K_PMINT='_positive_mint';K_NBIND='_non_binding';K_AGCBND='agy_cold_saw_boundary';K_PVNXT='prefix_verify_next_block';K_PVHEAD='prefix_verify_head_sha';K_PVMTM='prefix_verify_mtime_ns';K_PVCTM='prefix_verify_ctime_ns';K_PVFSZ='prefix_verify_fsize';K_UULOOK='uuid_only_lookup';K_DIRTYS='dirty_test_shas';K_SEENBU='seen_bound_uuid';K_LTBTS='last_target_bind_ts';K_SCANINC='scan_incomplete'
+sys.path.insert(0,str(Path(__file__).resolve().parent));from _http_auth import InsecureBearerTransportError,_http_origin,_is_loopback_host,authorization_safe_urlopen,governance_json_headers,read_limited_response;from _session_cache_io import home_session_mirror_is_valid,read_cache_generation_unlocked;from _session_lookup import _slot_filename,load_subagent_proof_csid_map;from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id;from activity_observer import _lock_timeout_s,_read_state;from edit_hook_event import _AGY_EDIT_TOOLS;from governance_call_inject import CODEX_REWRITE_SUFFIXES,PROOF_FIELDS;from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES;from stop_hook_event import _AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_agy_turn_fp_from_boundary,_coerce_bool_arg,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic_detailed,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_is_proven_identity_csid_canonicalization,_match_agy_pretool_injected_csid,_onboard_json_is_refused,_open_regular_transcript_fd,_parse_onboard_json_lines,_parse_onboard_json_lines_detailed,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections;from tool_outcomes import READ_BOUND_BYTES,_read_range,_slot_hash;SCHEMA_VERSION=20;K_CSID='client_session_id';K_FOLDED_MKR='last_folded_disabled_marker_id';K_DIS_INC='disabled_scan_incomplete';K_DIS_SKIP='disabled_skip_until_offset';K_DIS_EOF='disabled_pending_eof';K_DIS_SHA='disabled_tail_sha256';K_DIS_FSIZE='disabled_file_size';K_CUR_SHA='cursor_prefix_sha256';K_BLK_SHAS='cursor_block_shas';K_EXC_TURNS='excluded_turn_ids';K_DIS_TURNS='disabled_turn_ids';K_TAINT_IDS='tainted_call_ids';K_INFLIGHT='active_in_flight_ids';K_KNOWN_TURNS='known_turn_ids';K_RETRIES='post_retry_counts';K_FOREIGN_TNT='foreign_tainted';K_SYS_MSG='SYSTEM_MESSAGE';K_CORRUPT='__corrupt_jsonl__';KEY_COLD_GAP='cold_gap_scan';KEY_PREFIX_DIRTY='prefix_verify_dirty_before';KEY_LOGGED_FAILS='logged_post_failures';K_OVF='__UNITARES_OUTPUT_PREFIX_OVERFLOW__';K_CMDOUT='\n\nCommand output:\n';K_LEGRES='legacy_identity_resume';K_PCGOV='pending_codex_gov_calls';K_BSESS='bind_session';K_PCID='pending_codex_id_calls';K_TCACHE='test-cache.sh';K_ROLOOK='readonly_lookup';K_FSFILT='file_subset_filtered';K_SRVPRV='_server_proven_identity';K_TS='timestamp';K_AGCGAP='agy_cold_gap_scan';K_SUPP='suppress_reason';K_CATMS='completed_at_ms';K_DEFCK='deferred_call_keys';K_AUUID='agent_uuid';K_PTASKS='pending_tasks';K_UTMO='uncertain_timeout';K_PYHDOC='pytest_only_in_heredoc';K_DISTS='disabled_skip_until_ts';K_AWAITD='awaiting_in_delta_bind';K_CMDEX='CommandExecution';K_NONEX='non_executing_flag';K_SATMS='started_at_ms';K_HASTST='has_test_cmd';K_CSTART='cursor_start';K_REQCS='requested_csid';K_THRID='thread_id';K_SCKEYS='_scope_keys';K_AMBSH='ambiguous_shell';K_SVER='schema_version';K_SCT='structuredContent';K_RGOV='raw_governance';K_BID='bound_identity';K_PMINT='_positive_mint';K_NBIND='_non_binding';K_AGCBND='agy_cold_saw_boundary';K_PVNXT='prefix_verify_next_block';K_PVHEAD='prefix_verify_head_sha';K_PVMTM='prefix_verify_mtime_ns';K_PVCTM='prefix_verify_ctime_ns';K_PVFSZ='prefix_verify_fsize';K_UULOOK='uuid_only_lookup';K_DIRTYS='dirty_test_shas';K_SEENBU='seen_bound_uuid';K_LTBTS='last_target_bind_ts';K_SCANINC='scan_incomplete';K_ERR='error';K_OUT='output';K_RUNR='runner';K_FAIL='failed';K_OFF='offset';K_INO='inode';K_DEV='device';K_DEFSIN='deferred_since';K_UNIT='.unitares';K_LNTS='launch_ts';K_SLTH='slot_hash';K_WITH='withheld';K_RTDR='--rootdir';K_TLNM='tool_name';K_TLCL='tool_calls';K_EDTS='dirty_edit_ts';K_AUTM='auto_match';K_UPAT='updated_at';K_EXFI='--exitfirst';K_LSFA='--last-failed';K_STSK='--stepwise-skip';K_CFCD='--confcutdir';K_IGGL='--ignore-glob';K_CMAT='completed_at';K_EXCS='exp_csid_sha';K_FNCL='function_call';K_MCTC='mcp_tool_call';K_CSTC='custom_tool_call';K_INTS='inflight_start_ts'
 def _is_plain_int(val):return isinstance(val,int)and(not isinstance(val,bool))
 def _is_plain_number(val):return isinstance(val,(int,float))and(not isinstance(val,bool))
+def _is_str(val):return isinstance(val,str)
+def _is_dict(val):return isinstance(val,dict)
+def _is_list(val):return isinstance(val,list)
+def _is_map(val):return isinstance(val,Mapping)
+def _is_bool(val):return isinstance(val,bool)
+def _is_int(val):return isinstance(val,int)
+def _clean_str(val):return str(val or'').strip()
+def _get_str(mapping,key):return str(mapping.get(key)or'').strip()
 def _sha_hex(text,length=64):digest=hashlib.sha256(text.encode(K_UT8)).hexdigest();return digest[:length]if length<64 else digest
 def _strip_dot_slash(raw_path):
  cleaned=raw_path.strip().strip('\'"').replace('\\','/')
  while cleaned.startswith('./'):cleaned=cleaned[2:]
  return cleaned
 _WIN_ABS_RE=re.compile('^[A-Za-z]:[/\\\\]')
-def _is_abs_path(p):return isinstance(p,str)and(p.startswith('/')or bool(_WIN_ABS_RE.match(p)))
-def _norm_host_path(p):return os.path.normpath(p.replace('\\','/'))if isinstance(p,str)and _WIN_ABS_RE.match(p)and os.sep=='/'else os.path.normpath(p)
+def _is_abs_path(p):return _is_str(p)and(p.startswith('/')or bool(_WIN_ABS_RE.match(p)))
+def _norm_host_path(p):return os.path.normpath(p.replace('\\','/'))if _is_str(p)and _WIN_ABS_RE.match(p)and os.sep=='/'else os.path.normpath(p)
 def _cur_uid():fn=getattr(os,'geteuid',None)or getattr(os,'getuid',None);return fn()if callable(fn)else None
 def _norm_cwd_path(rel_or_abs,base_cwd):return _norm_host_path(rel_or_abs if _is_abs_path(rel_or_abs)else(f'{base_cwd}/{rel_or_abs}' if base_cwd else rel_or_abs))
 def _atomic_write_private_bytes(path,data):
@@ -33,7 +41,7 @@ def _atomic_write_private_bytes(path,data):
   except OSError:pass
   raise
 def _write_state(path,state):path.parent.mkdir(mode=0o700,parents=True,exist_ok=True);_atomic_write_private_bytes(path,(json.dumps(dict(state),indent=2,sort_keys=True)+'\n').encode(K_UT8))
-CLASSIFIER_VERSION='v21-2026-12-25';CURSOR_DIRNAME='test-outcomes';RESOLUTION_WINDOW_S=24*3600;MAX_COMPLETED_TEST_IDS=1024;MAX_PENDING_TASKS=16;MAX_POSTS_PER_STOP=8;MAX_POST_RETRY_ATTEMPTS=5;_AGY_TEST_EDIT_TOOLS=frozenset(_AGY_EDIT_TOOLS)|{'multi_edit'};MAX_TRACKED_TURNS=32;MAX_EXCLUDED_TURNS=64;MAX_LOGGED_POST_FAILURES=64;MAX_GAP_BIND_SCAN_BYTES=64*1024*1024;GAP_SCAN_CHUNK_BYTES=512*1024;TOTAL_HELPER_BUDGET_S=2.0;COOPERATIVE_DEADLINE_S=1.65;MAX_LOCK_WAIT_S=0.35;MIN_POST_TIMEOUT_S=0.25;MAX_OUTPUT_TAIL_CHARS=16000;MAX_COMMAND_SCAN_CHARS=32768;MAX_HEREDOC_INPUT_CHARS=524288;SPILLED_HEAD_BYTES=2048;SPILLED_TAIL_BYTES=32768;HEADER_BOUND_BYTES=1024*1024;_AFFIRMATIVE_VALUES=frozenset({'1','true','yes','on'});_CODEX_GOVERNANCE_SERVERS=CODEX_GOVERNANCE_SERVER_ALIASES;_UNTRUSTED_ENV_KEYS=frozenset({'PATH','FPATH','CDPATH','PYTHONPATH','PYTHONHOME','PYTHONSTARTUP','PYTHONUSERBASE','PYTHONEXECUTABLE','PYTEST_PLUGINS','UV_PYTHON','UV_PROJECT_ENVIRONMENT','ZDOTDIR','LD_PRELOAD','LD_LIBRARY_PATH','DYLD_INSERT_LIBRARIES','DYLD_FRAMEWORK_PATH','DYLD_LIBRARY_PATH','BASH_ENV','ENV'});_ANSI_ESCAPE_RE=re.compile('\\x1b\\[[0-9;]*[A-Za-z]');_HEREDOC_DELIM_RE=re.compile('^<<(-?)[ \\t]*(?:([\'\\"])([A-Za-z0-9_.-]+)\\2|\\\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))');_SUMMARY_ITEM='\\d+[ \\t]+(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?|rerun|subtests?[ \\t]+passed)';_SUMMARY=re.compile(f'^[ \\t]*(?:[✅❌][ \\t]+)?(?:=+[ \\t]+)?({_SUMMARY_ITEM}(?:,[ \\t]*{_SUMMARY_ITEM})*)[ \\t]+in[ \\t]+\\d+(?:\\.\\d+)?[ \\t]*s(?:[ \\t]+\\([0-9:]+\\))?(?:[ \\t]+=+)?[ \\t]*\\r?$',re.MULTILINE);_COUNT=re.compile('\\b(\\d+)[ \\t]+(passed|failed|errors?|skipped)\\b');_TEST_CACHE_HIT_RE=re.compile('(?:^|\\n)\\[test-cache\\]\\s+(?:HIT\\b|cache hit\\b)',re.IGNORECASE);_TEST_CACHE_MISS_RE=re.compile('(?:^|\\n)\\[test-cache\\]\\s+MISS\\b',re.IGNORECASE);_NO_TESTS_RAN_RE=re.compile('\\bno\\s+tests\\s+ran\\b',re.IGNORECASE);_PYTEST_FAILURE_EVIDENCE=re.compile('(?:^INTERNALERROR>|^ERROR\\s+collecting\\s+|^FAILED\\s+\\S+::|^ERROR\\s+\\S+::|Interrupted:\\s+\\d+\\s+errors?\\s+during\\s+collection|Fatal Python error:)',re.MULTILINE);_TEST_PREFILTER=re.compile('(?:\\b|-[A-Za-z]*m)py\\.?test\\b|test-cache\\.sh');_CLEAN_TARGET_RE=re.compile('^([A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\\.py(?:::[A-Za-z_][A-Za-z0-9_:]*)?)(\\[.*\\])?$');_SAFE_DIR_ARG_RE=re.compile('^[A-Za-z0-9_./-]{1,200}$');_TARGET_SCRUB_RE=re.compile('(?:^|[\\s=])[A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\\.py(?:::[^\\s;|&)]+)?');_K_SELECTOR_RE=re.compile('(?:^|\\s)-k\\s+(?:\'[^\']*\'|\\"[^\\"]*\\"|\\S+)');_WRITE_CALL=re.compile('write_(?:text|bytes)\\(|\\bopen\\(|\\.write(?:lines)?\\(|\\.(?:copy2?|copyfile|move|replace|rename)\\(');_INDUCED=re.compile('(?:^|[\\s#;])(?:simulate\\s+(?:a\\s+)?(?:fail(?:ure)?|regression|break|error)\\b|deliberately\\b|induce[sd]?\\b|expect(?:ed|ing)?[\\s_-]*(?:to\\s+|a\\s+)?fail(?:ure|s|ing|ed)?\\b|regression\\s+this\\s+test\\b)|\\bgit\\s+stash(?:\\s+(?:push|save)\\b|\\s*$|\\s+-[A-Za-z-])|\\.bak\\b',re.IGNORECASE);_TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OPERATOR_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$');_OUTCOME_TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OUTCOME_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$');_APPLY_PATCH_FILE_RE=re.compile('^\\*\\*\\*[ \\t]+(?:Add File|Update File|Move to):[ \\t]*(.+?)[ \\t]*\\r?$',re.MULTILINE);_PATCH_PATH_TOKEN_RE=re.compile('[a-z0-9_./\\\\-]*(?:/|\\\\|\\.py\\b)[a-z0-9_./\\\\-]*');_CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$');_PYTEST_FAILED_NODE_RE=re.compile('^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?(?:FAILED|ERROR)(?:[ \\t]+\\[gw\\d+\\])?(?:[ \\t]+collecting)?[ \\t]+([^\\s:]+\\.py)(?:::\\S+|[ \\t]*$|[ \\t]+-)|^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?([^\\s:]+\\.py)::\\S+[ \\t]+(?:FAILED|ERROR)\\b|^[ \\t]*([^\\s:]+\\.py)[ \\t]+([.sFxXEw]+)(?:[ \\t]+\\[\\s*\\d+%\\])?[ \\t]*\\r?$',re.MULTILINE);_ENV_KV_LINE_RE=re.compile('^(?:export[ \\t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \\t]*=[ \\t]*(.*)$');_AGY_HEADER_EXIT_CODE_RE=re.compile('^Command exited with code (-?\\d+)\\.[ \\t]*\\r?$',re.MULTILINE);_AGY_STEP_META_PREFIX_RE=re.compile('^(?:[ \\t\\r\\n]*(?:Created At|Completed At):[ \\t]*[^\\r\\n]*(?:\\r?\\n|$))+[ \\t\\r\\n]*');_AGY_COMPLETED_AT_RE=re.compile('^[ \\t]*Completed At:[ \\t]*(\\S+)',re.MULTILINE);_AGY_CREATED_AT_RE=re.compile('^[ \\t]*Created At:[ \\t]*(\\S+)',re.MULTILINE);_AGY_MSG_TS_RE=re.compile('\\[Message\\]\\s+timestamp=(\\S+)');_AGY_BG_TASK_RE=re.compile('^[ \\t]*Tool is running as a background task with task id:[ \\t]*([^\\s\\"\'<>]+)');_AGY_TRUNCATION_SPILL_RE=re.compile('^\\s*The tool\'s output was truncated(?: due to being too long)?\\.(?:[ \\t]+|\\r?\\n[ \\t]*)You can find the full output in a file at file://(/[^\\s\\"\'<>]+)');_AGY_AUTH_TASK_DONE_RE=re.compile('^\\[Message\\](?:\\s+timestamp=\\S+)?\\s+sender=(\\S+)(?:\\s+priority=\\S+)?\\s+content=Task id "([^"]+)" finished with result:(?:\\r?\\n|$)');_ENV_ASSIGN_TOKEN_RE=re.compile('^([A-Za-z_][A-Za-z0-9_]*)(\\+?)=(.*)$',re.DOTALL);_PYTHON_BIN_RE=re.compile('^python(?:\\d+(?:\\.\\d+)*)?$');_PY_TOKEN_SPLIT_RE=re.compile('[\\s\'\\"`()\\[\\]{},;:=<>|&]+');_SHORT_BOOL_CLUSTER_RE=re.compile('^-[qvsxl]+$');_SHORT_REPORT_CLUSTER_RE=re.compile('^-r[A-Za-z]+$');_SHORT_XDIST_CLUSTER_RE=re.compile('^-n(?:\\d+|auto)$');_PYTEST_BOOL_FLAGS=frozenset({'-q','-qq','-v','-vv','-vvv','-s','-x','-l','--quiet','--verbose','--exitfirst','--showlocals','--lf','--last-failed','--ff','--failed-first','--nf','--new-first','--sw','--stepwise','--stepwise-skip','--strict-markers','--strict-config','--strict','--no-cov','--no-header','--no-summary','--pdb','--trace','--cache-clear','--runxfail','--disable-warnings','--doctest-modules','--cov-branch','--cov-append','--no-cov-on-fail','--no-fold-skipped','--setup-show','--forked','--quick','--full','--fresh'});_KNOWN_VALUE_PYTEST_FLAGS=frozenset({'-k','-m','-c','-o',K_OVEINI,'-p','-r','-W','-n','--rootdir','--confcutdir','--basetemp','--cov','--cov-config','--cov-report','--cov-fail-under','--junitxml','--junit-xml','--log-file','--log-level','--log-format','--log-cli-level','--deselect','--ignore','--ignore-glob','--tb','--maxfail','--dist','--durations','--durations-min','--import-mode','--capture','--color','--code-highlight','--verbosity','--asyncio-mode','--timeout','--timeout-method','--reruns','--numprocesses'});_SELECTION_VALUE_FLAGS=frozenset({'-k','-m','-c','-o','-p','-W','-n','--numprocesses','--dist',K_OVEINI,'--import-mode','--rootdir','--confcutdir','--basetemp','--cov','--cov-config','--cov-fail-under','--asyncio-mode','--deselect','--ignore','--ignore-glob','--maxfail','--timeout','--timeout-method','--reruns'});_SELECTION_BOOL_FLAGS=frozenset({'-x','--exitfirst','--lf','--last-failed','--ff','--failed-first','--nf','--new-first','--sw','--stepwise','--stepwise-skip','--strict-markers','--strict-config','--strict','--doctest-modules','--forked','--runxfail','--quick','--full','--fresh'});_COLLECTION_FILTER_VALUE_FLAGS=frozenset({'-k','-m','--deselect','--ignore','--ignore-glob','-c','--rootdir','--confcutdir'});_COLLECTION_FILTER_BOOL_FLAGS=frozenset({'--lf','--last-failed','--sw','--stepwise','--stepwise-skip','--quick'});_FILE_SUBSET_VALUE_FLAGS=frozenset({'-k','-m','--deselect'});_FILE_SUBSET_BOOL_FLAGS=frozenset({'--lf','--last-failed','--sw','--stepwise','--stepwise-skip'});_COLLECTION_INI_KEYS=frozenset({'addopts','testpaths','norecursedirs','python_files','python_functions','python_classes'});_PKG_RUN_BOOL_FLAGS=frozenset({'-q','--quiet','-v','--verbose','--frozen','--locked','--no-sync','--isolated','--no-project','--no-dev','--only-dev','--all-extras','--all-groups','--no-default-groups','--offline','--no-cache'});_PKG_RUN_VALUE_FLAGS=frozenset({'--python','-p','--group','--extra','--package'});_PYTEST_OUTPUT_PATH_FLAGS=frozenset({'--junitxml','--junit-xml','--log-file','--basetemp','--cov-report','-o',K_OVEINI});_PYTEST_OUTPUT_INI_KEYS=frozenset({'log_file','cache_dir','basetemp','junit_xml','junitxml','result_log'});_PYTEST_READONLY_INI_KEYS=frozenset({'asyncio_default_fixture_loop_scope','asyncio_mode','consider_namespace_packages','console_output_style','doctest_encoding','doctest_optionflags','empty_parameter_set_mark','faulthandler_timeout','filterwarnings','junit_duration_report','junit_family','junit_log_passing_tests','junit_logging','junit_suite_name','log_auto_indent','log_cli','log_cli_date_format','log_cli_format','log_cli_level','log_date_format','log_file_date_format','log_file_format','log_file_level','log_file_mode','log_format','log_level','markers','minversion','norecursedirs','python_classes','python_files','python_functions','pythonpath','required_plugins','testpaths','tmp_path_retention_count','tmp_path_retention_policy','truncation_limit_chars','truncation_limit_lines','usefixtures','verbosity_assertions','verbosity_test_cases','xfail_strict'});_SAFE_SET_O_OPTIONS=frozenset({'pipefail','errexit','nounset','xtrace'})
+CLASSIFIER_VERSION='v21-2026-12-25';CURSOR_DIRNAME='test-outcomes';RESOLUTION_WINDOW_S=24*3600;MAX_COMPLETED_TEST_IDS=1024;MAX_PENDING_TASKS=16;MAX_POSTS_PER_STOP=8;MAX_POST_RETRY_ATTEMPTS=5;_AGY_TEST_EDIT_TOOLS=frozenset(_AGY_EDIT_TOOLS)|{'multi_edit'};MAX_TRACKED_TURNS=32;MAX_EXCLUDED_TURNS=64;MAX_LOGGED_POST_FAILURES=64;MAX_GAP_BIND_SCAN_BYTES=64*1024*1024;GAP_SCAN_CHUNK_BYTES=512*1024;TOTAL_HELPER_BUDGET_S=2.0;COOPERATIVE_DEADLINE_S=1.65;MAX_LOCK_WAIT_S=0.35;MIN_POST_TIMEOUT_S=0.25;MAX_OUTPUT_TAIL_CHARS=16000;MAX_COMMAND_SCAN_CHARS=32768;MAX_HEREDOC_INPUT_CHARS=524288;SPILLED_HEAD_BYTES=2048;SPILLED_TAIL_BYTES=32768;HEADER_BOUND_BYTES=1024*1024;_AFFIRMATIVE_VALUES=frozenset({'1','true','yes','on'});_CODEX_GOVERNANCE_SERVERS=CODEX_GOVERNANCE_SERVER_ALIASES;_UNTRUSTED_ENV_KEYS=frozenset({'PATH','FPATH','CDPATH','PYTHONPATH','PYTHONHOME','PYTHONSTARTUP','PYTHONUSERBASE','PYTHONEXECUTABLE','PYTEST_PLUGINS','UV_PYTHON','UV_PROJECT_ENVIRONMENT','ZDOTDIR','LD_PRELOAD','LD_LIBRARY_PATH','DYLD_INSERT_LIBRARIES','DYLD_FRAMEWORK_PATH','DYLD_LIBRARY_PATH','BASH_ENV','ENV'});_ANSI_ESCAPE_RE=re.compile('\\x1b\\[[0-9;]*[A-Za-z]');_HEREDOC_DELIM_RE=re.compile('^<<(-?)[ \\t]*(?:([\'\\"])([A-Za-z0-9_.-]+)\\2|\\\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))');_SUMMARY_ITEM='\\d+[ \\t]+(?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?|rerun|subtests?[ \\t]+passed)';_SUMMARY=re.compile(f'^[ \\t]*(?:[✅❌][ \\t]+)?(?:=+[ \\t]+)?({_SUMMARY_ITEM}(?:,[ \\t]*{_SUMMARY_ITEM})*)[ \\t]+in[ \\t]+\\d+(?:\\.\\d+)?[ \\t]*s(?:[ \\t]+\\([0-9:]+\\))?(?:[ \\t]+=+)?[ \\t]*\\r?$',re.MULTILINE);_COUNT=re.compile('\\b(\\d+)[ \\t]+(passed|failed|errors?|skipped)\\b');_TEST_CACHE_HIT_RE=re.compile('(?:^|\\n)\\[test-cache\\]\\s+(?:HIT\\b|cache hit\\b)',re.IGNORECASE);_TEST_CACHE_MISS_RE=re.compile('(?:^|\\n)\\[test-cache\\]\\s+MISS\\b',re.IGNORECASE);_NO_TESTS_RAN_RE=re.compile('\\bno\\s+tests\\s+ran\\b',re.IGNORECASE);_PYTEST_FAILURE_EVIDENCE=re.compile('(?:^INTERNALERROR>|^ERROR\\s+collecting\\s+|^FAILED\\s+\\S+::|^ERROR\\s+\\S+::|Interrupted:\\s+\\d+\\s+errors?\\s+during\\s+collection|Fatal Python error:)',re.MULTILINE);_TEST_PREFILTER=re.compile('(?:\\b|-[A-Za-z]*m)py\\.?test\\b|test-cache\\.sh');_CLEAN_TARGET_RE=re.compile('^([A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\\.py(?:::[A-Za-z_][A-Za-z0-9_:]*)?)(\\[.*\\])?$');_SAFE_DIR_ARG_RE=re.compile('^[A-Za-z0-9_./-]{1,200}$');_TARGET_SCRUB_RE=re.compile('(?:^|[\\s=])[A-Za-z0-9_./-]*test[A-Za-z0-9_./-]*\\.py(?:::[^\\s;|&)]+)?');_K_SELECTOR_RE=re.compile('(?:^|\\s)-k\\s+(?:\'[^\']*\'|\\"[^\\"]*\\"|\\S+)');_WRITE_CALL=re.compile('write_(?:text|bytes)\\(|\\bopen\\(|\\.write(?:lines)?\\(|\\.(?:copy2?|copyfile|move|replace|rename)\\(');_INDUCED=re.compile('(?:^|[\\s#;])(?:simulate\\s+(?:a\\s+)?(?:fail(?:ure)?|regression|break|error)\\b|deliberately\\b|induce[sd]?\\b|expect(?:ed|ing)?[\\s_-]*(?:to\\s+|a\\s+)?fail(?:ure|s|ing|ed)?\\b|regression\\s+this\\s+test\\b)|\\bgit\\s+stash(?:\\s+(?:push|save)\\b|\\s*$|\\s+-[A-Za-z-])|\\.bak\\b',re.IGNORECASE);_TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OPERATOR_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$');_OUTCOME_TOKEN_LINE_RE=re.compile('^[ \\t]*(?:export[ \\t]+)?UNITARES_OUTCOME_TOKEN[ \\t]*=[ \\t]*(.*?)[ \\t]*$');_APPLY_PATCH_FILE_RE=re.compile('^\\*\\*\\*[ \\t]+(?:Add File|Update File|Move to):[ \\t]*(.+?)[ \\t]*\\r?$',re.MULTILINE);_PATCH_PATH_TOKEN_RE=re.compile('[a-z0-9_./\\\\-]*(?:/|\\\\|\\.py\\b)[a-z0-9_./\\\\-]*');_CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$');_PYTEST_FAILED_NODE_RE=re.compile('^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?(?:FAILED|ERROR)(?:[ \\t]+\\[gw\\d+\\])?(?:[ \\t]+collecting)?[ \\t]+([^\\s:]+\\.py)(?:::\\S+|[ \\t]*$|[ \\t]+-)|^[ \\t]*(?:\\[gw\\d+\\][ \\t]+)?([^\\s:]+\\.py)::\\S+[ \\t]+(?:FAILED|ERROR)\\b|^[ \\t]*([^\\s:]+\\.py)[ \\t]+([.sFxXEw]+)(?:[ \\t]+\\[\\s*\\d+%\\])?[ \\t]*\\r?$',re.MULTILINE);_ENV_KV_LINE_RE=re.compile('^(?:export[ \\t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \\t]*=[ \\t]*(.*)$');_AGY_HEADER_EXIT_CODE_RE=re.compile('^Command exited with code (-?\\d+)\\.[ \\t]*\\r?$',re.MULTILINE);_AGY_STEP_META_PREFIX_RE=re.compile('^(?:[ \\t\\r\\n]*(?:Created At|Completed At):[ \\t]*[^\\r\\n]*(?:\\r?\\n|$))+[ \\t\\r\\n]*');_AGY_COMPLETED_AT_RE=re.compile('^[ \\t]*Completed At:[ \\t]*(\\S+)',re.MULTILINE);_AGY_CREATED_AT_RE=re.compile('^[ \\t]*Created At:[ \\t]*(\\S+)',re.MULTILINE);_AGY_MSG_TS_RE=re.compile('\\[Message\\]\\s+timestamp=(\\S+)');_AGY_BG_TASK_RE=re.compile('^[ \\t]*Tool is running as a background task with task id:[ \\t]*([^\\s\\"\'<>]+)');_AGY_TRUNCATION_SPILL_RE=re.compile('^\\s*The tool\'s output was truncated(?: due to being too long)?\\.(?:[ \\t]+|\\r?\\n[ \\t]*)You can find the full output in a file at file://(/[^\\s\\"\'<>]+)');_AGY_AUTH_TASK_DONE_RE=re.compile('^\\[Message\\](?:\\s+timestamp=\\S+)?\\s+sender=(\\S+)(?:\\s+priority=\\S+)?\\s+content=Task id "([^"]+)" finished with result:(?:\\r?\\n|$)');_ENV_ASSIGN_TOKEN_RE=re.compile('^([A-Za-z_][A-Za-z0-9_]*)(\\+?)=(.*)$',re.DOTALL);_PYTHON_BIN_RE=re.compile('^python(?:\\d+(?:\\.\\d+)*)?$');_PY_TOKEN_SPLIT_RE=re.compile('[\\s\'\\"`()\\[\\]{},;:=<>|&]+');_SHORT_BOOL_CLUSTER_RE=re.compile('^-[qvsxl]+$');_SHORT_REPORT_CLUSTER_RE=re.compile('^-r[A-Za-z]+$');_SHORT_XDIST_CLUSTER_RE=re.compile('^-n(?:\\d+|auto)$');_PYTEST_BOOL_FLAGS=frozenset({'-q','-qq','-v','-vv','-vvv','-s','-x','-l','--quiet','--verbose',K_EXFI,'--showlocals','--lf',K_LSFA,'--ff','--failed-first','--nf','--new-first','--sw','--stepwise',K_STSK,'--strict-markers','--strict-config','--strict','--no-cov','--no-header','--no-summary','--pdb','--trace','--cache-clear','--runxfail','--disable-warnings','--doctest-modules','--cov-branch','--cov-append','--no-cov-on-fail','--no-fold-skipped','--setup-show','--forked','--quick','--full','--fresh'});_KNOWN_VALUE_PYTEST_FLAGS=frozenset({'-k','-m','-c','-o',K_OVEINI,'-p','-r','-W','-n',K_RTDR,K_CFCD,'--basetemp','--cov','--cov-config','--cov-report','--cov-fail-under','--junitxml','--junit-xml','--log-file','--log-level','--log-format','--log-cli-level','--deselect','--ignore',K_IGGL,'--tb','--maxfail','--dist','--durations','--durations-min','--import-mode','--capture','--color','--code-highlight','--verbosity','--asyncio-mode','--timeout','--timeout-method','--reruns','--numprocesses'});_SELECTION_VALUE_FLAGS=frozenset({'-k','-m','-c','-o','-p','-W','-n','--numprocesses','--dist',K_OVEINI,'--import-mode',K_RTDR,K_CFCD,'--basetemp','--cov','--cov-config','--cov-fail-under','--asyncio-mode','--deselect','--ignore',K_IGGL,'--maxfail','--timeout','--timeout-method','--reruns'});_SELECTION_BOOL_FLAGS=frozenset({'-x',K_EXFI,'--lf',K_LSFA,'--ff','--failed-first','--nf','--new-first','--sw','--stepwise',K_STSK,'--strict-markers','--strict-config','--strict','--doctest-modules','--forked','--runxfail','--quick','--full','--fresh'});_COLLECTION_FILTER_VALUE_FLAGS=frozenset({'-k','-m','--deselect','--ignore',K_IGGL,'-c',K_RTDR,K_CFCD});_COLLECTION_FILTER_BOOL_FLAGS=frozenset({'--lf',K_LSFA,'--sw','--stepwise',K_STSK,'--quick'});_FILE_SUBSET_VALUE_FLAGS=frozenset({'-k','-m','--deselect'});_FILE_SUBSET_BOOL_FLAGS=frozenset({'--lf',K_LSFA,'--sw','--stepwise',K_STSK});_COLLECTION_INI_KEYS=frozenset({'addopts','testpaths','norecursedirs','python_files','python_functions','python_classes'});_PKG_RUN_BOOL_FLAGS=frozenset({'-q','--quiet','-v','--verbose','--frozen','--locked','--no-sync','--isolated','--no-project','--no-dev','--only-dev','--all-extras','--all-groups','--no-default-groups','--offline','--no-cache'});_PKG_RUN_VALUE_FLAGS=frozenset({'--python','-p','--group','--extra','--package'});_PYTEST_OUTPUT_PATH_FLAGS=frozenset({'--junitxml','--junit-xml','--log-file','--basetemp','--cov-report','-o',K_OVEINI});_PYTEST_OUTPUT_INI_KEYS=frozenset({'log_file','cache_dir','basetemp','junit_xml','junitxml','result_log'});_PYTEST_READONLY_INI_KEYS=frozenset({'asyncio_default_fixture_loop_scope','asyncio_mode','consider_namespace_packages','console_output_style','doctest_encoding','doctest_optionflags','empty_parameter_set_mark','faulthandler_timeout','filterwarnings','junit_duration_report','junit_family','junit_log_passing_tests','junit_logging','junit_suite_name','log_auto_indent','log_cli','log_cli_date_format','log_cli_format','log_cli_level','log_date_format','log_file_date_format','log_file_format','log_file_level','log_file_mode','log_format','log_level','markers','minversion','norecursedirs','python_classes','python_files','python_functions','pythonpath','required_plugins','testpaths','tmp_path_retention_count','tmp_path_retention_policy','truncation_limit_chars','truncation_limit_lines','usefixtures','verbosity_assertions','verbosity_test_cases','xfail_strict'});_SAFE_SET_O_OPTIONS=frozenset({'pipefail','errexit','nounset','xtrace'})
 def _is_safe_shell_set_args(rest):
  if not rest:return False
  idx=0;n=len(rest)
@@ -87,28 +95,28 @@ def enabled(host:str)->bool:return host in{'codex','agy'}and _outcome_mode()!='o
 def _analysis_dir(home):
  configured=os.environ.get('UNITARES_ANALYSIS_DIR')
  if configured:return Path(configured).expanduser().resolve()
- return home/'.unitares'/'analysis'
-def cursor_path(home:Path,slot:str,host:str)->Path:configured=os.environ.get('UNITARES_TEST_OUTCOMES_DIR');root=Path(configured).expanduser().resolve()if configured else home/'.unitares'/CURSOR_DIRNAME;return root/f"cursor-{_slot_hash(f'{host}:{slot}')}.json"
+ return home/K_UNIT/'analysis'
+def cursor_path(home:Path,slot:str,host:str)->Path:configured=os.environ.get('UNITARES_TEST_OUTCOMES_DIR');root=Path(configured).expanduser().resolve()if configured else home/K_UNIT/CURSOR_DIRNAME;return root/f"cursor-{_slot_hash(f'{host}:{slot}')}.json"
 def _derive_codex_fallback_slot(payload):
  for field in(K_THRID,K_COID,'transcript_path'):
   raw_val=payload.get(field)
-  if isinstance(raw_val,str)and raw_val.strip():clean_val=raw_val.strip();return(f'codex-{field}-{_sha_hex(clean_val, 16)}',clean_val if field in(K_THRID,K_COID)else None)
+  if _is_str(raw_val)and raw_val.strip():clean_val=raw_val.strip();return(f'codex-{field}-{_sha_hex(clean_val, 16)}',clean_val if field in(K_THRID,K_COID)else None)
  return('',None)
 def _resolve_codex_payload_slot_and_thread(payload,slot):
  if _has_conflicting_agy_slot_ids(payload):return(False,'',None)
- raw_sid=payload.get(K_SESSID);sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else''
+ raw_sid=payload.get(K_SESSID);sid=raw_sid.strip()if _is_str(raw_sid)and raw_sid.strip()else''
  if sid:
   sid_slot=slot_key_for_vendor_id(sid,sanitize=False)
   if not sid_slot or(sid_slot!=slot and _slot_filename(sid_slot)!=_slot_filename(slot)):return(False,'',None)
   return(True,sid,sid)
  raw_cid=payload.get(K_CONVID)
- if isinstance(raw_cid,str)and raw_cid.strip():return(False,'',None)
+ if _is_str(raw_cid)and raw_cid.strip():return(False,'',None)
  (derived_slot,expected_tid)=_derive_codex_fallback_slot(payload)
  if not derived_slot or derived_slot!=slot:return(False,'',None)
  return(True,'',expected_tid)
 def _effective_cursor_slot(payload,slot,host):
  if host=='agy':
-  if not isinstance(payload,Mapping):return None
+  if not _is_map(payload):return None
   return _resolve_agy_raw_session_id_for_slot(payload,slot)
  return slot
 def _trusted_codex_session_roots(home=None):
@@ -150,8 +158,8 @@ def _open_trusted_codex_jsonl_fd(path,*,home=None):
  if not _dir_is_safe_owned(matched_root.parent):return None
  return _open_regular_transcript_fd(str(real_tp),check_write_bits=True)
 def _normalize_host_cwd(raw_cwd):
- if raw_cwd is None or(isinstance(raw_cwd,str)and(not raw_cwd.strip())):return(None,False)
- if not isinstance(raw_cwd,str):return(None,True)
+ if raw_cwd is None or(_is_str(raw_cwd)and(not raw_cwd.strip())):return(None,False)
+ if not _is_str(raw_cwd):return(None,True)
  val=raw_cwd.strip()
  if val.startswith('file://'):
   parts=urllib.parse.urlsplit(val)
@@ -167,7 +175,7 @@ def _parse_entry_timestamp(raw):
   val=float(raw)
   if not math.isfinite(val):return None
   return val/1000.0 if val>1000000000000.0 else val
- if isinstance(raw,str)and raw.strip():
+ if _is_str(raw)and raw.strip():
   text=raw.strip()
   try:
    fval=float(text)
@@ -187,7 +195,7 @@ def _extract_agy_header_pattern_timestamp(content,pattern):
  match=pattern.search(prefix_match.group(0))
  if match:return _parse_entry_timestamp(match.group(1).rstrip('.,;)'))
  return None
-def _extract_agy_step_start_and_end_ts(entry,content):created_ts=_parse_entry_timestamp(entry.get(K_CRAT))or _extract_agy_header_pattern_timestamp(content,_AGY_CREATED_AT_RE);completed_ts=_parse_entry_timestamp(entry.get('completed_at')or entry.get(K_TS))or _extract_agy_header_pattern_timestamp(content,_AGY_COMPLETED_AT_RE);end_ts=completed_ts if completed_ts is not None else created_ts;return(created_ts,end_ts)
+def _extract_agy_step_start_and_end_ts(entry,content):created_ts=_parse_entry_timestamp(entry.get(K_CRAT))or _extract_agy_header_pattern_timestamp(content,_AGY_CREATED_AT_RE);completed_ts=_parse_entry_timestamp(entry.get(K_CMAT)or entry.get(K_TS))or _extract_agy_header_pattern_timestamp(content,_AGY_COMPLETED_AT_RE);end_ts=completed_ts if completed_ts is not None else created_ts;return(created_ts,end_ts)
 def _extract_agy_sysmsg_timestamp(content):
  if not content:return None
  inner=_unwrap_agy_system_message_strict(content)
@@ -215,21 +223,21 @@ def _read_private_file_text(path,*,max_bytes=65536):
   except OSError:pass
  return raw.decode(K_UT8,errors='replace')
 def _read_slot_home_dict(home,slot):
- raw=_read_private_file_text(home/'.unitares'/_slot_filename(slot))
+ raw=_read_private_file_text(home/K_UNIT/_slot_filename(slot))
  if not raw:return None
  try:
   data=json.loads(raw)
  except ValueError:return None
- return data if isinstance(data,dict)else None
+ return data if _is_dict(data)else None
 def _slot_home_binding_metadata(*,home,slot,agent_uuid,client_session_id,expected_raw_session_id='',host=''):
  if not slot or not agent_uuid or(not client_session_id):return(False,None,'',0)
- home_cand=home/'.unitares'/_slot_filename(slot)
+ home_cand=home/K_UNIT/_slot_filename(slot)
  if not home_session_mirror_is_valid(home_cand):return(False,None,'',0)
  cache_gen=read_cache_generation_unlocked(home_cand);data=_read_slot_home_dict(home,slot)
  if data is None:return(False,None,'',cache_gen)
- data_slot=str(data.get('slot')or'').strip()
+ data_slot=_get_str(data,'slot')
  if not data_slot or(data_slot!=slot and _slot_filename(data_slot)!=_slot_filename(slot))or data.get(K_SVER)!=2 or(data.get('prior_process')is True):return(False,None,'',cache_gen)
- cached_hsid=str(data.get('host_session_id')or'').strip();canon_exp_sid=canonical_vendor_owner_id(expected_raw_session_id)if expected_raw_session_id else'';exp_slot_key=slot_key_for_vendor_id(expected_raw_session_id,sanitize=False)if expected_raw_session_id else''
+ cached_hsid=_get_str(data,'host_session_id');canon_exp_sid=canonical_vendor_owner_id(expected_raw_session_id)if expected_raw_session_id else'';exp_slot_key=slot_key_for_vendor_id(expected_raw_session_id,sanitize=False)if expected_raw_session_id else''
  if cached_hsid:
   if canon_exp_sid:
    if cached_hsid!=canon_exp_sid:return(False,None,'',cache_gen)
@@ -238,7 +246,7 @@ def _slot_home_binding_metadata(*,home,slot,agent_uuid,client_session_id,expecte
   if not exp_slot_key or data_slot!=exp_slot_key or(('_'in data_slot or len(data_slot)>=64)and not _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot)):return(False,None,'',cache_gen)
  elif not _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot):return(False,None,'',cache_gen)
  if str(data.get('uuid')or'')!=agent_uuid or str(data.get(K_CSID)or'')!=client_session_id:return(False,None,'',cache_gen)
- raw_bound_at=data.get('bound_at');bind_tag=str(raw_bound_at).strip()if isinstance(raw_bound_at,(str,int,float))and(not isinstance(raw_bound_at,bool))else''
+ raw_bound_at=data.get('bound_at');bind_tag=str(raw_bound_at).strip()if isinstance(raw_bound_at,(str,int,float))and(not _is_bool(raw_bound_at))else''
  if'bound_at'in data and raw_bound_at not in(None,''):
   parsed_bind=_parse_entry_timestamp(raw_bound_at)
   if parsed_bind is None:return(False,None,'',cache_gen)
@@ -247,7 +255,7 @@ def _slot_home_binding_metadata(*,home,slot,agent_uuid,client_session_id,expecte
 def _slot_home_refusal_cutoff(home,slot):
  data=_read_slot_home_dict(home,slot)
  if data is None:return(None,False)
- is_auto=str(data.get('onboard_origin')or'').strip()in{'harness_backstop','orchestrated_resume'};raw_ts=data.get('bound_at')or data.get('cache_bound_at');return(_parse_entry_timestamp(raw_ts)if raw_ts not in(None,'')else None,is_auto)
+ is_auto=_get_str(data,'onboard_origin')in{'harness_backstop','orchestrated_resume'};raw_ts=data.get('bound_at')or data.get('cache_bound_at');return(_parse_entry_timestamp(raw_ts)if raw_ts not in(None,'')else None,is_auto)
 def _is_unrestored_backstop_binding(home,slot):data=_read_slot_home_dict(home,slot);return data is not None and str(data.get('onboard_origin')or'')=='harness_backstop'and(data.get('bound_at')in(None,''))
 def _parse_single_token_value(raw_val):
  val=raw_val.strip()
@@ -293,7 +301,7 @@ def resolve_operator_token_with_source(home:Path|None=None)->tuple[str,str]:
    if s_val:sec_files=[Path(s_val).expanduser()]
    break
  else:
-  for p_cand in(xdg_root/'unitares'/K_SEEN,xdg_root/'cirwel'/K_SEEN,default_cfg/'unitares'/K_SEEN,default_cfg/'cirwel'/K_SEEN,resolved_home/'.unitares'/K_SEEN):
+  for p_cand in(xdg_root/'unitares'/K_SEEN,xdg_root/'cirwel'/K_SEEN,default_cfg/'unitares'/K_SEEN,default_cfg/'cirwel'/K_SEEN,resolved_home/K_UNIT/K_SEEN):
    if p_cand not in sec_files:sec_files.append(p_cand)
  for(kind_lbl,env_k,file_k,pat)in(('outcome','UNITARES_OUTCOME_TOKEN','UNITARES_OUTCOME_TOKEN_FILE',_OUTCOME_TOKEN_LINE_RE),('operator','UNITARES_OPERATOR_TOKEN','UNITARES_OPERATOR_TOKEN_FILE',_TOKEN_LINE_RE)):
   if env_k in os.environ:tok=(os.environ.get(env_k)or'').strip();return(tok,kind_lbl if tok else'')
@@ -324,9 +332,9 @@ def _extract_py_written_paths(code):
  var_paths={};fh_paths={}
  def _eval_p(n):
   if n is None:return[]
-  if isinstance(n,ast.Constant)and isinstance(n.value,str):return[n.value]
+  if isinstance(n,ast.Constant)and _is_str(n.value):return[n.value]
   if isinstance(n,ast.Name):return list(var_paths.get(n.id,()))
-  if isinstance(n,ast.JoinedStr):return['$'+''.join((v.value if isinstance(v,ast.Constant)and isinstance(v.value,str)else'*'for v in n.values))]
+  if isinstance(n,ast.JoinedStr):return['$'+''.join((v.value if isinstance(v,ast.Constant)and _is_str(v.value)else'*'for v in n.values))]
   if isinstance(n,ast.BinOp)and isinstance(n.op,ast.Div):ls=_eval_p(n.left);rs=_eval_p(n.right);return[f"{lp.rstrip('/')}/{rp.lstrip('/')}" for lp in ls for rp in rs][:8]if ls and rs else['$*']
   if isinstance(n,ast.Call):
    fn_nm=n.func.id if isinstance(n.func,ast.Name)else(n.func.attr if isinstance(n.func,ast.Attribute)else'')
@@ -338,17 +346,53 @@ def _extract_py_written_paths(code):
      return acc
     return['$*']
   return[]
- def _is_w_mode(m_node):return not(isinstance(m_node,ast.Constant)and isinstance(m_node.value,str))or any((c in m_node.value for c in'wax+'))
+ def _is_w_mode(m_node):return not(isinstance(m_node,ast.Constant)and _is_str(m_node.value))or any((c in m_node.value for c in'wax+'))
  def _open_w_paths(call_n):
   fn=call_n.func;is_direct_open=(isinstance(fn,ast.Name)and fn.id=='open')or(isinstance(fn,ast.Attribute)and fn.attr=='open'and isinstance(fn.value,ast.Name)and fn.value.id=='io')
   if is_direct_open and call_n.args:m_arg=call_n.args[1]if len(call_n.args)>=2 else next((kw.value for kw in call_n.keywords if kw.arg=='mode'),None);return _eval_p(call_n.args[0])if m_arg is not None and _is_w_mode(m_arg)else[]
   if isinstance(fn,ast.Attribute)and fn.attr=='open':m_arg=call_n.args[0]if call_n.args else next((kw.value for kw in call_n.keywords if kw.arg=='mode'),None);return _eval_p(fn.value)if m_arg is not None and _is_w_mode(m_arg)else[]
   return[]
- out_p=[]
+ out_p=[];fn_defs={};walked_fns=set()
+ def _static_py_bool(tn):
+  if isinstance(tn,ast.Constant):return bool(tn.value)
+  if isinstance(tn,(ast.Tuple,ast.List,ast.Set))and not tn.elts:return False
+  if isinstance(tn,ast.Dict)and not tn.keys:return False
+  if isinstance(tn,ast.UnaryOp)and isinstance(tn.op,ast.Not):sb=_static_py_bool(tn.operand);return(not sb)if sb is not None else None
+  if isinstance(tn,ast.BoolOp):
+   vals=[_static_py_bool(v)for v in tn.values]
+   if isinstance(tn.op,ast.And):return False if False in vals else(True if all((v is True for v in vals))else None)
+   return True if True in vals else(False if all((v is False for v in vals))else None)
+  if isinstance(tn,ast.Compare)and len(tn.ops)==1 and len(tn.comparators)==1:
+   lv=('__main__'if isinstance(tn.left,ast.Name)and tn.left.id=='__name__'else tn.left.value)if(isinstance(tn.left,ast.Constant)or(isinstance(tn.left,ast.Name)and tn.left.id=='__name__'))else Ellipsis;rv=('__main__'if isinstance(tn.comparators[0],ast.Name)and tn.comparators[0].id=='__name__'else tn.comparators[0].value)if(isinstance(tn.comparators[0],ast.Constant)or(isinstance(tn.comparators[0],ast.Name)and tn.comparators[0].id=='__name__'))else Ellipsis
+   if lv is not Ellipsis and rv is not Ellipsis:
+    if isinstance(tn.ops[0],(ast.Eq,ast.Is)):return lv==rv
+    if isinstance(tn.ops[0],(ast.NotEq,ast.IsNot)):return lv!=rv
+  return None
+ def _invoke_fn_def(fdef):
+  nonlocal var_paths,fh_paths;vp_s,fp_s=dict(var_paths),dict(fh_paths)
+  if isinstance(fdef,ast.Lambda):_scan_expr(fdef.body)
+  else:_walk_stmts(fdef.body)
+  var_paths,fh_paths=vp_s,fp_s
  def _scan_expr(en):
   if en is None:return
+  if isinstance(en,ast.Lambda):
+   for d_arg in(*en.args.defaults,*(d for d in en.args.kw_defaults if d is not None)):_scan_expr(d_arg)
+   return
+  if isinstance(en,ast.IfExp):
+   _scan_expr(en.test);tb=_static_py_bool(en.test)
+   if tb is not False:_scan_expr(en.body)
+   if tb is not True:_scan_expr(en.orelse)
+   return
+  if isinstance(en,ast.BoolOp):
+   is_and=isinstance(en.op,ast.And)
+   for bv in en.values:
+    _scan_expr(bv);sb=_static_py_bool(bv)
+    if(is_and and sb is False)or((not is_and)and sb is True):break
+   return
   for ch_n in ast.iter_child_nodes(en):_scan_expr(ch_n)
   if isinstance(en,ast.Call):
+   if isinstance(en.func,ast.Lambda):_invoke_fn_def(en.func)
+   elif isinstance(en.func,ast.Name)and en.func.id in fn_defs and en.func.id not in walked_fns:walked_fns.add(en.func.id);_invoke_fn_def(fn_defs[en.func.id])
    op_w=_open_w_paths(en)
    if op_w:out_p.extend(op_w);return
    fn=en.func
@@ -371,11 +415,16 @@ def _extract_py_written_paths(code):
     _scan_expr(st.value)
     if len(st.targets)==1 and isinstance(st.targets[0],ast.Name):
      v_nm=st.targets[0].id;op_w=_open_w_paths(st.value)if isinstance(st.value,ast.Call)else[]
+     if isinstance(st.value,ast.Lambda):fn_defs[v_nm]=st.value
+     else:fn_defs.pop(v_nm,None)
      if op_w:fh_paths[v_nm]=op_w;var_paths.pop(v_nm,None)
      else:fh_paths.pop(v_nm,None);var_paths[v_nm]=_eval_p(st.value)or['$*']
    elif isinstance(st,ast.AnnAssign)and st.value is not None:
     _scan_expr(st.value)
-    if isinstance(st.target,ast.Name):fh_paths.pop(st.target.id,None);var_paths[st.target.id]=_eval_p(st.value)or['$*']
+    if isinstance(st.target,ast.Name):
+     if isinstance(st.value,ast.Lambda):fn_defs[st.target.id]=st.value
+     else:fn_defs.pop(st.target.id,None)
+     fh_paths.pop(st.target.id,None);var_paths[st.target.id]=_eval_p(st.value)or['$*']
    elif isinstance(st,(ast.With,ast.AsyncWith)):
     for wi in st.items:
      _scan_expr(wi.context_expr)
@@ -384,15 +433,35 @@ def _extract_py_written_paths(code):
       if op_w:fh_paths[wi.optional_vars.id]=op_w
     _walk_stmts(st.body)
    elif isinstance(st,ast.If):
-    _scan_expr(st.test);vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);vp1,fp1=var_paths,fh_paths;var_paths,fh_paths=dict(vp0),dict(fp0);_walk_stmts(st.orelse)
-    for k in set(vp1)|set(var_paths):var_paths[k]=list(dict.fromkeys((*(vp1.get(k)or()),*(var_paths.get(k)or()))))[:8]
-    for k in set(fp1)|set(fh_paths):fh_paths[k]=list(dict.fromkeys((*(fp1.get(k)or()),*(fh_paths.get(k)or()))))[:8]
-   elif isinstance(st,(ast.For,ast.AsyncFor,ast.While)):_scan_expr(getattr(st,'iter',None)or getattr(st,'test',None));_walk_stmts(st.body);_walk_stmts(st.orelse)
+    _scan_expr(st.test);tb_if=_static_py_bool(st.test)
+    if tb_if is True:_walk_stmts(st.body)
+    elif tb_if is False:_walk_stmts(st.orelse)
+    else:
+     vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);vp1,fp1=var_paths,fh_paths;var_paths,fh_paths=dict(vp0),dict(fp0);_walk_stmts(st.orelse)
+     for k in set(vp1)|set(var_paths):var_paths[k]=list(dict.fromkeys((*(vp1.get(k)or()),*(var_paths.get(k)or()))))[:8]
+     for k in set(fp1)|set(fh_paths):fh_paths[k]=list(dict.fromkeys((*(fp1.get(k)or()),*(fh_paths.get(k)or()))))[:8]
+   elif isinstance(st,ast.While):
+    _scan_expr(st.test)
+    if _static_py_bool(st.test)is not False:_walk_stmts(st.body)
+    _walk_stmts(st.orelse)
+   elif isinstance(st,(ast.For,ast.AsyncFor)):
+    _scan_expr(st.iter)
+    if not(isinstance(st.iter,(ast.Tuple,ast.List,ast.Set))and not st.iter.elts):_walk_stmts(st.body)
+    _walk_stmts(st.orelse)
    elif isinstance(st,ast.Try):
     _walk_stmts(st.body)
     for h in st.handlers:_walk_stmts(h.body)
     _walk_stmts(st.orelse);_walk_stmts(st.finalbody)
-   elif isinstance(st,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);var_paths,fh_paths=vp0,fp0
+   elif isinstance(st,(ast.FunctionDef,ast.AsyncFunctionDef)):
+    for dec in st.decorator_list:_scan_expr(dec)
+    for d_arg in(*st.args.defaults,*(d for d in st.args.kw_defaults if d is not None)):_scan_expr(d_arg)
+    if st.decorator_list:_invoke_fn_def(st)
+    else:fn_defs[st.name]=st
+   elif isinstance(st,ast.ClassDef):
+    for dec in st.decorator_list:_scan_expr(dec)
+    for b_ex in st.bases:_scan_expr(b_ex)
+    for kw_c in st.keywords:_scan_expr(kw_c.value)
+    vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);var_paths,fh_paths=vp0,fp0
    else:_scan_expr(st)
  _walk_stmts(tree.body);return out_p
 def _scan_line_for_unquoted_heredoc(line,*,in_single=False,in_double=False):
@@ -542,7 +611,7 @@ def _looks_like_test_path(path):
  if not cleaned.endswith('.py')or cleaned.startswith('/dev/'):return False
  base=cleaned.rsplit('/',1)[-1].lower();return base.startswith('test_')or base.endswith('_test.py')or base=='conftest.py'or('/tests/'in cleaned)or cleaned.startswith('tests/')
 def _edited_test_token(raw_path,base_cwd):
- if not isinstance(raw_path,str):return None
+ if not _is_str(raw_path):return None
  cleaned=_strip_dot_slash(raw_path)
  if not cleaned or not _looks_like_test_path(cleaned):return None
  full_p=_norm_cwd_path(cleaned,base_cwd);f_sha=_sha_hex(full_p,24);ancs=[_sha_hex(os.path.basename(full_p),12)];cur_d=os.path.dirname(full_p)
@@ -556,16 +625,16 @@ def _edited_test_token(raw_path,base_cwd):
  return f"{f_sha}:{','.join(ancs)}"
 def _extract_apply_patch_test_tokens(raw_args,base_cwd):
  patch_txt=''
- if isinstance(raw_args,str):
+ if _is_str(raw_args):
   s_arg=raw_args.strip()
   if s_arg.startswith('{'):
    try:
     dec_arg=json.loads(s_arg)
    except ValueError:dec_arg=None
-   if isinstance(dec_arg,Mapping):patch_txt=str(dec_arg.get(K_CMD)or dec_arg.get('patch')or dec_arg.get('input')or'')
+   if _is_map(dec_arg):patch_txt=str(dec_arg.get(K_CMD)or dec_arg.get('patch')or dec_arg.get('input')or'')
    else:patch_txt=raw_args
   else:patch_txt=raw_args
- elif isinstance(raw_args,Mapping):patch_txt=str(raw_args.get(K_CMD)or raw_args.get('patch')or raw_args.get('input')or'')
+ elif _is_map(raw_args):patch_txt=str(raw_args.get(K_CMD)or raw_args.get('patch')or raw_args.get('input')or'')
  if not patch_txt or'*** 'not in patch_txt:return[]
  out_toks=[]
  for m_ap in _APPLY_PATCH_FILE_RE.finditer(patch_txt[:MAX_HEREDOC_INPUT_CHARS]):
@@ -584,38 +653,38 @@ def _codex_apply_patch_text_succeeded(txt):
  first_line_lower=lines[0].lower()
  if first_line_lower=='success'or first_line_lower.startswith(('success.','success:','updated the following files')):return True
  lowered='\n'.join(lines).lower()
- if first_line_lower.startswith(('error','fail','fatal','denied','refused','declined','aborted','rejected','cancelled','canceled')):return False
+ if first_line_lower.startswith((K_ERR,'fail','fatal','denied','refused','declined','aborted','rejected','cancelled','canceled')):return False
  scrubbed=_PATCH_PATH_TOKEN_RE.sub(' ',lowered);bad_markers=('verification failed','patch failed','failed to','error:','rejected','permission denied','no such file','invalid patch','corrupt patch','cannot ','traceback (most recent call last)','aborted','declined')
  if any((marker in scrubbed for marker in bad_markers)):return False
  return True
 def _codex_apply_patch_output_succeeded(raw_ap_out):
- if raw_ap_out is None or isinstance(raw_ap_out,bool):return False
+ if raw_ap_out is None or _is_bool(raw_ap_out):return False
  obj=raw_ap_out
- if isinstance(raw_ap_out,str):
+ if _is_str(raw_ap_out):
   s_trim=raw_ap_out.strip()
   if not s_trim:return False
   if s_trim.startswith('{')and s_trim.endswith('}'):
    try:
     obj=json.loads(s_trim)
    except ValueError:return False
- if isinstance(obj,Mapping):
+ if _is_map(obj):
   if obj.get('isError')is True or obj.get('is_error')is True or obj.get('success')is False:return False
-  if obj.get('error')not in(None,'',False):return False
+  if obj.get(K_ERR)not in(None,'',False):return False
   st_v=obj.get(K_STAT)
-  if isinstance(st_v,str)and st_v.strip().lower()in('failed','error','declined','cancelled','canceled','aborted'):return False
+  if _is_str(st_v)and st_v.strip().lower()in(K_FAIL,K_ERR,'declined','cancelled','canceled','aborted'):return False
   meta_v=obj.get('metadata')
-  for src_d in(obj,meta_v if isinstance(meta_v,Mapping)else{}):
+  for src_d in(obj,meta_v if _is_map(meta_v)else{}):
    for ck in(K_EXCO,'returncode','exitCode','code'):
     cv=src_d.get(ck)
     if cv is not None:
-     if isinstance(cv,bool)or not((isinstance(cv,int)and cv==0)or(isinstance(cv,str)and cv.strip().lstrip('+-').isdigit()and int(cv.strip())==0)):return False
-  inner_out=obj.get('output')if obj.get('output')is not None else obj.get(K_CNT)
-  if isinstance(inner_out,str):return _codex_apply_patch_text_succeeded(inner_out)
-  if isinstance(inner_out,list):
-   if any((isinstance(it,Mapping)and(it.get('isError')is True or it.get('is_error')is True)for it in inner_out)):return False
-   txts=[str(it.get('text')or'')for it in inner_out if isinstance(it,Mapping)];return _codex_apply_patch_text_succeeded('\n'.join(txts))if txts else bool(obj.get('success')is True)
-  return bool(obj.get('success')is True or(isinstance(meta_v,Mapping)and meta_v.get(K_EXCO)==0))
- if isinstance(obj,str):return _codex_apply_patch_text_succeeded(obj)
+     if _is_bool(cv)or not((_is_int(cv)and cv==0)or(_is_str(cv)and cv.strip().lstrip('+-').isdigit()and int(cv.strip())==0)):return False
+  inner_out=obj.get(K_OUT)if obj.get(K_OUT)is not None else obj.get(K_CNT)
+  if _is_str(inner_out):return _codex_apply_patch_text_succeeded(inner_out)
+  if _is_list(inner_out):
+   if any((_is_map(it)and(it.get('isError')is True or it.get('is_error')is True)for it in inner_out)):return False
+   txts=[str(it.get('text')or'')for it in inner_out if _is_map(it)];return _codex_apply_patch_text_succeeded('\n'.join(txts))if txts else bool(obj.get('success')is True)
+  return bool(obj.get('success')is True or(_is_map(meta_v)and meta_v.get(K_EXCO)==0))
+ if _is_str(obj):return _codex_apply_patch_text_succeeded(obj)
  return False
 def _is_file_excluded_by_pytest_ignores(raw_file,eff_cwd,ignores,ignore_globs):
  tf=_strip_dot_slash(raw_file.split('::',1)[0])
@@ -627,20 +696,20 @@ def _is_file_excluded_by_pytest_ignores(raw_file,eff_cwd,ignores,ignore_globs):
   norm_ig=_norm_cwd_path(ig_c,eff_cwd)
   if norm_f==norm_ig or norm_f.startswith(norm_ig.rstrip('/')+'/')or(not eff_cwd and not ig_c.startswith('/')and base_f==os.path.basename(norm_ig)):return True
  for pat in ignore_globs:
-  pat_c=str(pat or'').strip().strip('\'"')
+  pat_c=_clean_str(pat).strip('\'"')
   if pat_c and(fnmatch.fnmatch(base_f,pat_c)or fnmatch.fnmatch(norm_f,pat_c)or fnmatch.fnmatch(tf,pat_c)):return True
  return False
 def _build_test_match_shas(raw_files,raw_dirs,has_extra_pos,eff_cwd,*,ignores=None,ignore_globs=None,collection_filtered=False):
  has_pos=bool(raw_files or raw_dirs or has_extra_pos);ig_list=list(ignores or[]);igl_list=list(ignore_globs or[]);f_shas=set();b_shas=set();d_shas=set()
  for rf in raw_files:
-  if not isinstance(rf,str)or not rf or((ig_list or igl_list)and _is_file_excluded_by_pytest_ignores(rf,eff_cwd,ig_list,igl_list)):continue
+  if not _is_str(rf)or not rf or((ig_list or igl_list)and _is_file_excluded_by_pytest_ignores(rf,eff_cwd,ig_list,igl_list)):continue
   tf=_strip_dot_slash(rf.split('::',1)[0])
   if not tf:continue
   full_f=_norm_cwd_path(tf,eff_cwd);f_shas.add(_sha_hex(full_f,24))
   if not eff_cwd and not tf.startswith('/'):b_shas.add(_sha_hex(os.path.basename(full_f),12))
  if not collection_filtered:
   for rd in raw_dirs:
-   if not isinstance(rd,str)or not rd:continue
+   if not _is_str(rd)or not rd:continue
    td=_strip_dot_slash(rd)
    if td in('','.'):
     if eff_cwd:d_shas.add(_sha_hex(os.path.normpath(eff_cwd),12))
@@ -648,10 +717,10 @@ def _build_test_match_shas(raw_files,raw_dirs,has_extra_pos,eff_cwd,*,ignores=No
   if not has_pos and eff_cwd:d_shas.add(_sha_hex(os.path.normpath(eff_cwd),12))
  return(sorted(f_shas)[:32],sorted(b_shas)[:32],sorted(d_shas)[:32],has_pos)
 def _extract_failed_test_shas_from_output(output,effective_cwd,*,rootdir=None,explicit_targets=None,known_dirty_file_shas=None):
- if not isinstance(output,str)or not output.strip():return(set(),set())
+ if not _is_str(output)or not output.strip():return(set(),set())
  clean_text=_ANSI_ESCAPE_RE.sub('',output[:65536]);observed_file_shas=set();observed_base_shas=set();clean_explicit=[];explicit_abs_shas=set()
  for raw_t in(explicit_targets or[]):
-  if isinstance(raw_t,str)and raw_t.strip():
+  if _is_str(raw_t)and raw_t.strip():
    rel_t=_strip_dot_slash(raw_t.split('::',1)[0])
    if rel_t:clean_explicit.append(rel_t);explicit_abs_shas.add(_sha_hex(_norm_cwd_path(rel_t,effective_cwd),24))
  rel_rootdir=''
@@ -698,13 +767,13 @@ def _consume_matching_dirty_tests(dirty_tokens,cmd_meta,cmd_cwd,*,outcome_emit=N
      if key_rm not in dirty_tokens:edit_ts_map.pop(key_rm,None)
    return consumed_ok
  if outcome_emit==K_TESPAS and cmd_meta.get(K_FSFILT):return False
- effective_cwd=str(cmd_meta.get(K_EFFCWD)or '').strip()or cmd_cwd;raw_rootdir=str(cmd_meta.get(K_ROOT)or '').strip();resolved_rootdir=os.path.normpath(raw_rootdir if raw_rootdir.startswith('/')else f'{effective_cwd}/{raw_rootdir}')if(raw_rootdir and(raw_rootdir.startswith('/')or effective_cwd))else None
+ effective_cwd=_get_str(cmd_meta,K_EFFCWD)or cmd_cwd;raw_rootdir=_get_str(cmd_meta,K_ROOT);resolved_rootdir=os.path.normpath(raw_rootdir if raw_rootdir.startswith('/')else f'{effective_cwd}/{raw_rootdir}')if(raw_rootdir and(raw_rootdir.startswith('/')or effective_cwd))else None
  if outcome_emit==K_TESFAI:
-  has_overflow_hdr=isinstance(output,str)and K_OVF in output;pre_dirty_f_shas={tok.split(':',1)[0]for tok in dirty_tokens if isinstance(tok,str)and':'in tok};(observed_file_shas,observed_base_shas)=_extract_failed_test_shas_from_output(output,effective_cwd,rootdir=resolved_rootdir,explicit_targets=cmd_meta.get(K_TGTS),known_dirty_file_shas=pre_dirty_f_shas)
+  has_overflow_hdr=_is_str(output)and K_OVF in output;pre_dirty_f_shas={tok.split(':',1)[0]for tok in dirty_tokens if _is_str(tok)and':'in tok};(observed_file_shas,observed_base_shas)=_extract_failed_test_shas_from_output(output,effective_cwd,rootdir=resolved_rootdir,explicit_targets=cmd_meta.get(K_TGTS),known_dirty_file_shas=pre_dirty_f_shas)
   if has_overflow_hdr or observed_file_shas or observed_base_shas:
    dirty_file_shas=set();dirty_base_shas=set();remaining_tokens=[];matched_observed=False
    for tok in dirty_tokens:
-    if not isinstance(tok,str)or':'not in tok:continue
+    if not _is_str(tok)or':'not in tok:continue
     (file_sha,ancestor_part)=tok.split(':',1);ancestor_shas=ancestor_part.split(',')if ancestor_part else[];dirty_file_shas.add(file_sha)
     if ancestor_shas:dirty_base_shas.add(ancestor_shas[0])
     if(observed_file_shas and file_sha in observed_file_shas)or(observed_base_shas and ancestor_shas and ancestor_shas[0]in observed_base_shas):matched_observed=True
@@ -716,13 +785,13 @@ def _consume_matching_dirty_tests(dirty_tokens,cmd_meta,cmd_cwd,*,outcome_emit=N
       if key_rm not in dirty_tokens:edit_ts_map.pop(key_rm,None)
    if has_overflow_hdr:return False
    all_failures_dirty=bool(matched_observed and(observed_file_shas<=dirty_file_shas if not observed_base_shas else(observed_file_shas<=dirty_file_shas or observed_base_shas<=dirty_base_shas)));return all_failures_dirty
- if K_HPFILT in cmd_meta:cand_f_shas={str(x)for x in(cmd_meta.get('match_file_shas')or[])if isinstance(x,str)and x};cand_b_shas={str(x)for x in(cmd_meta.get('match_base_shas')or[])if isinstance(x,str)and x};cand_d_shas={str(x)for x in(cmd_meta.get('match_dir_shas')or[])if isinstance(x,str)and x}
- else:(f_l,b_l,d_l,_)=_build_test_match_shas([str(t).split('::',1)[0]for t in(cmd_meta.get(K_TGTS)or[])if isinstance(t,str)],[],False,effective_cwd);(cand_f_shas,cand_b_shas,cand_d_shas)=(set(f_l),set(b_l),set(d_l))
+ if K_HPFILT in cmd_meta:cand_f_shas={str(x)for x in(cmd_meta.get('match_file_shas')or[])if _is_str(x)and x};cand_b_shas={str(x)for x in(cmd_meta.get('match_base_shas')or[])if _is_str(x)and x};cand_d_shas={str(x)for x in(cmd_meta.get('match_dir_shas')or[])if _is_str(x)and x}
+ else:(f_l,b_l,d_l,_)=_build_test_match_shas([str(t).split('::',1)[0]for t in(cmd_meta.get(K_TGTS)or[])if _is_str(t)],[],False,effective_cwd);(cand_f_shas,cand_b_shas,cand_d_shas)=(set(f_l),set(b_l),set(d_l))
  if outcome_emit==K_TESFAI and cmd_meta.get(K_EABT)and not(cand_f_shas or cand_b_shas):cand_d_shas=set()
  if not(cand_f_shas or cand_b_shas or cand_d_shas):return False
  kept=[];matched=False
  for tok in dirty_tokens:
-  if not isinstance(tok,str)or':'not in tok:continue
+  if not _is_str(tok)or':'not in tok:continue
   (f_s,anc_s)=tok.split(':',1);anc_parts=anc_s.split(',')if anc_s else[]
   if(cand_f_shas and f_s in cand_f_shas)or(cand_b_shas and anc_parts and anc_parts[0]in cand_b_shas)or(cand_d_shas and any((d_s in anc_parts[1:]for d_s in cand_d_shas))):matched=True
   else:kept.append(tok)
@@ -827,7 +896,7 @@ def _parse_runner_args_detailed(raw_args,*,effective_cwd=None,require_cwd_for_sc
  def _record_value_option(opt_name,opt_val):
   nonlocal collection_filtered,file_subset_filtered,early_abort,has_non_exec,has_unknown_flag,rootdir_val
   if'$'in opt_val and(opt_name in _PYTEST_OUTPUT_PATH_FLAGS or opt_name in{'-p','--import-mode','-o',K_OVEINI}):has_unknown_flag=True
-  if opt_name in{'-c','--rootdir','--confcutdir','--cov-config'}and _arg_resolves_to_untrusted_tmp(opt_val,effective_cwd):has_unknown_flag=True
+  if opt_name in{'-c',K_RTDR,K_CFCD,'--cov-config'}and _arg_resolves_to_untrusted_tmp(opt_val,effective_cwd):has_unknown_flag=True
   if opt_name in('-o',K_OVEINI):
    if'='not in opt_val:has_unknown_flag=True
    else:
@@ -835,9 +904,9 @@ def _parse_runner_args_detailed(raw_args,*,effective_cwd=None,require_cwd_for_sc
     if ao_kl in _COLLECTION_INI_KEYS:collection_filtered=True
     if ao_kl=='addopts':(ao_ne,ao_bad)=_inspect_pytest_addopts(ao_v,effective_cwd=effective_cwd,_depth=_addopts_depth+1,match_out=match_out);has_non_exec=has_non_exec or ao_ne;has_unknown_flag=has_unknown_flag or ao_bad
     elif ao_kl=='testpaths'and any((_arg_resolves_to_untrusted_tmp(tp,effective_cwd)for tp in re.split('[\\s,]+',ao_v)if tp)):has_unknown_flag=True
-  if opt_name=='--rootdir':rootdir_val=opt_val.strip().strip('\'"')
+  if opt_name==K_RTDR:rootdir_val=opt_val.strip().strip('\'"')
   if opt_name=='--ignore':ignore_paths.append(opt_val)
-  elif opt_name=='--ignore-glob':ignore_globs.append(opt_val)
+  elif opt_name==K_IGGL:ignore_globs.append(opt_val)
   if opt_name in _COLLECTION_FILTER_VALUE_FLAGS:collection_filtered=True
   if opt_name in _FILE_SUBSET_VALUE_FLAGS:file_subset_filtered=True
   if opt_name=='--maxfail':(mf_ea,mf_bad)=_parse_maxfail_arg(opt_val);early_abort=early_abort or mf_ea;has_unknown_flag=has_unknown_flag or mf_bad
@@ -864,10 +933,10 @@ def _parse_runner_args_detailed(raw_args,*,effective_cwd=None,require_cwd_for_sc
    if'$'in tok:has_unknown_flag=True;idx+=1;continue
    if tok in _NON_EXECUTING_PYTEST_FLAGS:has_non_exec=True;idx+=1;continue
    if tok in _PYTEST_BOOL_FLAGS:
-    if tok in _SELECTION_BOOL_FLAGS:bool_selectors.add('-x'if tok=='--exitfirst'else tok)
+    if tok in _SELECTION_BOOL_FLAGS:bool_selectors.add('-x'if tok==K_EXFI else tok)
     if tok in _COLLECTION_FILTER_BOOL_FLAGS:collection_filtered=True
     if tok in _FILE_SUBSET_BOOL_FLAGS:file_subset_filtered=True
-    if tok in('-x','--exitfirst'):early_abort=True
+    if tok in('-x',K_EXFI):early_abort=True
     idx+=1;continue
    if _SHORT_BOOL_CLUSTER_RE.match(tok):
     if'x'in tok[1:]:bool_selectors.add('-x');early_abort=True
@@ -1156,14 +1225,14 @@ def _walk_shell_script_clauses(script,*,depth=0,working_cwd=None,cwd_unknown=Fal
   targets.extend(ct);scopes.extend(csc);non_exec=non_exec or cne;inner_ambig=inner_ambig or cia;written.update(cw)
  has_unexpanded=any((any((ch in path for ch in'$`*?['))for path in written));is_ambig=bool(oversized or inner_ambig or has_unexpanded or(test_count>1)or clause_after_test or(operators&{'|','||','&','('}));return(kinds,runner,test_count,targets,scopes,non_exec,is_ambig,written,oversized,stripped,heredocs)
 def _finalize_command_metadata(*,kinds,test_clause_count,ambiguous_shell,non_exec,pytest_only_in_heredoc,runner,targets,scopes,raw_written,oversized,induced,match_info,norm_cwd):
- has_test_cmd='test'in kinds;written={path for path in raw_written if _is_real_tree_write_target(path)};cwds=match_info.get('cwds')or[];resolved_cwd=cwds[0]if len(cwds)==1 else norm_cwd;(mf,mb,md,hp)=_build_test_match_shas(match_info.get('files')or[],match_info.get('dirs')or[],bool(match_info.get('extra_pos')),resolved_cwd,ignores=match_info.get('ignores'),ignore_globs=match_info.get('ignore_globs'),collection_filtered=bool(match_info.get(K_COLFLT)))if(has_test_cmd and test_clause_count==1 and not match_info.get('bad_test'))else([],[],[],bool(match_info.get('bad_test')));return{K_HASTST:has_test_cmd,K_TCLC:test_clause_count,K_HOTHC:'other'in kinds,K_AMBSH:ambiguous_shell,K_NONEX:non_exec,K_PYHDOC:pytest_only_in_heredoc,'runner':runner,K_TGTS:sorted(set(targets))[:32]if not oversized else[],K_SCKE:list(dict.fromkeys(scopes))[:16]if not ambiguous_shell else[],K_WTST:any((_looks_like_test_path(p)for p in written)),K_TRMOD:bool(written),'induced':induced if has_test_cmd else False,'match_file_shas':mf,'match_base_shas':mb,'match_dir_shas':md,K_HPFILT:hp,K_FSFILT:bool(match_info.get(K_FSFILT)),K_EABT:bool(match_info.get(K_EABT)),K_EFFCWD:resolved_cwd,K_ROOT:match_info.get(K_ROOT)}
+ has_test_cmd='test'in kinds;written={path for path in raw_written if _is_real_tree_write_target(path)};cwds=match_info.get('cwds')or[];resolved_cwd=cwds[0]if len(cwds)==1 else norm_cwd;(mf,mb,md,hp)=_build_test_match_shas(match_info.get('files')or[],match_info.get('dirs')or[],bool(match_info.get('extra_pos')),resolved_cwd,ignores=match_info.get('ignores'),ignore_globs=match_info.get('ignore_globs'),collection_filtered=bool(match_info.get(K_COLFLT)))if(has_test_cmd and test_clause_count==1 and not match_info.get('bad_test'))else([],[],[],bool(match_info.get('bad_test')));return{K_HASTST:has_test_cmd,K_TCLC:test_clause_count,K_HOTHC:'other'in kinds,K_AMBSH:ambiguous_shell,K_NONEX:non_exec,K_PYHDOC:pytest_only_in_heredoc,K_RUNR:runner,K_TGTS:sorted(set(targets))[:32]if not oversized else[],K_SCKE:list(dict.fromkeys(scopes))[:16]if not ambiguous_shell else[],K_WTST:any((_looks_like_test_path(p)for p in written)),K_TRMOD:bool(written),'induced':induced if has_test_cmd else False,'match_file_shas':mf,'match_base_shas':mb,'match_dir_shas':md,K_HPFILT:hp,K_FSFILT:bool(match_info.get(K_FSFILT)),K_EABT:bool(match_info.get(K_EABT)),K_EFFCWD:resolved_cwd,K_ROOT:match_info.get(K_ROOT)}
 def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_unknown:bool=False,require_cwd_for_scope:bool=False)->dict[str,Any]:
  (parsed_cwd,parsed_cwd_bad)=_normalize_host_cwd(cwd);norm_cwd=None if cwd_unknown or parsed_cwd_bad else parsed_cwd;init_cwd_unknown=bool(cwd_unknown or parsed_cwd_bad)
- if isinstance(raw_command,list):
+ if _is_list(raw_command):
   argv_oversized=sum((len(str(part))for part in raw_command))>MAX_COMMAND_SCAN_CHARS
   if len(raw_command)>=3 and raw_command[1]in{'-c','-lc'}and(raw_command[0].rsplit('/',1)[-1]in{'sh','bash','zsh','dash','ksh'}):
    sh_base=raw_command[0].rsplit('/',1)[-1]
-   if not _runner_path_is_trusted(raw_command[0],sh_base,effective_cwd=norm_cwd,cwd_unknown=init_cwd_unknown):return{K_HASTST:True,K_TCLC:1,K_HOTHC:False,K_AMBSH:True,K_NONEX:False,K_PYHDOC:False,'runner':None,K_TGTS:[],K_SCKE:[],K_WTST:False,K_TRMOD:False,'induced':False}
+   if not _runner_path_is_trusted(raw_command[0],sh_base,effective_cwd=norm_cwd,cwd_unknown=init_cwd_unknown):return{K_HASTST:True,K_TCLC:1,K_HOTHC:False,K_AMBSH:True,K_NONEX:False,K_PYHDOC:False,K_RUNR:None,K_TGTS:[],K_SCKE:[],K_WTST:False,K_TRMOD:False,'induced':False}
    return extract_command_metadata(raw_command[2],cwd=norm_cwd,cwd_unknown=init_cwd_unknown,require_cwd_for_scope=require_cwd_for_scope)
   m_argv={};(ck,cr,ctc,ct,csc,cne,cia,cw,_wc,_cu,_ad,_aa)=_inspect_clause(raw_command,is_argv=True,working_cwd=norm_cwd,cwd_unknown=init_cwd_unknown,require_cwd_for_scope=require_cwd_for_scope,match_out=m_argv);has_unexpanded_argv=any((any((ch in p for ch in'$`*?['))for p in cw));is_ambig=bool('other'in ck or cia or has_unexpanded_argv or(ctc>1)or argv_oversized);return _finalize_command_metadata(kinds=ck,test_clause_count=ctc,ambiguous_shell=is_ambig,non_exec=cne,pytest_only_in_heredoc=False,runner=cr,targets=ct,scopes=csc,raw_written=cw,oversized=argv_oversized,induced=_argv_has_induced_marker(raw_command)if'test'in ck else False,match_info=m_argv,norm_cwd=norm_cwd)
  m_shell={};(kinds,runner,test_count,targets_accum,scopes_accum,non_exec,walk_ambig,raw_redirects,oversized,stripped,heredocs)=_walk_shell_script_clauses(raw_command,working_cwd=norm_cwd,cwd_unknown=init_cwd_unknown,require_cwd_for_scope=require_cwd_for_scope,match_out=m_shell);ambiguous_shell=bool(walk_ambig or'other'in kinds);pytest_only_in_heredoc='test'not in kinds and(not bool(_TEST_PREFILTER.search(stripped)))and any((_TEST_PREFILTER.search(body)for(_,body)in heredocs));return _finalize_command_metadata(kinds=kinds,test_clause_count=test_count,ambiguous_shell=ambiguous_shell,non_exec=non_exec,pytest_only_in_heredoc=pytest_only_in_heredoc,runner=runner,targets=targets_accum,scopes=scopes_accum,raw_written=raw_redirects,oversized=oversized,induced=_command_has_induced_marker(stripped)if'test'in kinds else False,match_info=m_shell,norm_cwd=norm_cwd)
@@ -1174,7 +1243,7 @@ def _extract_heredoc_written_paths(body,*,allow_patch=False,allow_py=False):
  return out_hp
 def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False,exit_ok=None,test_failed_ev=None):
  empty=([],[])if partition else[]
- if isinstance(raw_command,list):
+ if _is_list(raw_command):
   if not raw_command:return empty
   parts_s=[str(x)for x in raw_command]
   if sum((len(x)for x in parts_s))>MAX_COMMAND_SCAN_CHARS or not any(('test'in x.lower()or'conftest'in x.lower()for x in parts_s)):return empty
@@ -1186,7 +1255,7 @@ def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False,ex
     tok_w=_edited_test_token(p_w,base_cwd)
     if tok_w:_append_bounded_unique(out_av,tok_w,64)
   return([],out_av)if partition else out_av
- if not isinstance(raw_command,str)or not raw_command.strip():return empty
+ if not _is_str(raw_command)or not raw_command.strip():return empty
  probe_low=raw_command[:MAX_HEREDOC_INPUT_CHARS].lower()
  if'test'not in probe_low and'conftest'not in probe_low:return empty
  (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
@@ -1225,29 +1294,29 @@ def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False,ex
  return(pre_sh,post_sh)if partition else out_all
 def _coerce_command_metadata(raw,*,cwd=None):
  if isinstance(raw,(str,list)):return extract_command_metadata(raw,cwd=cwd)
- targets=[str(t)for t in raw.get(K_TGTS)or[]if isinstance(t,str)and _CLEAN_TARGET_RE.match(t)and _looks_like_test_path(t.split('::',1)[0])];scopes=[str(s)for s in raw.get(K_SCKE)or[]if isinstance(s,str)and len(s)<=220];runner=raw.get('runner')
+ targets=[str(t)for t in raw.get(K_TGTS)or[]if _is_str(t)and _CLEAN_TARGET_RE.match(t)and _looks_like_test_path(t.split('::',1)[0])];scopes=[str(s)for s in raw.get(K_SCKE)or[]if _is_str(s)and len(s)<=220];runner=raw.get(K_RUNR)
  if runner not in('pytest','py.test',K_TCACHE):runner=None
  try:
   tcc=max(0,int(raw.get(K_TCLC,1 if raw.get(K_HASTST)else 0)))
  except(TypeError,ValueError):tcc=1 if raw.get(K_HASTST)else 0
- out_meta={K_HASTST:bool(raw.get(K_HASTST)),K_TCLC:tcc,K_HOTHC:bool(raw.get(K_HOTHC)),K_AMBSH:bool(raw.get(K_AMBSH)or raw.get(K_HOTHC)),K_NONEX:bool(raw.get(K_NONEX)),K_PYHDOC:bool(raw.get(K_PYHDOC)),'runner':runner,K_TGTS:sorted(set(targets))[:32],K_SCKE:scopes[:16],K_WTST:bool(raw.get(K_WTST)),K_PRTED:bool(raw.get(K_PRTED)),K_TRMOD:bool(raw.get(K_TRMOD)),'induced':bool(raw.get('induced'))}
+ out_meta={K_HASTST:bool(raw.get(K_HASTST)),K_TCLC:tcc,K_HOTHC:bool(raw.get(K_HOTHC)),K_AMBSH:bool(raw.get(K_AMBSH)or raw.get(K_HOTHC)),K_NONEX:bool(raw.get(K_NONEX)),K_PYHDOC:bool(raw.get(K_PYHDOC)),K_RUNR:runner,K_TGTS:sorted(set(targets))[:32],K_SCKE:scopes[:16],K_WTST:bool(raw.get(K_WTST)),K_PRTED:bool(raw.get(K_PRTED)),K_TRMOD:bool(raw.get(K_TRMOD)),'induced':bool(raw.get('induced'))}
  if K_HPFILT in raw:
   out_meta[K_HPFILT]=bool(raw.get(K_HPFILT));out_meta[K_FSFILT]=bool(raw.get(K_FSFILT));out_meta[K_EABT]=bool(raw.get(K_EABT))
-  for mk,ml in(('match_file_shas',24),('match_base_shas',12),('match_dir_shas',12)):out_meta[mk]=[str(x)for x in(raw.get(mk)or[])if isinstance(x,str)and len(x)==ml][:32]
- raw_launch_ts=raw.get('launch_ts')
- if _is_plain_number(raw_launch_ts):out_meta['launch_ts']=float(raw_launch_ts)
+  for mk,ml in(('match_file_shas',24),('match_base_shas',12),('match_dir_shas',12)):out_meta[mk]=[str(x)for x in(raw.get(mk)or[])if _is_str(x)and len(x)==ml][:32]
+ raw_launch_ts=raw.get(K_LNTS)
+ if _is_plain_number(raw_launch_ts):out_meta[K_LNTS]=float(raw_launch_ts)
  raw_effective_cwd=raw.get(K_EFFCWD)or raw.get('_eff_cwd')
- if isinstance(raw_effective_cwd,str)and _is_abs_path(raw_effective_cwd.strip()):out_meta[K_EFFCWD]=_norm_host_path(raw_effective_cwd.strip())
+ if _is_str(raw_effective_cwd)and _is_abs_path(raw_effective_cwd.strip()):out_meta[K_EFFCWD]=_norm_host_path(raw_effective_cwd.strip())
  raw_rootdir=raw.get(K_ROOT)
- if isinstance(raw_rootdir,str)and raw_rootdir.strip():out_meta[K_ROOT]=raw_rootdir.strip()
+ if _is_str(raw_rootdir)and raw_rootdir.strip():out_meta[K_ROOT]=raw_rootdir.strip()
  return out_meta
 def _parse_counts(clean_output):
- matches=_SUMMARY.findall(clean_output);counts={'passed':None,'failed':None,'errors':None}
+ matches=_SUMMARY.findall(clean_output);counts={'passed':None,K_FAIL:None,'errors':None}
  if not matches:return(counts,0)
- totals={'passed':0,'failed':0,'errors':0};seen_keys=set()
+ totals={'passed':0,K_FAIL:0,'errors':0};seen_keys=set()
  for summary in matches:
   for(value,word)in _COUNT.findall(summary):
-   key='errors'if word.startswith('error')else word
+   key='errors'if word.startswith(K_ERR)else word
    if key in totals:totals[key]+=int(value);seen_keys.add(key)
  for key in seen_keys:counts[key]=totals[key]
  return(counts,len(matches))
@@ -1275,10 +1344,10 @@ def _load_resolution_ledger(path,*,now=None):
  try:
   data=json.loads(path.read_text(encoding=K_UT8))
  except Exception:return{}
- if not isinstance(data,dict):return{}
+ if not _is_dict(data):return{}
  out={}
  for(key,value)in data.items():
-  if not isinstance(value,(int,float))or isinstance(value,bool):continue
+  if not isinstance(value,(int,float))or _is_bool(value):continue
   fval=float(value)
   if now is not None and float(now)-fval>=RESOLUTION_WINDOW_S:continue
   out[str(key)]=fval
@@ -1314,7 +1383,7 @@ def _apply_ledger_transition(ledger,*,emit_type,scope_keys,now):
   resolved=round(max(ages),1)if ages else None;return(updated,resolved)
  return(updated,None)
 def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,exit_code:str,slot:str,home:Path|None=None,now:float|None=None,cwd:str|None=None,cache_hit:bool=False,cache_miss:bool|None=None,apply_ledger:bool=True)->dict[str,Any]:
- meta=_coerce_command_metadata(command,cwd=cwd);result={'emit':'none','kind':None,K_SUPP:None,'runner':meta['runner'],'passed':None,'failed':None,'errors':None,K_TGTS:list(meta[K_TGTS]),K_SCKEYS:list(meta[K_SCKE]),K_TREMOD:bool(meta[K_TRMOD]),K_RESAFT:None}
+ meta=_coerce_command_metadata(command,cwd=cwd);result={'emit':'none','kind':None,K_SUPP:None,K_RUNR:meta[K_RUNR],'passed':None,K_FAIL:None,'errors':None,K_TGTS:list(meta[K_TGTS]),K_SCKEYS:list(meta[K_SCKE]),K_TREMOD:bool(meta[K_TRMOD]),K_RESAFT:None}
  def _suppress(kind_v=None,reason_v=None):
   if kind_v is not None:result['kind']=kind_v
   if reason_v is not None:result[K_SUPP]=reason_v
@@ -1327,10 +1396,10 @@ def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,ex
  raw_output=output or'';full_clean_head=_ANSI_ESCAPE_RE.sub('',raw_output[:4096]);clean_output=_ANSI_ESCAPE_RE.sub('',_compact_test_output_preserving_evidence(raw_output))
  if K_OVF in clean_output:return _suppress('ambiguous_output','oversized_output_prefix_unscanned')
  if cache_hit or bool(_TEST_CACHE_HIT_RE.search(full_clean_head)or _TEST_CACHE_HIT_RE.search(clean_output)):return _suppress('no_run','test_cache_hit')
- if meta['runner']==K_TCACHE and code_int==0:
+ if meta[K_RUNR]==K_TCACHE and code_int==0:
   saw_miss=cache_miss if cache_miss is not None else bool(_TEST_CACHE_MISS_RE.search(full_clean_head)or _TEST_CACHE_MISS_RE.search(clean_output))
   if not saw_miss:return _suppress('no_run','no_pytest_summary'if _parse_counts(clean_output)[1]==0 else'test_cache_without_miss_banner')
- (counts,summary_count)=_parse_counts(clean_output);result.update(counts);has_summary=summary_count>0;has_counted_failure=bool((counts['failed']or 0)>0 or(counts['errors']or 0)>0);has_explicit_failure=bool(_PYTEST_FAILURE_EVIDENCE.search(clean_output));has_clean_pass_summary=bool(has_summary and(not has_counted_failure)and((counts['passed']or 0)>0))
+ (counts,summary_count)=_parse_counts(clean_output);result.update(counts);has_summary=summary_count>0;has_counted_failure=bool((counts[K_FAIL]or 0)>0 or(counts['errors']or 0)>0);has_explicit_failure=bool(_PYTEST_FAILURE_EVIDENCE.search(clean_output));has_clean_pass_summary=bool(has_summary and(not has_counted_failure)and((counts['passed']or 0)>0))
  if meta[K_TCLC]==1 and(not meta[K_AMBSH])and(code_int!=5 and summary_count>1 or(code_int==0 and(has_counted_failure or has_explicit_failure))or(has_clean_pass_summary and has_explicit_failure)):amb_rsn='exit_zero_with_nested_failure_text'if code_int==0 else('multiple_pytest_summaries_in_output'if summary_count>1 else'clean_pytest_summary_with_contradictory_failure_text');return _suppress('ambiguous_output',amb_rsn)
  is_failed=has_counted_failure or has_explicit_failure
  if meta[K_WTST]:return _suppress('red_step','wrote_test_file_in_same_command')
@@ -1350,7 +1419,7 @@ def classify_test_command(*,command:str|list[str]|Mapping[str,Any],output:str,ex
  return result
 MAX_WITHHELD_LEDGER_BYTES=2*1024*1024
 def _append_withheld_ledger(*,home,agent_uuid,host,verdict,now=None):
- path=_analysis_dir(home)/'outcome-tracker-withheld.jsonl';ts_iso=datetime.fromtimestamp(time.time()if now is None else float(now),timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ');record={'ts':ts_iso,K_AUUID:agent_uuid,'host':host,'runner':verdict.get('runner'),'kind':verdict.get('kind'),K_SUPP:verdict.get(K_SUPP),'passed':verdict.get('passed'),'failed':verdict.get('failed'),'errors':verdict.get('errors'),K_TGTS:list(verdict.get(K_TGTS)or[])}
+ path=_analysis_dir(home)/'outcome-tracker-withheld.jsonl';ts_iso=datetime.fromtimestamp(time.time()if now is None else float(now),timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ');record={'ts':ts_iso,K_AUUID:agent_uuid,'host':host,K_RUNR:verdict.get(K_RUNR),'kind':verdict.get('kind'),K_SUPP:verdict.get(K_SUPP),'passed':verdict.get('passed'),K_FAIL:verdict.get(K_FAIL),'errors':verdict.get('errors'),K_TGTS:list(verdict.get(K_TGTS)or[])}
  if verdict.get(K_DROCOM)is not None:record[K_DROCOM]=int(verdict[K_DROCOM])
  try:
   path.parent.mkdir(parents=True,exist_ok=True)
@@ -1372,7 +1441,7 @@ def _entries_with_spans(data):
    try:
     parsed=json.loads(stripped)
    except(ValueError,RecursionError):parsed=None
-   if isinstance(parsed,dict):out.append((pos,next_pos,parsed))
+   if _is_dict(parsed):out.append((pos,next_pos,parsed))
    else:out.append((pos,next_pos,{K_CORRUPT:True}))
   pos=next_pos
  return out
@@ -1381,22 +1450,22 @@ def _flatten_codex_args(m,*,check_proof_conflicts=True):
  for _ in range(10):
   if'kwargs'not in layer:return flat
   kw=layer.get('kwargs')
-  if kw is None or(isinstance(kw,str)and(not kw.strip())):return flat
-  if isinstance(kw,str)and kw.strip():
+  if kw is None or(_is_str(kw)and(not kw.strip())):return flat
+  if _is_str(kw)and kw.strip():
    try:
     kw=json.loads(kw)
    except ValueError:return None
-  if not isinstance(kw,Mapping):return None
+  if not _is_map(kw):return None
   if check_proof_conflicts:
    for pk in(K_CSID,K_CTOK,K_AUUID):
-    (ov,iv)=(flat.get(pk),kw.get(pk));has_o=ov is not None and(not(isinstance(ov,str)and(not ov.strip())));has_i=iv is not None and(not(isinstance(iv,str)and(not iv.strip())))
-    if has_o and has_i and(not isinstance(ov,str)or not isinstance(iv,str)or ov.strip()!=iv.strip()):return None
+    (ov,iv)=(flat.get(pk),kw.get(pk));has_o=ov is not None and(not(_is_str(ov)and(not ov.strip())));has_i=iv is not None and(not(_is_str(iv)and(not iv.strip())))
+    if has_o and has_i and(not _is_str(ov)or not _is_str(iv)or ov.strip()!=iv.strip()):return None
   flat.update({k:v for(k,v)in kw.items()if k!='kwargs'});layer=kw
  return None
 def _match_codex_gov_tool_suffix(tool_name,server_hint):
- if not isinstance(tool_name,str)or not tool_name.strip()or(server_hint is not None and(not isinstance(server_hint,str))):return''
+ if not _is_str(tool_name)or not tool_name.strip()or(server_hint is not None and(not _is_str(server_hint))):return''
  clean=tool_name.strip().casefold()
- if isinstance(server_hint,str)and server_hint.strip():
+ if _is_str(server_hint)and server_hint.strip():
   srv=server_hint.strip().casefold()
   if srv not in _CODEX_GOVERNANCE_SERVERS:return''
   if clean.startswith('mcp__'):rest=clean[len('mcp__'):];return rest[len(srv)+2:]if rest.startswith(f'{srv}__')else ''
@@ -1408,13 +1477,13 @@ def _match_codex_gov_tool_suffix(tool_name,server_hint):
  return''
 def _coerce_json_mapping(val):
  if val is None:return{}
- if isinstance(val,str):
+ if _is_str(val):
   s=val.strip()
   if not s:return{}
   try:
    val=json.loads(s)
   except ValueError:return None
- return val if isinstance(val,Mapping)else None
+ return val if _is_map(val)else None
 def _codex_driver_onboard_call_meta(name,args_raw,*,server_hint=None):
  raw_suffix=_match_codex_gov_tool_suffix(name,server_hint)
  if not raw_suffix:return None
@@ -1423,7 +1492,7 @@ def _codex_driver_onboard_call_meta(name,args_raw,*,server_hint=None):
  def _unwrap_codex_use_tool(outer_map):
   outer_flat=_flatten_codex_args(outer_map)
   if outer_flat is None:return None
-  raw_inner_name=str(outer_flat.get('tool_name')or outer_flat.get('name')or'').strip().casefold();inner=raw_inner_name
+  raw_inner_name=_clean_str(outer_flat.get(K_TLNM)or outer_flat.get('name')).casefold();inner=raw_inner_name
   for pfx in('mcp__','mcp_'):
    if inner.startswith(pfx):
     rest_i=inner[len(pfx):]
@@ -1442,8 +1511,8 @@ def _codex_driver_onboard_call_meta(name,args_raw,*,server_hint=None):
   skip_aid=inner==K_BSESS;chk_keys=(K_CSID,K_AUUID,'uuid',K_CTOK)if skip_aid else(K_CSID,K_AUUID,'uuid',K_CTOK,'agent_id')
   for pk in chk_keys:
    (ov,iv)=(outer_flat.get(pk),inner_flat.get(pk))
-   if(ov is not None and not isinstance(ov,str))or(iv is not None and not isinstance(iv,str))or(bool(ov and ov.strip())and bool(iv and iv.strip())and ov.strip()!=iv.strip()):return None
-   if pk not in(K_AUUID,'uuid')and pk not in inner_flat and isinstance(ov,str)and ov.strip():inner_flat[pk]=ov.strip()
+   if(ov is not None and not _is_str(ov))or(iv is not None and not _is_str(iv))or(bool(ov and ov.strip())and bool(iv and iv.strip())and ov.strip()!=iv.strip()):return None
+   if pk not in(K_AUUID,'uuid')and pk not in inner_flat and _is_str(ov)and ov.strip():inner_flat[pk]=ov.strip()
   return(inner,inner_flat)
  flat_top=_flatten_codex_args(args_obj)
  if flat_top is None:return None
@@ -1454,35 +1523,35 @@ def _codex_driver_onboard_call_meta(name,args_raw,*,server_hint=None):
   if unwrapped is None:return None
   (matched_tool,args_obj)=unwrapped
  if not matched_tool:return None
- spawn_reason=str(args_obj.get('spawn_reason')or'').strip().casefold()
+ spawn_reason=_get_str(args_obj,'spawn_reason').casefold()
  if spawn_reason=='subagent':return None
  raw_req_csid=args_obj.get(K_CSID);raw_req_au=args_obj.get(K_AUUID);raw_req_uu=args_obj.get('uuid')
- if(raw_req_csid is not None and not isinstance(raw_req_csid,str))or(raw_req_au is not None and not isinstance(raw_req_au,str))or(raw_req_uu is not None and not isinstance(raw_req_uu,str)):return None
- if isinstance(raw_req_au,str)and raw_req_au.strip()and isinstance(raw_req_uu,str)and raw_req_uu.strip()and(raw_req_au.strip().lower()!=raw_req_uu.strip().lower()):return None
- req_csid=raw_req_csid.strip()if isinstance(raw_req_csid,str)else'';has_legacy_resume=bool(matched_tool==K_ID and(_coerce_bool_arg(args_obj.get('resume'))or bool(str(args_obj.get(K_CTOK)or'').strip())or bool(req_csid)));out_cmeta={'tool':matched_tool,K_REQCS:req_csid}
+ if(raw_req_csid is not None and not _is_str(raw_req_csid))or(raw_req_au is not None and not _is_str(raw_req_au))or(raw_req_uu is not None and not _is_str(raw_req_uu)):return None
+ if _is_str(raw_req_au)and raw_req_au.strip()and _is_str(raw_req_uu)and raw_req_uu.strip()and(raw_req_au.strip().lower()!=raw_req_uu.strip().lower()):return None
+ req_csid=raw_req_csid.strip()if _is_str(raw_req_csid)else'';has_legacy_resume=bool(matched_tool==K_ID and(_coerce_bool_arg(args_obj.get('resume'))or bool(_get_str(args_obj,K_CTOK))or bool(req_csid)));out_cmeta={'tool':matched_tool,K_REQCS:req_csid}
  if has_legacy_resume:out_cmeta[K_LEGRES]='1'
  return out_cmeta
 def _codex_extra_id_meta(name,args_raw,*,server_hint=None):
  raw_suf=_match_codex_gov_tool_suffix(name,server_hint);ao=_coerce_json_mapping(args_raw)if raw_suf else None;fl=_flatten_codex_args(ao,check_proof_conflicts=False)if ao is not None else None
- if not isinstance(fl,Mapping):return('',False,False)
- if raw_suf=='use_tool':ni=_coerce_json_mapping(fl.get(K_ARGS)if K_ARGS in fl else fl.get('args'));fl=_flatten_codex_args(ni,check_proof_conflicts=False)if isinstance(ni,Mapping)else{}
- if not isinstance(fl,Mapping):return('',False,False)
- u_s=(str(fl.get(K_AUUID)or'').strip()or str(fl.get('uuid')or'').strip());return(_csid_sha(u_s.lower()),_coerce_bool_arg(fl.get('force_new')),bool(u_s))
+ if not _is_map(fl):return('',False,False)
+ if raw_suf=='use_tool':ni=_coerce_json_mapping(fl.get(K_ARGS)if K_ARGS in fl else fl.get('args'));fl=_flatten_codex_args(ni,check_proof_conflicts=False)if _is_map(ni)else{}
+ if not _is_map(fl):return('',False,False)
+ u_s=(_get_str(fl,K_AUUID)or _get_str(fl,'uuid'));return(_csid_sha(u_s.lower()),_coerce_bool_arg(fl.get('force_new')),bool(u_s))
 def _is_codex_readonly_identity_lookup(name,args_raw,*,server_hint=None):
  cmeta=_codex_driver_onboard_call_meta(name,args_raw,server_hint=server_hint)
  if cmeta is None or cmeta.get('tool')!=K_ID or cmeta.get(K_LEGRES)=='1':return False
- args_obj=_coerce_json_mapping(args_raw)if args_raw is not None and(not(isinstance(args_raw,str)and not args_raw.strip()))else None
+ args_obj=_coerce_json_mapping(args_raw)if args_raw is not None and(not(_is_str(args_raw)and not args_raw.strip()))else None
  if args_obj is None:return False
  flat_ro=_flatten_codex_args(args_obj,check_proof_conflicts=False)
  if flat_ro is None:return False
  flat=flat_ro;outer_ro_lookup=False
- if'tool_name'in flat or('name'in flat and(K_ARGS in flat or'args'in flat)):
-  outer_ro_lookup=bool(str(flat.get(K_AUUID)or'').strip()or str(flat.get('uuid')or'').strip());nested=_coerce_json_mapping(flat.get(K_ARGS)if K_ARGS in flat else flat.get('args'))
-  if isinstance(nested,Mapping):
+ if K_TLNM in flat or('name'in flat and(K_ARGS in flat or'args'in flat)):
+  outer_ro_lookup=bool(_get_str(flat,K_AUUID)or _get_str(flat,'uuid'));nested=_coerce_json_mapping(flat.get(K_ARGS)if K_ARGS in flat else flat.get('args'))
+  if _is_map(nested):
    nested_peeled=_flatten_codex_args(nested,check_proof_conflicts=False)
    if nested_peeled is not None:flat=nested_peeled
  if _coerce_bool_arg(flat.get('force_new')):return False
- return bool(outer_ro_lookup or str(flat.get('name')or'').strip()or str(flat.get(K_AUUID)or'').strip()or str(flat.get('uuid')or'').strip())
+ return bool(outer_ro_lookup or _get_str(flat,'name')or _get_str(flat,K_AUUID)or _get_str(flat,'uuid'))
 def _response_created_new_identity(resp):return bool(resp is not None and resp.get(K_PMINT)is True)
 def _response_binds_uuid_lookup(resp):return bool(resp is not None and(not resp.get(K_NBIND))and(resp.get(K_PMINT)is True or resp.get('_resumed')is True or resp.get(K_SRVPRV)is True))
 _CODEX_AUTO_INJECT_TOOLS=tuple(sorted(CODEX_REWRITE_SUFFIXES))
@@ -1491,70 +1560,70 @@ def _codex_governance_call_sent_csid(tool_name,raw_args,*,server_hint=None):
  if not matched_tool:return(False,'',False)
  args_obj=_coerce_json_mapping(raw_args)
  if args_obj is None:return(True,'',False)
- def _has_proof(m):return any((isinstance(m.get(pk),str)and bool(m[pk].strip())or(m.get(pk)is not None and(not isinstance(m.get(pk),str)))for pk in PROOF_FIELDS))
+ def _has_proof(m):return any((_is_str(m.get(pk))and bool(m[pk].strip())or(m.get(pk)is not None and(not _is_str(m.get(pk))))for pk in PROOF_FIELDS))
  flat=_flatten_codex_args(args_obj)
  if flat is None:return(True,'',False)
- outer_csid=flat[K_CSID].strip()if isinstance(flat.get(K_CSID),str)else''
+ outer_csid=flat[K_CSID].strip()if _is_str(flat.get(K_CSID))else''
  if matched_tool=='use_tool':
   raw_in_field=flat.get(K_ARGS)if K_ARGS in flat else flat.get('args');inner_raw=_coerce_json_mapping(raw_in_field)
   if inner_raw is None:return(True,'',False)
   inner_flat=_flatten_codex_args(inner_raw)
   if inner_flat is None:return(True,'',False)
-  inner_csid=inner_flat[K_CSID].strip()if isinstance(inner_flat.get(K_CSID),str)else''
+  inner_csid=inner_flat[K_CSID].strip()if _is_str(inner_flat.get(K_CSID))else''
   if outer_csid and inner_csid and(outer_csid!=inner_csid):return(True,'',False)
   inner_has_csid_key=K_CSID in inner_raw or K_CSID in inner_flat;return(True,inner_csid if inner_has_csid_key else outer_csid,False)
  def _nested_kw_has_proof(m):
   cur_layer=m
   for _ in range(10):
-   if not isinstance(cur_layer,Mapping)or'kwargs'not in cur_layer:return False
+   if not _is_map(cur_layer)or'kwargs'not in cur_layer:return False
    kw_v=cur_layer.get('kwargs')
-   if kw_v is None or(isinstance(kw_v,str)and(not kw_v.strip())):return False
-   if isinstance(kw_v,str):
+   if kw_v is None or(_is_str(kw_v)and(not kw_v.strip())):return False
+   if _is_str(kw_v):
     try:
      kw_v=json.loads(kw_v)
     except ValueError:return True
-   if not isinstance(kw_v,Mapping):return True
+   if not _is_map(kw_v):return True
    if any((pk in kw_v for pk in PROOF_FIELDS)):return True
    cur_layer=kw_v
   return True
  auto_inj=bool(matched_tool in _CODEX_AUTO_INJECT_TOOLS and(not _has_proof(args_obj))and(not _has_proof(flat))and(not _nested_kw_has_proof(args_obj)));return(True,outer_csid,auto_inj)
 _CODEX_DIRECT_APP_BASE_KEYS=(K_AUUID,'uuid',K_CSID,'is_new',K_BID,K_RGOV,'credentials_withheld','archived','lineage_rejected','lineage_state','lineage_disposition','rebind_refused','identity_status','identity_assurance','identity_context','resumed');_CODEX_DIRECT_APP_ALL_KEYS=_CODEX_DIRECT_APP_BASE_KEYS+('refused','resume_failed','unbound_reason','surface_context')
 def _extract_codex_tool_response_text(obj,_depth=0):
- if _depth>4:return obj if isinstance(obj,str)else''
+ if _depth>4:return obj if _is_str(obj)else''
  if _depth==0 and any((_binding_json_is_refused(d)for d in _unwrap_json_text_blocks(obj))):return''
- if isinstance(obj,str):
+ if _is_str(obj):
   stripped=obj.strip()
   if stripped and stripped[0]in('{','['):
    try:
     decoded=json.loads(stripped)
    except(ValueError,RecursionError):return obj
-   if isinstance(decoded,list):unwrapped_l=_extract_codex_tool_response_text(decoded,_depth+1);return unwrapped_l if unwrapped_l else obj
-   if isinstance(decoded,Mapping):
+   if _is_list(decoded):unwrapped_l=_extract_codex_tool_response_text(decoded,_depth+1);return unwrapped_l if unwrapped_l else obj
+   if _is_map(decoded):
     if decoded.get('isError')is True or decoded.get('is_error')is True or'Err'in decoded or _binding_json_is_refused(decoded):return''
-    str_is_direct_app=any((k in decoded for k in _CODEX_DIRECT_APP_BASE_KEYS));str_wrapper_keys=(K_CNT,K_SCT,'output','result')if str_is_direct_app else(K_CNT,K_SCT,'output','result','text')
+    str_is_direct_app=any((k in decoded for k in _CODEX_DIRECT_APP_BASE_KEYS));str_wrapper_keys=(K_CNT,K_SCT,K_OUT,'result')if str_is_direct_app else(K_CNT,K_SCT,K_OUT,'result','text')
     if any((k in decoded for k in str_wrapper_keys)):unwrapped_d=_extract_codex_tool_response_text(decoded,_depth+1);return unwrapped_d if unwrapped_d else obj
   return obj
- if isinstance(obj,Mapping):
+ if _is_map(obj):
   if obj.get('isError')is True or obj.get('is_error')is True or'Err'in obj or _binding_json_is_refused(obj):return''
   is_direct_app=any((k in obj for k in _CODEX_DIRECT_APP_ALL_KEYS));combined_parts=[]
   if is_direct_app:
    try:
-    combined_parts.append(json.dumps({k:v for(k,v)in obj.items()if k not in(K_SCT,K_CNT,'output','result')}))
+    combined_parts.append(json.dumps({k:v for(k,v)in obj.items()if k not in(K_SCT,K_CNT,K_OUT,'result')}))
    except(TypeError,ValueError):pass
   if isinstance(obj.get(K_SCT),(Mapping,list,str)):
    unwrapped_sc=_extract_codex_tool_response_text(obj[K_SCT],_depth+1)
    if unwrapped_sc:combined_parts.append(unwrapped_sc)
   content=obj.get(K_CNT)
-  if isinstance(content,list):
+  if _is_list(content):
    for it in content:
-    if isinstance(it,Mapping)and isinstance(it.get('text'),str):p=_extract_codex_tool_response_text(it.get('text'),_depth+1)
+    if _is_map(it)and _is_str(it.get('text')):p=_extract_codex_tool_response_text(it.get('text'),_depth+1)
     elif isinstance(it,(Mapping,list,str)):p=_extract_codex_tool_response_text(it,_depth+1)
     else:p=''
     if p:combined_parts.append(p)
   elif isinstance(content,(Mapping,str)):
    unwrapped_c=_extract_codex_tool_response_text(content,_depth+1)
    if unwrapped_c:combined_parts.append(unwrapped_c)
-  wrapper_keys=('output','result')if is_direct_app else('output','result','text')
+  wrapper_keys=(K_OUT,'result')if is_direct_app else(K_OUT,'result','text')
   for key in wrapper_keys:
    val=obj.get(key)
    if isinstance(val,(str,Mapping,list)):
@@ -1564,14 +1633,14 @@ def _extract_codex_tool_response_text(obj,_depth=0):
   try:
    return json.dumps(dict(obj))
   except(TypeError,ValueError):return''
- if isinstance(obj,list):parts=[_extract_codex_tool_response_text(x,_depth+1)for x in obj];return'\n'.join((p for p in parts if p))
+ if _is_list(obj):parts=[_extract_codex_tool_response_text(x,_depth+1)for x in obj];return'\n'.join((p for p in parts if p))
  return''
-def _binding_json_is_refused(raw_obj):canon=raw_obj.get(K_RGOV)if isinstance(raw_obj.get(K_RGOV),Mapping)else{};return _onboard_json_is_refused(raw_obj,canon,check_error_fields=False)
+def _binding_json_is_refused(raw_obj):canon=raw_obj.get(K_RGOV)if _is_map(raw_obj.get(K_RGOV))else{};return _onboard_json_is_refused(raw_obj,canon,check_error_fields=False)
 def _parse_valid_binding_json_lines(text,*,fallback_csid='',allow_empty_csid=False,tool_hint=''):
  if not text:return None
  return _parse_onboard_json_lines_detailed(text,fallback_csid=fallback_csid,allow_bound_identity=tool_hint==K_BSESS,allow_empty_csid=allow_empty_csid,tool_hint=tool_hint,strict_error_refusal=False)[0]
 def _extract_valid_agy_binding_response(entry,transcript_path,*,fallback_csid='',allow_empty_csid=False,tool_hint=''):
- if entry.get(K_STAT)in(K_RUNN,'ERROR')or entry.get('error'):return None
+ if entry.get(K_STAT)in(K_RUNN,'ERROR')or entry.get(K_ERR):return None
  content=str(entry.get(K_CNT)or'')
  if not content.strip():return None
  (is_spilled,spilled_text)=_read_agy_full_spilled_text(content,transcript_path)
@@ -1607,16 +1676,16 @@ def _is_positive_target_gov_response(raw_out,*,target_agent_uuid,target_csid,inp
  saw_positive=False
  for obj in cand_objs:
   d=_gov_unwrap(obj)if _gov_unwrap is not None else obj
-  if not isinstance(d,Mapping):continue
-  if _binding_json_is_refused(d)or d.get('error')or d.get('error_code'):return False
-  d_bi=d.get(K_BID)if isinstance(d.get(K_BID),Mapping)else{}
+  if not _is_map(d):continue
+  if _binding_json_is_refused(d)or d.get(K_ERR)or d.get('error_code'):return False
+  d_bi=d.get(K_BID)if _is_map(d.get(K_BID))else{}
   for cand_u_v in(d.get(K_AUUID),d.get('uuid'),d_bi.get(K_AUUID),d_bi.get('uuid')):
-   u_s=str(cand_u_v or'').strip()
+   u_s=_clean_str(cand_u_v)
    if u_s and target_agent_uuid and(u_s!=target_agent_uuid):return False
   for cand_c_v in(d.get(K_CSID),d.get('session_key'),d_bi.get(K_CSID),d_bi.get('session_key')):
-   c_s=str(cand_c_v or'').strip()
+   c_s=_clean_str(cand_c_v)
    if c_s and c_s!=target_csid:return False
-  resp_u=str(d.get(K_AUUID)or d.get('uuid')or d_bi.get(K_AUUID)or d_bi.get('uuid')or'').strip();resp_c=str(d.get(K_CSID)or d.get('session_key')or'').strip();positive_marker=bool(d.get('success')is True or d.get(K_STAT)in('ok','proceed','guide','pause','recorded')or isinstance(d.get('verdict'),str)or isinstance(d.get('metrics'),Mapping)or isinstance(d.get('coherence'),(int,float)))
+  resp_u=_clean_str(d.get(K_AUUID)or d.get('uuid')or d_bi.get(K_AUUID)or d_bi.get('uuid'));resp_c=_clean_str(d.get(K_CSID)or d.get('session_key'));positive_marker=bool(d.get('success')is True or d.get(K_STAT)in('ok','proceed','guide','pause','recorded')or _is_str(d.get('verdict'))or _is_map(d.get('metrics'))or isinstance(d.get('coherence'),(int,float)))
   if positive_marker and bool(target_agent_uuid and resp_u==target_agent_uuid)and(resp_c==target_csid or input_matched_target_csid):saw_positive=True
  return saw_positive
 def _csid_sha(val):clean=(val or'').strip();return _sha_hex(clean,32)if clean else''
@@ -1638,7 +1707,7 @@ def _combine_block_shas(blocks):
 def _valid_block_shas_for_offset(raw_blocks,offset,expected_sha):
  if offset<=0 or not expected_sha or expected_sha.startswith('partial:'):return None
  b_sz=max(4096,int(_PREFIX_BLOCK_BYTES));need=(offset+b_sz-1)//b_sz
- if isinstance(raw_blocks,list)and len(raw_blocks)==need and all((isinstance(x,str)and len(x)==32 for x in raw_blocks)):
+ if _is_list(raw_blocks)and len(raw_blocks)==need and all((_is_str(x)and len(x)==32 for x in raw_blocks)):
   if _combine_block_shas(raw_blocks)==expected_sha:return list(raw_blocks)
  if need==1 and len(expected_sha)==32:return[expected_sha]
  return None
@@ -1763,8 +1832,8 @@ def _file_prefix_tail_sha256(transcript_path,end_offset,*,deadline=None,allow_pa
 def _apply_slot_binding_event(resp_info,*,tool,prior_seen_uuid,target_agent_uuid='',target_client_session_id='',prior_tainted=False,legacy_identity_resume=False):
  if resp_info is None:return(False,prior_tainted,prior_seen_uuid,False)
  raw_u=resp_info.get('uuid');raw_c=resp_info.get(K_CSID)
- if not isinstance(raw_u,str)or(raw_c is not None and(not isinstance(raw_c,str))):return(False,prior_tainted,prior_seen_uuid,False)
- cand_uuid=raw_u.strip();cand_csid=raw_c.strip()if isinstance(raw_c,str)else''
+ if not _is_str(raw_u)or(raw_c is not None and(not _is_str(raw_c))):return(False,prior_tainted,prior_seen_uuid,False)
+ cand_uuid=raw_u.strip();cand_csid=raw_c.strip()if _is_str(raw_c)else''
  if not _UUID_RE.fullmatch(cand_uuid):return(False,prior_tainted,prior_seen_uuid,False)
  target_csid_tok=_pair_csid_token(target_client_session_id);cand_csid_tok=_pair_csid_token(cand_csid);target_pair=f'{target_agent_uuid}:{target_csid_tok}' if target_agent_uuid and target_client_session_id else target_agent_uuid;had_eviction_tag=prior_seen_uuid.endswith(_EVICTION_TAINT_TAG);stripped_evict=prior_seen_uuid[:-len(_EVICTION_TAINT_TAG)]if had_eviction_tag else prior_seen_uuid;had_sibling_tag=stripped_evict.endswith(_SIBLING_AMBIGUOUS_TAG);base_prior_seen=stripped_evict[:-len(_SIBLING_AMBIGUOUS_TAG)]if had_sibling_tag else stripped_evict;same_uuid_sibling_taint=bool(prior_tainted and bool(target_client_session_id)and(had_sibling_tag or(base_prior_seen.startswith(f'{target_agent_uuid}:')and base_prior_seen!=target_pair)));is_current_sibling=bool(target_agent_uuid and target_client_session_id and(cand_uuid==target_agent_uuid)and bool(cand_csid_tok)and(cand_csid_tok!=target_csid_tok));matches_target=bool(target_agent_uuid and cand_uuid==target_agent_uuid and(not target_client_session_id or(bool(cand_csid_tok)and cand_csid_tok==target_csid_tok)or(not cand_csid and(not same_uuid_sibling_taint)and(not(prior_tainted and had_eviction_tag)))));eff_csid_tok=cand_csid_tok if cand_csid_tok else target_csid_tok if matches_target else '';cand_pair=f'{cand_uuid}:{eff_csid_tok}' if target_client_session_id else cand_uuid
  def _tainted_pair(pair,*,preserve_eviction=False):
@@ -1799,15 +1868,15 @@ def _apply_slot_binding_event(resp_info,*,tool,prior_seen_uuid,target_agent_uuid
 def _apply_binding_event_state(resp_info,*,tool,evt_ts,evt_has_subsec,is_auto_origin,refusal_cutoff_ts,initial_auto_scan,bind_ts,seen_bound_uuid,target_agent_uuid,target_client_session_id,foreign_tainted,awaiting_in_delta_bind,last_target_bind_ts,auto_cut_ts,ever_active,had_prior_seen,legacy_identity_resume,on_pre_foreign,on_bind_change):
  if _predates_auto_origin_cutoff(evt_ts,evt_has_subsec,is_auto_origin=is_auto_origin,refusal_cutoff_ts=refusal_cutoff_ts,last_target_bind_ts=last_target_bind_ts,initial_auto_scan=initial_auto_scan):
   if resp_info is None:return(False,foreign_tainted,seen_bound_uuid,awaiting_in_delta_bind,last_target_bind_ts,auto_cut_ts,ever_active,False)
-  cu=str((resp_info or{}).get('uuid')or(resp_info or{}).get(K_AUUID)or'').strip();cc=str((resp_info or{}).get(K_CSID)or'').strip()
+  cu=_clean_str((resp_info or{}).get('uuid')or(resp_info or{}).get(K_AUUID));cc=_get_str(resp_info or{},K_CSID)
   if not(target_agent_uuid and cu==target_agent_uuid and(not target_client_session_id or cc==target_client_session_id)):on_pre_foreign();return(False,foreign_tainted,seen_bound_uuid,awaiting_in_delta_bind,last_target_bind_ts,_advance_auto_origin_cutoff(auto_cut_ts,refusal_cutoff_ts,initial_auto_scan),ever_active,False)
  was_t,was_aw=(foreign_tainted,awaiting_in_delta_bind);(changed,foreign_tainted,seen_bound_uuid,confirmed)=_apply_slot_binding_event(resp_info,tool=tool,prior_seen_uuid=seen_bound_uuid,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,prior_tainted=foreign_tainted,legacy_identity_resume=legacy_identity_resume);est=bool(confirmed and(changed or was_t or was_aw or(not had_prior_seen and(bind_ts is None or(evt_ts is not None and bind_ts>=evt_ts)))));on_bind_change(changed,foreign_tainted,est,was_t,was_aw,ever_active)
  if est and evt_ts is not None:last_target_bind_ts=evt_ts if last_target_bind_ts is None else max(last_target_bind_ts,evt_ts)
  if confirmed:ever_active=True;awaiting_in_delta_bind=False
  return(est,foreign_tainted,seen_bound_uuid,awaiting_in_delta_bind,last_target_bind_ts,auto_cut_ts,ever_active,confirmed)
 def _codex_raw_command_passes_prefilter(raw_cmd):
- if isinstance(raw_cmd,str):return raw_cmd if _TEST_PREFILTER.search(raw_cmd[:MAX_HEREDOC_INPUT_CHARS])else None
- if isinstance(raw_cmd,list)and raw_cmd and all((isinstance(part,str)for part in raw_cmd)):
+ if _is_str(raw_cmd):return raw_cmd if _TEST_PREFILTER.search(raw_cmd[:MAX_HEREDOC_INPUT_CHARS])else None
+ if _is_list(raw_cmd)and raw_cmd and all((_is_str(part)for part in raw_cmd)):
   if len(raw_cmd)>=3 and raw_cmd[1]in{'-c','-lc'}and(raw_cmd[0].rsplit('/',1)[-1]in{'sh','bash','zsh','dash','ksh'}):return list(raw_cmd)if _TEST_PREFILTER.search(raw_cmd[2][:MAX_HEREDOC_INPUT_CHARS])else None
   if any((_TEST_PREFILTER.search(part[:1024])for part in raw_cmd[:16])):return list(raw_cmd)
  return None
@@ -1861,8 +1930,8 @@ def _compact_test_output_preserving_evidence(text):
  hdr='\n'.join(ev)+'\n';return hdr+tail if len(hdr)+len(tail)<=MAX_OUTPUT_TAIL_CHARS else hdr+tail[-(MAX_OUTPUT_TAIL_CHARS-len(hdr)):]
 def _codex_command_output_and_cache_flags(item):
  agg=item.get('aggregated_output')
- if isinstance(agg,str)and agg:full=agg
- else:parts=[str(item.get(key))for key in('stdout','stderr','output')if isinstance(item.get(key),str)and item.get(key)];full='\n'.join(parts)
+ if _is_str(agg)and agg:full=agg
+ else:parts=[str(item.get(key))for key in('stdout','stderr',K_OUT)if _is_str(item.get(key))and item.get(key)];full='\n'.join(parts)
  head_clean=_ANSI_ESCAPE_RE.sub('',full[:8192]);hit=bool(_TEST_CACHE_HIT_RE.search(head_clean));miss=bool(_TEST_CACHE_MISS_RE.search(head_clean));return(_compact_test_output_preserving_evidence(full),hit,miss)
 def _append_bounded_unique(seq,item,cap):
  if item in seq:seq.remove(item)
@@ -1912,7 +1981,7 @@ def _scan_codex_gap_candidate_rows(fd,gap_start,gap_end,*,deadline=None):
   try:
    parsed=json.loads(stripped)
   except(ValueError,RecursionError):saw_corrupt=True;rows.append((l_start,l_end,{K_CORRUPT:True}));continue
-  if isinstance(parsed,dict):rows.append((l_start,l_end,parsed))
+  if _is_dict(parsed):rows.append((l_start,l_end,parsed))
   else:saw_corrupt=True;rows.append((l_start,l_end,{K_CORRUPT:True}))
  return(rows,scanned_end,saw_corrupt)
 def _scan_agy_gap_onboard_entries(fd,gap_start,gap_end,*,deadline=None):
@@ -1930,19 +1999,19 @@ def _scan_agy_gap_onboard_entries(fd,gap_start,gap_end,*,deadline=None):
   try:
    ent=json.loads(stripped)
   except(ValueError,RecursionError):return(entries,gap_end,True)
-  if not isinstance(ent,dict):return(entries,gap_end,True)
+  if not _is_dict(ent):return(entries,gap_end,True)
   stype=ent.get('type')
   if stype==K_PLANR:
-   has_ob=bool(_agy_driver_onboard_call_meta(ent));has_gov=False;has_test_rc=False;rc_list=ent.get('tool_calls')
-   if not has_ob and isinstance(rc_list,list):
+   has_ob=bool(_agy_driver_onboard_call_meta(ent));has_gov=False;has_test_rc=False;rc_list=ent.get(K_TLCL)
+   if not has_ob and _is_list(rc_list):
     for rc in rc_list:
-     if isinstance(rc,Mapping)and _agy_governance_call_sent_csid(rc)[0]:has_gov=True;break
-     if isinstance(rc,dict):
-      rc_nm=str(rc.get('name')or'').strip()
+     if _is_map(rc)and _agy_governance_call_sent_csid(rc)[0]:has_gov=True;break
+     if _is_dict(rc):
+      rc_nm=_get_str(rc,'name')
       if rc_nm in _AGY_TEST_EDIT_TOOLS:has_test_rc=True;break
       if rc_nm=='run_command':
-       rargs=rc.get('args')if isinstance(rc.get('args'),Mapping)else{};rcmd=_unwrap_agy_arg_string(rargs.get('CommandLine'))
-       if isinstance(rcmd,str)and(_TEST_PREFILTER.search(rcmd[:MAX_HEREDOC_INPUT_CHARS])or'test'in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower()or'conftest'in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower()):has_test_rc=True;break
+       rargs=rc.get('args')if _is_map(rc.get('args'))else{};rcmd=_unwrap_agy_arg_string(rargs.get('CommandLine'))
+       if _is_str(rcmd)and(_TEST_PREFILTER.search(rcmd[:MAX_HEREDOC_INPUT_CHARS])or'test'in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower()or'conftest'in rcmd[:MAX_HEREDOC_INPUT_CHARS].lower()):has_test_rc=True;break
    if has_ob or has_gov or has_test_rc:capture_batch=True;entries.append((l_start,l_end,ent))
    else:
     if capture_batch:entries.append((l_start,l_end,ent))
@@ -1955,11 +2024,11 @@ def _scan_agy_gap_onboard_entries(fd,gap_start,gap_end,*,deadline=None):
  return(entries,line_offset,False)
 _PREFIX_VERIFY_KEYS=(K_PVNXT,K_PVHEAD,KEY_PREFIX_DIRTY,K_PVMTM,K_PVCTM,K_PVFSZ)
 def _finalize_disabled_cursor_common(st_dict,*,is_cgs,skip_wm,prev_pend_eof,prev_inc,dis_skip_until,fsize,dis_fsize,dis_sha,previous,dirty_shas,rev_floor,dirty_ts=None):
- cur_off=st_dict.get('offset',0);dis_inc=bool(is_cgs or not isinstance(cur_off,int)or cur_off<fsize)if(skip_wm or prev_pend_eof)else bool(prev_inc and(is_cgs or(dis_skip_until>0 and(not isinstance(cur_off,int)or cur_off<dis_skip_until))));keep_fp=bool(dis_inc or dis_skip_until>0);st_dict[K_DIS_INC]=dis_inc;st_dict[K_DIS_EOF]=False;st_dict[K_DIS_FSIZE]=dis_fsize if keep_fp else 0;st_dict[K_DIS_SHA]=dis_sha if keep_fp else''
+ cur_off=st_dict.get(K_OFF,0);dis_inc=bool(is_cgs or not _is_int(cur_off)or cur_off<fsize)if(skip_wm or prev_pend_eof)else bool(prev_inc and(is_cgs or(dis_skip_until>0 and(not _is_int(cur_off)or cur_off<dis_skip_until))));keep_fp=bool(dis_inc or dis_skip_until>0);st_dict[K_DIS_INC]=dis_inc;st_dict[K_DIS_EOF]=False;st_dict[K_DIS_FSIZE]=dis_fsize if keep_fp else 0;st_dict[K_DIS_SHA]=dis_sha if keep_fp else''
  if K_FOLDED_MKR in previous:st_dict[K_FOLDED_MKR]=previous[K_FOLDED_MKR]
  st_dict[K_DIRTYS]=[]if st_dict.get(K_FOREIGN_TNT)else dirty_shas[-64:]
- if dirty_ts is not None:st_dict['dirty_edit_ts']={}if st_dict.get(K_FOREIGN_TNT)else{k:list(dirty_ts[k])for k in st_dict[K_DIRTYS]if k in dirty_ts}
- if rev_floor>0 and isinstance(cur_off,int)and(cur_off<rev_floor):st_dict[K_REVFLR]=rev_floor
+ if dirty_ts is not None:st_dict[K_EDTS]={}if st_dict.get(K_FOREIGN_TNT)else{k:list(dirty_ts[k])for k in st_dict[K_DIRTYS]if k in dirty_ts}
+ if rev_floor>0 and _is_int(cur_off)and(cur_off<rev_floor):st_dict[K_REVFLR]=rev_floor
  else:st_dict.pop(K_REVFLR,None)
  for pv_k in _PREFIX_VERIFY_KEYS:st_dict.pop(pv_k,None)
  return cur_off
@@ -1967,25 +2036,25 @@ def _set_cursor_sha_pair(st_dict,sha_v,blks_v):
  st_dict[K_CUR_SHA]=sha_v
  if blks_v:st_dict[K_BLK_SHAS]=blks_v
  else:st_dict.pop(K_BLK_SHAS,None)
-def _build_collector_state_base(*,info,off,dis_skip,cold_key,cold_gap,completed,trim,awaiting_delta,last_bind_ts,auto_cut_ts,seen_uuid,foreign_tainted,scan_inc,extra):base={K_SVER:SCHEMA_VERSION,'inode':info.st_ino,'device':info.st_dev,'offset':off,K_DIS_SKIP:dis_skip,cold_key:cold_gap,K_COMP:completed[-MAX_COMPLETED_TEST_IDS:]if trim else completed,K_AWAITD:awaiting_delta,K_LTBTS:last_bind_ts,K_AUTCUT:auto_cut_ts,K_SEENBU:seen_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_inc};base.update(extra);return base
+def _build_collector_state_base(*,info,off,dis_skip,cold_key,cold_gap,completed,trim,awaiting_delta,last_bind_ts,auto_cut_ts,seen_uuid,foreign_tainted,scan_inc,extra):base={K_SVER:SCHEMA_VERSION,K_INO:info.st_ino,K_DEV:info.st_dev,K_OFF:off,K_DIS_SKIP:dis_skip,cold_key:cold_gap,K_COMP:completed[-MAX_COMPLETED_TEST_IDS:]if trim else completed,K_AWAITD:awaiting_delta,K_LTBTS:last_bind_ts,K_AUTCUT:auto_cut_ts,K_SEENBU:seen_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_inc};base.update(extra);return base
 def _finalize_collector_cursor_sha(st_dict,*,cur_off,same,prev_off,prev_sha,prev_valid_blocks,verified_full_blocks,compute_fn):
  if K_CUR_SHA in st_dict:return
  b_sz=max(4096,int(_PREFIX_BLOCK_BYTES))
- if same and isinstance(cur_off,int)and(cur_off==prev_off)and(len(prev_sha)==32)and(prev_valid_blocks is not None):_set_cursor_sha_pair(st_dict,prev_sha,prev_valid_blocks)
- elif isinstance(cur_off,int)and cur_off>0:known=verified_full_blocks if same and cur_off>=len(verified_full_blocks)*b_sz else None;(sha_out,blks_out)=compute_fn(cur_off,known);_set_cursor_sha_pair(st_dict,sha_out,blks_out)
+ if same and _is_int(cur_off)and(cur_off==prev_off)and(len(prev_sha)==32)and(prev_valid_blocks is not None):_set_cursor_sha_pair(st_dict,prev_sha,prev_valid_blocks)
+ elif _is_int(cur_off)and cur_off>0:known=verified_full_blocks if same and cur_off>=len(verified_full_blocks)*b_sz else None;(sha_out,blks_out)=compute_fn(cur_off,known);_set_cursor_sha_pair(st_dict,sha_out,blks_out)
  else:_set_cursor_sha_pair(st_dict,'',None)
 def _has_foreign_gov_uuid_in_objs(raw_obj,target_u):
  if not target_u:return False
  for g_obj in _unwrap_json_text_blocks(raw_obj):
-  g_bi=g_obj.get(K_BID)if isinstance(g_obj.get(K_BID),Mapping)else{};g_u=str(g_bi.get(K_AUUID)or g_obj.get(K_AUUID)or'').strip()
+  g_bi=g_obj.get(K_BID)if _is_map(g_obj.get(K_BID))else{};g_u=_clean_str(g_bi.get(K_AUUID)or g_obj.get(K_AUUID))
   if g_u and _UUID_RE.fullmatch(g_u)and(g_u!=target_u)and('verdict'in g_obj or K_BID in g_obj or'continuity_health'in g_obj):return True
  return False
 def _load_dirty_edit_ts(previous,dirty_list):
- raw_m=previous.get('dirty_edit_ts');out_m={}
- if isinstance(raw_m,Mapping)and dirty_list:
+ raw_m=previous.get(K_EDTS);out_m={}
+ if _is_map(raw_m)and dirty_list:
   d_set=set(dirty_list)
   for(dk,dv)in raw_m.items():
-   if dk in d_set and isinstance(dv,list)and len(dv)==2 and _is_plain_number(dv[0])and _is_plain_number(dv[1]):out_m[dk]=[float(dv[0]),float(dv[1])]
+   if dk in d_set and _is_list(dv)and len(dv)==2 and _is_plain_number(dv[0])and _is_plain_number(dv[1]):out_m[dk]=[float(dv[0]),float(dv[1])]
  return out_m
 def _probe_is_test_or_withheld(cmd_m,out_s,ec_s,home_p=None):pv=classify_test_command(command=cmd_m,output=out_s,exit_code=ec_s,slot='',home=home_p,apply_ledger=False);return bool(pv.get('emit')in(K_TESPAS,K_TESFAI)or pv.get('kind')is not None)
 def _advance_auto_origin_cutoff(cur_cut,refusal_cutoff_ts,initial_auto_scan):
@@ -1998,33 +2067,33 @@ def _classify_any_dead_binding(dead_objs,cached_csid,input_matches):
  except Exception:return False
  return any((_cls_dead(d_obj,cached_csid=cached_csid,input_matches_cached_csid=input_matches)is not None for d_obj in dead_objs))
 def _load_common_collector_state(previous,*,same,prev_offset,rev_floor,identity_changed,cold_flag_key,target_agent_uuid,target_client_session_id,awaiting_requires_same):
- reverify_bof=bool(same and prev_offset==0 and(rev_floor>0));keep_binding=not identity_changed and(not reverify_bof);completed=[str(x)for x in previous.get(K_COMP,[])][-MAX_COMPLETED_TEST_IDS:]if isinstance(previous.get(K_COMP),list)else[];dirty_test_shas=[str(x)for x in previous.get(K_DIRTYS,[])if isinstance(x,str)and':'in x][-64:]if same and keep_binding and(not previous.get(K_FOREIGN_TNT))and isinstance(previous.get(K_DIRTYS),list)else[];seen_bound_uuid=str(previous.get(K_SEENBU)or'')if keep_binding else'';foreign_tainted=bool(previous.get(K_FOREIGN_TNT))if keep_binding else False;scan_incomplete=bool(same and keep_binding and(previous.get(K_SCANINC)is True));raw_bts=previous.get(K_LTBTS)if keep_binding else None;last_target_bind_ts=float(raw_bts)if _is_plain_number(raw_bts)else None;raw_acut=previous.get(K_AUTCUT)if keep_binding else None;auto_cut=float(raw_acut)if _is_plain_number(raw_acut)else None;awaiting_prev_ok=same if awaiting_requires_same else(not reverify_bof);awaiting_in_delta_bind=bool(identity_changed or(awaiting_prev_ok and previous.get(K_AWAITD)is True));is_cold=bool(not same or(prev_offset==0 and rev_floor==0)or previous.get(cold_flag_key)is True);initial_auto_scan=bool(is_cold or identity_changed);ever_active=bool(not awaiting_in_delta_bind and(not foreign_tainted)and((prev_offset>0 or rev_floor>0)and same and(not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f'{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}')));return(reverify_bof,completed,dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,auto_cut,awaiting_in_delta_bind,is_cold,initial_auto_scan,ever_active)
+ reverify_bof=bool(same and prev_offset==0 and(rev_floor>0));keep_binding=not identity_changed and(not reverify_bof);completed=[str(x)for x in previous.get(K_COMP,[])][-MAX_COMPLETED_TEST_IDS:]if _is_list(previous.get(K_COMP))else[];dirty_test_shas=[str(x)for x in previous.get(K_DIRTYS,[])if _is_str(x)and':'in x][-64:]if same and keep_binding and(not previous.get(K_FOREIGN_TNT))and _is_list(previous.get(K_DIRTYS))else[];seen_bound_uuid=str(previous.get(K_SEENBU)or'')if keep_binding else'';foreign_tainted=bool(previous.get(K_FOREIGN_TNT))if keep_binding else False;scan_incomplete=bool(same and keep_binding and(previous.get(K_SCANINC)is True));raw_bts=previous.get(K_LTBTS)if keep_binding else None;last_target_bind_ts=float(raw_bts)if _is_plain_number(raw_bts)else None;raw_acut=previous.get(K_AUTCUT)if keep_binding else None;auto_cut=float(raw_acut)if _is_plain_number(raw_acut)else None;awaiting_prev_ok=same if awaiting_requires_same else(not reverify_bof);awaiting_in_delta_bind=bool(identity_changed or(awaiting_prev_ok and previous.get(K_AWAITD)is True));is_cold=bool(not same or(prev_offset==0 and rev_floor==0)or previous.get(cold_flag_key)is True);initial_auto_scan=bool(is_cold or identity_changed);ever_active=bool(not awaiting_in_delta_bind and(not foreign_tainted)and((prev_offset>0 or rev_floor>0)and same and(not identity_changed)or(bool(target_agent_uuid and target_client_session_id)and seen_bound_uuid==f'{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}')));return(reverify_bof,completed,dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,auto_cut,awaiting_in_delta_bind,is_cold,initial_auto_scan,ever_active)
 def _matches_known_subagent_rebind(sub_map,*,tool_s,req_sha,readonly_lookup,target_agent_uuid,target_csid,cand,parse_empty_fn,allow_empty_uuid_fallback=False):
- resp_sha=_csid_sha(str(cand.get(K_CSID)or''))if cand is not None else'';resp_u=str(cand.get('uuid')or'').strip()if cand is not None else''
+ resp_sha=_csid_sha(str(cand.get(K_CSID)or''))if cand is not None else'';resp_u=_get_str(cand,'uuid')if cand is not None else''
  if req_sha:
   exp_u=sub_map.get(req_sha)
   if not exp_u:
    if tool_s in(K_BSESS,K_ID)and(not target_csid or req_sha!=_csid_sha(target_csid)):
-    rot_c=cand if cand is not None else(parse_empty_fn()if tool_s==K_BSESS else None);rot_u=str((rot_c or{}).get('uuid')or'').strip();rot_ok=bool(rot_c is not None and(rot_c.get('_bound_ok')is True if tool_s==K_BSESS else(rot_c.get(K_SRVPRV)is True and not readonly_lookup)))
+    rot_c=cand if cand is not None else(parse_empty_fn()if tool_s==K_BSESS else None);rot_u=_get_str(rot_c or{},'uuid');rot_ok=bool(rot_c is not None and(rot_c.get('_bound_ok')is True if tool_s==K_BSESS else(rot_c.get(K_SRVPRV)is True and not readonly_lookup)))
     if rot_ok and rot_c is not None and(not rot_c.get(K_NBIND))and(not rot_c.get('_explicitly_unproven'))and(rot_c.get(K_PMINT)is not True)and rot_u and(not target_agent_uuid or rot_u!=target_agent_uuid)and rot_u in set(sub_map.values())and(cand is None or resp_sha==req_sha):sub_map[req_sha]=rot_u;return True
    return False
   if cand is not None:return bool(resp_sha==req_sha and resp_u==exp_u)
-  emp_c=parse_empty_fn();return bool(emp_c is None or str(emp_c.get('uuid')or'').strip()==exp_u)
+  emp_c=parse_empty_fn();return bool(emp_c is None or _get_str(emp_c,'uuid')==exp_u)
  if cand is not None and resp_sha in sub_map and(resp_u==sub_map[resp_sha]):return True
  if allow_empty_uuid_fallback and tool_s in{K_BSESS,K_ID}:
   emp_u=parse_empty_fn()
-  if emp_u is not None and str(emp_u.get('uuid')or'').strip()in set(sub_map.values()):return True
+  if emp_u is not None and _get_str(emp_u,'uuid')in set(sub_map.values()):return True
  return False
 def _init_transcript_cursor_and_disabled_state(fd,info,previous,*,skip_watermark_only,cold_flag_key,cold_spans_key,max_cold_spans,deadline):
- same=previous.get('inode')==info.st_ino and previous.get('device')==info.st_dev;off=previous.get('offset',0)if same else 0
- if not isinstance(off,int)or off<0 or off>info.st_size:(off,same)=(0,False)
- raw_rev=previous.get(K_REVFLR,0)if same else 0;rev_floor=raw_rev if _is_plain_int(raw_rev)and(0<raw_rev<=info.st_size)else 0;prev_sha=str(previous.get(K_CUR_SHA)or'')if isinstance(previous.get(K_CUR_SHA),str)else'';verified_blocks=[];prev_valid_blocks=None
+ same=previous.get(K_INO)==info.st_ino and previous.get(K_DEV)==info.st_dev;off=previous.get(K_OFF,0)if same else 0
+ if not _is_int(off)or off<0 or off>info.st_size:(off,same)=(0,False)
+ raw_rev=previous.get(K_REVFLR,0)if same else 0;rev_floor=raw_rev if _is_plain_int(raw_rev)and(0<raw_rev<=info.st_size)else 0;prev_sha=str(previous.get(K_CUR_SHA)or'')if _is_str(previous.get(K_CUR_SHA))else'';verified_blocks=[];prev_valid_blocks=None
  if same and off>0 and(K_CUR_SHA in previous or prev_sha):
   (sha_st,verified_blocks)=_verify_cursor_prefix(fd,info,off,prev_sha,prev_blocks_raw=previous.get(K_BLK_SHAS),next_block_raw=previous.get(K_PVNXT,0),prev_head_sha=str(previous.get(K_PVHEAD)or''),prev_dirty_raw=previous.get(KEY_PREFIX_DIRTY,0),prev_mtime_ns=previous.get(K_PVMTM),prev_ctime_ns=previous.get(K_PVCTM),prev_fsize=previous.get(K_PVFSZ),deadline=deadline)
   if sha_st==K_MISM:(off,same,rev_floor,verified_blocks)=(0,False,0,[])
   elif sha_st=='reverify':rev_floor=max(rev_floor,off);(off,verified_blocks)=(0,[])
   else:prev_valid_blocks=_valid_block_shas_for_offset(previous.get(K_BLK_SHAS),off,prev_sha)
- prev_dis_inc=bool(previous.get(K_DIS_INC)is True);prev_dis_pend=bool(previous.get(K_DIS_EOF)is True);raw_df=previous.get(K_DIS_FSIZE,0);prev_dis_fsize=raw_df if _is_plain_int(raw_df)and(raw_df>0)else 0;prev_dis_sha=str(previous.get(K_DIS_SHA)or'')if isinstance(previous.get(K_DIS_SHA),str)else'';raw_any_dis=previous.get(K_DIS_SKIP,0);had_prior_dis=bool(prev_dis_fsize>0 or prev_dis_inc or prev_dis_pend or(_is_plain_int(raw_any_dis)and(raw_any_dis>0)))
+ prev_dis_inc=bool(previous.get(K_DIS_INC)is True);prev_dis_pend=bool(previous.get(K_DIS_EOF)is True);raw_df=previous.get(K_DIS_FSIZE,0);prev_dis_fsize=raw_df if _is_plain_int(raw_df)and(raw_df>0)else 0;prev_dis_sha=str(previous.get(K_DIS_SHA)or'')if _is_str(previous.get(K_DIS_SHA))else'';raw_any_dis=previous.get(K_DIS_SKIP,0);had_prior_dis=bool(prev_dis_fsize>0 or prev_dis_inc or prev_dis_pend or(_is_plain_int(raw_any_dis)and(raw_any_dis>0)))
  if same and prev_dis_fsize>0 and prev_dis_sha and(info.st_size<prev_dis_fsize or not _disabled_sha_matches(fd,prev_dis_fsize,prev_dis_sha,deadline=deadline)):(off,same,rev_floor)=(0,False,0)
  raw_pdis=raw_any_dis if same else 0;prev_dis_skip=raw_pdis if _is_plain_int(raw_pdis)and(0<=raw_pdis<=info.st_size)else 0
  if prev_dis_pend:prev_dis_skip=max(prev_dis_skip,info.st_size)
@@ -2037,9 +2106,9 @@ def _init_transcript_cursor_and_disabled_state(fd,info,previous,*,skip_watermark
  elif dis_skip>0:dis_fsize=dis_skip;dis_sha=prev_dis_sha if same and prev_dis_fsize==dis_skip and prev_dis_sha else _fd_prefix_sha256(fd,dis_skip,deadline=deadline)
  else:dis_fsize=prev_dis_fsize if prev_dis_inc else 0;dis_sha=prev_dis_sha if prev_dis_inc else''
  cold_spans=[]
- if same and previous.get(cold_flag_key)is True and isinstance(previous.get(cold_spans_key),list):
+ if same and previous.get(cold_flag_key)is True and _is_list(previous.get(cold_spans_key)):
   for raw_sp in previous[cold_spans_key][-max_cold_spans:]:
-   if isinstance(raw_sp,list)and len(raw_sp)==2 and _is_plain_int(raw_sp[0])and _is_plain_int(raw_sp[1])and(0<=raw_sp[0]<raw_sp[1]<=off)and(raw_sp[1]-raw_sp[0]<=1024*1024):cold_spans.append([raw_sp[0],raw_sp[1]])
+   if _is_list(raw_sp)and len(raw_sp)==2 and _is_plain_int(raw_sp[0])and _is_plain_int(raw_sp[1])and(0<=raw_sp[0]<raw_sp[1]<=off)and(raw_sp[1]-raw_sp[0]<=1024*1024):cold_spans.append([raw_sp[0],raw_sp[1]])
  return(same,off,rev_floor,prev_sha,verified_blocks,prev_valid_blocks,prev_dis_inc,prev_dis_pend,dis_skip,dis_fsize,dis_sha,cold_spans)
 def _read_saved_cold_spans(fd,spans):
  out=[]
@@ -2049,7 +2118,7 @@ def _read_saved_cold_spans(fd,spans):
    try:
     sp_row=json.loads(sp_bytes)
    except(ValueError,RecursionError):sp_row=None
-   if isinstance(sp_row,dict):out.append((sp_s,sp_e,sp_row))
+   if _is_dict(sp_row):out.append((sp_s,sp_e,sp_row))
  return out
 def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slot:str,expected_thread_id:str|None=None,home:Path|None=None,target_agent_uuid:str='',target_client_session_id:str='',bind_ts:float|None=None,refusal_cutoff_ts:float|None=None,is_auto_origin:bool=False,identity_changed:bool=False,ignore_pre_turn_binds:bool=False,skip_watermark_only:bool=False,read_bound:int=READ_BOUND_BYTES,deadline:float|None=None)->tuple[list[dict[str,Any]],dict[str,Any]]|None:
  fd=_open_trusted_codex_jsonl_fd(transcript_path,home=home)
@@ -2060,8 +2129,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   info=os.fstat(fd);header=_read_range(fd,0,min(info.st_size,HEADER_BOUND_BYTES));(line,separator,_)=header.partition(b'\n')
   if not separator:return None
   meta=json.loads(line);meta_payload=meta.get('payload',{})
-  if meta.get('type')!='session_meta'or not isinstance(meta_payload,dict):return None
-  if any((k in meta_payload and(not isinstance(meta_payload[k],str)or not meta_payload[k].strip())for k in('id',K_SESSID))):return None
+  if meta.get('type')!='session_meta'or not _is_dict(meta_payload):return None
+  if any((k in meta_payload and(not _is_str(meta_payload[k])or not meta_payload[k].strip())for k in('id',K_SESSID))):return None
   ids=[meta_payload[k].strip()for k in('id',K_SESSID)if k in meta_payload]
   if not ids or len(set(ids))>1:return None
   if expected_thread_id is not None:
@@ -2081,24 +2150,24 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if cold_test_spans and(not(start>offset and gap_scanned_end<start)):prior_cold_rows=_read_saved_cold_spans(fd,cold_test_spans)
  except(OSError,ValueError,TypeError,AttributeError,RecursionError):return None
  finally:os.close(fd)
- (reverify_from_bof,completed,dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,auto_origin_cmd_cutoff_ts,awaiting_in_delta_bind,is_cold_scan,initial_codex_auto_scan,ever_active_under_target)=_load_common_collector_state(previous,same=same,prev_offset=offset,rev_floor=reverify_cmd_floor,identity_changed=identity_changed,cold_flag_key=KEY_COLD_GAP,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,awaiting_requires_same=True);dirty_edit_ts=_load_dirty_edit_ts(previous,dirty_test_shas);known_turn_ids=[str(x)for x in previous.get(K_KNOWN_TURNS,[])if isinstance(x,str)and x][-MAX_TRACKED_TURNS:]if same and isinstance(previous.get(K_KNOWN_TURNS),list)else[];disabled_turn_ids=[str(x)for x in previous.get(K_DIS_TURNS,[])if isinstance(x,str)and x][-MAX_EXCLUDED_TURNS:]if isinstance(previous.get(K_DIS_TURNS),list)else[];excluded_turn_ids=[str(x)for x in previous.get(K_EXC_TURNS,[])if isinstance(x,str)and x][-MAX_EXCLUDED_TURNS:]if same and isinstance(previous.get(K_EXC_TURNS),list)else[]
+ (reverify_from_bof,completed,dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,auto_origin_cmd_cutoff_ts,awaiting_in_delta_bind,is_cold_scan,initial_codex_auto_scan,ever_active_under_target)=_load_common_collector_state(previous,same=same,prev_offset=offset,rev_floor=reverify_cmd_floor,identity_changed=identity_changed,cold_flag_key=KEY_COLD_GAP,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,awaiting_requires_same=True);dirty_edit_ts=_load_dirty_edit_ts(previous,dirty_test_shas);known_turn_ids=[str(x)for x in previous.get(K_KNOWN_TURNS,[])if _is_str(x)and x][-MAX_TRACKED_TURNS:]if same and _is_list(previous.get(K_KNOWN_TURNS))else[];disabled_turn_ids=[str(x)for x in previous.get(K_DIS_TURNS,[])if _is_str(x)and x][-MAX_EXCLUDED_TURNS:]if _is_list(previous.get(K_DIS_TURNS))else[];excluded_turn_ids=[str(x)for x in previous.get(K_EXC_TURNS,[])if _is_str(x)and x][-MAX_EXCLUDED_TURNS:]if same and _is_list(previous.get(K_EXC_TURNS))else[]
  for dtid in disabled_turn_ids:_append_bounded_unique(excluded_turn_ids,dtid,MAX_EXCLUDED_TURNS)
  if skip_watermark_only or prev_dis_pending_eof:
   for open_tid in known_turn_ids:_append_bounded_unique(disabled_turn_ids,open_tid,MAX_EXCLUDED_TURNS);_append_bounded_unique(excluded_turn_ids,open_tid,MAX_EXCLUDED_TURNS)
   known_turn_ids=[]
- awaiting_post_rebind_turn=bool(same and(previous.get(K_AWPRB)is True));active_in_flight_ids=[str(x)for x in previous.get(K_INFLIGHT,[])if isinstance(x,str)and x][-64:]if same and(not reverify_from_bof)and isinstance(previous.get(K_INFLIGHT),list)else[];raw_inf_ts=previous.get('inflight_start_ts');codex_start_ts_by_id={str(k):float(v)for(k,v)in raw_inf_ts.items()if isinstance(k,str)and k in set(active_in_flight_ids)and _is_plain_number(v)}if isinstance(raw_inf_ts,Mapping)and active_in_flight_ids else{};tainted_call_ids=[str(x)for x in previous.get(K_TAINT_IDS,[])if isinstance(x,str)and x][-128:]if isinstance(previous.get(K_TAINT_IDS),list)else[];incomplete_call_ids=[str(x)for x in previous.get(K_INCCAL,[])if isinstance(x,str)and x][-128:]if same and(not reverify_from_bof)and(not identity_changed)and isinstance(previous.get(K_INCCAL),list)else[];(norm_meta_cwd,_meta_cwd_bad)=_normalize_host_cwd(raw_meta_cwd);pending_codex_id_calls={}
- if same and(not reverify_from_bof)and isinstance(previous.get(K_PCID),Mapping):
+ awaiting_post_rebind_turn=bool(same and(previous.get(K_AWPRB)is True));active_in_flight_ids=[str(x)for x in previous.get(K_INFLIGHT,[])if _is_str(x)and x][-64:]if same and(not reverify_from_bof)and _is_list(previous.get(K_INFLIGHT))else[];raw_inf_ts=previous.get(K_INTS);codex_start_ts_by_id={str(k):float(v)for(k,v)in raw_inf_ts.items()if _is_str(k)and k in set(active_in_flight_ids)and _is_plain_number(v)}if _is_map(raw_inf_ts)and active_in_flight_ids else{};tainted_call_ids=[str(x)for x in previous.get(K_TAINT_IDS,[])if _is_str(x)and x][-128:]if _is_list(previous.get(K_TAINT_IDS))else[];incomplete_call_ids=[str(x)for x in previous.get(K_INCCAL,[])if _is_str(x)and x][-128:]if same and(not reverify_from_bof)and(not identity_changed)and _is_list(previous.get(K_INCCAL))else[];(norm_meta_cwd,_meta_cwd_bad)=_normalize_host_cwd(raw_meta_cwd);pending_codex_id_calls={}
+ if same and(not reverify_from_bof)and _is_map(previous.get(K_PCID)):
   for(pk,pv)in list(previous[K_PCID].items())[-32:]:
-   if isinstance(pk,str)and pk and isinstance(pv,Mapping)and isinstance(pv.get('tool'),str):req_sha=str(pv.get(K_REQCSI)or'').strip()or _csid_sha(str(pv.get(K_REQCS)or''));pending_codex_id_calls[pk]={'tool':str(pv['tool']),K_REQCSI:req_sha,K_REUS:str(pv.get(K_REUS)or'').strip(),'fn':str(pv.get('fn')or''),K_LEGRES:str(pv.get(K_LEGRES)or''),K_ROLOOK:str(pv.get(K_ROLOOK)or''),K_UULOOK:str(pv.get(K_UULOOK)or'')}
+   if _is_str(pk)and pk and _is_map(pv)and _is_str(pv.get('tool')):req_sha=_get_str(pv,K_REQCSI)or _csid_sha(str(pv.get(K_REQCS)or''));pending_codex_id_calls[pk]={'tool':str(pv['tool']),K_REQCSI:req_sha,K_REUS:_get_str(pv,K_REUS),'fn':str(pv.get('fn')or''),K_LEGRES:str(pv.get(K_LEGRES)or''),K_ROLOOK:str(pv.get(K_ROLOOK)or''),K_UULOOK:str(pv.get(K_UULOOK)or'')}
  pending_codex_gov_calls={}
- if same and(not reverify_from_bof)and isinstance(previous.get(K_PCGOV),Mapping):
+ if same and(not reverify_from_bof)and _is_map(previous.get(K_PCGOV)):
   for(gk,gv)in list(previous[K_PCGOV].items())[-32:]:
-   if isinstance(gk,str)and gk and isinstance(gv,Mapping):prev_csha=str(gv.get('exp_csid_sha')or'').strip()or _csid_sha(str(gv.get('exp_csid')or''));pending_codex_gov_calls[gk]={'exp_csid_sha':prev_csha,'auto_match':bool(gv.get('auto_match')),'auto_inj':bool(gv.get('auto_inj',gv.get('auto_match')))}
+   if _is_str(gk)and gk and _is_map(gv):prev_csha=_get_str(gv,K_EXCS)or _csid_sha(str(gv.get('exp_csid')or''));pending_codex_gov_calls[gk]={K_EXCS:prev_csha,K_AUTM:bool(gv.get(K_AUTM)),'auto_inj':bool(gv.get('auto_inj',gv.get(K_AUTM)))}
  pending_codex_edit_calls={}
- if same and(not reverify_from_bof)and(not identity_changed)and(not previous.get(K_FOREIGN_TNT))and isinstance(previous.get(K_PENCOD),Mapping):
+ if same and(not reverify_from_bof)and(not identity_changed)and(not previous.get(K_FOREIGN_TNT))and _is_map(previous.get(K_PENCOD)):
   for(ek,ev)in list(previous[K_PENCOD].items())[-32:]:
-   if isinstance(ek,str)and ek and isinstance(ev,list):
-    etoks=[str(x)for x in ev if isinstance(x,str)and':'in x][:64]
+   if _is_str(ek)and ek and _is_list(ev):
+    etoks=[str(x)for x in ev if _is_str(x)and':'in x][:64]
     if etoks:pending_codex_edit_calls[ek]=etoks
  last_nl=data.rfind(b'\n');end=start+last_nl+1 if last_nl>=0 else start;entries=_entries_with_spans(data)if last_nl>=0 else[]
  if identity_changed:
@@ -2117,7 +2186,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     os.close(sha_fd)
    except OSError:pass
  def _codex_state(off,*,cold_gap=False,awaiting_delta=False,trim=False,**extra):
-  eff_inf=active_in_flight_ids[-64:]if trim else active_in_flight_ids;st_dict=_build_collector_state_base(info=info,off=off,dis_skip=disabled_skip_until,cold_key=KEY_COLD_GAP,cold_gap=cold_gap,completed=completed,trim=trim,awaiting_delta=awaiting_delta,last_bind_ts=last_target_bind_ts,auto_cut_ts=auto_origin_cmd_cutoff_ts,seen_uuid=seen_bound_uuid,foreign_tainted=foreign_tainted,scan_inc=scan_incomplete,extra={K_DISTS:disabled_skip_until_ts,K_KNOWN_TURNS:known_turn_ids[-MAX_TRACKED_TURNS:]if trim else known_turn_ids,K_EXC_TURNS:excluded_turn_ids[-MAX_EXCLUDED_TURNS:]if trim else excluded_turn_ids,K_DIS_TURNS:disabled_turn_ids[-MAX_EXCLUDED_TURNS:]if trim else disabled_turn_ids,K_AWPRB:awaiting_post_rebind_turn,K_INFLIGHT:eff_inf,'inflight_start_ts':{k:codex_start_ts_by_id[k]for k in eff_inf if k in codex_start_ts_by_id},K_TAINT_IDS:tainted_call_ids[-128:]if trim else tainted_call_ids,K_INCCAL:incomplete_call_ids[-128:]if trim else incomplete_call_ids,K_PCID:pending_codex_id_calls,**extra});cur_off=_finalize_disabled_cursor_common(st_dict,is_cgs=bool(st_dict.get(KEY_COLD_GAP)is True),skip_wm=skip_watermark_only,prev_pend_eof=prev_dis_pending_eof,prev_inc=prev_dis_incomplete,dis_skip_until=disabled_skip_until,fsize=info.st_size,dis_fsize=disabled_file_size,dis_sha=disabled_tail_sha256,previous=previous,dirty_shas=dirty_test_shas,rev_floor=reverify_cmd_floor,dirty_ts=dirty_edit_ts);st_dict.setdefault(K_PCGOV,pending_codex_gov_calls);st_dict.setdefault(K_PENCOD,{}if st_dict.get(K_FOREIGN_TNT)else pending_codex_edit_calls);_finalize_collector_cursor_sha(st_dict,cur_off=cur_off,same=same,prev_off=offset,prev_sha=prev_codex_cursor_sha,prev_valid_blocks=codex_prev_valid_blocks,verified_full_blocks=codex_verified_full_blocks,compute_fn=_compute_codex_sha);return st_dict
+  eff_inf=active_in_flight_ids[-64:]if trim else active_in_flight_ids;st_dict=_build_collector_state_base(info=info,off=off,dis_skip=disabled_skip_until,cold_key=KEY_COLD_GAP,cold_gap=cold_gap,completed=completed,trim=trim,awaiting_delta=awaiting_delta,last_bind_ts=last_target_bind_ts,auto_cut_ts=auto_origin_cmd_cutoff_ts,seen_uuid=seen_bound_uuid,foreign_tainted=foreign_tainted,scan_inc=scan_incomplete,extra={K_DISTS:disabled_skip_until_ts,K_KNOWN_TURNS:known_turn_ids[-MAX_TRACKED_TURNS:]if trim else known_turn_ids,K_EXC_TURNS:excluded_turn_ids[-MAX_EXCLUDED_TURNS:]if trim else excluded_turn_ids,K_DIS_TURNS:disabled_turn_ids[-MAX_EXCLUDED_TURNS:]if trim else disabled_turn_ids,K_AWPRB:awaiting_post_rebind_turn,K_INFLIGHT:eff_inf,K_INTS:{k:codex_start_ts_by_id[k]for k in eff_inf if k in codex_start_ts_by_id},K_TAINT_IDS:tainted_call_ids[-128:]if trim else tainted_call_ids,K_INCCAL:incomplete_call_ids[-128:]if trim else incomplete_call_ids,K_PCID:pending_codex_id_calls,**extra});cur_off=_finalize_disabled_cursor_common(st_dict,is_cgs=bool(st_dict.get(KEY_COLD_GAP)is True),skip_wm=skip_watermark_only,prev_pend_eof=prev_dis_pending_eof,prev_inc=prev_dis_incomplete,dis_skip_until=disabled_skip_until,fsize=info.st_size,dis_fsize=disabled_file_size,dis_sha=disabled_tail_sha256,previous=previous,dirty_shas=dirty_test_shas,rev_floor=reverify_cmd_floor,dirty_ts=dirty_edit_ts);st_dict.setdefault(K_PCGOV,pending_codex_gov_calls);st_dict.setdefault(K_PENCOD,{}if st_dict.get(K_FOREIGN_TNT)else pending_codex_edit_calls);_finalize_collector_cursor_sha(st_dict,cur_off=cur_off,same=same,prev_off=offset,prev_sha=prev_codex_cursor_sha,prev_valid_blocks=codex_prev_valid_blocks,verified_full_blocks=codex_verified_full_blocks,compute_fn=_compute_codex_sha);return st_dict
  if last_nl<0 and(not gap_rows)and(not prior_cold_rows)and(not(same and previous.get(KEY_COLD_GAP)is True))and(not gap_corrupt)and(gap_scanned_end>=start):return([],_codex_state(start))
  excluded_set=set(excluded_turn_ids);disabled_turn_set=set(disabled_turn_ids);invocations=[];cur_turn_id=known_turn_ids[-1]if known_turn_ids else'';continuous_cursor=not is_cold_scan;scan_incomplete_dropped=0;codex_foreign_tainted_dropped=0;max_codex_corrupt_offset=start-1 if gap_corrupt else None
  def _taint_codex_inflight(*,cold=False,inv=False,edits=False):
@@ -2136,20 +2205,20 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if confirmed:
    if max_codex_corrupt_offset is None or evt_entry_start>max_codex_corrupt_offset:scan_incomplete=False
    if allow_activate_turn:
-    awaiting_post_rebind_turn=False;active_turn=cur_turn_id or str(row_payload.get(K_TUID)or'').strip()
+    awaiting_post_rebind_turn=False;active_turn=cur_turn_id or _get_str(row_payload,K_TUID)
     if active_turn and(not skip_watermark_only)and(evt_entry_start>=disabled_skip_until)and(active_turn not in disabled_turn_set):
      excluded_set.discard(active_turn)
      if active_turn in excluded_turn_ids:excluded_turn_ids.remove(active_turn)
      _append_bounded_unique(known_turn_ids,active_turn,MAX_TRACKED_TURNS)
- def _codex_bind_meta_ctx(cmeta):tool_n=str(cmeta.get('tool')or'');is_rebind=tool_n in{K_BSESS,K_ID};is_bs=tool_n==K_BSESS;raw_fb=str(cmeta.get(K_REQCS)or'').strip();req_sha=str(cmeta.get(K_REQCSI)or'').strip()or _csid_sha(raw_fb);fb_csid=raw_fb if(is_bs and raw_fb)else(target_client_session_id if is_bs and req_sha and target_client_session_id and req_sha==_csid_sha(target_client_session_id)else'');return(tool_n,is_rebind,is_bs,req_sha,fb_csid)
+ def _codex_bind_meta_ctx(cmeta):tool_n=str(cmeta.get('tool')or'');is_rebind=tool_n in{K_BSESS,K_ID};is_bs=tool_n==K_BSESS;raw_fb=_get_str(cmeta,K_REQCS);req_sha=_get_str(cmeta,K_REQCSI)or _csid_sha(raw_fb);fb_csid=raw_fb if(is_bs and raw_fb)else(target_client_session_id if is_bs and req_sha and target_client_session_id and req_sha==_csid_sha(target_client_session_id)else'');return(tool_n,is_rebind,is_bs,req_sha,fb_csid)
  def _codex_csid_mismatch(tool_n,req_sha,cand,explicit_c):return bool(_csid_sha(explicit_c)!=req_sha and(tool_n==K_BSESS or(cand.get(K_PMINT)is not True and not _is_proven_identity_csid_canonicalization(str(cand.get('uuid')or''),explicit_c,server_proven=bool(cand.get(K_SRVPRV)),positive_mint=False))))
  def _codex_uuid_mismatch(cmeta,tool_n,cand):
-  ru_sha=str(cmeta.get(K_REUS)or'').strip();u_c=str(cand.get('uuid')or'').strip();return bool(ru_sha and u_c and(_csid_sha(u_c.lower())!=ru_sha)and not(tool_n!=K_BSESS and cmeta.get('fn')=='1'and cand.get(K_PMINT)is True))
+  ru_sha=_get_str(cmeta,K_REUS);u_c=_get_str(cand,'uuid');return bool(ru_sha and u_c and(_csid_sha(u_c.lower())!=ru_sha)and not(tool_n!=K_BSESS and cmeta.get('fn')=='1'and cand.get(K_PMINT)is True))
  def _parse_codex_bind_text(resp_text,cmeta):
   (tool_n,is_rebind,is_bs,req_sha,fb_csid)=_codex_bind_meta_ctx(cmeta);parsed=_parse_valid_binding_json_lines(resp_text,fallback_csid=fb_csid,allow_empty_csid=is_bs,tool_hint=tool_n)
   if parsed is None or _codex_uuid_mismatch(cmeta,tool_n,parsed):return None
   if req_sha:
-   explicit_c=str(parsed.get(K_CSID)or'').strip()
+   explicit_c=_get_str(parsed,K_CSID)
    if explicit_c:
     if _codex_csid_mismatch(tool_n,req_sha,parsed,explicit_c):return None
    elif is_bs:parsed={**parsed,K_CSID:target_client_session_id if target_client_session_id and req_sha==_csid_sha(target_client_session_id)else f'sha256:{req_sha}','_used_fallback_csid':True}
@@ -2158,7 +2227,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
  def _raw_ts_has_subsecond(raw_ts_val):
   if isinstance(raw_ts_val,float):return True
   if _is_plain_int(raw_ts_val):return raw_ts_val>=10**11
-  if isinstance(raw_ts_val,str):return'.'in raw_ts_val or','in raw_ts_val
+  if _is_str(raw_ts_val):return'.'in raw_ts_val or','in raw_ts_val
   return False
  def _check_codex_dead_binding_output(raw_out_obj,*,exp_csid='',exp_csid_sha='',auto_match,auto_inj=False,allow_positive_recovery=True,evt_ts=None,evt_has_subsec=False,evt_entry_start=0):
   nonlocal foreign_tainted,seen_bound_uuid,scan_incomplete,auto_origin_cmd_cutoff_ts,last_target_bind_ts,ever_active_under_target;eff_exp_sha=exp_csid_sha or _csid_sha(exp_csid)
@@ -2197,14 +2266,14 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   return not target_p or base_seen==target_p
  def _is_ignored_codex_subagent_bind(resp_text,cmeta):
   if not subagent_codex_map:return False
-  tool_s=str(cmeta.get('tool')or'');req_s=str(cmeta.get(K_REQCSI)or'').strip()or _csid_sha(str(cmeta.get(K_REQCS)or''))
+  tool_s=str(cmeta.get('tool')or'');req_s=_get_str(cmeta,K_REQCSI)or _csid_sha(str(cmeta.get(K_REQCS)or''))
   if resp_text and _parse_onboard_json_lines_detailed(resp_text,fallback_csid='',allow_bound_identity=tool_s==K_BSESS)[1]:return False
   cand_s=_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)if resp_text else None;return _matches_known_subagent_rebind(subagent_codex_map,tool_s=tool_s,req_sha=req_s,readonly_lookup=cmeta.get(K_ROLOOK)=='1',target_agent_uuid=target_agent_uuid,target_csid=target_client_session_id,cand=cand_s,parse_empty_fn=lambda:_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)if resp_text else None)
  def _taint_if_contradictory_codex_onboard(resp_text,cmeta):
   nonlocal foreign_tainted,scan_incomplete;(tool_n_c,_is_reb_c,is_bs_c,req_sha_c,fb_csid_c)=_codex_bind_meta_ctx(cmeta);has_contradiction=bool(resp_text and _parse_onboard_json_lines_detailed(resp_text,fallback_csid=fb_csid_c,allow_bound_identity=is_bs_c)[1])
   if not has_contradiction and resp_text and(req_sha_c or cmeta.get(K_REUS)):
    unc_c=_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=False,tool_hint=tool_n_c)
-   if unc_c is not None and(not unc_c.get(K_NBIND)):exp_rc=str(unc_c.get(K_CSID)or'').strip();has_contradiction=bool(_codex_uuid_mismatch(cmeta,tool_n_c,unc_c)or(req_sha_c and exp_rc and _codex_csid_mismatch(tool_n_c,req_sha_c,unc_c,exp_rc)))
+   if unc_c is not None and(not unc_c.get(K_NBIND)):exp_rc=_get_str(unc_c,K_CSID);has_contradiction=bool(_codex_uuid_mismatch(cmeta,tool_n_c,unc_c)or(req_sha_c and exp_rc and _codex_csid_mismatch(tool_n_c,req_sha_c,unc_c,exp_rc)))
   if not has_contradiction:return False
   foreign_tainted=True;scan_incomplete=True;_taint_codex_inflight(cold=True,inv=True,edits=True);return True
  def _finish_codex_binding_call(cmeta,*,resp_obj,dead_obj,has_gov,exp_csid='',exp_csid_sha='',auto_match=False,auto_inj=False,p_obj,raw_ts,allow_activate_turn,entry_start_offset,cmeta_completed=True):
@@ -2231,30 +2300,30 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   etype_val=entry_obj.get('type')
   if etype_val==K_REIT:
    r_tid=p_obj.get(K_THRID)or entry_obj.get(K_THRID)
-   if isinstance(r_tid,str)and r_tid.strip()and(r_tid.strip()!=transcript_tid):return(True,False)
+   if _is_str(r_tid)and r_tid.strip()and(r_tid.strip()!=transcript_tid):return(True,False)
    ptype_val=p_obj.get('type')
-   if ptype_val in('function_call','mcp_tool_call','custom_tool_call'):
-    cid=str(p_obj.get('call_id')or p_obj.get('id')or'').strip();(cmeta,is_g,exp_c,auto_c)=_inspect_codex_gov_call(p_obj.get('name')or p_obj.get('tool_name')or p_obj.get('tool'),p_obj.get(K_ARGS)or p_obj.get('input'),p_obj.get('server'))
-    if cid and is_g and(target_client_session_id or target_agent_uuid):_put_bounded_dict(pending_codex_gov_calls,cid,{'exp_csid_sha':_csid_sha(exp_c),'auto_match':bool(auto_c and _codex_target_active_for_auto_inject()),'auto_inj':bool(auto_c)},32)
+   if ptype_val in(K_FNCL,K_MCTC,K_CSTC):
+    cid=_clean_str(p_obj.get('call_id')or p_obj.get('id'));(cmeta,is_g,exp_c,auto_c)=_inspect_codex_gov_call(p_obj.get('name')or p_obj.get(K_TLNM)or p_obj.get('tool'),p_obj.get(K_ARGS)or p_obj.get('input'),p_obj.get('server'))
+    if cid and is_g and(target_client_session_id or target_agent_uuid):_put_bounded_dict(pending_codex_gov_calls,cid,{K_EXCS:_csid_sha(exp_c),K_AUTM:bool(auto_c and _codex_target_active_for_auto_inject()),'auto_inj':bool(auto_c)},32)
     if cid and cmeta is not None:_put_bounded_dict(pending_codex_id_calls,cid,{'tool':str(cmeta['tool']),K_REQCSI:_csid_sha(str(cmeta.get(K_REQCS)or'')),K_REUS:str(cmeta.get(K_REUS)or''),'fn':str(cmeta.get('fn')or''),K_LEGRES:str(cmeta.get(K_LEGRES)or''),K_ROLOOK:str(cmeta.get(K_ROLOOK)or''),K_UULOOK:str(cmeta.get(K_UULOOK)or'')},32)
     return(True,False)
-   if ptype_val in(K_FUNCAL,'mcp_tool_call_output',K_CUSTOO):cid=str(p_obj.get('call_id')or p_obj.get('id')or'').strip();cmeta=pending_codex_id_calls.pop(cid,None)if cid else None;gmeta=pending_codex_gov_calls.pop(cid,None)if cid else None;raw_out=p_obj.get('output');return _finish_codex_binding_call(cmeta,resp_obj=raw_out,dead_obj=raw_out,has_gov=gmeta is not None,exp_csid_sha=str((gmeta or{}).get('exp_csid_sha')or''),auto_match=bool((gmeta or{}).get('auto_match')),auto_inj=bool((gmeta or{}).get('auto_inj')),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset)
+   if ptype_val in(K_FUNCAL,'mcp_tool_call_output',K_CUSTOO):cid=_clean_str(p_obj.get('call_id')or p_obj.get('id'));cmeta=pending_codex_id_calls.pop(cid,None)if cid else None;gmeta=pending_codex_gov_calls.pop(cid,None)if cid else None;raw_out=p_obj.get(K_OUT);return _finish_codex_binding_call(cmeta,resp_obj=raw_out,dead_obj=raw_out,has_gov=gmeta is not None,exp_csid_sha=str((gmeta or{}).get(K_EXCS)or''),auto_match=bool((gmeta or{}).get(K_AUTM)),auto_inj=bool((gmeta or{}).get('auto_inj')),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset)
    return(True,False)
   if etype_val!=K_EVTM:return(False,False)
   ptype_val=p_obj.get('type')
   if ptype_val=='mcp_tool_call_end':
    m_tid=p_obj.get(K_THRID)or entry_obj.get(K_THRID)
-   if isinstance(m_tid,str)and m_tid.strip()and(m_tid.strip()!=transcript_tid):return(True,False)
+   if _is_str(m_tid)and m_tid.strip()and(m_tid.strip()!=transcript_tid):return(True,False)
    inv_obj=p_obj.get('invocation')
-   if isinstance(inv_obj,Mapping):(cmeta,is_g,exp_c,auto_c)=_inspect_codex_gov_call(inv_obj.get('tool')or inv_obj.get('name'),inv_obj.get(K_ARGS),inv_obj.get('server'));res_obj=p_obj.get('result');ok_res=None if isinstance(res_obj,Mapping)and('Err'in res_obj or res_obj.get('isError')is True or res_obj.get('is_error')is True)else(res_obj.get('Ok')if isinstance(res_obj,Mapping)else res_obj);return _finish_codex_binding_call(cmeta,resp_obj=ok_res,dead_obj=res_obj,has_gov=is_g,exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset)
+   if _is_map(inv_obj):(cmeta,is_g,exp_c,auto_c)=_inspect_codex_gov_call(inv_obj.get('tool')or inv_obj.get('name'),inv_obj.get(K_ARGS),inv_obj.get('server'));res_obj=p_obj.get('result');ok_res=None if _is_map(res_obj)and('Err'in res_obj or res_obj.get('isError')is True or res_obj.get('is_error')is True)else(res_obj.get('Ok')if _is_map(res_obj)else res_obj);return _finish_codex_binding_call(cmeta,resp_obj=ok_res,dead_obj=res_obj,has_gov=is_g,exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset)
    return(True,False)
   if ptype_val==K_ITCO and p_obj.get(K_THRID)==transcript_tid:
    it_obj=p_obj.get('item')
-   if isinstance(it_obj,dict)and it_obj.get('type')in('McpToolCall','mcp_tool_call'):
+   if _is_dict(it_obj)and it_obj.get('type')in('McpToolCall',K_MCTC):
     (cmeta,is_g,exp_c,auto_c)=_inspect_codex_gov_call(it_obj.get('tool')or it_obj.get('name'),it_obj.get(K_ARGS),it_obj.get('server'))
-    if cmeta is not None or is_g:it_ok=it_obj.get(K_STAT)==K_COMP and(not it_obj.get('error'));it_res=it_obj.get('result');return _finish_codex_binding_call(cmeta,resp_obj=it_res,dead_obj=it_res if(cmeta is not None and it_ok or it_res is not None)else it_obj.get('error'),has_gov=is_g,exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or it_obj.get(K_CATMS)or it_obj.get('completed_at')or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset,cmeta_completed=it_ok)
+    if cmeta is not None or is_g:it_ok=it_obj.get(K_STAT)==K_COMP and(not it_obj.get(K_ERR));it_res=it_obj.get('result');return _finish_codex_binding_call(cmeta,resp_obj=it_res,dead_obj=it_res if(cmeta is not None and it_ok or it_res is not None)else it_obj.get(K_ERR),has_gov=is_g,exp_csid=exp_c,auto_match=bool(auto_c and _codex_target_active_for_auto_inject()),auto_inj=bool(auto_c),p_obj=p_obj,raw_ts=p_obj.get(K_CATMS)or it_obj.get(K_CATMS)or it_obj.get(K_CMAT)or entry_obj.get(K_TS),allow_activate_turn=allow_activate_turn,entry_start_offset=entry_start_offset,cmeta_completed=it_ok)
   return(False,False)
- win_entries=[(start+rs,start+re,row)for(rs,re,row)in entries];partial_gap=bool(start>offset and gap_scanned_end<start);cold_last_turn_id=str(previous.get(K_CLTID)or'').strip()if same and previous.get(KEY_COLD_GAP)is True else'';raw_cl_ts=previous.get(K_CLTTS)if same and previous.get(KEY_COLD_GAP)is True else None;cold_last_turn_ts=float(raw_cl_ts)if _is_plain_number(raw_cl_ts)else None
+ win_entries=[(start+rs,start+re,row)for(rs,re,row)in entries];partial_gap=bool(start>offset and gap_scanned_end<start);cold_last_turn_id=_get_str(previous,K_CLTID)if same and previous.get(KEY_COLD_GAP)is True else'';raw_cl_ts=previous.get(K_CLTTS)if same and previous.get(KEY_COLD_GAP)is True else None;cold_last_turn_ts=float(raw_cl_ts)if _is_plain_number(raw_cl_ts)else None
  def _mark_codex_turn_excluded(tid_val,*,disabled=False,drop_known=False):
   if not tid_val:return
   if disabled:disabled_turn_set.add(tid_val);_append_bounded_unique(disabled_turn_ids,tid_val,MAX_EXCLUDED_TURNS)
@@ -2262,11 +2331,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if drop_known and tid_val in known_turn_ids:known_turn_ids.remove(tid_val)
  def _is_codex_binding_row(entry_obj,p_obj):
   et_b=entry_obj.get('type')
-  if et_b==K_REIT:return p_obj.get('type')in('function_call','mcp_tool_call','custom_tool_call',K_FUNCAL,'mcp_tool_call_output',K_CUSTOO)
+  if et_b==K_REIT:return p_obj.get('type')in(K_FNCL,K_MCTC,K_CSTC,K_FUNCAL,'mcp_tool_call_output',K_CUSTOO)
   if et_b==K_EVTM:
    pt_b=p_obj.get('type')
    if pt_b=='mcp_tool_call_end':return True
-   if pt_b==K_ITCO and p_obj.get(K_THRID)==transcript_tid:it_b=p_obj.get('item');return isinstance(it_b,dict)and it_b.get('type')in('McpToolCall','mcp_tool_call')
+   if pt_b==K_ITCO and p_obj.get(K_THRID)==transcript_tid:it_b=p_obj.get('item');return _is_dict(it_b)and it_b.get('type')in('McpToolCall',K_MCTC)
   return False
  if not continuous_cursor:
   if partial_gap:
@@ -2277,18 +2346,18 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
      if not ignore_pre_turn_binds:_taint_codex_inflight(cold=True);scan_incomplete=True
      cold_processed_end=_ge;continue
     p=row.get('payload')
-    if not isinstance(p,dict):cold_processed_end=_ge;continue
+    if not _is_dict(p):cold_processed_end=_ge;continue
     if _gs<disabled_skip_until:
      obs_ts=_parse_entry_timestamp(row.get(K_TS)or p.get(K_CATMS)or p.get(K_SATMS)or p.get(K_TS))
      if obs_ts is not None:disabled_skip_until_ts=obs_ts if disabled_skip_until_ts is None else max(disabled_skip_until_ts,obs_ts)
     if row.get('type')==K_EVTM and p.get('type')=='task_started':
      tid=p.get(K_TUID)
-     if isinstance(tid,str)and tid.strip():
+     if _is_str(tid)and tid.strip():
       clean_old_tid=tid.strip()
       if cold_last_turn_id and cold_last_turn_id!=clean_old_tid:_mark_codex_turn_excluded(cold_last_turn_id)
       _taint_codex_inflight(cold=True);cold_last_turn_id=clean_old_tid;cold_last_turn_start=_gs;cold_last_turn_ts=_parse_entry_timestamp(row.get(K_TS)or p.get(K_TS));cur_turn_id=clean_old_tid
       if skip_watermark_only or _gs<disabled_skip_until:_mark_codex_turn_excluded(clean_old_tid,disabled=True)
-    elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')==K_REIT and cold_last_turn_id and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024)and(p.get('type')in(K_FUNCAL,K_CUSTOO)or(p.get('type')in('function_call','custom_tool_call')and str(p.get('name')or p.get('tool_name')or'').strip()==K_APAT)):
+    elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')==K_REIT and cold_last_turn_id and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024)and(p.get('type')in(K_FUNCAL,K_CUSTOO)or(p.get('type')in(K_FNCL,K_CSTC)and _clean_str(p.get('name')or p.get(K_TLNM))==K_APAT)):
      cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
      if not ignore_pre_turn_binds:_process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)
      cold_processed_end=_ge;continue
@@ -2298,18 +2367,18 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
      cold_processed_end=_ge;continue
     elif row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid):
      it_pre=p.get('item')
-     if isinstance(it_pre,dict)and it_pre.get('type')==K_CMDEX:
+     if _is_dict(it_pre)and it_pre.get('type')==K_CMDEX:
       cid_pre=it_pre.get('id')
-      if isinstance(cid_pre,str)and cid_pre:
-       s_ts_pre=_parse_entry_timestamp(p.get(K_SATMS)or it_pre.get(K_SATMS)or it_pre.get('started_at')or it_pre.get(K_CRAT)or row.get(K_TS));s_tid_pre=str(p.get(K_TUID)or'').strip()
+      if _is_str(cid_pre)and cid_pre:
+       s_ts_pre=_parse_entry_timestamp(p.get(K_SATMS)or it_pre.get(K_SATMS)or it_pre.get('started_at')or it_pre.get(K_CRAT)or row.get(K_TS));s_tid_pre=_get_str(p,K_TUID)
        if skip_watermark_only or _gs<disabled_skip_until or(not cold_last_turn_id)or(s_tid_pre and s_tid_pre!=cold_last_turn_id)or foreign_tainted or scan_incomplete or awaiting_in_delta_bind or(bind_ts is not None and s_ts_pre is not None and(s_ts_pre<bind_ts))or(last_target_bind_ts is not None and s_ts_pre is not None and(s_ts_pre<last_target_bind_ts))or(auto_origin_cmd_cutoff_ts is not None and s_ts_pre is not None and(s_ts_pre<auto_origin_cmd_cutoff_ts)):_append_bounded_unique(tainted_call_ids,cid_pre,128)
        else:_append_bounded_unique(active_in_flight_ids,cid_pre,64)
     elif row.get('type')==K_EVTM and p.get('type')==K_ITCO and(p.get(K_THRID)==transcript_tid):
-     it_done=p.get('item');it_tid=str(p.get(K_TUID)or'').strip()
-     if(skip_watermark_only or _gs<disabled_skip_until)and isinstance(it_done,dict)and(it_done.get('type')==K_CMDEX):
+     it_done=p.get('item');it_tid=_get_str(p,K_TUID)
+     if(skip_watermark_only or _gs<disabled_skip_until)and _is_dict(it_done)and(it_done.get('type')==K_CMDEX):
       dis_cid=it_done.get('id')
-      if isinstance(dis_cid,str)and dis_cid and(_codex_raw_command_passes_prefilter(it_done.get(K_CMD))is not None):_append_bounded_unique(completed,_sha_hex(dis_cid),MAX_COMPLETED_TEST_IDS)
-     if not skip_watermark_only and _gs>=disabled_skip_until and isinstance(it_done,dict)and(it_done.get('type')in(K_CMDEX,'FileChange'))and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id)and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+      if _is_str(dis_cid)and dis_cid and(_codex_raw_command_passes_prefilter(it_done.get(K_CMD))is not None):_append_bounded_unique(completed,_sha_hex(dis_cid),MAX_COMPLETED_TEST_IDS)
+     if not skip_watermark_only and _gs>=disabled_skip_until and _is_dict(it_done)and(it_done.get('type')in(K_CMDEX,'FileChange'))and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id)and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
     cold_processed_end=_ge
    if skip_watermark_only:_taint_codex_inflight()
    return([],_codex_state(cold_processed_end if hit_cold_deadline else gap_scanned_end,cold_gap=True,awaiting_delta=awaiting_in_delta_bind,cold_last_turn_id=cold_last_turn_id,cold_last_turn_start=cold_last_turn_start,cold_last_turn_ts=cold_last_turn_ts,cold_test_spans=cold_test_spans))
@@ -2318,7 +2387,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   last_turn_idx=None
   for index in range(len(combined_cold)-1,-1,-1):
    row=combined_cold[index][2];p=row.get('payload',{})
-   if row.get('type')==K_EVTM and isinstance(p,dict)and(p.get('type')=='task_started'):last_turn_idx=index;break
+   if row.get('type')==K_EVTM and _is_dict(p)and(p.get('type')=='task_started'):last_turn_idx=index;break
   if last_turn_idx is not None:
    if cold_last_turn_id:_mark_codex_turn_excluded(cold_last_turn_id)
    _taint_codex_inflight()
@@ -2327,16 +2396,16 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
      if not ignore_pre_turn_binds:_taint_codex_inflight();scan_incomplete=True
      continue
     p=row.get('payload')
-    if not isinstance(p,dict):continue
+    if not _is_dict(p):continue
     if row.get('type')==K_EVTM and p.get('type')=='task_started':
      tid=p.get(K_TUID)
-     if isinstance(tid,str)and tid.strip():clean_old_tid=tid.strip();cur_turn_id=clean_old_tid;_mark_codex_turn_excluded(clean_old_tid)
+     if _is_str(tid)and tid.strip():clean_old_tid=tid.strip();cur_turn_id=clean_old_tid;_mark_codex_turn_excluded(clean_old_tid)
     elif not ignore_pre_turn_binds and _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_as)[0]:continue
-    elif row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid)and isinstance(p.get('item'),dict)and p['item'].get('type')==K_CMDEX and isinstance(p['item'].get('id'),str)and p['item']['id']:_append_bounded_unique(tainted_call_ids,p['item']['id'],128)
+    elif row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid)and _is_dict(p.get('item'))and p['item'].get('type')==K_CMDEX and _is_str(p['item'].get('id'))and p['item']['id']:_append_bounded_unique(tainted_call_ids,p['item']['id'],128)
    (start_row_start,_start_row_end,start_row)=combined_cold[last_turn_idx];start_row_p=start_row.get('payload',{})
-   if isinstance(start_row_p,dict):
+   if _is_dict(start_row_p):
     cur_tid=start_row_p.get(K_TUID)
-    if isinstance(cur_tid,str)and cur_tid.strip():
+    if _is_str(cur_tid)and cur_tid.strip():
      clean_tid=cur_tid.strip();cur_turn_id=clean_tid;start_turn_ts=_parse_entry_timestamp(start_row.get(K_TS)or start_row_p.get(K_TS))
      if skip_watermark_only or start_row_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and start_turn_ts is not None and(start_turn_ts>=bind_ts)))):
       _mark_codex_turn_excluded(clean_tid,disabled=bool(skip_watermark_only or start_row_start<disabled_skip_until))
@@ -2353,9 +2422,9 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    for(_as,_ae,row)in combined_cold:
     if row.get(K_CORRUPT)is True:_taint_codex_inflight();scan_incomplete=True;continue
     p=row.get('payload')
-    if not isinstance(p,dict):continue
+    if not _is_dict(p):continue
     if _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_as)[0]:continue
-    if row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid)and isinstance(p.get('item'),dict)and p['item'].get('type')==K_CMDEX and isinstance(p['item'].get('id'),str)and p['item']['id']:_append_bounded_unique(tainted_call_ids,p['item']['id'],128)
+    if row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid)and _is_dict(p.get('item'))and p['item'].get('type')==K_CMDEX and _is_str(p['item'].get('id'))and p['item']['id']:_append_bounded_unique(tainted_call_ids,p['item']['id'],128)
    return([],_codex_state(end))
  else:
   initial_processed_end=offset
@@ -2370,27 +2439,27 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    for inflight_cid in active_in_flight_ids:_append_bounded_unique(incomplete_call_ids,inflight_cid,128)
    active_in_flight_ids.clear();scan_incomplete=True;max_codex_corrupt_offset=entry_start if max_codex_corrupt_offset is None else max(max_codex_corrupt_offset,entry_start);processed_end=max(processed_end,entry_end);continue
   etype=entry.get('type');p=entry.get('payload')
-  if not isinstance(p,dict):processed_end=max(processed_end,entry_end);continue
+  if not _is_dict(p):processed_end=max(processed_end,entry_end);continue
   if entry_start<disabled_skip_until:
    obs_e_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_CATMS)or p.get(K_SATMS)or p.get(K_TS))
    if obs_e_ts is not None:disabled_skip_until_ts=obs_e_ts if disabled_skip_until_ts is None else max(disabled_skip_until_ts,obs_e_ts)
   elif not skip_watermark_only and etype==K_REIT:
-   ri_pt=p.get('type');ri_cid=str(p.get('call_id')or p.get('id')or'').strip()
-   if ri_pt in('function_call','custom_tool_call')and str(p.get('name')or p.get('tool_name')or'').strip()==K_APAT:
+   ri_pt=p.get('type');ri_cid=_clean_str(p.get('call_id')or p.get('id'))
+   if ri_pt in(K_FNCL,K_CSTC)and _clean_str(p.get('name')or p.get(K_TLNM))==K_APAT:
     ap_call_ok=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set))));ap_toks=_extract_apply_patch_test_tokens(p.get('input')if p.get('input')is not None else p.get(K_ARGS),norm_meta_cwd)if ap_call_ok else[]
     if ap_toks and ri_cid:_put_bounded_dict(pending_codex_edit_calls,ri_cid,ap_toks,32)
    elif ri_pt in(K_FUNCAL,K_CUSTOO)and ri_cid and ri_cid in pending_codex_edit_calls:
     prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[]);ap_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_TS));ap_active=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set)))and(not any((c_ts is not None and ap_ts is not None and ap_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts))))and(not(disabled_skip_until_ts is not None and ap_ts is not None and ap_ts<=disabled_skip_until_ts)))
-    if ap_active and _codex_apply_patch_output_succeeded(p.get('output'))and prev_ap_toks:
+    if ap_active and _codex_apply_patch_output_succeeded(p.get(K_OUT))and prev_ap_toks:
      for t_ap in prev_ap_toks:_record_dirty_edit(dirty_test_shas,dirty_edit_ts,t_ap,ap_ts)
   if _process_codex_binding_record(entry,p,entry_start_offset=entry_start)[0]:processed_end=max(processed_end,entry_end);continue
   if etype!=K_EVTM:processed_end=max(processed_end,entry_end);continue
   ptype=p.get('type')
   if skip_watermark_only or entry_start<disabled_skip_until:
    raw_dis_tid=p.get(K_TUID)
-   if isinstance(raw_dis_tid,str)and raw_dis_tid.strip():_mark_codex_turn_excluded(raw_dis_tid.strip(),disabled=True,drop_known=True)
+   if _is_str(raw_dis_tid)and raw_dis_tid.strip():_mark_codex_turn_excluded(raw_dis_tid.strip(),disabled=True,drop_known=True)
   if ptype=='task_started':
-   tid=p.get(K_TUID);clean_tid=tid.strip()if isinstance(tid,str)and tid.strip()else''
+   tid=p.get(K_TUID);clean_tid=tid.strip()if _is_str(tid)and tid.strip()else''
    if clean_tid:cur_turn_id=clean_tid
    turn_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_TS))
    if skip_watermark_only or entry_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and turn_ts is not None and(turn_ts>=bind_ts)))):_mark_codex_turn_excluded(clean_tid,disabled=bool(skip_watermark_only or entry_start<disabled_skip_until))
@@ -2400,10 +2469,10 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    processed_end=max(processed_end,entry_end);continue
   if ptype=='item_started'and p.get(K_THRID)==transcript_tid:
    s_item=p.get('item')
-   if isinstance(s_item,dict)and s_item.get('type')==K_CMDEX:
+   if _is_dict(s_item)and s_item.get('type')==K_CMDEX:
     s_cid=s_item.get('id')
-    if isinstance(s_cid,str)and s_cid:
-     s_ts=_parse_entry_timestamp(p.get(K_SATMS)or s_item.get(K_SATMS)or s_item.get('started_at')or s_item.get(K_CRAT)or entry.get(K_TS));s_tid_raw=p.get(K_TUID);s_tid=s_tid_raw.strip()if isinstance(s_tid_raw,str)else'';turn_blocked=bool(awaiting_post_rebind_turn or awaiting_in_delta_bind or(s_tid and s_tid in excluded_set)or((known_turn_ids or excluded_set)and(not s_tid)))
+    if _is_str(s_cid)and s_cid:
+     s_ts=_parse_entry_timestamp(p.get(K_SATMS)or s_item.get(K_SATMS)or s_item.get('started_at')or s_item.get(K_CRAT)or entry.get(K_TS));s_tid_raw=p.get(K_TUID);s_tid=s_tid_raw.strip()if _is_str(s_tid_raw)else'';turn_blocked=bool(awaiting_post_rebind_turn or awaiting_in_delta_bind or(s_tid and s_tid in excluded_set)or((known_turn_ids or excluded_set)and(not s_tid)))
      if s_ts is not None:_put_bounded_dict(codex_start_ts_by_id,s_cid,s_ts,256)
      if skip_watermark_only or entry_start<disabled_skip_until or foreign_tainted or turn_blocked or(bind_ts is not None and s_ts is not None and(s_ts<bind_ts))or(last_target_bind_ts is not None and s_ts is not None and(s_ts<last_target_bind_ts))or(auto_origin_cmd_cutoff_ts is not None and s_ts is not None and(s_ts<auto_origin_cmd_cutoff_ts)):_append_bounded_unique(tainted_call_ids,s_cid,128)
      elif scan_incomplete:_append_bounded_unique(incomplete_call_ids,s_cid,128)
@@ -2412,38 +2481,38 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if ptype!=K_ITCO or p.get(K_THRID)!=transcript_tid:processed_end=max(processed_end,entry_end);continue
   item=p.get('item')
   if awaiting_post_rebind_turn or awaiting_in_delta_bind:processed_end=max(processed_end,entry_end);continue
-  item_tid_raw=p.get(K_TUID);item_tid=item_tid_raw.strip()if isinstance(item_tid_raw,str)and item_tid_raw.strip()else'';is_disabled_turn_item=bool(item_tid and item_tid in disabled_turn_set)
+  item_tid_raw=p.get(K_TUID);item_tid=item_tid_raw.strip()if _is_str(item_tid_raw)and item_tid_raw.strip()else'';is_disabled_turn_item=bool(item_tid and item_tid in disabled_turn_set)
   if known_turn_ids or excluded_set:
    if not item_tid or(item_tid in excluded_set and(not is_disabled_turn_item)):processed_end=max(processed_end,entry_end);continue
    if known_turn_ids and item_tid not in known_turn_ids and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
   elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
-  if isinstance(item,dict)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(isinstance(item.get(K_STAT),str)and item[K_STAT].strip().lower()in(K_COMP,'applied','succeeded','ok','done')):
+  if _is_dict(item)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(_is_str(item.get(K_STAT))and item[K_STAT].strip().lower()in(K_COMP,'applied','succeeded','ok','done')):
    fc_ts=_parse_entry_timestamp(p.get(K_SATMS)or p.get(K_CATMS)or entry.get(K_TS));fc_cut_ok=not any((c_ts is not None and(fc_ts is None or fc_ts<c_ts)for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts));fc_cwd,_=_normalize_host_cwd(item.get('cwd')or p.get('cwd')or raw_meta_cwd);fc_paths=[]
-   if fc_cut_ok and isinstance(item.get('path'),str):fc_paths.append(item['path'])
+   if fc_cut_ok and _is_str(item.get('path')):fc_paths.append(item['path'])
    raw_chgs=item.get('changes')if fc_cut_ok else None
-   if isinstance(raw_chgs,list):
+   if _is_list(raw_chgs):
     for chg_it in raw_chgs:
-     if isinstance(chg_it,Mapping):fc_paths.append(chg_it.get('path')or chg_it.get('file_path'))
-   elif isinstance(raw_chgs,Mapping):fc_paths.extend(raw_chgs.keys())
+     if _is_map(chg_it):fc_paths.append(chg_it.get('path')or chg_it.get('file_path'))
+   elif _is_map(raw_chgs):fc_paths.extend(raw_chgs.keys())
    for fp_cand in fc_paths:
     fc_tok=_edited_test_token(fp_cand,fc_cwd or norm_meta_cwd)
     if fc_tok:_record_dirty_edit(dirty_test_shas,dirty_edit_ts,fc_tok,fc_ts)
    processed_end=max(processed_end,entry_end);continue
-  if not isinstance(item,dict)or item.get('type')!=K_CMDEX:processed_end=max(processed_end,entry_end);continue
+  if not _is_dict(item)or item.get('type')!=K_CMDEX:processed_end=max(processed_end,entry_end);continue
   status=item.get(K_STAT)
-  if status not in(K_COMP,'failed'):processed_end=max(processed_end,entry_end);continue
+  if status not in(K_COMP,K_FAIL):processed_end=max(processed_end,entry_end);continue
   call_id=item.get('id')
-  if not isinstance(call_id,str)or not call_id:processed_end=max(processed_end,entry_end);continue
+  if not _is_str(call_id)or not call_id:processed_end=max(processed_end,entry_end);continue
   raw_code=item.get(K_EXCO)
   if not(_is_plain_int(raw_code)):processed_end=max(processed_end,entry_end);continue
-  if status=='failed'and raw_code==0:processed_end=max(processed_end,entry_end);continue
-  pre_binding_snapshot={K_KNOWN_TURNS:list(known_turn_ids[-MAX_TRACKED_TURNS:]),K_EXC_TURNS:list(excluded_turn_ids[-MAX_EXCLUDED_TURNS:]),K_DIS_TURNS:list(disabled_turn_ids[-MAX_EXCLUDED_TURNS:]),K_AWPRB:awaiting_post_rebind_turn,K_AWAITD:awaiting_in_delta_bind,K_INFLIGHT:list(active_in_flight_ids[-64:]),'inflight_start_ts':{k:codex_start_ts_by_id[k]for k in active_in_flight_ids[-64:]if k in codex_start_ts_by_id},K_TAINT_IDS:list(tainted_call_ids[-128:]),K_INCCAL:list(incomplete_call_ids[-128:]),K_PCID:dict(pending_codex_id_calls),K_PCGOV:dict(pending_codex_gov_calls),K_PENCOD:dict(pending_codex_edit_calls),K_LTBTS:last_target_bind_ts,K_AUTCUT:auto_origin_cmd_cutoff_ts,K_SEENBU:seen_bound_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_incomplete,K_DIRTYS:list(dirty_test_shas[-64:]),'dirty_edit_ts':{k:list(dirty_edit_ts[k])for k in dirty_test_shas[-64:]if k in dirty_edit_ts}}
+  if status==K_FAIL and raw_code==0:processed_end=max(processed_end,entry_end);continue
+  pre_binding_snapshot={K_KNOWN_TURNS:list(known_turn_ids[-MAX_TRACKED_TURNS:]),K_EXC_TURNS:list(excluded_turn_ids[-MAX_EXCLUDED_TURNS:]),K_DIS_TURNS:list(disabled_turn_ids[-MAX_EXCLUDED_TURNS:]),K_AWPRB:awaiting_post_rebind_turn,K_AWAITD:awaiting_in_delta_bind,K_INFLIGHT:list(active_in_flight_ids[-64:]),K_INTS:{k:codex_start_ts_by_id[k]for k in active_in_flight_ids[-64:]if k in codex_start_ts_by_id},K_TAINT_IDS:list(tainted_call_ids[-128:]),K_INCCAL:list(incomplete_call_ids[-128:]),K_PCID:dict(pending_codex_id_calls),K_PCGOV:dict(pending_codex_gov_calls),K_PENCOD:dict(pending_codex_edit_calls),K_LTBTS:last_target_bind_ts,K_AUTCUT:auto_origin_cmd_cutoff_ts,K_SEENBU:seen_bound_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_incomplete,K_DIRTYS:list(dirty_test_shas[-64:]),K_EDTS:{k:list(dirty_edit_ts[k])for k in dirty_test_shas[-64:]if k in dirty_edit_ts}}
   if call_id in active_in_flight_ids:active_in_flight_ids.remove(call_id)
   was_tainted_start=call_id in tainted_call_ids
   if was_tainted_start:tainted_call_ids.remove(call_id)
   was_incomplete_start=call_id in incomplete_call_ids
   if was_incomplete_start:incomplete_call_ids.remove(call_id)
-  rec_st_ts=codex_start_ts_by_id.pop(call_id,None);item_started_ts=_parse_entry_timestamp(p.get(K_SATMS)or item.get(K_SATMS)or item.get('started_at')or item.get(K_CRAT));item_completed_ts=_parse_entry_timestamp(p.get(K_CATMS)or item.get(K_CATMS)or item.get('completed_at')or entry.get(K_TS))
+  rec_st_ts=codex_start_ts_by_id.pop(call_id,None);item_started_ts=_parse_entry_timestamp(p.get(K_SATMS)or item.get(K_SATMS)or item.get('started_at')or item.get(K_CRAT));item_completed_ts=_parse_entry_timestamp(p.get(K_CATMS)or item.get(K_CATMS)or item.get(K_CMAT)or entry.get(K_TS))
   if item_started_ts is None:item_started_ts=rec_st_ts
   eff_codex_ts=item_started_ts if item_started_ts is not None else item_completed_ts
   if bind_ts is not None and(eff_codex_ts is None or eff_codex_ts<bind_ts or(item_completed_ts is not None and item_completed_ts<bind_ts)):was_tainted_start=True
@@ -2453,7 +2522,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if entry_start<reverify_cmd_floor:processed_end=max(processed_end,entry_end);continue
   exit_code=str(raw_code);key=_sha_hex(call_id);chosen_raw_cwd=None
   for cand_cwd in(item.get('cwd'),p.get('cwd'),raw_meta_cwd):
-   if cand_cwd is not None and(not(isinstance(cand_cwd,str)and(not cand_cwd.strip()))):chosen_raw_cwd=cand_cwd;break
+   if cand_cwd is not None and(not(_is_str(cand_cwd)and(not cand_cwd.strip()))):chosen_raw_cwd=cand_cwd;break
   (item_cwd,item_cwd_bad)=_normalize_host_cwd(chosen_raw_cwd)
   if key in seen:
    if dirty_test_shas and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(not scan_incomplete)and(not was_incomplete_start)and(not was_tainted_start):
@@ -2484,7 +2553,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if cdx_cmd_meta[K_HASTST]and dirty_test_shas:
    cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
    if cdx_probe.get('emit')in(K_TESPAS,K_TESFAI)and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit')),output=output,cmd_start_ts=item_started_ts,edit_ts_map=dirty_edit_ts):cdx_cmd_meta[K_PRTED]=True
-  invocations.append({K_CMD:cdx_cmd_meta,'output':output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,K_CSTART:entry_start,K_CEND:entry_end,K_CKEY:key,K_PBIND:pre_binding_snapshot})
+  invocations.append({K_CMD:cdx_cmd_meta,K_OUT:output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,K_CSTART:entry_start,K_CEND:entry_end,K_CKEY:key,K_PBIND:pre_binding_snapshot})
  broke_on_deadline=bool(loop_hit_deadline or partial_gap)
  if loop_hit_deadline:final_codex_offset=offset if rem_cold_spans else processed_end
  elif partial_gap:final_codex_offset=max(processed_end,gap_scanned_end)
@@ -2554,10 +2623,10 @@ def _extract_authenticated_agy_task_completion(content,slot):
 def _resolve_agy_payload_cwd(payload):
  for key in('cwd','workspace_dir','workspaceDir'):
   val=payload.get(key)
-  if val is not None and(not(isinstance(val,str)and(not val.strip()))):return _normalize_host_cwd(val)
+  if val is not None and(not(_is_str(val)and(not val.strip()))):return _normalize_host_cwd(val)
  workspaces=payload.get('workspacePaths')
- if workspaces is not None and(not isinstance(workspaces,list)):return(None,True)
- if isinstance(workspaces,list)and workspaces:
+ if workspaces is not None and(not _is_list(workspaces)):return(None,True)
+ if _is_list(workspaces)and workspaces:
   parsed_ws=[_normalize_host_cwd(w)for w in workspaces];valid=[cw for(cw,bad)in parsed_ws if cw is not None and(not bad)]
   if len(valid)==1 and all((not bad for(_cw,bad)in parsed_ws)):return(valid[0],False)
   return(None,True)
@@ -2566,14 +2635,14 @@ def _resolve_agy_run_command_cwd(args,default_cwd,default_bad=False):
  for key in('Cwd','cwd','WorkingDirectory','working_directory'):
   if key in args:
    raw_val=_unwrap_agy_arg_string(args.get(key))
-   if raw_val is None or(isinstance(raw_val,str)and(not raw_val.strip())):return(default_cwd,default_bad)
+   if raw_val is None or(_is_str(raw_val)and(not raw_val.strip())):return(default_cwd,default_bad)
    return _normalize_host_cwd(raw_val)
  return(default_cwd,default_bad)
 def _resolve_agy_raw_session_id_for_slot(payload,slot):
  if _has_conflicting_agy_slot_ids(payload):return None
- raw_sid=payload.get(K_SESSID);raw_cid=payload.get(K_CONVID);raw_session_id=str(raw_cid or raw_sid or'').strip()
- if isinstance(raw_sid,str)and raw_sid.strip():canonical_slot=slot_key_for_vendor_id(raw_sid.strip(),sanitize=False)
- elif isinstance(raw_cid,str)and raw_cid.strip():canonical_slot=slot_key_for_vendor_id(raw_cid.strip(),sanitize=True)
+ raw_sid=payload.get(K_SESSID);raw_cid=payload.get(K_CONVID);raw_session_id=_clean_str(raw_cid or raw_sid)
+ if _is_str(raw_sid)and raw_sid.strip():canonical_slot=slot_key_for_vendor_id(raw_sid.strip(),sanitize=False)
+ elif _is_str(raw_cid)and raw_cid.strip():canonical_slot=slot_key_for_vendor_id(raw_cid.strip(),sanitize=True)
  else:canonical_slot=''
  if not raw_session_id or not canonical_slot or'/'in raw_session_id or raw_session_id in('.','..')or(raw_session_id!=slot and canonical_slot!=slot):return None
  return raw_session_id
@@ -2589,7 +2658,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
  if fd is None:return None
  gap_agy_entries=[];gap_agy_scanned_end=0;gap_agy_corrupt=False;tail_has_unterminated_only=False;agy_cold_spans=[];prior_agy_cold_entries=[];disabled_skip_until=0;agy_verified_full_blocks=[];agy_prev_valid_blocks=None
  try:
-  info=os.fstat(fd);previous=dict(state or{});prev_raw_sid=str(previous.get(K_RAWSID)or'').strip()
+  info=os.fstat(fd);previous=dict(state or{});prev_raw_sid=_get_str(previous,K_RAWSID)
   if prev_raw_sid and prev_raw_sid!=raw_session_id:
    if not identity_changed:return None
    previous={}
@@ -2606,36 +2675,36 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   try:
    os.close(fd)
   except OSError:pass
- (reverify_agy_bof,completed,agy_dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts,awaiting_in_delta_bind,is_agy_cold,initial_agy_auto_scan,ever_active_under_target)=_load_common_collector_state(previous,same=same,prev_offset=prev_offset,rev_floor=reverify_agy_floor,identity_changed=identity_changed,cold_flag_key=K_AGCGAP,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,awaiting_requires_same=False);agy_dirty_edit_ts=_load_dirty_edit_ts(previous,agy_dirty_test_shas);pending_tasks={str(k):_coerce_command_metadata(v)for(k,v)in previous.get(K_PTASKS,{}).items()if isinstance(v,Mapping)}if same and(not reverify_agy_bof)and(not identity_changed)and isinstance(previous.get(K_PTASKS),Mapping)else{};established_cursor=bool(same and(prev_offset>0 or reverify_agy_floor>0)and(not is_agy_cold));agy_scan_incomplete_dropped=0;turn_noid_occ={};cur_noid_tfp='';agy_user_turn_ord=0
+ (reverify_agy_bof,completed,agy_dirty_test_shas,seen_bound_uuid,foreign_tainted,scan_incomplete,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts,awaiting_in_delta_bind,is_agy_cold,initial_agy_auto_scan,ever_active_under_target)=_load_common_collector_state(previous,same=same,prev_offset=prev_offset,rev_floor=reverify_agy_floor,identity_changed=identity_changed,cold_flag_key=K_AGCGAP,target_agent_uuid=target_agent_uuid,target_client_session_id=target_client_session_id,awaiting_requires_same=False);agy_dirty_edit_ts=_load_dirty_edit_ts(previous,agy_dirty_test_shas);pending_tasks={str(k):_coerce_command_metadata(v)for(k,v)in previous.get(K_PTASKS,{}).items()if _is_map(v)}if same and(not reverify_agy_bof)and(not identity_changed)and _is_map(previous.get(K_PTASKS))else{};established_cursor=bool(same and(prev_offset>0 or reverify_agy_floor>0)and(not is_agy_cold));agy_scan_incomplete_dropped=0;turn_noid_occ={};cur_noid_tfp='';agy_user_turn_ord=0
  if established_cursor and(not reverify_agy_bof):
   raw_saved_uto=previous.get(K_AGUTO,0)
   if _is_plain_int(raw_saved_uto)and(raw_saved_uto>=0):agy_user_turn_ord=raw_saved_uto
   if not identity_changed:
    raw_saved_nfp=previous.get(K_TNFP)
-   if isinstance(raw_saved_nfp,str):cur_noid_tfp=raw_saved_nfp
+   if _is_str(raw_saved_nfp):cur_noid_tfp=raw_saved_nfp
    raw_saved_nocc=previous.get('turn_noid_occ')
-   if isinstance(raw_saved_nocc,Mapping):
+   if _is_map(raw_saved_nocc):
     for(nk,nv)in list(raw_saved_nocc.items())[-64:]:
-     if isinstance(nk,str)and nk and _is_plain_int(nv)and(nv>0):turn_noid_occ[nk]=nv
+     if _is_str(nk)and nk and _is_plain_int(nv)and(nv>0):turn_noid_occ[nk]=nv
  agy_cold_saw_boundary=bool(same and previous.get(K_AGCGAP)is True and(previous.get(K_AGCBND)is True));prior_in_tx_bind=bool(established_cursor and(not reverify_agy_bof)and(not identity_changed)and(not foreign_tainted)and(previous.get(K_PITXB)is True));max_corrupt_offset=win_start-1 if gap_agy_corrupt else None
  def _step_int(ent):val=ent.get('step_index');return val if _is_plain_int(val)else None
  def _agy_span_turn_fp(b_ent,b_off,b_step):return _agy_turn_fp_from_boundary(b_ent,boundary_step=b_step,boundary_offset=b_off)
  def _is_agy_subagent_req(ob_meta):
   if ob_meta.get('subagent_mint')=='1':return True
   if not subagent_agy_map:return False
-  req_c=str(ob_meta.get(K_REQCS)or'').strip();return bool(req_c and _csid_sha(req_c)in subagent_agy_map)
+  req_c=_get_str(ob_meta,K_REQCS);return bool(req_c and _csid_sha(req_c)in subagent_agy_map)
  def _is_ignored_agy_subagent_bind(ent,ob_meta):
   tool_s=str(ob_meta.get('tool')or'')
   if ob_meta.get('subagent_mint')=='1':
-   if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get('error')):
+   if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get(K_ERR)):
     sub_m=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)
     if sub_m is not None and(not sub_m.get(K_NBIND))and sub_m.get(K_PMINT)is True and sub_m.get('_is_new')is not False and sub_m.get('_resumed')is not True:
-     sm_sha=_csid_sha(str(sub_m.get(K_CSID)or''));sm_u=str(sub_m.get('uuid')or'').strip()
+     sm_sha=_csid_sha(str(sub_m.get(K_CSID)or''));sm_u=_get_str(sub_m,'uuid')
      if sm_sha and sm_u and(not target_agent_uuid or sm_u!=target_agent_uuid)and(not target_client_session_id or sm_sha!=_csid_sha(target_client_session_id))and(not seen_bound_uuid or not seen_bound_uuid.startswith(f'{sm_u}:')):subagent_agy_map[sm_sha]=sm_u
    return True
   if not subagent_agy_map:return False
-  req_c=str(ob_meta.get(K_REQCS)or'').strip();req_sha_a=_csid_sha(req_c)
-  if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get('error'))and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid='',allow_bound_identity=tool_s==K_BSESS)[1]:return False
+  req_c=_get_str(ob_meta,K_REQCS);req_sha_a=_csid_sha(req_c)
+  if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get(K_ERR))and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid='',allow_bound_identity=tool_s==K_BSESS)[1]:return False
   unc_a=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s);return _matches_known_subagent_rebind(subagent_agy_map,tool_s=tool_s,req_sha=req_sha_a,readonly_lookup=ob_meta.get(K_ROLOOK)=='1',target_agent_uuid=target_agent_uuid,target_csid=target_client_session_id,cand=unc_a,parse_empty_fn=lambda:_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s),allow_empty_uuid_fallback=True)
  def _reset_agy_lists(inv_list=None,*,taint=False,inc=False):
   nonlocal foreign_tainted,scan_incomplete
@@ -2644,10 +2713,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   if inv_list is not None:inv_list.clear()
   pending_tasks.clear();agy_dirty_test_shas.clear();agy_dirty_edit_ts.clear()
  def _agy_rebind_has_csid_mismatch(ent,*,tool_n,ob_meta,requested_csid,parsed_info):
-  req_u_m=str(ob_meta.get('requested_uuid')or'').strip();fn_m=ob_meta.get('force_new')=='1'
-  if(not requested_csid and not req_u_m)or ent.get(K_STAT)in(K_RUNN,'ERROR')or ent.get('error'):return False
+  req_u_m=_get_str(ob_meta,'requested_uuid');fn_m=ob_meta.get('force_new')=='1'
+  if(not requested_csid and not req_u_m)or ent.get(K_STAT)in(K_RUNN,'ERROR')or ent.get(K_ERR):return False
   def _mis(d_i):
-   u_i=str(d_i.get('uuid')or'').strip();c_i=str(d_i.get(K_CSID)or'').strip()
+   u_i=_get_str(d_i,'uuid');c_i=_get_str(d_i,K_CSID)
    if req_u_m and u_i and(u_i.lower()!=req_u_m.lower())and not(tool_n!=K_BSESS and fn_m and d_i.get(K_PMINT)is True):return True
    if not requested_csid or not c_i or c_i==requested_csid:return False
    if tool_n==K_BSESS:return True
@@ -2658,14 +2727,14 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   return False
  def _apply_agy_onboard_entry(ent,ob_meta,*,ent_start=0,inv_list=None):
   nonlocal foreign_tainted,scan_incomplete,seen_bound_uuid,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts,awaiting_in_delta_bind,ever_active_under_target;is_ro_ob=ob_meta.get(K_ROLOOK)=='1';is_uuid_ro_ob=ob_meta.get(K_UULOOK)=='1'
-  if ent.get(K_STAT)not in{K_RUNN,'ERROR'}and(not ent.get('error')):
+  if ent.get(K_STAT)not in{K_RUNN,'ERROR'}and(not ent.get(K_ERR)):
    (ob_is_sp,ob_sp_txt)=_read_agy_full_spilled_text(str(ent.get(K_CNT)or''),transcript_path)
    if ob_is_sp and ob_sp_txt is None:
     if not is_uuid_ro_ob and(not _is_agy_subagent_req(ob_meta)):_reset_agy_lists(inv_list,taint=True,inc=True)
     return(None,False)
   if _is_ignored_agy_subagent_bind(ent,ob_meta):return(None,False)
-  tool_n=str(ob_meta.get('tool')or'');is_bs_a=tool_n==K_BSESS;req_c_a=str(ob_meta.get(K_REQCS)or'').strip();fb_csid=req_c_a if is_bs_a else'';resp_info=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid=fb_csid,allow_empty_csid=is_bs_a,tool_hint=tool_n)
-  if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get('error'))and(_agy_rebind_has_csid_mismatch(ent,tool_n=tool_n,ob_meta=ob_meta,requested_csid=req_c_a,parsed_info=resp_info)or((not is_uuid_ro_ob)and resp_info is None and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid=fb_csid,allow_bound_identity=is_bs_a)[1])):_reset_agy_lists(inv_list,taint=True,inc=True);return(None,False)
+  tool_n=str(ob_meta.get('tool')or'');is_bs_a=tool_n==K_BSESS;req_c_a=_get_str(ob_meta,K_REQCS);fb_csid=req_c_a if is_bs_a else'';resp_info=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid=fb_csid,allow_empty_csid=is_bs_a,tool_hint=tool_n)
+  if ent.get(K_STAT)not in(K_RUNN,'ERROR')and(not ent.get(K_ERR))and(_agy_rebind_has_csid_mismatch(ent,tool_n=tool_n,ob_meta=ob_meta,requested_csid=req_c_a,parsed_info=resp_info)or((not is_uuid_ro_ob)and resp_info is None and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid=fb_csid,allow_bound_identity=is_bs_a)[1])):_reset_agy_lists(inv_list,taint=True,inc=True);return(None,False)
   if is_ro_ob and not(_response_binds_uuid_lookup(resp_info)if is_uuid_ro_ob else _response_created_new_identity(resp_info)):return(None,False)
   (_ob_st,ob_end_ts)=_extract_agy_step_start_and_end_ts(ent,str(ent.get(K_CNT)or''));raw_sl_iso=_extract_agy_step_timestamp_iso(ent)
   def _agy_chg(ch,ft,est,wt,wa,ea):
@@ -2705,17 +2774,17 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    if stp_p==K_USRIN:cur_tfp=_agy_span_turn_fp(s_pre,_ss,_step_int(s_pre))
    if established_cursor and _se<=prev_offset:continue
    if stp_p==K_PLANR:
-    rc_pre=s_pre.get('tool_calls')
-    if isinstance(rc_pre,list):
+    rc_pre=s_pre.get(K_TLCL)
+    if _is_list(rc_pre):
      for gc_pre in rc_pre:
-      if isinstance(gc_pre,Mapping)and not str(gc_pre.get('id')or gc_pre.get('toolUseId')or'').strip():
+      if _is_map(gc_pre)and not _clean_str(gc_pre.get('id')or gc_pre.get('toolUseId')):
        (ig_p,sc_p,ac_p)=_agy_governance_call_sent_csid(gc_pre)
        if ig_p and ac_p and(not sc_p):sf_p=_agy_extract_planner_gov_tool_suffix(gc_pre).casefold();tmap=rem_map.setdefault(cur_tfp,{});tmap[sf_p]=tmap.get(sf_p,0)+1
   return rem_map
  def _check_agy_generic_gov_entry(ent_g,gov_tup,obs_inj,*,resp_info,ent_start,same_batch_bind,has_onboard_meta,inv_list=None):
   nonlocal foreign_tainted,seen_bound_uuid,scan_incomplete,ever_active_under_target,last_target_bind_ts
   if gov_tup is not None and _csid_sha(gov_tup[0])in subagent_agy_map:gov_tup=None
-  if gov_tup is None or resp_info is not None or ent_g.get(K_STAT)in(K_RUNN,'ERROR')or ent_g.get('error'):return(False,False)
+  if gov_tup is None or resp_info is not None or ent_g.get(K_STAT)in(K_RUNN,'ERROR')or ent_g.get(K_ERR):return(False,False)
   if _check_agy_pre_cutoff_foreign_gov(ent_g,gov_tup[0],obs_inj,inv_list):return(False,False)
   if not target_client_session_id or(foreign_tainted and seen_bound_uuid.endswith(_EVICTION_TAINT_TAG)):return(False,False)
   (dead_objs,spill_bad)=_extract_agy_generic_dead_binding_objs(ent_g,transcript_path);cleared_unres=False;allow_untaint=inv_list is not None;can_recover=not has_onboard_meta and(not dead_objs)and(not spill_bad)and(not awaiting_in_delta_bind)and((scan_incomplete and not foreign_tainted and(not allow_untaint and(max_corrupt_offset is None or ent_start>max_corrupt_offset)or allow_untaint))or(allow_untaint and((foreign_tainted and not seen_bound_uuid.endswith(_EVICTION_TAINT_TAG))or unresolved_name_ob_offset is not None)))
@@ -2738,14 +2807,14 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
      pending_tasks.clear();agy_dirty_test_shas.clear();agy_dirty_edit_ts.clear();evicted=True
   return(cleared_unres,evicted)
  def _extract_agy_planner_gov(raw_c,dst_gov):
-  if isinstance(raw_c,list)and(target_client_session_id or target_agent_uuid):
+  if _is_list(raw_c)and(target_client_session_id or target_agent_uuid):
    for(g_i,g_c)in enumerate(raw_c):
-    if isinstance(g_c,Mapping):
+    if _is_map(g_c):
      (is_g,sent_c,auto_c)=_agy_governance_call_sent_csid(g_c)
-     if is_g:dst_gov[str(g_i)]=(sent_c,auto_c,str(g_c.get('id')or g_c.get('toolUseId')or'').strip(),_agy_extract_planner_gov_tool_suffix(g_c))
+     if is_g:dst_gov[str(g_i)]=(sent_c,auto_c,_clean_str(g_c.get('id')or g_c.get('toolUseId')),_agy_extract_planner_gov_tool_suffix(g_c))
  planner_batch_id=0;target_bind_batch_id=0
  def _record_agy_generic_edit(g_ent,ed_v,*,fallback_ts=None,post_bind=None):
-  if g_ent.get(K_STAT)in(K_RUNN,'ERROR')or g_ent.get('error'):return
+  if g_ent.get(K_STAT)in(K_RUNN,'ERROR')or g_ent.get(K_ERR):return
   (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get(K_CNT)or''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet);disp_post_bind=bool((target_bind_batch_id>0 and planner_batch_id>target_bind_batch_id)or(target_bind_batch_id==0 and prior_in_tx_bind and not foreign_tainted))if post_bind is None else bool(post_bind)
   if any((c_ag is not None and((eff_ets is None and not disp_post_bind)or(eff_ets is not None and eff_ets<c_ag))for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts))):return
   if isinstance(ed_v,tuple)and ed_v[0]=='shell_cmp':
@@ -2768,11 +2837,11 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   if pr.get('emit')in(K_TESPAS,K_TESFAI):return _consume_matching_dirty_tests(agy_dirty_test_shas,cm,eff_c or(agy_cwd if not agy_cwd_bad else None),outcome_emit=str(pr.get('emit')),output=out_s,cmd_start_ts=st_ts,edit_ts_map=agy_dirty_edit_ts)
   return False
  def _agy_tool_edit_tokens(call_d):
-  nm_c=str(call_d.get('name')or'').strip();ar_c=call_d.get('args')if isinstance(call_d.get('args'),Mapping)else{}
+  nm_c=_get_str(call_d,'name');ar_c=call_d.get('args')if _is_map(call_d.get('args'))else{}
   if nm_c in _AGY_TEST_EDIT_TOOLS:rp=_unwrap_agy_arg_string(ar_c.get('Path')or ar_c.get('TargetFile')or ar_c.get('file_path')or ar_c.get('path'));tk=_edited_test_token(rp,agy_cwd if not agy_cwd_bad else None);return('tool',[tk])if tk else None
   if nm_c=='run_command':
    cm_v=_unwrap_agy_arg_string(ar_c.get('CommandLine'))
-   if isinstance(cm_v,str):
+   if _is_str(cm_v):
     (rc_c,rc_b)=_resolve_agy_run_command_cwd(ar_c,agy_cwd,agy_cwd_bad)
     if _TEST_PREFILTER.search(cm_v[:MAX_HEREDOC_INPUT_CHARS]):
      em_c=extract_command_metadata(cm_v,cwd=rc_c,cwd_unknown=rc_b,require_cwd_for_scope=True)
@@ -2804,15 +2873,15 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if stop_when_empty:break
     ob_map=_agy_driver_onboard_call_meta(s_ent,include_subagents=True)
     for(ob_i,ob_m)in ob_map.items():p_ob[str(ob_i)]=ob_m
-    raw_c=s_ent.get('tool_calls');_extract_agy_planner_gov(raw_c,p_gov)
-    if isinstance(raw_c,list)and(not skip_watermark_only)and(s_start>=disabled_skip_until):
+    raw_c=s_ent.get(K_TLCL);_extract_agy_planner_gov(raw_c,p_gov)
+    if _is_list(raw_c)and(not skip_watermark_only)and(s_start>=disabled_skip_until):
      for(g_i,g_c)in enumerate(raw_c):
-      if isinstance(g_c,Mapping):
+      if _is_map(g_c):
        ed_pair=_agy_tool_edit_tokens(g_c)
        if ed_pair is not None:p_edit[str(g_i)]=ed_pair
     if p_ob or p_gov or p_edit:
      if c_step is not None:p_step=c_step
-     elif isinstance(raw_c,list)and len(raw_c)==1:exp_stepless=True
+     elif _is_list(raw_c)and len(raw_c)==1:exp_stepless=True
      else:_clear_agy_slice_batch()
     continue
    if(p_ob or p_gov or p_edit or p_step is not None or exp_stepless)and s_type in(K_GENE,K_SYS_MSG):
@@ -2850,7 +2919,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    if et_c==K_PLANR:last_pl_idx=idx_c;break
    if et_c not in(K_GENE,K_SYS_MSG):break
   if last_pl_idx is not None and cold_entries[last_pl_idx][0]>prev_offset:
-   pl_calls=cold_entries[last_pl_idx][2].get('tool_calls');need_gen=len(pl_calls)if isinstance(pl_calls,list)else 0;got_gen=sum((1 for(_,_,e_sub)in cold_entries[last_pl_idx+1:]if e_sub.get('type')==K_GENE))
+   pl_calls=cold_entries[last_pl_idx][2].get(K_TLCL);need_gen=len(pl_calls)if _is_list(pl_calls)else 0;got_gen=sum((1 for(_,_,e_sub)in cold_entries[last_pl_idx+1:]if e_sub.get('type')==K_GENE))
    if need_gen>got_gen:cold_next_offset=cold_entries[last_pl_idx][0];cold_entries=cold_entries[:last_pl_idx]
   part_b_idx=None
   for(p_i,(_ps,_pe,p_ent))in enumerate(cold_entries):
@@ -2892,7 +2961,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    except(ValueError,RecursionError):
     if not established_cursor or pos_cursor>prev_offset:max_corrupt_offset=line_start if max_corrupt_offset is None else max(max_corrupt_offset,line_start)
     continue
-   if isinstance(ent,dict):all_decoded_with_spans.append((line_start,pos_cursor,ent))
+   if _is_dict(ent):all_decoded_with_spans.append((line_start,pos_cursor,ent))
    elif not established_cursor or pos_cursor>prev_offset:max_corrupt_offset=line_start if max_corrupt_offset is None else max(max_corrupt_offset,line_start)
   if max_corrupt_offset is not None:scan_incomplete=True;pending_tasks.clear()
   contiguous_gap_suffix=[]
@@ -2953,7 +3022,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    (leftover_pre_ob,_lgi,_lps,_les)=_scan_agy_binding_slice(list(pre_slice_unread))
    if leftover_pre_ob:foreign_tainted=True;pending_tasks.clear()
  seen=set(completed);invocations=[];pending_batch={};pending_edit_batch={};pending_onboard_batch={};pending_gov_batch={};effective_agy_floor=max(prev_offset,reverify_agy_floor)if established_cursor else 0;init_cursor_floor=effective_agy_floor if established_cursor else decoded_with_spans[0][0]if decoded_with_spans else win_start;batch_planner_start=init_cursor_floor
- def _agy_pre_state(post_tx):return{K_AWAITD:awaiting_in_delta_bind,K_LTBTS:last_target_bind_ts,K_SEENBU:seen_bound_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_incomplete,'turn_noid_occ':dict(turn_noid_occ),K_TNFP:cur_noid_tfp,K_AGUTO:agy_user_turn_ord,K_PITXB:post_tx,K_DIRTYS:list(agy_dirty_test_shas[-64:]),'dirty_edit_ts':{k:list(agy_dirty_edit_ts[k])for k in agy_dirty_test_shas[-64:]if k in agy_dirty_edit_ts}}
+ def _agy_pre_state(post_tx):return{K_AWAITD:awaiting_in_delta_bind,K_LTBTS:last_target_bind_ts,K_SEENBU:seen_bound_uuid,K_FOREIGN_TNT:foreign_tainted,K_SCANINC:scan_incomplete,'turn_noid_occ':dict(turn_noid_occ),K_TNFP:cur_noid_tfp,K_AGUTO:agy_user_turn_ord,K_PITXB:post_tx,K_DIRTYS:list(agy_dirty_test_shas[-64:]),K_EDTS:{k:list(agy_dirty_edit_ts[k])for k in agy_dirty_test_shas[-64:]if k in agy_dirty_edit_ts}}
  batch_pre_state=_agy_pre_state(prior_in_tx_bind);generic_idx=0;planner_batch_id=0;target_bind_batch_id=0;unresolved_name_ob_offset=None;batch_established_target_bind=False;batch_planner_created_ts=None;init_main_turn_fp='';all_known_spans=list(gap_agy_entries)+list(all_decoded_with_spans)if not(partial_agy_gap and established_cursor)else list(gap_agy_entries);first_main_off=decoded_with_spans[0][0]if decoded_with_spans else end;prior_b_item=None;prior_user_count=0
  for cand_sp in all_known_spans:
   if cand_sp[0]>=first_main_off:break
@@ -2994,25 +3063,25 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    if established_cursor and abs_end<=prev_offset:continue
    batch_planner_start=abs_start;batch_pre_state=_agy_pre_state(bool((target_bind_batch_id>0 or prior_in_tx_bind)and(not foreign_tainted)));onboard_map=_agy_driver_onboard_call_meta(entry,include_subagents=True)
    for(ob_idx,ob_meta)in onboard_map.items():pending_onboard_batch[str(ob_idx)]=ob_meta
-   raw_calls=entry.get('tool_calls');_extract_agy_planner_gov(raw_calls,pending_gov_batch);has_tracked_call=bool(pending_onboard_batch or pending_gov_batch)
-   if isinstance(raw_calls,list):
+   raw_calls=entry.get(K_TLCL);_extract_agy_planner_gov(raw_calls,pending_gov_batch);has_tracked_call=bool(pending_onboard_batch or pending_gov_batch)
+   if _is_list(raw_calls):
     for(idx,call)in enumerate(raw_calls):
-     if not isinstance(call,dict):continue
-     c_name_ag=str(call.get('name')or'').strip()
+     if not _is_dict(call):continue
+     c_name_ag=_get_str(call,'name')
      if c_name_ag in _AGY_TEST_EDIT_TOOLS:
       ed_t0=_agy_tool_edit_tokens(call)
       if ed_t0 is not None:has_tracked_call=True;pending_edit_batch[str(idx)]=ed_t0
       continue
      if c_name_ag!='run_command':continue
-     args=call.get('args')if isinstance(call.get('args'),Mapping)else{};cmd_val=_unwrap_agy_arg_string(args.get('CommandLine'))
-     if isinstance(cmd_val,str)and cmd_val.strip():
+     args=call.get('args')if _is_map(call.get('args'))else{};cmd_val=_unwrap_agy_arg_string(args.get('CommandLine'))
+     if _is_str(cmd_val)and cmd_val.strip():
       has_tracked_call=True;(cmd_cwd,cmd_cwd_bad)=_resolve_agy_run_command_cwd(args,agy_cwd,agy_cwd_bad)
       if _TEST_PREFILTER.search(cmd_val[:MAX_HEREDOC_INPUT_CHARS]):
        extracted_meta=extract_command_metadata(cmd_val,cwd=cmd_cwd,cwd_unknown=cmd_cwd_bad,require_cwd_for_scope=True)
        if not extracted_meta[K_HASTST]or extracted_meta[K_WTST]:
         (pr_m,po_m)=_extract_shell_written_test_tokens(cmd_val,cmd_cwd if not cmd_cwd_bad else None,partition=True)
         if pr_m or po_m:pending_edit_batch[str(idx)]=('shell_cmp',cmd_val,extracted_meta,cmd_cwd if not cmd_cwd_bad else None)if extracted_meta[K_HASTST]else('shell',[*pr_m,*po_m])
-       extracted_meta['_eff_cwd']=cmd_cwd or'';extracted_meta['_raw_cmd_sig']=_sha_hex(cmd_val,16);cmd_call_id=str(call.get('id')or call.get('toolUseId')or'').strip()
+       extracted_meta['_eff_cwd']=cmd_cwd or'';extracted_meta['_raw_cmd_sig']=_sha_hex(cmd_val,16);cmd_call_id=_clean_str(call.get('id')or call.get('toolUseId'))
        if cmd_call_id:extracted_meta['_call_id']=cmd_call_id
        pending_batch[str(idx)]=extracted_meta
       else:
@@ -3020,7 +3089,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
        if ed_sh is not None:pending_edit_batch[str(idx)]=ed_sh
    if has_tracked_call:
     if curr_step is not None:prev_batch_step=curr_step
-    elif isinstance(raw_calls,list)and len(raw_calls)==1:expect_stepless_batch=True
+    elif _is_list(raw_calls)and len(raw_calls)==1:expect_stepless_batch=True
     else:_clear_agy_main_batch()
    _advance_agy_end(abs_end,check_ob_fn=True);continue
   if(pending_batch or pending_edit_batch or pending_onboard_batch or pending_gov_batch or(prev_batch_step is not None)or expect_stepless_batch)and step_type in(K_GENE,K_SYS_MSG):
@@ -3052,7 +3121,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    if main_clr_unres:unresolved_name_ob_offset=None
    if main_evicted:target_bind_batch_id=0
    if abs_end<=effective_agy_floor or unresolved_name_ob_offset is not None:continue
-   if not cmd_meta or entry.get(K_STAT)=='ERROR'or entry.get('error'):_advance_agy_end(abs_end);continue
+   if not cmd_meta or entry.get(K_STAT)=='ERROR'or entry.get(K_ERR):_advance_agy_end(abs_end);continue
    content=str(entry.get(K_CNT)or'');(raw_step_start_ts,step_ts)=_extract_agy_step_start_and_end_ts(entry,content);step_start_ts=raw_step_start_ts if raw_step_start_ts is not None else batch_planner_created_ts;effective_cutoff=max((c for c in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts)if c is not None),default=None);dispatched_after_in_tx_bind=bool((target_bind_batch_id>0 and planner_batch_id>target_bind_batch_id or(target_bind_batch_id==0 and prior_in_tx_bind and(not foreign_tainted)))and(not batch_established_target_bind));start_ts_ok=not batch_established_target_bind and(effective_cutoff is None or(step_start_ts is not None and step_start_ts>=effective_cutoff)or(dispatched_after_in_tx_bind and step_start_ts is None and(step_ts is None or step_ts>=effective_cutoff)));post_bind_proven=not batch_established_target_bind and(not awaiting_in_delta_bind or(bind_ts is not None and step_start_ts is not None and(step_start_ts>=bind_ts)));bg_match=_AGY_BG_TASK_RE.match(_strip_agy_step_timestamps(content))
    if bg_match:
     task_id=bg_match.group(1).rstrip('.,;:)')
@@ -3061,12 +3130,12 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
      if dis_bg_key not in seen:seen.add(dis_bg_key);completed.append(dis_bg_key)
     elif not skip_watermark_only and batch_planner_start>=disabled_skip_until and(abs_start>=disabled_skip_until)and(not foreign_tainted)and(not scan_incomplete)and post_bind_proven and start_ts_ok and task_id.startswith(f'{raw_session_id}/task-'):
      bg_meta=dict(cmd_meta)
-     if step_start_ts is not None:bg_meta['launch_ts']=step_start_ts
-     elif dispatched_after_in_tx_bind and effective_cutoff is not None:bg_meta['launch_ts']=effective_cutoff
+     if step_start_ts is not None:bg_meta[K_LNTS]=step_start_ts
+     elif dispatched_after_in_tx_bind and effective_cutoff is not None:bg_meta[K_LNTS]=effective_cutoff
      _put_bounded_dict(pending_tasks,task_id,bg_meta,MAX_PENDING_TASKS)
     _advance_agy_end(abs_end);continue
    if entry.get(K_STAT)==K_RUNN:_advance_agy_end(abs_end);continue
-   raw_call_id=cmd_meta.pop('_call_id',None);raw_cmd_sig=cmd_meta.pop('_raw_cmd_sig',None);cmd_eff_cwd=str(cmd_meta.pop('_eff_cwd','')or '')or None;meta_hash=raw_cmd_sig if isinstance(raw_cmd_sig,str)and raw_cmd_sig else _sha_hex(json.dumps(cmd_meta,sort_keys=True,separators=(',',':')),16);content_hash=_sha_hex(content,16);step_ts_sig=f"{entry.get('created_at') or ''}|{_extract_agy_step_timestamp_iso(entry)}";rot_anchor='ts' if step_ts_sig!='|' else(f's{curr_step}' if curr_step is not None else f'u{agy_user_turn_ord}');has_cid_ag=isinstance(raw_call_id,str)and bool(raw_call_id);occ_key=f'{"id:" + raw_call_id + ":" if has_cid_ag else ""}{main_turn_prompt_hash}:{rot_anchor}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}';occ_n=turn_noid_occ.get(occ_key,0)+1;turn_noid_occ[occ_key]=occ_n;rot_sig=f'g:{occ_key}:{occ_n}' if has_cid_ag else f'g:noid:{occ_key}:{occ_n}';pos_sig=f'g:pos:{info.st_dev}:{info.st_ino}:{abs_start}:{generic_idx}:{raw_call_id}:{meta_hash}:{content_hash}:{step_ts_sig}' if has_cid_ag else(f'g:step:{info.st_dev}:{info.st_ino}:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}' if curr_step is not None else f'g:span:{info.st_dev}:{info.st_ino}:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}');rot_k=_sha_hex(rot_sig);pos_k=_sha_hex(pos_sig);(key,extra_key)=(pos_k,rot_k)if established_cursor else(rot_k,pos_k)
+   raw_call_id=cmd_meta.pop('_call_id',None);raw_cmd_sig=cmd_meta.pop('_raw_cmd_sig',None);cmd_eff_cwd=str(cmd_meta.pop('_eff_cwd','')or '')or None;meta_hash=raw_cmd_sig if _is_str(raw_cmd_sig)and raw_cmd_sig else _sha_hex(json.dumps(cmd_meta,sort_keys=True,separators=(',',':')),16);content_hash=_sha_hex(content,16);step_ts_sig=f"{entry.get('created_at') or ''}|{_extract_agy_step_timestamp_iso(entry)}";rot_anchor='ts' if step_ts_sig!='|' else(f's{curr_step}' if curr_step is not None else f'u{agy_user_turn_ord}');has_cid_ag=_is_str(raw_call_id)and bool(raw_call_id);occ_key=f'{"id:" + raw_call_id + ":" if has_cid_ag else ""}{main_turn_prompt_hash}:{rot_anchor}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}';occ_n=turn_noid_occ.get(occ_key,0)+1;turn_noid_occ[occ_key]=occ_n;rot_sig=f'g:{occ_key}:{occ_n}' if has_cid_ag else f'g:noid:{occ_key}:{occ_n}';pos_sig=f'g:pos:{info.st_dev}:{info.st_ino}:{abs_start}:{generic_idx}:{raw_call_id}:{meta_hash}:{content_hash}:{step_ts_sig}' if has_cid_ag else(f'g:step:{info.st_dev}:{info.st_ino}:{curr_step}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}' if curr_step is not None else f'g:span:{info.st_dev}:{info.st_ino}:{abs_start}:{abs_end}:{generic_idx}:{meta_hash}:{content_hash}:{step_ts_sig}');rot_k=_sha_hex(rot_sig);pos_k=_sha_hex(pos_sig);(key,extra_key)=(pos_k,rot_k)if established_cursor else(rot_k,pos_k)
    def _mark_agy_keys():
     for ak_s in(key,extra_key):
      if ak_s and ak_s not in seen:seen.add(ak_s);completed.append(ak_s)
@@ -3083,9 +3152,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if scan_incomplete and(not skip_watermark_only)and(batch_planner_start>=disabled_skip_until)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and post_bind_proven and start_ts_ok and _probe_is_test_or_withheld(cmd_meta,output,exit_code):agy_scan_incomplete_dropped+=1
     continue
    if bind_ts is not None and step_start_ts is not None and(step_start_ts>=bind_ts):ever_active_under_target=True
-   agy_pre_snap={**dict(batch_pre_state),K_DIRTYS:list(agy_dirty_test_shas[-64:]),'dirty_edit_ts':{k:list(agy_dirty_edit_ts[k])for k in agy_dirty_test_shas[-64:]if k in agy_dirty_edit_ts}}
+   agy_pre_snap={**dict(batch_pre_state),K_DIRTYS:list(agy_dirty_test_shas[-64:]),K_EDTS:{k:list(agy_dirty_edit_ts[k])for k in agy_dirty_test_shas[-64:]if k in agy_dirty_edit_ts}}
    if agy_dirty_test_shas and _try_consume_agy_dirty_tests(cmd_meta,output,exit_code,cache_hit,cache_miss,cmd_eff_cwd,step_start_ts):cmd_meta={**cmd_meta,K_PRTED:True}
-   invocations.append({K_CMD:cmd_meta,'output':output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':step_ts,'start_ts':step_start_ts,K_CSTART:batch_planner_start,K_CEND:abs_end,K_CKEY:key,K_EXCK:extra_key,K_PBIND:agy_pre_snap});continue
+   invocations.append({K_CMD:cmd_meta,K_OUT:output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':step_ts,'start_ts':step_start_ts,K_CSTART:batch_planner_start,K_CEND:abs_end,K_CKEY:key,K_EXCK:extra_key,K_PBIND:agy_pre_snap});continue
   if step_type==K_SYS_MSG:
    if abs_end<=effective_agy_floor or unresolved_name_ob_offset is not None:continue
    content=str(entry.get(K_CNT)or'');auth_done=_extract_authenticated_agy_task_completion(content,raw_session_id)
@@ -3096,18 +3165,18 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
    if key in seen:
     if agy_dirty_test_shas and(not skip_watermark_only)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and(not scan_incomplete):
      s_bg_p=_parse_agy_output_and_exit_code(entry,body_text,transcript_path)
-     if s_bg_p is not None:_try_consume_agy_dirty_tests(cmd_meta,s_bg_p[0],s_bg_p[1],s_bg_p[2],s_bg_p[3],st_ts=cmd_meta.get('launch_ts'))
+     if s_bg_p is not None:_try_consume_agy_dirty_tests(cmd_meta,s_bg_p[0],s_bg_p[1],s_bg_p[2],s_bg_p[3],st_ts=cmd_meta.get(K_LNTS))
     _advance_agy_end(abs_end);continue
    parsed=_parse_agy_output_and_exit_code(entry,body_text,transcript_path)
    if parsed is None:_advance_agy_end(abs_end);continue
-   seen.add(key);completed.append(key);(output,exit_code,cache_hit,cache_miss)=parsed;_advance_agy_end(abs_end);msg_ts=_parse_entry_timestamp(entry.get('completed_at')or entry.get(K_CRAT)or entry.get(K_TS))or _extract_agy_sysmsg_timestamp(content);bg_cutoff=max((c for c in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts)if c is not None),default=None);bg_launch_ts=cmd_meta.get('launch_ts');bg_launch_ok=bg_cutoff is None or(_is_plain_number(bg_launch_ts)and(float(bg_launch_ts)>=bg_cutoff));msg_post_bind=not awaiting_in_delta_bind or(bind_ts is not None and msg_ts is not None and(msg_ts>=bind_ts))
+   seen.add(key);completed.append(key);(output,exit_code,cache_hit,cache_miss)=parsed;_advance_agy_end(abs_end);msg_ts=_parse_entry_timestamp(entry.get(K_CMAT)or entry.get(K_CRAT)or entry.get(K_TS))or _extract_agy_sysmsg_timestamp(content);bg_cutoff=max((c for c in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts)if c is not None),default=None);bg_launch_ts=cmd_meta.get(K_LNTS);bg_launch_ok=bg_cutoff is None or(_is_plain_number(bg_launch_ts)and(float(bg_launch_ts)>=bg_cutoff));msg_post_bind=not awaiting_in_delta_bind or(bind_ts is not None and msg_ts is not None and(msg_ts>=bind_ts))
    if skip_watermark_only or abs_start<disabled_skip_until or foreign_tainted or scan_incomplete or(not msg_post_bind)or(not bg_launch_ok):
     if scan_incomplete and(not skip_watermark_only)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and msg_post_bind and bg_launch_ok and _probe_is_test_or_withheld(cmd_meta,output,exit_code):agy_scan_incomplete_dropped+=1
     continue
    if bind_ts is not None and _is_plain_number(bg_launch_ts)and(float(bg_launch_ts)>=bind_ts):ever_active_under_target=True
    has_open_planner_batch=bool(pending_batch or pending_edit_batch or pending_onboard_batch or pending_gov_batch);bg_cursor_start=min(abs_start,batch_planner_start)if has_open_planner_batch else abs_start;bg_pre_state=dict(batch_pre_state)if has_open_planner_batch else _agy_pre_state(bool((target_bind_batch_id>0 or prior_in_tx_bind)and(not foreign_tainted)));bg_raw_meta=cmd_meta
    if agy_dirty_test_shas and _try_consume_agy_dirty_tests(cmd_meta,output,exit_code,cache_hit,cache_miss,st_ts=bg_launch_ts):cmd_meta={**cmd_meta,K_PRTED:True}
-   invocations.append({K_CMD:cmd_meta,'output':output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':msg_ts,'start_ts':bg_launch_ts,K_CSTART:bg_cursor_start,K_CEND:abs_end,K_CKEY:key,'bg_task_id':task_id,'bg_cmd_meta':bg_raw_meta,K_PBIND:bg_pre_state});continue
+   invocations.append({K_CMD:cmd_meta,K_OUT:output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':msg_ts,'start_ts':bg_launch_ts,K_CSTART:bg_cursor_start,K_CEND:abs_end,K_CKEY:key,'bg_task_id':task_id,'bg_cmd_meta':bg_raw_meta,K_PBIND:bg_pre_state});continue
   _clear_agy_main_batch(check_cursor=True,cur_end=abs_end);generic_idx=0;prev_batch_step=None;expect_stepless_batch=False
   if abs_end>processed_end:processed_end=abs_end
  hold_incomplete_batch=bool(_has_binding_ob(pending_onboard_batch)or(bool(target_client_session_id)and(not foreign_tainted)and bool(pending_gov_batch))or(not awaiting_in_delta_bind and bool(pending_batch or pending_edit_batch)))
@@ -3125,17 +3194,17 @@ def _apply_rewound_cursor_sha(st_dict,off,sha_v):
  elif 0<off<=max(4096,int(_PREFIX_BLOCK_BYTES))and len(sha_v)==32 and(not sha_v.startswith('partial:')):st_dict[K_BLK_SHAS]=[sha_v]
  else:st_dict.pop(K_BLK_SHAS,None)
 def _rewind_unposted_invocations(st,inv_items):
- earliest=min(inv_items,key=lambda s:int(s[K_CSTART])if isinstance(s.get(K_CSTART),int)else 0)
- if isinstance(earliest.get(K_PBIND),Mapping):st.update(dict(earliest[K_PBIND]))
+ earliest=min(inv_items,key=lambda s:int(s[K_CSTART])if _is_int(s.get(K_CSTART))else 0)
+ if _is_map(earliest.get(K_PBIND)):st.update(dict(earliest[K_PBIND]))
  keys={str(it[kf])for it in inv_items for kf in(K_CKEY,K_EXCK)if it.get(kf)}
- if keys and isinstance(st.get(K_COMP),list):st[K_COMP]=[k for k in st[K_COMP]if k not in keys]
+ if keys and _is_list(st.get(K_COMP)):st[K_COMP]=[k for k in st[K_COMP]if k not in keys]
  pt=st.get(K_PTASKS)
- if isinstance(pt,dict):
+ if _is_dict(pt):
   pt_copy=dict(pt)
   for it in inv_items:
-   if it.get('bg_task_id')and isinstance(it.get('bg_cmd_meta'),dict):pt_copy[str(it['bg_task_id'])]=it['bg_cmd_meta']
+   if it.get('bg_task_id')and _is_dict(it.get('bg_cmd_meta')):pt_copy[str(it['bg_task_id'])]=it['bg_cmd_meta']
   st[K_PTASKS]=pt_copy
- starts=[int(it[K_CSTART])for it in inv_items if isinstance(it.get(K_CSTART),int)];return(keys,starts)
+ starts=[int(it[K_CSTART])for it in inv_items if _is_int(it.get(K_CSTART))];return(keys,starts)
 def _collect_and_classify_unlocked(payload,slot,*,state,host,home,agent_uuid,client_session_id,deadline=None,apply_ledger_immediately=False,skip_watermark_only=False):
  raw_expected_sid='';codex_expected_tid=None
  if host=='agy':
@@ -3149,23 +3218,23 @@ def _collect_and_classify_unlocked(payload,slot,*,state,host,home,agent_uuid,cli
   else:raw_expected_sid=slot
  (binding_ok,bind_ts,bind_tag,home_cache_gen)=_slot_home_binding_metadata(home=home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=raw_expected_sid,host=host)
  if not binding_ok:return{'stale_binding':True}
- eff_slot=raw_expected_sid if host=='agy' else slot;slot_digest=_slot_hash(f'{host}:{eff_slot}');identity_digest=_slot_hash(f'{agent_uuid}:{client_session_id}:{bind_tag}');prev_agy_raw_sid=str(state.get(K_RAWSID)or '').strip()if host=='agy' else '';agy_raw_sid_switched=bool(host=='agy' and prev_agy_raw_sid and(prev_agy_raw_sid!=raw_expected_sid));had_prior_cursor=bool(not agy_raw_sid_switched and state.get('slot_hash')==slot_digest and state.get(K_IDEHAS));identity_changed=False;logged_post_failures=[str(x)for x in state.get(KEY_LOGGED_FAILS,[])if isinstance(x,str)and x][-MAX_LOGGED_POST_FAILURES:]if had_prior_cursor and isinstance(state.get(KEY_LOGGED_FAILS),list)else[];raw_prc=state.get(K_RETRIES)if had_prior_cursor and isinstance(state.get(K_RETRIES),Mapping)else{};post_retry_counts={str(k):int(v)for(k,v)in list(raw_prc.items())[-256:]if isinstance(k,str)and k and _is_plain_int(v)and v>0}
+ eff_slot=raw_expected_sid if host=='agy' else slot;slot_digest=_slot_hash(f'{host}:{eff_slot}');identity_digest=_slot_hash(f'{agent_uuid}:{client_session_id}:{bind_tag}');prev_agy_raw_sid=_get_str(state,K_RAWSID)if host=='agy' else '';agy_raw_sid_switched=bool(host=='agy' and prev_agy_raw_sid and(prev_agy_raw_sid!=raw_expected_sid));had_prior_cursor=bool(not agy_raw_sid_switched and state.get(K_SLTH)==slot_digest and state.get(K_IDEHAS));identity_changed=False;logged_post_failures=[str(x)for x in state.get(KEY_LOGGED_FAILS,[])if _is_str(x)and x][-MAX_LOGGED_POST_FAILURES:]if had_prior_cursor and _is_list(state.get(KEY_LOGGED_FAILS))else[];raw_prc=state.get(K_RETRIES)if had_prior_cursor and _is_map(state.get(K_RETRIES))else{};post_retry_counts={str(k):int(v)for(k,v)in list(raw_prc.items())[-256:]if _is_str(k)and k and _is_plain_int(v)and v>0}
  if not had_prior_cursor:
   clean_state={}
   if not agy_raw_sid_switched and(state.get(K_DIS_INC)is True or state.get(K_DIS_EOF)is True or K_FOLDED_MKR in state or(int(state.get(K_DIS_SKIP,0)or 0)>0)):
-   for dis_k in('inode','device',K_DIS_SKIP,K_DISTS,K_DIS_INC,K_DIS_EOF,K_DIS_FSIZE,K_DIS_SHA,K_FOLDED_MKR,K_DIS_TURNS,K_EXC_TURNS,K_TAINT_IDS):
+   for dis_k in(K_INO,K_DEV,K_DIS_SKIP,K_DISTS,K_DIS_INC,K_DIS_EOF,K_DIS_FSIZE,K_DIS_SHA,K_FOLDED_MKR,K_DIS_TURNS,K_EXC_TURNS,K_TAINT_IDS):
     if dis_k in state:clean_state[dis_k]=state[dis_k]
  elif state.get(K_IDEHAS)!=identity_digest:
-  identity_changed=True;logged_post_failures=[];post_retry_counts={};id_exc=list(state.get(K_EXC_TURNS,[]))if isinstance(state.get(K_EXC_TURNS),list)else[]
-  if isinstance(state.get(K_KNOWN_TURNS),list):
+  identity_changed=True;logged_post_failures=[];post_retry_counts={};id_exc=list(state.get(K_EXC_TURNS,[]))if _is_list(state.get(K_EXC_TURNS))else[]
+  if _is_list(state.get(K_KNOWN_TURNS)):
    for k_tid in state[K_KNOWN_TURNS]:
-    if isinstance(k_tid,str)and k_tid:_append_bounded_unique(id_exc,k_tid,MAX_EXCLUDED_TURNS)
-  id_taint=list(state.get(K_TAINT_IDS,[]))if isinstance(state.get(K_TAINT_IDS),list)else[]
-  if isinstance(state.get(K_INFLIGHT),list):
+    if _is_str(k_tid)and k_tid:_append_bounded_unique(id_exc,k_tid,MAX_EXCLUDED_TURNS)
+  id_taint=list(state.get(K_TAINT_IDS,[]))if _is_list(state.get(K_TAINT_IDS))else[]
+  if _is_list(state.get(K_INFLIGHT)):
    for a_cid in state[K_INFLIGHT]:
-    if isinstance(a_cid,str)and a_cid:_append_bounded_unique(id_taint,a_cid,128)
-  clean_state={K_SVER:state.get(K_SVER,SCHEMA_VERSION),'inode':state.get('inode'),'device':state.get('device'),'offset':state.get('offset',0),K_CUR_SHA:str(state.get(K_CUR_SHA)or''),K_RAWSID:str(state.get(K_RAWSID)or''),K_AGUTO:int(state.get(K_AGUTO,0)or 0),K_COMP:[str(x)for x in state.get(K_COMP,[])][-MAX_COMPLETED_TEST_IDS:]if isinstance(state.get(K_COMP),list)else[],K_KNOWN_TURNS:[],K_EXC_TURNS:id_exc,K_DIS_TURNS:list(state.get(K_DIS_TURNS,[]))if isinstance(state.get(K_DIS_TURNS),list)else[],K_INFLIGHT:[],K_TAINT_IDS:id_taint,K_PCID:dict(state.get(K_PCID))if isinstance(state.get(K_PCID),Mapping)else{},K_PCGOV:dict(state.get(K_PCGOV))if isinstance(state.get(K_PCGOV),Mapping)else{},K_DIS_SKIP:state.get(K_DIS_SKIP,0),K_DISTS:state.get(K_DISTS),K_DIS_INC:bool(state.get(K_DIS_INC)is True),K_DIS_EOF:bool(state.get(K_DIS_EOF)is True),K_DIS_FSIZE:state.get(K_DIS_FSIZE,0),K_DIS_SHA:state.get(K_DIS_SHA,''),KEY_COLD_GAP:bool(state.get(KEY_COLD_GAP)is True),K_CLTID:state.get(K_CLTID,''),K_CLTST:state.get(K_CLTST,0),K_CLTTS:state.get(K_CLTTS),K_AGCGAP:bool(state.get(K_AGCGAP)is True),K_AGCBND:bool(state.get(K_AGCBND)is True),K_AWPRB:True,K_AWAITD:True}
-  if K_BLK_SHAS in state and isinstance(state.get(K_BLK_SHAS),list):clean_state[K_BLK_SHAS]=list(state[K_BLK_SHAS])
+    if _is_str(a_cid)and a_cid:_append_bounded_unique(id_taint,a_cid,128)
+  clean_state={K_SVER:state.get(K_SVER,SCHEMA_VERSION),K_INO:state.get(K_INO),K_DEV:state.get(K_DEV),K_OFF:state.get(K_OFF,0),K_CUR_SHA:str(state.get(K_CUR_SHA)or''),K_RAWSID:str(state.get(K_RAWSID)or''),K_AGUTO:int(state.get(K_AGUTO,0)or 0),K_COMP:[str(x)for x in state.get(K_COMP,[])][-MAX_COMPLETED_TEST_IDS:]if _is_list(state.get(K_COMP))else[],K_KNOWN_TURNS:[],K_EXC_TURNS:id_exc,K_DIS_TURNS:list(state.get(K_DIS_TURNS,[]))if _is_list(state.get(K_DIS_TURNS))else[],K_INFLIGHT:[],K_TAINT_IDS:id_taint,K_PCID:dict(state.get(K_PCID))if _is_map(state.get(K_PCID))else{},K_PCGOV:dict(state.get(K_PCGOV))if _is_map(state.get(K_PCGOV))else{},K_DIS_SKIP:state.get(K_DIS_SKIP,0),K_DISTS:state.get(K_DISTS),K_DIS_INC:bool(state.get(K_DIS_INC)is True),K_DIS_EOF:bool(state.get(K_DIS_EOF)is True),K_DIS_FSIZE:state.get(K_DIS_FSIZE,0),K_DIS_SHA:state.get(K_DIS_SHA,''),KEY_COLD_GAP:bool(state.get(KEY_COLD_GAP)is True),K_CLTID:state.get(K_CLTID,''),K_CLTST:state.get(K_CLTST,0),K_CLTTS:state.get(K_CLTTS),K_AGCGAP:bool(state.get(K_AGCGAP)is True),K_AGCBND:bool(state.get(K_AGCBND)is True),K_AWPRB:True,K_AWAITD:True}
+  if K_BLK_SHAS in state and _is_list(state.get(K_BLK_SHAS)):clean_state[K_BLK_SHAS]=list(state[K_BLK_SHAS])
   for pv_id_k in(K_PVNXT,K_PVHEAD,KEY_PREFIX_DIRTY,K_PVMTM,K_PVCTM,K_PVFSZ):
    if pv_id_k in state:clean_state[pv_id_k]=state[pv_id_k]
   if K_FOLDED_MKR in state:clean_state[K_FOLDED_MKR]=state[K_FOLDED_MKR]
@@ -3175,7 +3244,7 @@ def _collect_and_classify_unlocked(payload,slot,*,state,host,home,agent_uuid,cli
   if bind_ts is None or float(prev_bind_ts)>bind_ts:bind_ts=float(prev_bind_ts)
  (refusal_cutoff_ts,is_auto_origin)=_slot_home_refusal_cutoff(home,slot)
  if bind_ts is not None and(refusal_cutoff_ts is None or bind_ts>refusal_cutoff_ts):refusal_cutoff_ts=bind_ts
- prev_offset=int(clean_state.get('offset',0)or 0);ignore_pre_turn_binds=bool(not had_prior_cursor and refusal_cutoff_ts is None and _is_unrestored_backstop_binding(home,slot))
+ prev_offset=int(clean_state.get(K_OFF,0)or 0);ignore_pre_turn_binds=bool(not had_prior_cursor and refusal_cutoff_ts is None and _is_unrestored_backstop_binding(home,slot))
  try:
   if host=='codex':collected=collect_codex_commands(payload.get('transcript_path'),clean_state,slot=slot,expected_thread_id=codex_expected_tid,home=home,target_agent_uuid=agent_uuid,target_client_session_id=client_session_id,bind_ts=bind_ts,refusal_cutoff_ts=refusal_cutoff_ts,is_auto_origin=is_auto_origin,identity_changed=identity_changed,ignore_pre_turn_binds=ignore_pre_turn_binds,skip_watermark_only=skip_watermark_only,deadline=deadline)
   elif host=='agy':collected=collect_agy_commands(payload,clean_state,slot=slot,home=home,target_agent_uuid=agent_uuid,target_client_session_id=client_session_id,bind_ts=bind_ts,refusal_cutoff_ts=refusal_cutoff_ts,is_auto_origin=is_auto_origin,identity_changed=identity_changed,ignore_pre_turn_binds=ignore_pre_turn_binds,skip_watermark_only=skip_watermark_only,deadline=deadline)
@@ -3186,25 +3255,25 @@ def _collect_and_classify_unlocked(payload,slot,*,state,host,home,agent_uuid,cli
   if isinstance(pvd,_PrefixVerifyDeferred):
    preserved[K_BLK_SHAS]=pvd.blocks;preserved[K_PVNXT]=pvd.next_block;preserved[KEY_PREFIX_DIRTY]=pvd.dirty_before;preserved[K_PVMTM]=pvd.mtime_ns;preserved[K_PVCTM]=pvd.ctime_ns;preserved[K_PVFSZ]=pvd.file_size
    if pvd.head_sha:preserved[K_PVHEAD]=pvd.head_sha
-  preserved['slot_hash']=slot_digest;preserved[K_IDEHAS]=str(state.get(K_IDEHAS)or'')if identity_changed and state.get(K_IDEHAS)else identity_digest;preserved[KEY_LOGGED_FAILS]=logged_post_failures
+  preserved[K_SLTH]=slot_digest;preserved[K_IDEHAS]=str(state.get(K_IDEHAS)or'')if identity_changed and state.get(K_IDEHAS)else identity_digest;preserved[KEY_LOGGED_FAILS]=logged_post_failures
   if post_retry_counts:preserved[K_RETRIES]=post_retry_counts
-  preserved['updated_at']=time.time();_append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict={'emit':'none','kind':'budget_deferred',K_SUPP:'prefix_hash_budget_deferred'});return{'bind_tag':bind_tag,K_HOCA:home_cache_gen,K_RAEX:raw_expected_sid,'ledger_path':_resolution_ledger_path(_analysis_dir(home),f'{host}:{eff_slot}:{agent_uuid}:{client_session_id}:{bind_tag}'),K_INLE:{},K_NXST:preserved,'prev_offset':prev_offset,'rewind_prefix_shas':{0:''},'emittable':[],'withheld':1,'budget_hit':True}
+  preserved[K_UPAT]=time.time();_append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict={'emit':'none','kind':'budget_deferred',K_SUPP:'prefix_hash_budget_deferred'});return{'bind_tag':bind_tag,K_HOCA:home_cache_gen,K_RAEX:raw_expected_sid,'ledger_path':_resolution_ledger_path(_analysis_dir(home),f'{host}:{eff_slot}:{agent_uuid}:{client_session_id}:{bind_tag}'),K_INLE:{},K_NXST:preserved,'prev_offset':prev_offset,'rewind_prefix_shas':{0:''},'emittable':[],K_WITH:1,'budget_hit':True}
  if collected is None:return None
  (invocations,next_state)=collected;scan_inc_withheld=int(next_state.pop(K_SCAINC,0)or 0);ft_withheld=int(next_state.pop('_foreign_tainted_withheld',0)or 0)
  if bind_ts is not None:next_state['bind_ts']=bind_ts
  if skip_watermark_only:
-  prior_pt=clean_state.get(K_PTASKS)if isinstance(clean_state.get(K_PTASKS),Mapping)else{}
-  if isinstance(next_state.get(K_PTASKS),dict):next_state[K_PTASKS]={k:dict(prior_pt[k])for k in next_state[K_PTASKS]if k in prior_pt and isinstance(prior_pt[k],Mapping)}
-  next_state['slot_hash']=slot_digest;next_state[K_IDEHAS]=identity_digest;next_state[KEY_LOGGED_FAILS]=logged_post_failures;next_state['updated_at']=time.time();return{K_NXST:next_state}
+  prior_pt=clean_state.get(K_PTASKS)if _is_map(clean_state.get(K_PTASKS))else{}
+  if _is_dict(next_state.get(K_PTASKS)):next_state[K_PTASKS]={k:dict(prior_pt[k])for k in next_state[K_PTASKS]if k in prior_pt and _is_map(prior_pt[k])}
+  next_state[K_SLTH]=slot_digest;next_state[K_IDEHAS]=identity_digest;next_state[KEY_LOGGED_FAILS]=logged_post_failures;next_state[K_UPAT]=time.time();return{K_NXST:next_state}
  ledger_scope=f'{host}:{eff_slot}:{agent_uuid}:{client_session_id}:{bind_tag}';analysis_root=_analysis_dir(home);ledger_path=_resolution_ledger_path(analysis_root,ledger_scope);initial_ledger=_load_resolution_ledger(ledger_path,now=None);emittable=[];withheld=0;budget_hit=False;last_classified_end=prev_offset;unclassified_keys=set();unclassified_starts=[]
  for(idx,inv)in enumerate(invocations):
   if deadline is not None and time.monotonic()>=deadline:budget_hit=True;(unclassified_keys,unclassified_starts)=_rewind_unposted_invocations(next_state,invocations[idx:]);break
   inv_ts=inv.get('ts');inv_start_ts=inv.get('start_ts')
-  if bind_ts is not None and(not isinstance(inv_ts,(int,float))or isinstance(inv_ts,bool)or float(inv_ts)<bind_ts or(_is_plain_number(inv_start_ts)and(float(inv_start_ts)<bind_ts))):
-   if isinstance(inv.get(K_CEND),int):last_classified_end=max(last_classified_end,int(inv[K_CEND]))
+  if bind_ts is not None and(not isinstance(inv_ts,(int,float))or _is_bool(inv_ts)or float(inv_ts)<bind_ts or(_is_plain_number(inv_start_ts)and(float(inv_start_ts)<bind_ts))):
+   if _is_int(inv.get(K_CEND)):last_classified_end=max(last_classified_end,int(inv[K_CEND]))
    continue
-  verdict=classify_test_command(command=inv[K_CMD],output=inv['output'],exit_code=inv[K_EXCO],slot=ledger_scope,home=home,now=inv_ts,cache_hit=bool(inv.get('cache_hit')),cache_miss=inv.get('cache_miss'),apply_ledger=apply_ledger_immediately)
-  if isinstance(inv.get(K_CEND),int):last_classified_end=max(last_classified_end,int(inv[K_CEND]))
+  verdict=classify_test_command(command=inv[K_CMD],output=inv[K_OUT],exit_code=inv[K_EXCO],slot=ledger_scope,home=home,now=inv_ts,cache_hit=bool(inv.get('cache_hit')),cache_miss=inv.get('cache_miss'),apply_ledger=apply_ledger_immediately)
+  if _is_int(inv.get(K_CEND)):last_classified_end=max(last_classified_end,int(inv[K_CEND]))
   emit_type=verdict.get('emit')
   if emit_type in(K_TESPAS,K_TESFAI):emittable.append((inv,verdict))
   elif verdict.get('kind')is not None:verdict.pop(K_SCKEYS,None);withheld+=1;_append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict=verdict,now=inv_ts)
@@ -3212,20 +3281,20 @@ def _collect_and_classify_unlocked(payload,slot,*,state,host,home,agent_uuid,cli
  if ft_withheld>0:_append_withheld_ledger(home=home,agent_uuid=agent_uuid,host=host,verdict={'emit':'none','kind':K_FOREIGN_TNT,K_SUPP:'foreign_slot_binding_taint',K_DROCOM:ft_withheld})
  rewind_targets=set();rewound_budget_off=None
  if budget_hit:
-  collector_offset=int(next_state.get('offset',0)or 0);rewound_budget_off=min(collector_offset,min(unclassified_starts))if unclassified_starts else max(prev_offset,last_classified_end);next_state['offset']=rewound_budget_off
+  collector_offset=int(next_state.get(K_OFF,0)or 0);rewound_budget_off=min(collector_offset,min(unclassified_starts))if unclassified_starts else max(prev_offset,last_classified_end);next_state[K_OFF]=rewound_budget_off
   if rewound_budget_off>0:rewind_targets.add(rewound_budget_off)
  if emittable:
   if prev_offset>0:rewind_targets.add(prev_offset)
-  has_prev_def=bool(isinstance(state,Mapping)and state.get(K_DEFCK));rw_candidates=(*emittable[:MAX_POSTS_PER_STOP+1],*emittable[-MAX_POSTS_PER_STOP:])if has_prev_def else emittable[-MAX_POSTS_PER_STOP:]
+  has_prev_def=bool(_is_map(state)and state.get(K_DEFCK));rw_candidates=(*emittable[:MAX_POSTS_PER_STOP+1],*emittable[-MAX_POSTS_PER_STOP:])if has_prev_def else emittable[-MAX_POSTS_PER_STOP:]
   for(em_inv,_em_v)in rw_candidates:
-   if isinstance(em_inv.get(K_CSTART),int)and int(em_inv[K_CSTART])>0:rewind_targets.add(int(em_inv[K_CSTART]))
- base_ns_off=int(next_state.get('offset',0)or 0);base_ns_blocks=_valid_block_shas_for_offset(next_state.get(K_BLK_SHAS),base_ns_off,str(next_state.get(K_CUR_SHA)or''));b_sz_plan=max(4096,int(_PREFIX_BLOCK_BYTES));known_plan_full=base_ns_blocks[:base_ns_off//b_sz_plan]if base_ns_blocks else None;rewind_prefix_shas=_recompute_prefix_shas_for_rewinds(payload,slot=slot,host=host,home=home,offsets=rewind_targets,deadline=deadline,known_full_blocks=known_plan_full)
+   if _is_int(em_inv.get(K_CSTART))and int(em_inv[K_CSTART])>0:rewind_targets.add(int(em_inv[K_CSTART]))
+ base_ns_off=int(next_state.get(K_OFF,0)or 0);base_ns_blocks=_valid_block_shas_for_offset(next_state.get(K_BLK_SHAS),base_ns_off,str(next_state.get(K_CUR_SHA)or''));b_sz_plan=max(4096,int(_PREFIX_BLOCK_BYTES));known_plan_full=base_ns_blocks[:base_ns_off//b_sz_plan]if base_ns_blocks else None;rewind_prefix_shas=_recompute_prefix_shas_for_rewinds(payload,slot=slot,host=host,home=home,offsets=rewind_targets,deadline=deadline,known_full_blocks=known_plan_full)
  if prev_offset<=0:rewind_prefix_shas.setdefault(0,'')
  if rewound_budget_off is not None:_apply_rewound_cursor_sha(next_state,rewound_budget_off,rewind_prefix_shas.get(rewound_budget_off,''))
- next_state['slot_hash']=slot_digest;next_state[K_IDEHAS]=identity_digest;next_state[KEY_LOGGED_FAILS]=logged_post_failures
+ next_state[K_SLTH]=slot_digest;next_state[K_IDEHAS]=identity_digest;next_state[KEY_LOGGED_FAILS]=logged_post_failures
  if post_retry_counts:next_state[K_RETRIES]=post_retry_counts
  else:next_state.pop(K_RETRIES,None)
- next_state['updated_at']=time.time();return{'bind_tag':bind_tag,K_HOCA:home_cache_gen,K_RAEX:raw_expected_sid,'ledger_path':ledger_path,K_INLE:initial_ledger,K_NXST:next_state,'prev_offset':prev_offset,'rewind_prefix_shas':rewind_prefix_shas,'emittable':emittable,'withheld':withheld,'budget_hit':budget_hit}
+ next_state[K_UPAT]=time.time();return{'bind_tag':bind_tag,K_HOCA:home_cache_gen,K_RAEX:raw_expected_sid,'ledger_path':ledger_path,K_INLE:initial_ledger,K_NXST:next_state,'prev_offset':prev_offset,'rewind_prefix_shas':rewind_prefix_shas,'emittable':emittable,K_WITH:withheld,'budget_hit':budget_hit}
 def advance_and_classify(payload:Mapping[str,Any],slot:str,*,host:str,home:Path,agent_uuid:str,client_session_id:str,deadline:float|None=None)->tuple[list[tuple[dict[str,Any],dict[str,Any]]],int,bool]|None:
  eff_adv_slot=_effective_cursor_slot(payload,slot,host)
  if not eff_adv_slot:return None
@@ -3235,7 +3304,7 @@ def advance_and_classify(payload:Mapping[str,Any],slot:str,*,host:str,home:Path,
   state=_read_state(path);plan=_collect_and_classify_unlocked(payload,slot,state=state,host=host,home=home,agent_uuid=agent_uuid,client_session_id=client_session_id,deadline=deadline,apply_ledger_immediately=True)
   if plan is None or plan.get('stale_binding'):return None
   _write_state(path,plan[K_NXST])
- return(list(plan['emittable']),int(plan['withheld']),bool(plan['budget_hit']))
+ return(list(plan['emittable']),int(plan[K_WITH]),bool(plan['budget_hit']))
 def _is_provable_pre_send_connect_error(exc):
  if isinstance(exc,(ConnectionRefusedError,socket.gaierror)):return True
  if isinstance(exc,urllib.error.URLError):
@@ -3312,7 +3381,7 @@ def post_harness_outcome_detailed(server_url:str,operator_token:str,body:Mapping
  except Exception as exc:return K_RETFAI if _is_provable_pre_send_connect_error(exc)else K_UTMO
 def post_harness_outcome(server_url:str,operator_token:str,body:Mapping[str,Any],*,timeout:float=2.0)->bool:return post_harness_outcome_detailed(server_url,operator_token,body,timeout=timeout)=='ok'
 def build_outcome_body(*,agent_uuid:str,client_session_id:str,host:str,verdict:Mapping[str,Any],observed_ts:Any=None)->dict[str,Any]:
- det={'runner':verdict.get('runner'),'passed':verdict.get('passed'),'failed':verdict.get('failed'),'errors':verdict.get('errors'),'failure_kind':verdict.get('kind'),K_TGTS:list(verdict.get(K_TGTS)or[]),K_TREMOD:bool(verdict.get(K_TREMOD)),K_RESAFT:verdict.get(K_RESAFT),'classifier':CLASSIFIER_VERSION,'host_family':host,'evidence_channel':'host_transcript'}
+ det={K_RUNR:verdict.get(K_RUNR),'passed':verdict.get('passed'),K_FAIL:verdict.get(K_FAIL),'errors':verdict.get('errors'),'failure_kind':verdict.get('kind'),K_TGTS:list(verdict.get(K_TGTS)or[]),K_TREMOD:bool(verdict.get(K_TREMOD)),K_RESAFT:verdict.get(K_RESAFT),'classifier':CLASSIFIER_VERSION,'host_family':host,'evidence_channel':'host_transcript'}
  if _is_plain_number(observed_ts):det['observed_at']=datetime.fromtimestamp(float(observed_ts),tz=timezone.utc).isoformat()
  return{K_AUUID:agent_uuid,'outcome_type':verdict['emit'],K_SESSID:client_session_id,'verification_source':'external_signal','detail':det}
 def _sender_accepts_timeout(fn):
@@ -3322,7 +3391,7 @@ def _sender_accepts_timeout(fn):
  return'timeout'in sig.parameters or any((p.kind==inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()))
 def _disabled_marker_path(c_path):return c_path.parent/f'{c_path.name}.disabled'
 def _recompute_prefix_shas_for_rewinds(payload,*,slot,host,home,offsets,deadline=None,known_full_blocks=None,strict_deadline=False):
- positive=sorted((o for o in offsets if isinstance(o,int)and o>0));out={0:''}if 0 in offsets else{}
+ positive=sorted((o for o in offsets if _is_int(o)and o>0));out={0:''}if 0 in offsets else{}
  if not positive:return out
  eff_deadline=(deadline if strict_deadline else max(deadline,time.monotonic()+0.2))if deadline is not None else None;b_sz_rw=max(4096,int(_PREFIX_BLOCK_BYTES));fd=_open_payload_transcript_fd(payload,slot=slot,host=host,home=home,always_check_codex=False)
  try:
@@ -3381,7 +3450,7 @@ def _open_payload_transcript_fd(payload,*,slot,host,home,always_check_codex=True
  if host=='codex':
   if always_check_codex or any((k in payload for k in(K_SESSID,K_CONVID,K_THRID,K_COID)))or _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(slot):
    if not _resolve_codex_payload_slot_and_thread(payload,slot)[0]:return None
-  t_path=payload.get('transcript_path');return _open_trusted_codex_jsonl_fd(t_path,home=home)if isinstance(t_path,str)and t_path else None
+  t_path=payload.get('transcript_path');return _open_trusted_codex_jsonl_fd(t_path,home=home)if _is_str(t_path)and t_path else None
  if host=='agy':
   raw_sess_id=_resolve_agy_raw_session_id_for_slot(payload,slot)
   if raw_sess_id is None:return None
@@ -3462,7 +3531,7 @@ def _disabled_sidecar_lock(m_path,*,timeout_s=0.25):
 def _read_disabled_sidecar_last_dict(m_path):
  raw_t=m_path.read_text(encoding=K_UT8).strip()
  if not raw_t:return None
- dec_m=json.loads(raw_t.splitlines()[-1]);return dec_m if isinstance(dec_m,dict)else None
+ dec_m=json.loads(raw_t.splitlines()[-1]);return dec_m if _is_dict(dec_m)else None
 def _write_disabled_sidecar(c_path,fp,*,upgrade_marker_id=''):
  m_path=_disabled_marker_path(c_path);marker_id=f'{os.getpid()}:{time.monotonic_ns()}'
  try:
@@ -3475,8 +3544,8 @@ def _write_disabled_sidecar(c_path,fp,*,upgrade_marker_id=''):
    if fp is None or(prev_m.get('unprobed')is True and(not can_upgrade_unprobed)):record['unprobed']=True
    else:
     eff_size=fp[2];eff_sha=fp[3]
-    if prev_m.get('inode')==fp[0]and prev_m.get('device')==fp[1]and isinstance(prev_m.get('size'),int)and(not isinstance(prev_m.get('size'),bool))and(prev_m['size']>eff_size):eff_size=prev_m['size'];eff_sha=str(prev_m.get('tail_sha256')or'')
-    record.update({'inode':fp[0],'device':fp[1],'size':eff_size,'tail_sha256':eff_sha,'unprobed':False})
+    if prev_m.get(K_INO)==fp[0]and prev_m.get(K_DEV)==fp[1]and _is_int(prev_m.get('size'))and(not _is_bool(prev_m.get('size')))and(prev_m['size']>eff_size):eff_size=prev_m['size'];eff_sha=str(prev_m.get('tail_sha256')or'')
+    record.update({K_INO:fp[0],K_DEV:fp[1],'size':eff_size,'tail_sha256':eff_sha,'unprobed':False})
    _atomic_write_private_bytes(m_path,json.dumps(record,separators=(',',':')).encode(K_UT8))
  except(OSError,TimeoutError):pass
  return marker_id
@@ -3508,23 +3577,23 @@ def _fold_disabled_sidecar_into_state(c_path,state,*,slot_hash=''):
  marker_id=str(raw_m.get('marker_id')or'legacy')
  if marker_id and str(merged.get(K_FOLDED_MKR)or'')==marker_id:return(merged,marker_id,False)
  merged[K_FOLDED_MKR]=marker_id
- if slot_hash and'slot_hash'not in merged:merged['slot_hash']=slot_hash;merged.setdefault(K_SVER,SCHEMA_VERSION)
- m_ino=raw_m.get('inode');m_dev=raw_m.get('device');m_size=raw_m.get('size');m_sha=str(raw_m.get('tail_sha256')or'');has_fp=not bool(raw_m.get('unprobed')is True)and _is_plain_int(m_ino)and _is_plain_int(m_dev)and _is_plain_int(m_size)and(m_size>=0);prev_known=merged.get(K_KNOWN_TURNS)
- if isinstance(prev_known,list)and prev_known:
-  dis_tids=[str(x)for x in merged.get(K_DIS_TURNS,[])if isinstance(x,str)and x]if isinstance(merged.get(K_DIS_TURNS),list)else[];exc_tids=[str(x)for x in merged.get(K_EXC_TURNS,[])if isinstance(x,str)and x]if isinstance(merged.get(K_EXC_TURNS),list)else[]
+ if slot_hash and K_SLTH not in merged:merged[K_SLTH]=slot_hash;merged.setdefault(K_SVER,SCHEMA_VERSION)
+ m_ino=raw_m.get(K_INO);m_dev=raw_m.get(K_DEV);m_size=raw_m.get('size');m_sha=str(raw_m.get('tail_sha256')or'');has_fp=not bool(raw_m.get('unprobed')is True)and _is_plain_int(m_ino)and _is_plain_int(m_dev)and _is_plain_int(m_size)and(m_size>=0);prev_known=merged.get(K_KNOWN_TURNS)
+ if _is_list(prev_known)and prev_known:
+  dis_tids=[str(x)for x in merged.get(K_DIS_TURNS,[])if _is_str(x)and x]if _is_list(merged.get(K_DIS_TURNS))else[];exc_tids=[str(x)for x in merged.get(K_EXC_TURNS,[])if _is_str(x)and x]if _is_list(merged.get(K_EXC_TURNS))else[]
   for ktid in prev_known:
-   if isinstance(ktid,str)and ktid:_append_bounded_unique(dis_tids,ktid,MAX_EXCLUDED_TURNS);_append_bounded_unique(exc_tids,ktid,MAX_EXCLUDED_TURNS)
+   if _is_str(ktid)and ktid:_append_bounded_unique(dis_tids,ktid,MAX_EXCLUDED_TURNS);_append_bounded_unique(exc_tids,ktid,MAX_EXCLUDED_TURNS)
   merged[K_DIS_TURNS]=dis_tids;merged[K_EXC_TURNS]=exc_tids;merged[K_KNOWN_TURNS]=[]
  if has_fp:
-  cur_ino=merged.get('inode');cur_dev=merged.get('device')
-  if cur_ino is None or(cur_ino==m_ino and cur_dev==m_dev):merged['inode']=m_ino;merged['device']=m_dev;prev_skip=merged.get(K_DIS_SKIP,0);prev_skip_int=prev_skip if _is_plain_int(prev_skip)else 0;merged[K_DIS_SKIP]=max(prev_skip_int,m_size)
+  cur_ino=merged.get(K_INO);cur_dev=merged.get(K_DEV)
+  if cur_ino is None or(cur_ino==m_ino and cur_dev==m_dev):merged[K_INO]=m_ino;merged[K_DEV]=m_dev;prev_skip=merged.get(K_DIS_SKIP,0);prev_skip_int=prev_skip if _is_plain_int(prev_skip)else 0;merged[K_DIS_SKIP]=max(prev_skip_int,m_size)
   merged[K_DIS_INC]=True;merged[K_DIS_FSIZE]=m_size;merged[K_DIS_SHA]=m_sha
  else:merged[K_DIS_EOF]=True;merged[K_DIS_INC]=True
  prev_inflight=merged.get(K_INFLIGHT)
- if isinstance(prev_inflight,list)and prev_inflight:
-  tainted_list=[str(x)for x in merged.get(K_TAINT_IDS,[])if isinstance(x,str)and x]if isinstance(merged.get(K_TAINT_IDS),list)else[]
+ if _is_list(prev_inflight)and prev_inflight:
+  tainted_list=[str(x)for x in merged.get(K_TAINT_IDS,[])if _is_str(x)and x]if _is_list(merged.get(K_TAINT_IDS))else[]
   for cid in prev_inflight:
-   if isinstance(cid,str)and cid:_append_bounded_unique(tainted_list,cid,128)
+   if _is_str(cid)and cid:_append_bounded_unique(tainted_list,cid,128)
   merged[K_TAINT_IDS]=tainted_list;merged[K_INFLIGHT]=[]
  return(merged,marker_id,False)
 CURSOR_RETENTION_S=30.0*86400.0
@@ -3593,12 +3662,12 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
   try:
    w_payload=json.loads(payload_text)if payload_text.strip()else{}
   except json.JSONDecodeError:return
-  if not isinstance(w_payload,dict):return
+  if not _is_dict(w_payload):return
   w_raw_exp=''
   if host=='codex':
    (w_cdx_ok,w_raw_exp,_)=_resolve_codex_payload_slot_and_thread(w_payload,slot)
    if not w_cdx_ok:return
-  else:w_raw_exp=str(w_payload.get(K_CONVID)or w_payload.get(K_SESSID)or'').strip()
+  else:w_raw_exp=_clean_str(w_payload.get(K_CONVID)or w_payload.get(K_SESSID))
   eff_w_slot=_effective_cursor_slot(w_payload,slot,host)
   if not eff_w_slot:return
   def _wm_bound():return _slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=w_raw_exp,host=host)[0]
@@ -3615,7 +3684,7 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
     cur_w=_read_state(w_path);(w_state,w_marker_id,w_sc_err)=_fold_disabled_sidecar_into_state(w_path,cur_w,slot_hash=slot_digest_for_sidecar)
     if w_sc_err:return
     if unconfigured_auto and(not cur_w or cur_w.get('unconfigured_auto_wm')is True)and fp is not None and(not w_state.get(K_DIS_EOF)):
-     w_fsize=int(w_state.get(K_DIS_FSIZE,fp[2])or 0);w_next={**w_state,'inode':fp[0],'device':fp[1],K_DIS_SKIP:w_fsize,K_DIS_FSIZE:w_fsize,K_DIS_INC:True,'unconfigured_auto_wm':True,'updated_at':time.time()}
+     w_fsize=int(w_state.get(K_DIS_FSIZE,fp[2])or 0);w_next={**w_state,K_INO:fp[0],K_DEV:fp[1],K_DIS_SKIP:w_fsize,K_DIS_FSIZE:w_fsize,K_DIS_INC:True,'unconfigured_auto_wm':True,K_UPAT:time.time()}
      if _wm_bound():
       with _pause_itimer():_write_state(w_path,w_next);_unlink_disabled_sidecar_if_complete(w_path,w_next,expected_marker_id=w_marker_id,allow_incomplete=True)
     else:
@@ -3637,7 +3706,7 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
  try:
   payload=json.loads(payload_text)if payload_text.strip()else{}
  except json.JSONDecodeError:return'skip_invalid_payload'
- if not isinstance(payload,dict):return'skip_invalid_payload'
+ if not _is_dict(payload):return'skip_invalid_payload'
  if host=='codex'and not _resolve_codex_payload_slot_and_thread(payload,slot)[0]:return'skip_session_mismatch'
  eff_main_slot=_effective_cursor_slot(payload,slot,host)
  if not eff_main_slot:return'skip_no_transcript'
@@ -3652,21 +3721,21 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
    plan=_collect_and_classify_unlocked(payload,slot,state=state,host=host,home=resolved_home,agent_uuid=agent_uuid,client_session_id=client_session_id,deadline=deadline,apply_ledger_immediately=False)
    if plan is None:return'skip_no_transcript'
    if plan.get('stale_binding'):return'skip_stale_binding'
-   emittable=plan['emittable'];withheld=int(plan['withheld']);budget_hit=bool(plan['budget_hit']);base_next_state=dict(plan[K_NXST]);committed_ledger=dict(plan[K_INLE]);ledger_dirty=False
+   emittable=plan['emittable'];withheld=int(plan[K_WITH]);budget_hit=bool(plan['budget_hit']);base_next_state=dict(plan[K_NXST]);committed_ledger=dict(plan[K_INLE]);ledger_dirty=False
    def _binding_unchanged():(b_ok,_,b_tag,b_gen)=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=str(plan.get(K_RAEX)or''),host=host);return bool(b_ok and b_tag==plan['bind_tag']and b_gen==plan[K_HOCA])
    if not emittable:
     if not _binding_unchanged():return'skip_stale_binding'
-    if not budget_hit:base_next_state.pop(K_DEFCK,None);base_next_state.pop(K_RETRIES,None)
+    if not budget_hit:base_next_state.pop(K_DEFCK,None);base_next_state.pop(K_DEFSIN,None);base_next_state.pop(K_RETRIES,None)
     with _pause_itimer():_write_state(path,base_next_state);_unlink_disabled_sidecar_if_complete(path,base_next_state,expected_marker_id=consumed_marker_id)
-    early_status=K_BUEX if budget_hit else('withheld'if withheld>0 else'skip_nothing_new')
+    early_status=K_BUEX if budget_hit else(K_WITH if withheld>0 else'skip_nothing_new')
    def _log_withheld_v(v_src,kind_s,reason_s,ts_v=None):v_cp=dict(v_src);v_cp.pop(K_SCKEYS,None);v_cp['kind']=kind_s;v_cp[K_SUPP]=reason_s;_append_withheld_ledger(home=resolved_home,agent_uuid=agent_uuid,host=host,verdict=v_cp,now=ts_v)
    if early_status is None:
-    raw_prev_def=state.get(K_DEFCK)if isinstance(state,Mapping)else None;prev_def_set={str(x)for x in raw_prev_def if isinstance(x,str)and x}if isinstance(raw_prev_def,list)else set();now_wall=time.time()
+    raw_prev_def=state.get(K_DEFCK)if _is_map(state)else None;prev_def_set={str(x)for x in raw_prev_def if _is_str(x)and x}if _is_list(raw_prev_def)else set();raw_prev_ds=state.get(K_DEFSIN)if _is_map(state)else None;prev_def_since={str(k):float(v)for(k,v)in raw_prev_ds.items()if _is_str(k)and k and _is_plain_number(v)}if _is_map(raw_prev_ds)else{};now_wall=time.time()
     if prev_def_set:
      fresh_em=[]
      for(e_inv,e_v)in emittable:
-      e_ts=e_inv.get('ts');is_prev_def=any((str(e_inv.get(kf_e)or'')in prev_def_set for kf_e in(K_CKEY,K_EXCK)))
-      if is_prev_def and _is_plain_number(e_ts)and(now_wall-float(e_ts)>MAX_DEFERRED_AGE_S):e_v.pop(K_SCKEYS,None);_log_withheld_v(e_v,'deferred_expired','deferred_outcome_stale',e_ts);withheld+=1
+      e_ts=e_inv.get('ts');is_prev_def=any((str(e_inv.get(kf_e)or'')in prev_def_set for kf_e in(K_CKEY,K_EXCK)));def_ref_ts=next((prev_def_since[str(e_inv.get(kf_e)or'')]for kf_e in(K_CKEY,K_EXCK)if str(e_inv.get(kf_e)or'')in prev_def_since),e_ts)
+      if is_prev_def and _is_plain_number(def_ref_ts)and(now_wall-float(def_ref_ts)>MAX_DEFERRED_AGE_S):e_v.pop(K_SCKEYS,None);_log_withheld_v(e_v,'deferred_expired','deferred_outcome_stale',e_ts);withheld+=1
       else:fresh_em.append((e_inv,e_v))
      emittable=fresh_em
     has_deferred_backlog=bool(prev_def_set and any((str(inv.get(kf_d)or'')in prev_def_set for(inv,_v)in emittable for kf_d in(K_CKEY,K_EXCK))));dropped=0;overflow=[];tail_deferred=[]
@@ -3677,22 +3746,22 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
      if has_deferred_backlog:to_post=emittable[:MAX_POSTS_PER_STOP];tail_deferred=emittable[MAX_POSTS_PER_STOP:]
      else:overflow=emittable[:-MAX_POSTS_PER_STOP];to_post=emittable[-MAX_POSTS_PER_STOP:]
     else:to_post=emittable
-    deliver=sender if sender is not None else post_harness_outcome_detailed;accepts_timeout=_sender_accepts_timeout(deliver);logged_failures=list(base_next_state.get(KEY_LOGGED_FAILS)or[]);raw_init_rc=base_next_state.get(K_RETRIES);retry_counts={str(k):int(v)for(k,v)in raw_init_rc.items()if isinstance(k,str)and k and _is_plain_int(v)and v>0}if isinstance(raw_init_rc,Mapping)else{};emitted=0;failed_posts=0;stale_mid_delivery=False;rollback_from_idx=0
+    deliver=sender if sender is not None else post_harness_outcome_detailed;accepts_timeout=_sender_accepts_timeout(deliver);logged_failures=list(base_next_state.get(KEY_LOGGED_FAILS)or[]);raw_init_rc=base_next_state.get(K_RETRIES);retry_counts={str(k):int(v)for(k,v)in raw_init_rc.items()if _is_str(k)and k and _is_plain_int(v)and v>0}if _is_map(raw_init_rc)else{};emitted=0;failed_posts=0;stale_mid_delivery=False;rollback_from_idx=0
     def _build_cursor_state(r_idx,cur_logged,*,include_overflow=False):
      st=dict(base_next_state);unposted=(overflow if include_overflow else[])+(to_post[r_idx:]if r_idx is not None else[])+tail_deferred
      if unposted:
-      (unposted_keys,starts)=_rewind_unposted_invocations(st,[rem_inv for(rem_inv,_rv)in unposted]);rewound_off=min(int(st.get('offset',0)or 0),min(starts))if starts else int(plan['prev_offset']);st['offset']=rewound_off;r_shas=plan.get('rewind_prefix_shas');rw_sha_v=str(r_shas[rewound_off])if isinstance(r_shas,Mapping)and rewound_off in r_shas else _recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=resolved_home,offset=rewound_off,deadline=deadline);_apply_rewound_cursor_sha(st,rewound_off,rw_sha_v);def_keys=[]
+      (unposted_keys,starts)=_rewind_unposted_invocations(st,[rem_inv for(rem_inv,_rv)in unposted]);rewound_off=min(int(st.get(K_OFF,0)or 0),min(starts))if starts else int(plan['prev_offset']);st[K_OFF]=rewound_off;r_shas=plan.get('rewind_prefix_shas');rw_sha_v=str(r_shas[rewound_off])if _is_map(r_shas)and rewound_off in r_shas else _recompute_prefix_sha_for_rewind(payload,slot=slot,host=host,home=resolved_home,offset=rewound_off,deadline=deadline);_apply_rewound_cursor_sha(st,rewound_off,rw_sha_v);def_keys=[]
       for(rem_inv,_rv)in unposted:
        for kf_d in(K_CKEY,K_EXCK):
         ck_d=str(rem_inv.get(kf_d)or'')
         if ck_d:_append_bounded_unique(def_keys,ck_d,512)
-      if def_keys:st[K_DEFCK]=def_keys
-      else:st.pop(K_DEFCK,None)
+      if def_keys:st[K_DEFCK]=def_keys;st[K_DEFSIN]={ck_s:prev_def_since.get(ck_s,now_wall)for ck_s in def_keys[-512:]}
+      else:st.pop(K_DEFCK,None);st.pop(K_DEFSIN,None)
       kept_rc={k:v for(k,v)in list(retry_counts.items())[-256:]if k in unposted_keys and v>0}
       if kept_rc:st[K_RETRIES]=kept_rc
       else:st.pop(K_RETRIES,None)
-     else:st.pop(K_DEFCK,None);st.pop(K_RETRIES,None)
-     st[KEY_LOGGED_FAILS]=cur_logged[-MAX_LOGGED_POST_FAILURES:];st['updated_at']=time.time();return st
+     else:st.pop(K_DEFCK,None);st.pop(K_DEFSIN,None);st.pop(K_RETRIES,None)
+     st[KEY_LOGGED_FAILS]=cur_logged[-MAX_LOGGED_POST_FAILURES:];st[K_UPAT]=time.time();return st
     try:
      for(idx,(inv,verdict))in enumerate(to_post):
       rollback_from_idx=idx;scope_keys=list(verdict.pop(K_SCKEYS,None)or[]);(cur_ok,_cur_bts,cur_btag,cur_gen)=_slot_home_binding_metadata(home=resolved_home,slot=slot,agent_uuid=agent_uuid,client_session_id=client_session_id,expected_raw_session_id=str(plan.get(K_RAEX)or''),host=host)
@@ -3715,7 +3784,7 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
       try:
        if accepts_timeout:raw_res=deliver(server_url,operator_token,body,timeout=min(TOTAL_HELPER_BUDGET_S,remaining))
        else:raw_res=deliver(server_url,operator_token,body)
-       if isinstance(raw_res,str):outcome_status=raw_res
+       if _is_str(raw_res):outcome_status=raw_res
        else:outcome_status='ok'if bool(raw_res)else K_RETFAI
       except _HelperBudgetTimeout:budget_hit=True;outcome_status=K_UTMO
       except Exception as exc:
@@ -3780,7 +3849,7 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
   return'sent_capped'if dropped>0 else'sent'
  if budget_hit:return K_BUEX
  if failed_posts>0:return'post_failed'
- if withheld>0:return'withheld'
+ if withheld>0:return K_WITH
  return'skip_nothing_new'
 def _cli(argv=None,*,started=None,prev_alarm_handler=None):
  t_start=time.monotonic()if started is None else started;parser=argparse.ArgumentParser(description='Emit verified test_passed / test_failed outcomes at Stop');parser.add_argument('--host',choices=('codex','agy'),required=True);parser.add_argument('--uuid',default='');parser.add_argument('--client-session-id',default='');parser.add_argument('--slot',default='');parser.add_argument('--server-url',default='http://localhost:8767');args=parser.parse_args(argv);has_itimer=hasattr(signal,'ITIMER_REAL')and hasattr(signal,'SIGALRM');prev_handler=prev_alarm_handler
@@ -3792,7 +3861,7 @@ def _cli(argv=None,*,started=None,prev_alarm_handler=None):
   payload_text=''if sys.stdin.isatty()else sys.stdin.read();status=run(payload_text,agent_uuid=args.uuid.strip(),client_session_id=args.client_session_id.strip(),slot=args.slot.strip(),server_url=args.server_url,host=args.host,deadline=t_start+COOPERATIVE_DEADLINE_S)
   if status in{'skip_untrusted_outcome_socket','skip_untrusted_remote_server','skip_session_mismatch','ledger_error','skip_no_transcript'}or(status=='skip_no_operator_token'and(_outcome_mode()=='on'or _resolve_verified_outcome_unix_socket()[1]in{'ok','missing'})):
    try:
-    lp=Path(os.environ.get('UNITARES_CHECKIN_LOG')or(Path.home()/'.unitares'/'checkins.log')).expanduser();uid_l=_cur_uid()
+    lp=Path(os.environ.get('UNITARES_CHECKIN_LOG')or(Path.home()/K_UNIT/'checkins.log')).expanduser();uid_l=_cur_uid()
     if not os.path.lexists(lp)or(stat.S_ISREG(os.lstat(lp).st_mode)and(uid_l is None or os.lstat(lp).st_uid==uid_l)):
      lp.parent.mkdir(mode=0o700,parents=True,exist_ok=True);lfd=os.open(str(lp),os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,'O_NONBLOCK',0)|getattr(os,K_ONO,0),0o600)
      try:

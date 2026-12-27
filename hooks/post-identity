@@ -529,7 +529,7 @@ _declared_successor = False
 _resume_uuid_mismatch=False;_pre_readonly_subagent=False
 if _tool_event_id and _cached_uuid!=str(uuid_val):
  try:
-  from session_cache import _read_json as _sc_read_json,_session_snapshot_path as _sc_snap_path;_pre_readonly_subagent=bool(_sc_read_json(_sc_snap_path(Path(os.getcwd()),_tool_event_id)).get('read_only')is True)
+  from _session_lookup import _extract_slot as _ro_ext_slot;from session_cache import _read_session_snapshot as _sc_read_snap;_ro_sl=_ro_ext_slot(raw_stdin)or session_id;_pre_readonly_subagent=bool(_sc_read_snap(Path(os.getcwd()),_tool_event_id,_ro_sl).get('read_only')is True)
  except Exception:_pre_readonly_subagent=False
 if suffix in ("identity", "bind_session"):
     # A new process may inherit the predecessor's lineage anchor (or an idle

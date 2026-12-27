@@ -1062,6 +1062,15 @@ def evict_if_stale(
             input_matches_cached_csid=used_cached_csid,
         )
         if not rejection:
+            inner_s=unwrap_use_tool_arguments(outer_flat)[0]if suffix=="use_tool"else suffix;is_sub_evt=bool(str(data.get("agent_id")or"").strip())or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT")=="1"
+            if used_cached_csid and not is_sub_evt and inner_s not in{"onboard","start_session","identity","bind_session"}and _identity_binding_digest(session)==expected_cache_digest and not(isinstance(raw_response,dict)and(raw_response.get("isError")is True or raw_response.get("is_error")is True)):
+             ok_resp=_unwrap_mcp_envelope(raw_response)
+             if isinstance(ok_resp,dict)and not _is_failure_or_unbound_envelope(ok_resp)and ok_resp.get("isError")is not True and ok_resp.get("is_error")is not True and ok_resp.get("success")is not False and not ok_resp.get("error"):
+              resp_bi=ok_resp.get("bound_identity")if isinstance(ok_resp.get("bound_identity"),dict)else{};resp_uuids={u.strip()for u in(ok_resp.get("agent_uuid"),ok_resp.get("uuid"),resp_bi.get("agent_uuid"),resp_bi.get("uuid"))if isinstance(u,str)and u.strip()};resp_csids={c.strip()for c in(ok_resp.get("client_session_id"),resp_bi.get("client_session_id"))if isinstance(c,str)and c.strip()}
+              if not(resp_uuids-{cached_uuid})and not(resp_csids-{cached_csid}):
+               try:
+                from binding_activity import touch;touch(slot,cached_uuid,cached_csid)
+               except Exception:pass
             return "none"
 
         host_proc_anchor = current_host_process_anchor()
