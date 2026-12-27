@@ -85,10 +85,7 @@ from onboard_helper import (  # noqa: E402
     unwrap_tool_response,
 )
 from _session_cache_io import session_cache_lock  # noqa: E402
-from _session_lookup import (  # noqa: E402
-    load_authoritative_session_for_hook,
-    resolve_proof_session_file,
-)
+from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
 
 
 IDENTITY_TOOL_NAMES = {"onboard", "start_session", "identity", "bind_session"}
@@ -795,46 +792,14 @@ class IdentitySidecar:
         ).hexdigest()
 
     def read_session(self, slot: str) -> dict[str, Any]:
-        payload_str = json.dumps({"session_id": slot})
-        data = load_authoritative_session_for_hook(self.workspace, payload_str)
-        if data:
-            return data
-        try:
-            proof_path = resolve_proof_session_file(slot)
-            raw_home = (
-                json.loads(proof_path.read_text(encoding="utf-8"))
-                if proof_path is not None
-                else {}
-            )
-        except (OSError, ValueError):
-            return {}
-        if (
-            isinstance(raw_home, dict)
-            and raw_home.get("schema_version") == 2
-            and raw_home.get("slot") == slot
-            and not str(raw_home.get("host_session_id") or "").strip()
-        ):
-            def _stamp_hsid(cur: dict[str, Any]) -> dict[str, Any] | None:
-                if (
-                    cur.get("schema_version") != 2
-                    or cur.get("slot") != slot
-                    or str(cur.get("host_session_id") or "").strip()
-                ):
-                    return None
-                return {**cur, "host_session_id": slot}
-
-            try:
-                _update_cache_transaction(self.workspace, _stamp_hsid, slot)
-            except (TimeoutError, OSError):
-                return {}
-            return load_authoritative_session_for_hook(self.workspace, payload_str)
-        return {}
+        payload_str=json.dumps({'session_id':slot})
+        return load_authoritative_session_for_hook(self.workspace,payload_str)
 
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
         clean.setdefault("schema_version", 2)
         clean["slot"] = slot
-        clean.setdefault("host_session_id", slot)
+        clean.setdefault('host_session_id',slot)
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
@@ -929,7 +894,7 @@ class IdentitySidecar:
                     return None
                 session.setdefault("schema_version", 2)
                 session["slot"] = slot
-                session.setdefault("host_session_id", slot)
+                session.setdefault('host_session_id',slot)
                 session["updated_at"] = _now_iso()
                 return session
 
@@ -974,37 +939,17 @@ class IdentitySidecar:
         if parsed.get("bound") is False or canonical.get("bound") is False:
             # bind_session resolved the agent but declined the bind.
             return "refused_failed_response"
-        for src_d, id_k in (
-            (parsed, "uuid"),
-            (parsed, "agent_uuid"),
-            (canonical, "uuid"),
-            (canonical, "agent_uuid"),
-            (parsed, "client_session_id"),
-            (canonical, "client_session_id"),
-        ):
-            if id_k in src_d and src_d[id_k] is not None and not isinstance(src_d[id_k], str):
-                return "refused_malformed_identity"
-        u_cands = [
-            v.strip()
-            for v in (
-                parsed.get("uuid"),
-                parsed.get("agent_uuid"),
-                canonical.get("uuid"),
-                canonical.get("agent_uuid"),
-            )
-            if isinstance(v, str) and v.strip()
-        ]
-        if len(set(u_cands)) > 1:
-            return "refused_malformed_identity"
-        c_cands = [
-            v.strip()
-            for v in (parsed.get("client_session_id"), canonical.get("client_session_id"))
-            if isinstance(v, str) and v.strip()
-        ]
-        if len(set(c_cands)) > 1:
-            return "refused_malformed_identity"
-        uuid = u_cands[0] if u_cands else ""
-        sid = c_cands[0] if c_cands else ""
+        for src_d,id_k in((parsed,'uuid'),(parsed,'agent_uuid'),(canonical,'uuid'),(canonical,'agent_uuid'),(parsed,'client_session_id'),(canonical,'client_session_id')):
+            if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):
+                return 'refused_malformed_identity'
+        u_cands=[v.strip()for v in(parsed.get('uuid'),parsed.get('agent_uuid'),canonical.get('uuid'),canonical.get('agent_uuid'))if isinstance(v,str)and v.strip()]
+        if len(set(u_cands))>1:
+            return 'refused_malformed_identity'
+        c_cands=[v.strip()for v in(parsed.get('client_session_id'),canonical.get('client_session_id'))if isinstance(v,str)and v.strip()]
+        if len(set(c_cands))>1:
+            return 'refused_malformed_identity'
+        uuid=u_cands[0]if u_cands else ''
+        sid=c_cands[0]if c_cands else ''
         if not uuid and not sid:
             return "no_identity"
         if not uuid:
@@ -1020,15 +965,15 @@ class IdentitySidecar:
             if bound_uuid and bound_uuid != uuid:
                 decision = "refused_owner_mismatch"
                 return None
-            prev_csid = str(existing.get("client_session_id") or "").strip()
+            prev_csid=str(existing.get('client_session_id')or '').strip()
             if not sid and not prev_csid:
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"
                 return None
             decision = "updated"
-            new_csid = sid or prev_csid
-            now_ts = _now_iso()
+            new_csid=sid or prev_csid
+            now_ts=_now_iso()
             payload: dict[str, Any] = {
                 "server_url": self.server_url,
                 "agent_name": self.agent_name,
@@ -1054,17 +999,17 @@ class IdentitySidecar:
             for key in ("onboard_origin", "onboard_origin_basis", "prior_process", "host_session_id"):
                 if key in existing:
                     payload[key] = existing[key]
-            payload.setdefault("host_session_id", slot)
-            if new_csid and prev_csid and new_csid != prev_csid:
-                payload["bound_at"] = now_ts
-                payload["cache_bound_at"] = now_ts
+            payload.setdefault('host_session_id',slot)
+            if new_csid and prev_csid and(new_csid!=prev_csid):
+                payload['bound_at']=now_ts
+                payload['cache_bound_at']=now_ts
             else:
-                for key in ("bound_at", "cache_bound_at"):
+                for key in('bound_at','cache_bound_at'):
                     if key in existing:
-                        payload[key] = existing[key]
-                if new_csid and not prev_csid and "bound_at" not in payload:
-                    payload["bound_at"] = now_ts
-                    payload.setdefault("cache_bound_at", now_ts)
+                        payload[key]=existing[key]
+                if new_csid and(not prev_csid)and('bound_at' not in payload):
+                    payload['bound_at']=now_ts
+                    payload.setdefault('cache_bound_at',now_ts)
             return payload
 
         _authoritative, committed = _update_cache_transaction(

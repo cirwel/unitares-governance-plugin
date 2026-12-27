@@ -235,14 +235,14 @@ def _transcript(tmp_path, entries, name="session.jsonl"):
     return str(path)
 
 
-def _agy_slot_dir(h, s: str):
-    d = h / ".gemini" / "antigravity" / "brain" / s / ".system_generated" / "logs"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+def _agy_slot_dir(h,s:str):
+  d=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs'
+  d.mkdir(parents=True,exist_ok=True)
+  return d
 
 
-def _agy_slot_transcript(home, slot: str, entries):
-    return _transcript(_agy_slot_dir(home, slot), entries, name="transcript.jsonl")
+def _agy_slot_transcript(home,slot:str,entries):
+  return _transcript(_agy_slot_dir(home,slot),entries,name='transcript.jsonl')
 
 
 def _assistant(model):
@@ -724,7 +724,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             ),
         },
     ]
-    transcript = _agy_slot_transcript(fake_home, conv_id, turn1_steps)
+    transcript=_agy_slot_transcript(fake_home,conv_id,turn1_steps)
     payload = {"conversationId": conv_id, "transcriptPath": transcript}
     assert stop_hook_event.recover_agy_identity_from_transcript(
         payload, workspace=ws, slot=conv_id
@@ -749,7 +749,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             "content": "No new start_session in turn 2.",
         },
     ]
-    _agy_slot_transcript(fake_home, conv_id, turn2_steps)
+    _agy_slot_transcript(fake_home,conv_id,turn2_steps)
     _update_cache_transaction(
         ws, lambda cur: {**cur, "prior_process": True}, conv_id
     )
@@ -780,7 +780,7 @@ def test_agy_transcript_identity_recovery_positional_batch_and_prior_process_gua
             "content": "Wakeup response without new onboard.",
         },
     ]
-    _agy_slot_transcript(fake_home, conv_id, wakeup_steps)
+    _agy_slot_transcript(fake_home,conv_id,wakeup_steps)
     assert not stop_hook_event.recover_agy_identity_from_transcript(
         payload, workspace=ws, slot=conv_id
     )
@@ -854,7 +854,7 @@ def test_agy_subagent_with_large_prompt_and_current_turn_upgrade(
             ),
         },
     ]
-    long_transcript = _agy_slot_transcript(fake_home, conv_id, entries)
+    long_transcript=_agy_slot_transcript(fake_home,conv_id,entries)
     from scripts._session_lookup import load_usable_session_for_hook
     from scripts.binding_activity import mark as mark_binding_activity, touch as touch_binding_activity
     from scripts.onboard_helper import _update_cache_transaction
@@ -3606,7 +3606,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     #   seeing from turn start;
     # - already-bound live slot commits an explicit lineage-authorized switch (rc=0).
     monkeypatch.setattr(stop_hook_event, "_AGY_TRANSCRIPT_TAIL_BYTES", 1024)
-    trunc_recover_tx = _agy_slot_dir(fake_home, "conv-trunc-recover") / "transcript.jsonl"
+    trunc_recover_tx=_agy_slot_dir(fake_home,'conv-trunc-recover')/'transcript.jsonl'
     tr_tail = (
         json.dumps(
             {
@@ -3662,7 +3662,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
         },
         bound_trunc_slot,
     )
-    trunc_switch_tx = _agy_slot_dir(fake_home, bound_trunc_slot) / "transcript.jsonl"
+    trunc_switch_tx=_agy_slot_dir(fake_home,bound_trunc_slot)/'transcript.jsonl'
     tr_switch_tail = (
         json.dumps(
             {
@@ -3799,9 +3799,9 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
 
     # Blocking $HOME/.unitares as a regular file triggers OSError on the authority
     # cache path inside _update_cache_transaction -> returns rc=3 (inconclusive).
-    blocked_home = tmp_path / "blocked_home"
+    blocked_home=tmp_path/'blocked_home'
     blocked_home.mkdir()
-    (blocked_home / ".unitares").write_text("not a directory")
+    (blocked_home/'.unitares').write_text('not a directory')
     clean_cand_tx = _agy_slot_transcript(
         blocked_home,
         "conv-commit-err",

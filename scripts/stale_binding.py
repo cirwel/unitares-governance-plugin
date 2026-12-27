@@ -49,11 +49,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from _session_cache_io import update_session_cache  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
-from governance_tool_name import (  # noqa: E402
-    governance_server_aliases,
-    governance_tool_suffix,
-    parse_mcp_tool_name,
-)
+from governance_tool_name import governance_server_aliases,governance_tool_suffix,parse_mcp_tool_name
 from session_cache import (  # noqa: E402
     CACHE_DIR,
     _cache_path,
@@ -180,16 +176,16 @@ def canonical_inner_tool_name(value: object) -> str:
     stripped = value.strip()
     parsed = parse_mcp_tool_name(stripped)
     if parsed:
-        name = parsed[1].casefold()
+        name=parsed[1].casefold()
     else:
-        lower_s = stripped.casefold()
-        name = lower_s
-        if lower_s.startswith("mcp_"):
-            rest = lower_s[4:]
-            for alias in sorted(governance_server_aliases("agy"), key=len, reverse=True):
-                prefix = f"{alias}_"
-                if rest.startswith(prefix) and len(rest) > len(prefix):
-                    name = rest[len(prefix):]
+        lower_s=stripped.casefold()
+        name=lower_s
+        if lower_s.startswith('mcp_'):
+            rest=lower_s[4:]
+            for alias in sorted(governance_server_aliases('agy'),key=len,reverse=True):
+                prefix= f'{alias}_'
+                if rest.startswith(prefix)and len(rest)>len(prefix):
+                    name=rest[len(prefix):]
                     break
     if name.startswith(UPSTREAM_NAME_PREFIX):
         name = name[len(UPSTREAM_NAME_PREFIX):]
@@ -248,7 +244,7 @@ def flatten_kwargs(
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
-        if wrapped is None or (isinstance(wrapped, str) and not wrapped.strip()):
+        if wrapped is None or(isinstance(wrapped,str)and(not wrapped.strip())):
             return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
@@ -296,39 +292,17 @@ def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]
     return None, False
 
 
-_USE_TOOL_FORWARDED_FIELDS = ("client_session_id", "continuity_token", "agent_id")
-_AGENT_ID_FILTER_OR_TARGET_TOOLS = frozenset({
-    "bind_session",
-    "search_knowledge_graph",
-    "search_shared_memory",
-    "dialectic",
-    "request_review",
-    "request_dialectic_review",
-    "submit_thesis",
-    "submit_antithesis",
-    "submit_synthesis",
-    "get_dialectic_session",
-    "list_dialectic_sessions",
-    "agent",
-    "archive_agent",
-    "delete_agent",
-    "list_agents",
-    "detect_stuck_agents",
-    "archive_old_test_agents",
-    "operator_resume_agent",
-    "dashboard",
-})
-_KNOWLEDGE_BROWSE_ACTIONS = frozenset({"search", "list", "stats", "details", "get"})
+_USE_TOOL_FORWARDED_FIELDS=('client_session_id','continuity_token','agent_id')
+_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({'bind_session','search_knowledge_graph','search_shared_memory','dialectic','request_review','request_dialectic_review','submit_thesis','submit_antithesis','submit_synthesis','get_dialectic_session','list_dialectic_sessions','agent','archive_agent','delete_agent','list_agents','detect_stuck_agents','archive_old_test_agents','operator_resume_agent','dashboard'})
+_KNOWLEDGE_BROWSE_ACTIONS=frozenset({'search','list','stats','details','get'})
 
 
-def _target_treats_agent_id_as_filter_or_target(
-    target: str, inner_flat: dict[str, Any]
-) -> bool:
-    if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
-        return True
-    if target == "knowledge":
-        return str(inner_flat.get("action") or "").strip().casefold() in _KNOWLEDGE_BROWSE_ACTIONS
-    return False
+def _target_treats_agent_id_as_filter_or_target(target:str,inner_flat:dict[str,Any])->bool:
+  if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
+    return True
+  if target=='knowledge':
+    return str(inner_flat.get('action')or '').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS
+  return False
 
 
 def unwrap_use_tool_arguments(
@@ -365,24 +339,20 @@ def unwrap_use_tool_arguments(
 
     inner_flat = flatten_kwargs(inner_raw, "tool_input.arguments")
     _check_layer_proof_conflicts(outer_flat, inner_flat)
-    skip_agent_id = _target_treats_agent_id_as_filter_or_target(target, inner_flat)
+    skip_agent_id=_target_treats_agent_id_as_filter_or_target(target,inner_flat)
     if not skip_agent_id:
-        has_oa, val_oa = _non_empty_value(outer_flat, "agent_id")
-        has_ia, val_ia = _non_empty_value(inner_flat, "agent_id")
-        if has_oa and has_ia and (
-            not isinstance(val_oa, str)
-            or not isinstance(val_ia, str)
-            or val_oa.strip() != val_ia.strip()
-        ):
-            raise InvalidCallArgumentsError("conflicting agent_id across argument layers")
+        has_oa,val_oa=_non_empty_value(outer_flat,'agent_id')
+        has_ia,val_ia=_non_empty_value(inner_flat,'agent_id')
+        if has_oa and has_ia and(not isinstance(val_oa,str)or not isinstance(val_ia,str)or val_oa.strip()!=val_ia.strip()):
+            raise InvalidCallArgumentsError('conflicting agent_id across argument layers')
 
     merged = dict(inner_flat)
     for fwd_key in _USE_TOOL_FORWARDED_FIELDS:
-        if fwd_key == "agent_id" and skip_agent_id:
+        if fwd_key=='agent_id' and skip_agent_id:
             continue
-        has_outer, outer_val = _non_empty_value(outer_flat, fwd_key)
+        has_outer,outer_val=_non_empty_value(outer_flat,fwd_key)
         if fwd_key not in merged and has_outer:
-            merged[fwd_key] = outer_val
+            merged[fwd_key]=outer_val
     return target, merged
 
 
@@ -1134,7 +1104,7 @@ def evict_if_stale(
             current["prior_process_reason"] = "server_rejected"
             current["rejected_binding"] = f"{cached_uuid}:{cached_csid}"
             current["rejected_host_proc"] = host_proc_anchor
-            current["rejected_at"] = datetime.now(timezone.utc).isoformat()
+            current['rejected_at']=datetime.now(timezone.utc).isoformat()
             return current
 
         try:

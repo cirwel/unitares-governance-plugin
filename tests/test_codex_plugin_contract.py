@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -315,13 +316,18 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     )
     assert onboard_match and checkin_match
     assert 'TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"' in hook_text
-    assert 'python3 -I "${PLUGIN_ROOT}/scripts/test_outcomes.py"' in hook_text
+    assert 'python3 -I "${PLUGIN_ROOT}/scripts/run_test_outcomes.py"' in hook_text
     probe = subprocess.run(
         ["bash", "-c", 'source config/defaults.env; UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S=4.0; eval "$(sed -n \'/_timeout_at_most()/,/^}/p\' hooks/post-stop)"; _timeout_at_most "${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S}" "0.5"'],
         cwd=str(ROOT), text=True, capture_output=True, check=True,
     )
-    eff_lock = float(probe.stdout.strip())
-    assert eff_lock <= 0.5 and int(onboard_match.group(1)) + int(checkin_match.group(1)) + 3.0 + (2.0 + eff_lock) + 2.0 <= (stop_handler["timeout"] - 4)
+    eff_lock=float(probe.stdout.strip())
+    t0=time.monotonic()
+    launcher_probe=subprocess.run([sys.executable,'-I',str(ROOT/'scripts'/'run_test_outcomes.py'),'--host','codex'],input='{}',text=True,capture_output=True,timeout=5,check=True)
+    launcher_elapsed=time.monotonic()-t0
+    assert launcher_probe.stdout.strip()in{'skip_disabled','skip_unbound'}
+    assert launcher_elapsed<=2.0
+    assert eff_lock<=0.5 and int(onboard_match.group(1))+int(checkin_match.group(1))+3.0+(2.0+eff_lock)+2.0<=stop_handler['timeout']-4
 
 
 def test_windows_hook_wrapper_propagates_exit_codes_and_fails_required_edits_closed():

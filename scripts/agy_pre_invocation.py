@@ -295,7 +295,7 @@ def _load_active_backstop_binding(
     *,
     expected_conv_id:str="",
 ) -> tuple[str, str, str] | None:
-    """Return ``(uuid, csid, cached_host_session_id)`` iff ``slot`` holds a live ``harness_backstop`` binding."""
+    'Return ``(uuid, csid, cached_host_session_id)`` iff ``slot`` holds a live ``harness_backstop`` binding.'
     proof_path = resolve_proof_session_file(slot)
     if proof_path is None:
         return None
@@ -306,7 +306,7 @@ def _load_active_backstop_binding(
         return None
     if sess.get("prior_process") is True:
         return None
-    cached_hsid=str(sess.get("host_session_id") or "").strip()
+    cached_hsid=str(sess.get('host_session_id')or '').strip()
     if cached_hsid and expected_conv_id and cached_hsid!=expected_conv_id:
         return None
     if str(sess.get("onboard_origin") or "").strip() != HARNESS_BACKSTOP_ORIGIN:
@@ -453,48 +453,42 @@ def write_pending_notice(
                     pass
 
 
-def _persist_legacy_agy_host_session_id_if_unique(
-    parent: Path,
-    slot_clean: str,
-    conv_clean: str,
-    expected_uuid: str,
-) -> None:
-    """Stamp ``host_session_id`` on a legacy slot cache when consuming its sole pending notice."""
-    if not slot_clean or not conv_clean or not expected_uuid:
+def _persist_legacy_agy_host_session_id_if_unique(parent:Path,slot_clean:str,conv_clean:str,expected_uuid:str)->None:
+  """Stamp ``host_session_id`` on a legacy slot cache when consuming its sole pending notice."""
+  if not slot_clean or not conv_clean or(not expected_uuid):
+    return
+  try:
+    for entry in parent.iterdir():
+      if not entry.name.startswith(PENDING_PREFIX)or not entry.name.endswith('.json'):
+        continue
+      rec=_open_read_regular_json(entry,max_bytes=_MAX_NOTICE_BYTES)
+      if isinstance(rec,dict)and str(rec.get('slot')or '').strip()==slot_clean:
         return
-    try:
-        for entry in parent.iterdir():
-            if not entry.name.startswith(PENDING_PREFIX) or not entry.name.endswith(".json"):
-                continue
-            rec=_open_read_regular_json(entry,max_bytes=_MAX_NOTICE_BYTES)
-            if isinstance(rec,dict) and str(rec.get("slot") or "").strip()==slot_clean:
-                return
-    except OSError:
-        return
-    try:
-        from _session_cache_io import update_session_cache
-        from _session_lookup import _slot_filename
-    except Exception:
-        return
-    home_cache=parent / _slot_filename(slot_clean)
-    if not home_cache.is_file():
-        return
+  except OSError:
+    return
+  try:
+    from _session_cache_io import update_session_cache
+    from _session_lookup import _slot_filename
+  except Exception:
+    return
+  home_cache=parent/_slot_filename(slot_clean)
+  if not home_cache.is_file():
+    return
 
-    def _stamp_owner(cur:dict[str,Any])->dict[str,Any]|None:
-        if not isinstance(cur,dict) or cur.get("schema_version")!=2 or cur.get("prior_process") is True:
-            return None
-        if str(cur.get("host_session_id") or "").strip():
-            return None
-        if str(cur.get("slot") or "").strip()!=slot_clean:
-            return None
-        if str(cur.get("uuid") or "").strip().lower()!=expected_uuid.strip().lower():
-            return None
-        return {**cur,"host_session_id":conv_clean}
-
-    try:
-        update_session_cache(home_cache,_stamp_owner,home_path=home_cache)
-    except Exception:
-        pass
+  def _stamp_owner(cur:dict[str,Any])->dict[str,Any]|None:
+    if not isinstance(cur,dict)or cur.get('schema_version')!=2 or cur.get('prior_process')is True:
+      return None
+    if str(cur.get('host_session_id')or '').strip():
+      return None
+    if str(cur.get('slot')or '').strip()!=slot_clean:
+      return None
+    if str(cur.get('uuid')or '').strip().lower()!=expected_uuid.strip().lower():
+      return None
+    return{**cur,'host_session_id':conv_clean}
+  try:
+    update_session_cache(home_cache,_stamp_owner,home_path=home_cache)
+  except Exception:
+    pass
 
 
 def clear_pending_notice(
@@ -535,8 +529,8 @@ def clear_pending_notice(
         except OSError:
             return False
         if isinstance(notice_rec,dict):
-            n_slot=str(notice_rec.get("slot") or slot_clean).strip()
-            n_uuid=str(notice_rec.get("uuid") or "").strip()
+            n_slot=str(notice_rec.get('slot')or slot_clean).strip()
+            n_uuid=str(notice_rec.get('uuid')or '').strip()
             _persist_legacy_agy_host_session_id_if_unique(parent,n_slot,conv_clean,n_uuid)
         return True
 
@@ -878,16 +872,15 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
             return {}
         pre_binding=_load_active_backstop_binding(slot,expected_conv_id=conv_id)
         if pre_binding is None:
-            return {}
+            return{}
         pre_uuid,_pre_csid,pre_hsid=pre_binding
         if not pre_hsid:
             try:
                 from _session_lookup import _has_matching_agy_pending_notice
-
                 if not _has_matching_agy_pending_notice(conv_id,slot,pre_uuid):
-                    return {}
+                    return{}
             except Exception:
-                return {}
+                return{}
         notice = _claim_and_read_notice(notice_path)
 
     if not notice:
@@ -907,11 +900,9 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
     live_uuid,_live_csid,_live_hsid=binding
     if live_uuid.lower() != notice_uuid.lower():
         return {}
-    with _pending_notice_lock(notice_path.parent) as locked:
+    with _pending_notice_lock(notice_path.parent)as locked:
         if locked:
-            _persist_legacy_agy_host_session_id_if_unique(
-                notice_path.parent,slot,conv_id,live_uuid
-            )
+            _persist_legacy_agy_host_session_id_if_unique(notice_path.parent,slot,conv_id,live_uuid)
 
     return {
         "injectSteps": [
