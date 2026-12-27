@@ -496,8 +496,7 @@ def _identity_call_mints_without_proof(tool_input):
 
 def _is_colliding_driver_slot_call(suffix,tool_input,*,inner_tool=None,is_sub_evt=False):
   if suffix in GATEWAY_SUFFIXES:
-    it=_extract_agy_gateway_inner_tool(tool_input)if inner_tool is None else inner_tool
-    ia,_,_=_parse_agy_gateway_args(tool_input)
+    it=_extract_agy_gateway_inner_tool(tool_input)if inner_tool is None else inner_tool;ia,_,_=_parse_agy_gateway_args(tool_input)
     mg=_merge_agy_gateway_inner_args(tool_input,ia)if isinstance(ia,dict)else None
     if(is_sub_evt or(isinstance(mg,dict)and str(mg.get('spawn_reason')or '').strip().casefold()=='subagent'))and isinstance(mg,dict)and(not _has_slot_bound_proof(mg))and(not _has_slot_bound_proof(tool_input)):
       return False
@@ -519,15 +518,13 @@ def _agy_rejected_slot_identity_mint_reason(tool_input,raw,*,binding=None,evicte
       auth_rec=load_authoritative_session_for_hook(Path.cwd(),raw)or{}
     except Exception:
       auth_rec={}
-  rej_uuid=str(auth_rec.get('uuid')or '').strip()
-  rej_csid=str(auth_rec.get('client_session_id')or '').strip()
+  rej_uuid=str(auth_rec.get('uuid')or '').strip();rej_csid=str(auth_rec.get('client_session_id')or '').strip()
   if not(auth_rec.get('prior_process')is True and str(auth_rec.get('prior_process_reason')or '').strip()=='server_rejected' and rej_uuid and rej_csid):
     return ''
   eff_rej=_flatten_proof_input(tool_input)
   if eff_rej is None:
     return 'Refusing identity call with unparseable or conflicting kwargs.'
-  parent_raw=eff_rej.get('parent_agent_id')
-  parent=parent_raw.strip()if isinstance(parent_raw,str)else ''
+  parent_raw=eff_rej.get('parent_agent_id');parent=parent_raw.strip()if isinstance(parent_raw,str)else ''
   if parent:
     return f'Slot binding {rej_uuid} is marked server_rejected; recover lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit") rather than identity().'
   if not in_turn_evicted:
@@ -1229,8 +1226,7 @@ def _extract_agy_gateway_inner_tool(tool_input):
     outer_flat=_flatten_onboard_tool_args(tool_input)
   except Exception:
     outer_flat=None
-  peeled=_peel_kwargs_only(tool_input)
-  raw_gw_name=None
+  peeled=_peel_kwargs_only(tool_input);raw_gw_name=None
   for cand_map in(outer_flat,tool_input,peeled):
     if isinstance(cand_map,dict):
       val=cand_map.get('tool_name')or cand_map.get('name')
@@ -1333,8 +1329,7 @@ def _rewrite_agy_gateway_outer_with_inner(tool_input,updated_inner,*,field_key,i
     rewritten=_set_in_kwargs_chain(tool_input,field_key,encoded_inner)
     if rewritten is not None:
       return rewritten
-  updated_outer=dict(tool_input)
-  updated_outer[field_key]=encoded_inner
+  updated_outer=dict(tool_input);updated_outer[field_key]=encoded_inner
   return updated_outer
 _AGY_UNREADABLE_DENY_SUFFIXES=ANCHORED_MINT_SUFFIXES|IDENTITY_ASSERT_SUFFIXES|GATEWAY_SUFFIXES|PROOF_GUARD_SUFFIXES
 
@@ -1390,30 +1385,18 @@ def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
     from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
   if _has_conflicting_agy_slot_ids(data):
     return({},'conflicting_slot',None,'','',None,'')
-  raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{}
-  raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or ''
-  in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else ''
-  last_step=None
-  turn_fp=''
-  slot_str=''
+  raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{};raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or ''
+  in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else '';last_step=None;turn_fp='';slot_str=''
   def _ret_ag(b_d,st_s,ev_d=None):
     return(b_d,st_s,ev_d,slot_str,in_flight_call_id,last_step,turn_fp)
-  cached={}
-  prior_cached={}
-  is_live_cache=False
-  is_idle_cache=False
-  slot=None
+  cached={};prior_cached={};is_live_cache=False;is_idle_cache=False;slot=None
   try:
     from _session_lookup import _extract_slot,colliding_slot_owner_for_hook,load_authoritative_session_for_hook,resolve_proof_session_file
-    slot=_extract_slot(raw)
-    colliding_owner=colliding_slot_owner_for_hook(raw)
+    slot=_extract_slot(raw);colliding_owner=colliding_slot_owner_for_hook(raw)
     if colliding_owner:
       return({},f'colliding_slot:{colliding_owner}',None,'','',None,'')
-    auth_cached=load_authoritative_session_for_hook(Path.cwd(),raw)or{}
-    raw_uuid=auth_cached.get('uuid')
-    raw_csid=auth_cached.get('client_session_id')
-    uuid=raw_uuid.strip()if isinstance(raw_uuid,str)else ''
-    csid=raw_csid.strip()if isinstance(raw_csid,str)else ''
+    auth_cached=load_authoritative_session_for_hook(Path.cwd(),raw)or{};raw_uuid=auth_cached.get('uuid');raw_csid=auth_cached.get('client_session_id')
+    uuid=raw_uuid.strip()if isinstance(raw_uuid,str)else '';csid=raw_csid.strip()if isinstance(raw_csid,str)else ''
     if auth_cached.get('prior_process')is True:
       prior_cached=auth_cached if uuid and csid else{}
     elif uuid and csid:
@@ -1427,11 +1410,7 @@ def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
         pass
       is_live_cache=not is_idle_cache
   except Exception:
-    cached={}
-    prior_cached={}
-    is_live_cache=False
-    is_idle_cache=False
-    slot=None
+    cached={};prior_cached={};is_live_cache=False;is_idle_cache=False;slot=None
   slot_str=str(data.get('conversationId')or data.get('session_id')or(slot or '')).strip()
   if slot:
     try:
@@ -1440,15 +1419,11 @@ def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
       except ModuleNotFoundError:
         from scripts.stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
       inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False)
-      last_step=inspection.last_step
-      turn_fp=inspection.turn_fp
-      in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
+      last_step=inspection.last_step;turn_fp=inspection.turn_fp;in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
       def _attach_sub(b_rec):
         if not b_rec or not in_turn_sub_pairs:
           return b_rec
-        bu=str(b_rec.get('uuid')or '').strip()
-        bc=str(b_rec.get('client_session_id')or '').strip()
-        smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)}
+        bu=str(b_rec.get('uuid')or '').strip();bc=str(b_rec.get('client_session_id')or '').strip();smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)}
         return{**b_rec,'_in_turn_subagent_proofs':smap}if smap else b_rec
       prior_is_rejected=bool(prior_cached.get('prior_process')is True and str(prior_cached.get('prior_process_reason')or '').strip()=='server_rejected')
       if inspection.corrupt_or_gapped:
@@ -1457,8 +1432,7 @@ def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
         if is_idle_cache and cached:
           return _ret_ag(cached,'truncated_idle')
         return _ret_ag({},'truncated',prior_cached if prior_is_rejected else None)
-      candidates=inspection.candidates
-      refusal_steps=inspection.refusal_steps
+      candidates=inspection.candidates;refusal_steps=inspection.refusal_steps
       if inspection.truncated_without_start:
         if(is_live_cache or is_idle_cache)and cached and(candidates or refusal_steps):
           (chosen,matched)=resolve_agy_turn_candidates(candidates,current=cached,inherited=not is_live_cache,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=not is_live_cache)
