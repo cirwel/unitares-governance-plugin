@@ -372,7 +372,7 @@ def cmd_set(args: argparse.Namespace) -> int:
     was_unbound_slot = False
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal payload, result_code, was_unbound_slot;prev_uuid=str(existing.get("uuid")or "").strip();was_unbound_slot=not prev_uuid;prev_csid=str(existing.get("client_session_id")or "").strip();prev_bound_at=existing.get("bound_at");prev_inactive=bool(existing.get("prior_process")is True);prev_hsid=str(existing.get("host_session_id")or "").strip()
+        nonlocal payload, result_code, was_unbound_slot;prev_uuid=str(existing.get("uuid")or "").strip();prev_inactive=bool(existing.get("prior_process")is True);was_unbound_slot=not prev_uuid or prev_inactive;prev_csid=str(existing.get("client_session_id")or "").strip();prev_bound_at=existing.get("bound_at");prev_hsid=str(existing.get("host_session_id")or "").strip()
         prev_slot=str(existing.get("slot")or "").strip();req_slot=(slot or "").strip();incoming_has_bound_at="bound_at" in payload;incoming_has_hsid="host_session_id" in payload;incoming_hsid=str(payload.get('host_session_id')or '').strip();new_u_probe=str(payload.get('uuid')or '').strip();new_c_probe=str(payload.get('client_session_id')or '').strip();changes_identity=bool('uuid' in payload and new_u_probe!=prev_uuid or('client_session_id' in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get('prior_process')is not True))
         same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity));eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot);same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid));legacy_hsid_mismatch=False
         if not prev_hsid and prev_slot and incoming_hsid and(incoming_hsid!=prev_slot)and(not same_identity_pre_sanitized_upgrade):
@@ -805,10 +805,9 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
     exp_owner=str(snapshot.get('owner_uuid')or '').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
 
     def _commit_proof(current:dict[str,Any])->bool:
-      drv_c=str(current.get('client_session_id')or '').strip();drv_u=str(current.get('uuid')or '').strip()
-      if csid_clean==drv_c or uuid_clean==drv_u: return False
+      is_inact=bool(current.get('prior_process')is True);drv_c='' if is_inact else str(current.get('client_session_id')or '').strip();drv_u='' if is_inact else str(current.get('uuid')or '').strip()
+      if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u): return False
       from _session_lookup import record_subagent_session_proof
-      if current.get('prior_process')is True: return False
       return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
     return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot['clear_generation'],expected_mirror_clear_generation=snapshot['mirror_clear_generation'],expected_owner_uuid=exp_owner,action=_commit_proof)
   finally:

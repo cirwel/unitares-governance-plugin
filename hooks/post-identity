@@ -637,7 +637,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         not _pre_readonly_subagent
         and _slot_idle_post
         and _positive_mint
-        and _spawn_reason not in {"subagent", "dispatch", "dialectic_reviewer"}
+        and _spawn_reason != "subagent"
         and not _host_subagent_event
     )
     _evicted_owner_fresh_mint = (
@@ -651,7 +651,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     if _cached_uuid and not (_declared_successor or _evicted_owner_fresh_mint or _idle_unmarked_replacement):
         _is_child_reason=_spawn_reason in{'dispatch','dialectic_reviewer'}
         _is_live_deliberate=(_pre_readonly_subagent or(_existing.get('prior_process')is not True and(not _slot_idle_post)))and(_spawn_reason in{'explicit','compaction'}or _is_child_reason or bool(_parent))
-        if not _colliding_owner and(_is_live_deliberate or((_existing.get('prior_process')is True or _slot_idle_post)and _is_child_reason)):
+        if not _colliding_owner and(_is_live_deliberate or(_existing.get('prior_process')is True and _is_child_reason)):
             try:
                 from _session_lookup import _raw_nonconflicting_hook_slot,extract_subagent_mint_proof
                 from session_cache import consume_snapshot_and_record_subagent_proof

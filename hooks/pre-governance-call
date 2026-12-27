@@ -388,7 +388,7 @@ if (
 ):
     parent_id = str(effective_args.get("parent_agent_id") or "").strip()
     is_force_new = _truthy(effective_args.get("force_new"))
-    if kind=='identity' and bool(cached_uuid)and(spawn_reason_pre in('dispatch','dialectic_reviewer')or(existing.get('prior_process')is not True and(not slot_idle)and is_force_new and(spawn_reason_pre in('explicit','compaction')or bool(parent_id)))):
+    if kind=='identity' and bool(cached_uuid)and(((not slot_idle)and spawn_reason_pre in('dispatch','dialectic_reviewer'))or(existing.get('prior_process')is not True and(not slot_idle)and is_force_new and(spawn_reason_pre in('explicit','compaction')or bool(parent_id)))):
         kind='subagent_identity'
 
     # 1. Live-slot progressive `use_tool` -> `onboard|start_session` duplicate-mint
@@ -542,8 +542,10 @@ if _auto_inj and _gci_ho is not None and isinstance(raw_dict, dict):
         if _gci_ins is not None and (_i_msg2 := _gci_ins(host, payload, _inj_out)): _emit_deny(_i_msg2)
     elif isinstance(_inj_out, dict) and isinstance((_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict):
         _u_d = dict(_inj_out["hookSpecificOutput"]["updatedInput"])
-        if "client_session_id" in _u_d and "client_session_id" not in raw_dict:
-            _u_d.pop("client_session_id", None); _inj_out = _gci_ho(_u_d, host) if _u_d != raw_dict else None
+        if "client_session_id" in _u_d and not _non_empty(raw_dict, "client_session_id")[0]:
+            if "client_session_id" in raw_dict: _u_d["client_session_id"] = raw_dict["client_session_id"]
+            else: _u_d.pop("client_session_id", None)
+            _inj_out = _gci_ho(_u_d, host) if _u_d != raw_dict else None
 
 used_cached_csid = False
 matched_cached_token=False

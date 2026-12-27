@@ -1015,6 +1015,18 @@ class IdentitySidecar:
         raw_req_csid=(arguments or{}).get('client_session_id')if isinstance(arguments,dict)else None
         if raw_req_csid not in('',None)and(not isinstance(raw_req_csid,str)): return 'refused_malformed_identity'
         req_csid=str(raw_req_csid or '').strip()
+        if tool_name=='identity' and isinstance(arguments,dict):
+            def _id_truthy(v_fl:Any)->bool:
+                return v_fl if isinstance(v_fl,bool)else(v_fl!=0 if isinstance(v_fl,(int,float))else(v_fl.strip().lower()in{'1','true','yes','on'}if isinstance(v_fl,str)else False))
+            id_fn=_id_truthy(arguments.get('force_new'));id_res=_id_truthy(arguments.get('resume'))or bool(str(arguments.get('continuity_token')or '').strip())or bool(req_csid)
+            id_nm=bool(str(arguments.get('name')or '').strip());id_uu=bool(str(arguments.get('agent_uuid')or '').strip())or bool(str(arguments.get('uuid')or '').strip())
+            if not id_fn and(not id_res):
+                if id_nm and(not id_uu):
+                    if not creates_new: return 'refused_readonly_lookup'
+                elif id_uu:
+                    pa_ro=assur_list[0]if assur_list else{};rs_ro=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or pa_ro.get('session_source')or '').strip().lower()
+                    sp_ro=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or rs_ro in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
+                    if not(creates_new or any_res or sp_ro): return 'refused_readonly_lookup'
         spawn_reason = str((arguments or {}).get("spawn_reason") or "").strip().lower()
         if spawn_reason == "subagent":
             return "refused_subagent"

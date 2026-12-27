@@ -479,7 +479,7 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
     data=json.loads(cand.read_text(encoding='utf-8'))
   except(OSError,ValueError):
     return '__inactive__'
-  if not isinstance(data,dict)or data.get('schema_version')!=2 or data.get('prior_process')is True: return '__inactive__'
+  if not isinstance(data,dict)or data.get('schema_version')!=2: return '__inactive__'
   u_str=str(data.get('uuid')or '').strip();c_str=str(data.get('client_session_id')or '').strip()
   if not u_str or not c_str: return '__inactive__'
   cached_hsid=str(data.get('host_session_id')or '').strip();canon_owner=canonical_vendor_owner_id(raw_slot);data_slot=str(data.get('slot')or '').strip()
@@ -488,7 +488,7 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
     if canon_owner and cached_hsid!=canon_owner and(canon_owner!=hsid_hashed_slot): return '__inactive__'
   elif data_slot and _slot_filename(data_slot)!=_slot_filename(slot_key): return '__inactive__'
   elif data_slot and data_slot!=slot_key and(not(home is None and _has_matching_agy_pending_notice((raw_slot or '').strip(),data_slot,u_str))): return '__inactive__'
-  return u_str
+  return '' if data.get('prior_process')is True else u_str
 
 def _subagent_lock_path(path):
   shard=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];return path.parent/ f'.shard-{shard}.lock'

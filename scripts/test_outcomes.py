@@ -273,7 +273,9 @@ def _slot_home_binding_metadata(*,home,slot,agent_uuid,client_session_id,expecte
  if not data_slot or(data_slot!=slot and _slot_filename(data_slot)!=_slot_filename(slot))or data.get('schema_version')!=2 or(data.get('prior_process')is True): return(False,None,'',cache_gen)
  cached_hsid=str(data.get('host_session_id')or '').strip();canon_exp_sid=canonical_vendor_owner_id(expected_raw_session_id)if expected_raw_session_id else '';exp_slot_key=slot_key_for_vendor_id(expected_raw_session_id,sanitize=False)if expected_raw_session_id else ''
  if cached_hsid:
-  if not canon_exp_sid or cached_hsid!=canon_exp_sid: return(False,None,'',cache_gen)
+  if canon_exp_sid:
+   if cached_hsid!=canon_exp_sid: return(False,None,'',cache_gen)
+  elif not(bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(slot))and cached_hsid==slot and data_slot==slot): return(False,None,'',cache_gen)
  elif expected_raw_session_id:
   if not exp_slot_key or data_slot!=exp_slot_key or(('_' in data_slot or len(data_slot)>=64)and not _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot)): return(False,None,'',cache_gen)
  elif not _CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot): return(False,None,'',cache_gen)
@@ -706,7 +708,7 @@ def _extract_failed_test_shas_from_output(output,effective_cwd,*,rootdir=None,ex
     if len(suffix_hits)==1: chosen_rel=next(iter(suffix_hits))
    normalized_path=_norm_cwd_path(chosen_rel,effective_cwd or rootdir);sha_primary=_sha_hex(normalized_path,24)
    if rootdir and effective_cwd and rootdir!=effective_cwd and(not(rel_rootdir and raw_test_path.startswith(rel_rootdir+'/'))):
-    cand_root_path=os.path.normpath(f'{rootdir}/{raw_test_path}');sha_root=_sha_hex(cand_root_path,24);ref_set=explicit_abs_shas or known_dirty_file_shas
+    cand_root_path=os.path.normpath(f'{rootdir}/{raw_test_path}');sha_root=_sha_hex(cand_root_path,24);ref_set=set(explicit_abs_shas or())|set(known_dirty_file_shas or())
     if ref_set and sha_primary not in ref_set and sha_root in ref_set: normalized_path=cand_root_path
   observed_file_shas.add(_sha_hex(normalized_path,24))
   if not(effective_cwd or rootdir)and not raw_test_path.startswith('/'): observed_base_shas.add(_sha_hex(os.path.basename(normalized_path),12))

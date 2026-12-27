@@ -352,19 +352,22 @@ def unwrap_tool_response(raw: dict) -> dict:
     if not isinstance(result, dict) or result.get("isError") is True or result.get("is_error") is True or "Err" in result:
         return {}
     has_sc = "structuredContent" in result and result.get("structuredContent") is not None;has_cnt = "content" in result and result.get("content") is not None;cands: list[dict[str, Any]] = []
+    has_direct = any(k in result for k in ("uuid", "agent_uuid", "client_session_id", "bound_identity", "raw_governance", "verdict", "metrics", "recovery", "error")) or ("success" in result and (not has_cnt or not isinstance(result.get("content"), list) or not result.get("content")))
     if has_sc or has_cnt:
         if has_sc:
             sc = result.get("structuredContent")
-            if not isinstance(sc, dict):
-                return {}
+            if not isinstance(sc, dict): return {}
             cands.append(sc)
         if has_cnt:
             content = result.get("content")
             if not isinstance(content, list) or not content:
-                if not cands: return {}
+                if not cands and not has_direct: return {}
             else:
                 for item in content:
-                    if not isinstance(item, dict) or item.get("isError") is True or item.get("is_error") is True: return {}
+                    if not isinstance(item, dict):
+                        if not has_direct: return {}
+                        continue
+                    if item.get("isError") is True or item.get("is_error") is True: return {}
                     txt = item.get("text")
                     if isinstance(txt, str) and txt.strip():
                         s = txt.strip()
@@ -375,8 +378,8 @@ def unwrap_tool_response(raw: dict) -> dict:
                                 return {}
                             if not isinstance(dec, dict): return {}
                             cands.append(dec)
-                        elif "{" in s or not cands: return {}
-        if not cands: return {}
+                        elif ("{" in s or not cands) and not has_direct: return {}
+        if not cands and not has_direct: return {}
     base_d = cands[0] if cands else result;env_d = [raw] if result is raw else [raw, result];all_d: list[dict[str, Any]] = [];id_layers: list[dict[str, Any]] = [];cand_groups: list[list[dict[str, Any]]] = [];env_id_layers: list[dict[str, Any]] = []
     for idx_l, layer in enumerate((*env_d, *cands)):
         is_cand_l = idx_l >= len(env_d);rg = layer.get("raw_governance")
@@ -670,7 +673,7 @@ def run_onboard(
             expected_generation=initial_generation,
         )
         new_cache = authoritative
-        if committed_fresh_identity and not str(cache.get("uuid") or "").strip():
+        if committed_fresh_identity and (not str(cache.get("uuid") or "").strip() or cache.get("prior_process") is True):
             try:
                 from _session_lookup import adopt_unbound_subagent_proofs
                 for cand_s in {raw_req_candidate, (slot or "").strip()}:
