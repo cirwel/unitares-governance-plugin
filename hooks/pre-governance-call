@@ -126,6 +126,8 @@ def _inline_flatten(args):
         if "kwargs" not in layer:
             return flat
         w = layer["kwargs"]
+        if w is None or (isinstance(w, str) and not w.strip()):
+            return flat
         if isinstance(w, str):
             try:
                 w = json.loads(w)

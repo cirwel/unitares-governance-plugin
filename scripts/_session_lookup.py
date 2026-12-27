@@ -180,7 +180,7 @@ def _extract_slot(stdin_payload: str) -> Optional[str]:
     return _codex_fallback_slot(data)
 
 
-def _raw_vendor_session_id(stdin_payload:str)->str:
+def _raw_vendor_session_id(stdin_payload):
   if not stdin_payload:
     return ''
   try:
@@ -197,7 +197,7 @@ def _raw_vendor_session_id(stdin_payload:str)->str:
     return ''
   return canonical_vendor_owner_id(sid or cid)
 
-def _has_conflicting_vendor_session_ids(stdin_payload:str)->bool:
+def _has_conflicting_vendor_session_ids(stdin_payload):
   if not stdin_payload:
     return False
   try:
@@ -212,7 +212,7 @@ def _has_conflicting_vendor_session_ids(stdin_payload:str)->bool:
   cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else ''
   return bool(sid and cid and(sid!=cid))
 
-def _has_host_session_id_mismatch(data:dict[str,Any],stdin_payload:str)->bool:
+def _has_host_session_id_mismatch(data,stdin_payload):
   if _has_conflicting_vendor_session_ids(stdin_payload):
     return True
   cached_hsid=str(data.get('host_session_id')or '').strip()
@@ -221,7 +221,7 @@ def _has_host_session_id_mismatch(data:dict[str,Any],stdin_payload:str)->bool:
   raw_in_sid=_raw_vendor_session_id(stdin_payload)
   return bool(raw_in_sid and cached_hsid!=raw_in_sid)
 
-def _has_matching_agy_pending_notice(raw_cid:str,data_slot:str,uuid_str:str)->bool:
+def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
   if not raw_cid or not data_slot or(not uuid_str):
     return False
   safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in raw_cid))[:48]
@@ -287,7 +287,7 @@ def _has_matching_agy_pending_notice(raw_cid:str,data_slot:str,uuid_str:str)->bo
 _CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$')
 
 
-def _legacy_owner_ambiguous(data:dict[str,Any],stdin_payload:str)->bool:
+def _legacy_owner_ambiguous(data,stdin_payload):
   cached_hsid=str(data.get('host_session_id')or '').strip()
   if cached_hsid:
     return False
@@ -424,7 +424,7 @@ def load_usable_session_for_hook(
 _SUBAGENT_PROOF_TTL_S=86400.0
 _SUBAGENT_PROOF_CAP=64
 
-def _subagent_proof_ledger_path(raw_slot:str,*,home:Optional[Path]=None)->Optional[Path]:
+def _subagent_proof_ledger_path(raw_slot,*,home=None):
   clean=(raw_slot or '').strip()
   if not clean:
     return None
@@ -433,7 +433,7 @@ def _subagent_proof_ledger_path(raw_slot:str,*,home:Optional[Path]=None)->Option
   digest=hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
   return(home or Path.home())/'.unitares'/'subagent-proofs'/ f'sub-{safe}-{digest}.json'
 
-def _raw_nonconflicting_hook_slot(stdin_payload:str)->str:
+def _raw_nonconflicting_hook_slot(stdin_payload):
   try:
     parsed=json.loads(stdin_payload or '{}')
   except Exception:
@@ -451,7 +451,7 @@ def _raw_nonconflicting_hook_slot(stdin_payload:str)->str:
     return chosen_s if canonical_vendor_owner_id(chosen_s)else ''
   return str(_extract_slot(stdin_payload)or '').strip()
 
-def _envelope_dict_failed(d:dict[str,Any])->bool:
+def _envelope_dict_failed(d):
   surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{}
   if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err' in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or '').strip()):
     return True
@@ -553,7 +553,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
     pair=cur_pair
   return None if(pair is None or any((c!=pair[0]for c in env_csids))or any((u!=pair[1]for u in env_uuids)))else pair
 
-def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
+def _load_subagent_proof_entries(path,now):
   try:
     st=os.lstat(path)
   except OSError:
@@ -568,7 +568,7 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
   raw_ent=loaded.get('entries')if isinstance(loaded,dict)else None
   if not isinstance(raw_ent,dict):
     return{}
-  out:dict[str,dict[str,Any]]={}
+  out={}
   for k,rec in raw_ent.items():
     if not isinstance(k,str)or len(k)!=32 or(not isinstance(rec,dict)):
       continue
@@ -578,53 +578,48 @@ def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
       out[k]={'ts':float(ts_v),'uuid':u_v.strip(),'kind':k_v,'owner_uuid':str(rec.get('owner_uuid')or '').strip()}
   return out
 
-def _active_slot_driver_uuid(raw_slot:str,*,home:Optional[Path]=None)->str:
+def _active_slot_driver_uuid(raw_slot,*,home=None):
   slot_key=slot_key_for_vendor_id(raw_slot,sanitize=False)
   if not slot_key:
-    return ''
-  if home is None:
-    cpath=resolve_proof_session_file(slot_key)
-  else:
-    cand=home/'.unitares'/_slot_filename(slot_key)
-    if cand.is_symlink()or not home_session_mirror_is_valid(cand):
-      cpath=None
-    else:
-      try:
-        st_c=os.lstat(cand)
-        getuid_c=getattr(os,'getuid',None)
-        cpath=cand if(stat.S_ISREG(st_c.st_mode)and st_c.st_mode&63==0 and(not callable(getuid_c)or st_c.st_uid==getuid_c()))else None
-      except OSError:
-        cpath=None
-  if cpath is None:
-    return ''
+    return '__inactive__'
+  cand=(home or Path.home())/'.unitares'/_slot_filename(slot_key)
   try:
-    data=json.loads(cpath.read_text(encoding='utf-8'))
+    st_c=os.lstat(cand)
+  except FileNotFoundError:
+    return ''
+  except OSError:
+    return '__inactive__'
+  getuid_c=getattr(os,'getuid',None)
+  if cand.is_symlink()or(not home_session_mirror_is_valid(cand))or(not stat.S_ISREG(st_c.st_mode))or(st_c.st_mode&63!=0)or(callable(getuid_c)and st_c.st_uid!=getuid_c()):
+    return '__inactive__'
+  try:
+    data=json.loads(cand.read_text(encoding='utf-8'))
   except(OSError,ValueError):
-    return ''
+    return '__inactive__'
   if not isinstance(data,dict)or data.get('schema_version')!=2 or data.get('prior_process')is True:
-    return ''
+    return '__inactive__'
   u_str=str(data.get('uuid')or '').strip()
   c_str=str(data.get('client_session_id')or '').strip()
   if not u_str or not c_str:
-    return ''
+    return '__inactive__'
   cached_hsid=str(data.get('host_session_id')or '').strip()
   canon_owner=canonical_vendor_owner_id(raw_slot)
   data_slot=str(data.get('slot')or '').strip()
   if cached_hsid:
     hsid_hashed_slot=f'sid-{cached_hsid[7:23]}' if len(cached_hsid)==71 and cached_hsid.startswith('sha256:')else ''
     if canon_owner and cached_hsid!=canon_owner and(canon_owner!=hsid_hashed_slot):
-      return ''
+      return '__inactive__'
   elif data_slot and _slot_filename(data_slot)!=_slot_filename(slot_key):
-    return ''
+    return '__inactive__'
   elif data_slot and data_slot!=slot_key and(not(home is None and _has_matching_agy_pending_notice((raw_slot or '').strip(),data_slot,u_str))):
-    return ''
+    return '__inactive__'
   return u_str
 
-def _subagent_lock_path(path:Path)->Path:
+def _subagent_lock_path(path):
   shard=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0]
   return path.parent/ f'.shard-{shard}.lock'
 
-def _acquire_subagent_lock(lock_path:Path,timeout_s:float=0.5)->Optional[int]:
+def _acquire_subagent_lock(lock_path,timeout_s=0.5):
   if os.name=='nt':
     return-1
   import fcntl
@@ -661,7 +656,7 @@ def _acquire_subagent_lock(lock_path:Path,timeout_s:float=0.5)->Optional[int]:
         pass
       raise
 
-def _release_subagent_lock(lock_fd:Optional[int])->None:
+def _release_subagent_lock(lock_fd):
   if lock_fd is None or lock_fd<0:
     return
   try:
@@ -674,7 +669,7 @@ def _release_subagent_lock(lock_fd:Optional[int])->None:
   except OSError:
     pass
 
-def _write_subagent_proof_entries_unlocked(path:Path,entries:dict[str,dict[str,Any]])->bool:
+def _write_subagent_proof_entries_unlocked(path,entries):
   if len(entries)>_SUBAGENT_PROOF_CAP:
     ordered=sorted(entries.items(),key=lambda kv:float(kv[1]['ts']))
     entries=dict(ordered[-_SUBAGENT_PROOF_CAP:])
@@ -696,7 +691,7 @@ def _write_subagent_proof_entries_unlocked(path:Path,entries:dict[str,dict[str,A
       pass
     return False
 
-def _prune_stale_subagent_proof_files(parent:Path,now:float)->None:
+def _prune_stale_subagent_proof_files(parent,now):
   if not parent.is_dir()or parent.is_symlink():
     return
   getuid=getattr(os,'getuid',None)
@@ -748,6 +743,8 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
   if path is None or not csid_clean or(not uuid_clean):
     return False
   eff_owner=owner_uuid.strip()if isinstance(owner_uuid,str)else _active_slot_driver_uuid(raw_slot)
+  if eff_owner=='__inactive__':
+    return False
   csid_sha=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]
   now=time.time()
   parent=path.parent
@@ -774,7 +771,7 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
     _prune_stale_subagent_proof_files(parent,now)
   return ok
 
-def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str],str]:
+def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='',expected_owner_uuid:Optional[str]=None)->tuple[str,Optional[str],str]:
   """Return ``('present', uuid, kind)``, ``('absent', None, '')``, or ``('unavailable', None, '')``."""
   csid_clean=(client_session_id or '').strip()
   uuid_clean=(agent_uuid or '').strip()
@@ -784,7 +781,9 @@ def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='
   path=_subagent_proof_ledger_path(raw_slot)
   if path is None:
     return('absent',None,'')
-  active_owner=_active_slot_driver_uuid(raw_slot)
+  active_owner=expected_owner_uuid.strip()if isinstance(expected_owner_uuid,str)and expected_owner_uuid.strip()else _active_slot_driver_uuid(raw_slot)
+  if active_owner=='__inactive__':
+    return('absent',None,'')
   parent=path.parent
   try:
     pst=os.lstat(parent)
@@ -838,14 +837,14 @@ def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='
   finally:
     _release_subagent_lock(lock_fd)
 
-def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='')->tuple[str,Optional[str]]:
+def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='',expected_owner_uuid:Optional[str]=None)->tuple[str,Optional[str]]:
   """Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``."""
-  st_p,u_p,_k_p=check_subagent_session_proof_entry(stdin_payload,client_session_id,agent_uuid=agent_uuid)
+  st_p,u_p,_k_p=check_subagent_session_proof_entry(stdin_payload,client_session_id,agent_uuid=agent_uuid,expected_owner_uuid=expected_owner_uuid)
   return(st_p,u_p)
 
-def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str)->Optional[str]:
+def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str,*,expected_owner_uuid:Optional[str]=None)->Optional[str]:
   """Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot."""
-  st_p,found_u=check_subagent_session_proof_status(stdin_payload,client_session_id)
+  st_p,found_u=check_subagent_session_proof_status(stdin_payload,client_session_id,expected_owner_uuid=expected_owner_uuid)
   return found_u if st_p=='present' else None
 
 def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:
@@ -854,11 +853,31 @@ def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[
   if path is None:
     return{}
   active_owner=_active_slot_driver_uuid(raw_slot,home=home)
+  if active_owner=='__inactive__':
+    return{}
   return{k:str(v['uuid'])for k,v in _load_subagent_proof_entries(path,time.time()).items()if v.get('kind','child')=='child' and str(v.get('owner_uuid')or '')==active_owner}
 
 def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:
   """Return active 32-hex ``client_session_id`` digests minted as subagents on ``raw_slot``."""
   return set(load_subagent_proof_csid_map(raw_slot,home=home).keys())
+
+def adopt_unbound_subagent_proofs(raw_slot:str,owner_uuid:str,*,home:Optional[Path]=None)->None:
+  path=_subagent_proof_ledger_path(raw_slot,home=home)
+  u_clean=(owner_uuid or '').strip()
+  if path is None or not u_clean or(not path.is_file()):
+    return
+  lfd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.2)
+  if lfd is None:
+    return
+  try:
+    cur=_load_subagent_proof_entries(path,time.time())
+    if any((not str(v.get('owner_uuid')or '')for v in cur.values())):
+      for v in cur.values():
+        if not str(v.get('owner_uuid')or ''):
+          v['owner_uuid']=u_clean
+      _write_subagent_proof_entries_unlocked(path,cur)
+  finally:
+    _release_subagent_lock(lfd)
 
 def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool:
   """Remove ``raw_slot`` subagent proofs while holding the persistent ``.lock`` sidecar."""

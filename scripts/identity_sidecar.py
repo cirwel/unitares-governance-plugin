@@ -86,6 +86,7 @@ from onboard_helper import (  # noqa: E402
 )
 from _session_cache_io import session_cache_lock  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
+from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id  # noqa: E402
 
 
 IDENTITY_TOOL_NAMES = {"onboard", "start_session", "identity", "bind_session"}
@@ -791,19 +792,24 @@ class IdentitySidecar:
             hashlib.sha256,
         ).hexdigest()
 
+    def _cache_slot_and_owner(self, slot: str) -> tuple[str, str]:
+        return (slot_key_for_vendor_id(slot, sanitize=False) or slot, canonical_vendor_owner_id(slot) or slot)
+
     def read_session(self, slot: str) -> dict[str, Any]:
         payload_str=json.dumps({'session_id':slot})
         return load_authoritative_session_for_hook(self.workspace,payload_str)
 
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
+        slot, hsid = self._cache_slot_and_owner(slot)
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
         clean.setdefault("schema_version", 2)
         clean["slot"] = slot
-        clean.setdefault('host_session_id',slot)
+        clean.setdefault('host_session_id',hsid)
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
     def stamp_session(self, slot: str) -> None:
+        slot, _ = self._cache_slot_and_owner(slot)
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
             if not session:
                 return None
@@ -816,6 +822,7 @@ class IdentitySidecar:
         _update_cache(self.workspace, stamp, slot)
 
     def ensure_session(self, slot: str) -> dict[str, Any]:
+        raw_slot, (slot, hsid) = slot, self._cache_slot_and_owner(slot)
         # The HTTP server is threaded. A distinct stable lock prevents two
         # processes or threads from both minting an upstream identity for the
         # same empty slot while leaving ordinary cache/clear transactions free.
@@ -830,7 +837,7 @@ class IdentitySidecar:
                     "status": "onboard_in_progress",
                     "error": "another sidecar request is onboarding this slot",
                 }
-            session = self.read_session(slot)
+            session = self.read_session(raw_slot)
             if session.get("prior_process") is True:
                 # The binding belongs to an earlier process (a resume marked
                 # it inherited). It is no proof for this process's calls.
@@ -876,7 +883,7 @@ class IdentitySidecar:
                 model_type=self.model_type,
                 workspace=self.workspace,
                 slot=slot,
-                raw_host_session_id=slot,
+                raw_host_session_id=raw_slot,
                 force_new=False,
                 auth_token=self.auth_token,
                 timeout=self.timeout,
@@ -894,7 +901,7 @@ class IdentitySidecar:
                     return None
                 session.setdefault("schema_version", 2)
                 session["slot"] = slot
-                session.setdefault('host_session_id',slot)
+                session.setdefault('host_session_id',hsid)
                 session["updated_at"] = _now_iso()
                 return session
 
@@ -932,39 +939,93 @@ class IdentitySidecar:
         """
         if not isinstance(parsed, dict):
             return "no_identity"
-        raw_gov=parsed.get('raw_governance')
-        if raw_gov is not None and(not isinstance(raw_gov,dict)):
-            return 'refused_malformed_identity'
-        canonical=raw_gov if isinstance(raw_gov,dict)else{}
-        p_bi=parsed.get('bound_identity')
-        c_bi=canonical.get('bound_identity')
-        if(p_bi is not None and(not isinstance(p_bi,dict)))or(c_bi is not None and(not isinstance(c_bi,dict))):
-            return 'refused_malformed_identity'
-        p_bi_d=p_bi if isinstance(p_bi,dict)else{}
-        c_bi_d=c_bi if isinstance(c_bi,dict)else{}
-        for resp_d in(parsed,canonical):
+        slot, hsid = self._cache_slot_and_owner(slot)
+        if 'Err' in parsed or parsed.get('isError')is True or parsed.get('is_error')is True or parsed.get('success')is False or(parsed.get('error')not in(None,False,'')):
+            return 'refused_failed_response'
+        if 'result' in parsed:
+            res_d=parsed.get('result')
+            if not isinstance(res_d,dict):
+                return 'refused_malformed_identity'
+        elif 'Ok' in parsed and isinstance(parsed.get('Ok'),dict):
+            res_d=parsed['Ok']
+        else:
+            res_d=parsed
+        if 'Err' in res_d or res_d.get('isError')is True or res_d.get('is_error')is True or res_d.get('success')is False or(res_d.get('error')not in(None,False,'')):
+            return 'refused_failed_response'
+        has_sc='structuredContent' in res_d and res_d.get('structuredContent')is not None
+        has_cnt='content' in res_d and res_d.get('content')is not None
+        if has_sc or has_cnt:
+            cands=[]
+            if has_sc:
+                if not isinstance(res_d['structuredContent'],dict):
+                    return 'refused_malformed_identity'
+                cands.append(res_d['structuredContent'])
+            if has_cnt:
+                if not isinstance(res_d['content'],list):
+                    return 'refused_malformed_identity'
+                for it_c in res_d['content']:
+                    if not isinstance(it_c,dict):
+                        return 'refused_malformed_identity'
+                    if it_c.get('isError')is True or it_c.get('is_error')is True:
+                        return 'refused_failed_response'
+                    tx_c=it_c.get('text')
+                    if isinstance(tx_c,str)and tx_c.strip():
+                        st_c=tx_c.strip()
+                        if not(st_c.startswith('{')and st_c.endswith('}')):
+                            return 'refused_malformed_identity' if('{' in st_c or cands)else 'refused_failed_response'
+                        try:
+                            dc_c=json.loads(st_c)
+                        except(json.JSONDecodeError,TypeError):
+                            return 'refused_malformed_identity'
+                        if not isinstance(dc_c,dict):
+                            return 'refused_malformed_identity'
+                        cands.append(dc_c)
+            if not cands:
+                return 'no_identity'
+        else:
+            cands=[res_d]
+        flat_c=[]
+        top_c=[]
+        layers_c=[res_d]if res_d not in cands else[]
+        for cd in cands:
+            rg_c=cd.get('raw_governance')
+            if rg_c is not None and(not isinstance(rg_c,dict)):
+                return 'refused_malformed_identity'
+            cn_c=rg_c if isinstance(rg_c,dict)else{}
+            b1,b2=(cd.get('bound_identity'),cn_c.get('bound_identity'))
+            if(b1 is not None and(not isinstance(b1,dict)))or(b2 is not None and(not isinstance(b2,dict))):
+                return 'refused_malformed_identity'
+            flat_c.extend((cd,cn_c))
+            top_c.extend((cd,cn_c))
+            layers_c.extend((cd,cn_c,b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{}))
+        for resp_d in flat_c:
             surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
-            if resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get('identity_status')or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
+            if 'Err' in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get('identity_status')or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
                 return 'refused_failed_response'
-        id_layers=(parsed,canonical,p_bi_d,c_bi_d)
-        for src_d in id_layers:
+        for src_d in layers_c:
             for id_k in('uuid','agent_uuid','client_session_id'):
                 if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):
                     return 'refused_malformed_identity'
-        all_u=[v.strip()for d_l in id_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
+        all_u=[v.strip()for d_l in layers_c for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
         if len(set(all_u))>1:
             return 'refused_malformed_identity'
-        all_c=[v.strip()for d_l in id_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
+        all_c=[v.strip()for d_l in layers_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         if len(set(all_c))>1:
             return 'refused_malformed_identity'
-        id_ctx=parsed.get('identity_context')if isinstance(parsed.get('identity_context'),dict)else{}
-        c_id_ctx=canonical.get('identity_context')if isinstance(canonical.get('identity_context'),dict)else{}
-        assur_list=[d_a for d_a in(parsed.get('identity_assurance'),canonical.get('identity_assurance'),id_ctx.get('identity_assurance'),c_id_ctx.get('identity_assurance'))if isinstance(d_a,dict)]
+        assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)]
         weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list))
-        id_st=str(parsed.get('identity_status')or canonical.get('identity_status')or '').strip().lower()
-        creates_new=bool((parsed.get('is_new')is True or canonical.get('is_new')is True or id_st=='created')and parsed.get('is_new')is not False and(canonical.get('is_new')is not False)and(parsed.get('resumed')is not True)and(canonical.get('resumed')is not True)and(id_st!='resumed'))
-        is_bound_ok=bool(not weak_assur and(parsed.get('bound')is True or canonical.get('bound')is True)and(not tool_name or tool_name=='bind_session'))
-        eff_layers=(parsed,canonical,p_bi_d,c_bi_d)if is_bound_ok else(parsed,canonical)
+        any_new=any((d.get('is_new')is True or str(d.get('identity_status')or '').strip().lower()=='created' for d in flat_c))
+        any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c))
+        if any_new and any_res:
+            return 'refused_malformed_identity'
+        creates_new=bool(any_new and(not any_res))
+        any_bound_true=any((d.get('bound')is True for d in flat_c))
+        is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'))
+        eff_layers=layers_c if is_bound_ok else top_c
+        parsed={}
+        for cd in reversed(cands):
+            parsed.update(cd)
+        canonical=parsed.get('raw_governance')if isinstance(parsed.get('raw_governance'),dict)else{}
         u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
         c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         uuid=u_cands[0]if u_cands else ''
@@ -1043,7 +1104,7 @@ class IdentitySidecar:
             for key in ("onboard_origin", "onboard_origin_basis", "prior_process", "host_session_id"):
                 if key in existing:
                     payload[key] = existing[key]
-            payload.setdefault('host_session_id',slot)
+            payload.setdefault('host_session_id',hsid)
             if new_csid and prev_csid and(new_csid!=prev_csid):
                 payload['bound_at']=now_ts
                 payload['cache_bound_at']=now_ts
@@ -1103,9 +1164,10 @@ class IdentitySidecar:
                 "subagent identity, so the new session would be unusable. Run the "
                 "subagent through its own sidecar slot."
             )
+        c_slot, _ = self._cache_slot_and_owner(slot)
         binding = self.read_session(slot)
         if not binding:
-            protected_path = _cache_path(Path.home(), slot)
+            protected_path = _cache_path(Path.home(), c_slot)
             if protected_path.exists() or protected_path.is_symlink():
                 raise ForeignSlotProofError(
                     "sidecar slot's protected HOME session binding is invalid; "
@@ -1195,9 +1257,10 @@ class IdentitySidecar:
         authority boundary: any holder of the sidecar capability may send
         the flag.
         """
+        c_slot, _ = self._cache_slot_and_owner(slot)
         binding = self.read_session(slot)
         if not binding:
-            protected_path = _cache_path(Path.home(), slot)
+            protected_path = _cache_path(Path.home(), c_slot)
             try:
                 present = protected_path.exists() or protected_path.is_symlink()
             except OSError:
@@ -1306,22 +1369,19 @@ class IdentitySidecar:
     ) -> str | None:
         if not isinstance(raw, dict):
             return None
-        parsed = unwrap_tool_response(raw)
         decision = None
         if name in IDENTITY_TOOL_NAMES:
-            result = raw.get("result")
-            if isinstance(result, dict) and result.get("isError") is True:
-                decision = "refused_failed_response"
-            else:
-                decision = self.update_cache_from_identity_response(
-                    slot,
-                    parsed,
-                    expected_generation=identity_generation,
-                    arguments=arguments,
-                    tool_name=name,
-                )
+            decision = self.update_cache_from_identity_response(
+                slot,
+                raw,
+                expected_generation=identity_generation,
+                arguments=arguments,
+                tool_name=name,
+            )
         if name in CHECKIN_TOOL_NAMES:
-            self.stamp_session(slot)
+            res_d = raw.get("result") if isinstance(raw.get("result"), dict) else raw
+            if not (raw.get("isError") is True or raw.get("is_error") is True or "Err" in raw or res_d.get("isError") is True or res_d.get("is_error") is True or "Err" in res_d or unwrap_tool_response(raw).get("success") is False):
+                self.stamp_session(slot)
         return decision
 
     def tool_call(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
@@ -1344,7 +1404,7 @@ class IdentitySidecar:
             return 409, {"success": False, "error": str(exc)}
         identity_generation = None
         if name in IDENTITY_TOOL_NAMES:
-            _session, identity_generation = _read_cache_snapshot(self.workspace, slot)
+            _session, identity_generation = _read_cache_snapshot(self.workspace, self._cache_slot_and_owner(slot)[0])
 
         upstream_payload = {"name": name, "arguments": arguments}
         raw, latency_ms, error = _post_json(
@@ -1447,7 +1507,7 @@ class IdentitySidecar:
                 if name in IDENTITY_TOOL_NAMES:
                     _session, identity_generation = _read_cache_snapshot(
                         self.workspace,
-                        slot,
+                        self._cache_slot_and_owner(slot)[0],
                     )
                 metadata_by_id[item.get("id")] = (
                     name,
@@ -1834,12 +1894,13 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
                         return
                 else:
                     sidecar.read_session(slot)
+                c_slot, _ = sidecar._cache_slot_and_owner(slot)
                 result = run_onboard(
                     server_url=sidecar.server_url,
                     agent_name=str(body.get("agent_name") or sidecar.agent_name),
                     model_type=str(body.get("model_type") or sidecar.model_type),
                     workspace=sidecar.workspace,
-                    slot=slot,
+                    slot=c_slot,
                     raw_host_session_id=slot,
                     force_new=bool(body.get("ignore_lineage", False)),
                     auth_token=sidecar.auth_token,

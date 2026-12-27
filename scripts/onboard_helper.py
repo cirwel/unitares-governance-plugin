@@ -321,22 +321,48 @@ def unwrap_tool_response(raw: dict) -> dict:
     * Native MCP: ``{"result": {"content": [{"text": "<json>"}]}}``
     * REST-direct: ``{"result": {...fields...}}``
 
-    Returns the inner dict, or ``{}`` if unrecognizable.
+    Returns the inner dict, or ``{}`` if unrecognizable or contradictory.
     """
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.get("isError") is True or raw.get("is_error") is True or "Err" in raw:
         return {}
     result = raw.get("result", raw)
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or result.get("isError") is True or result.get("is_error") is True or "Err" in result:
         return {}
+    cands: list[dict[str, Any]] = []
+    sc = result.get("structuredContent")
+    if sc is not None:
+        if not isinstance(sc, dict):
+            return {}
+        cands.append(sc)
     content = result.get("content")
     if isinstance(content, list) and content:
-        item = content[0]
-        if isinstance(item, dict) and "text" in item:
-            try:
-                return json.loads(item["text"])
-            except (json.JSONDecodeError, TypeError):
+        for item in content:
+            if not isinstance(item, dict) or item.get("isError") is True or item.get("is_error") is True:
                 return {}
-    return result
+            txt = item.get("text")
+            if isinstance(txt, str) and txt.strip():
+                s = txt.strip()
+                if s.startswith("{") and s.endswith("}"):
+                    try:
+                        dec = json.loads(s)
+                    except (json.JSONDecodeError, TypeError):
+                        return {}
+                    if not isinstance(dec, dict):
+                        return {}
+                    cands.append(dec)
+                elif "{" in s or not cands:
+                    return {}
+    if not cands:
+        return result
+    all_d = [result, *cands]
+    u_set = {str(v).strip() for d in all_d for v in (d.get("uuid"), d.get("agent_uuid"), (d.get("bound_identity") or {}).get("uuid") if isinstance(d.get("bound_identity"), dict) else None, (d.get("bound_identity") or {}).get("agent_uuid") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
+    c_set = {str(v).strip() for d in all_d for v in (d.get("client_session_id"), (d.get("bound_identity") or {}).get("client_session_id") if isinstance(d.get("bound_identity"), dict) else None) if isinstance(v, str) and v.strip()}
+    if len(u_set) > 1 or len(c_set) > 1:
+        return {}
+    for d in cands:
+        if d.get("success") is False or d.get("isError") is True or d.get("is_error") is True or "Err" in d or d.get("refused") is True or d.get("bound") is False or (d.get("error") not in (None, False, "")):
+            return {**d, "success": False}
+    return cands[0]
 
 
 def is_successful_onboard(parsed: dict) -> bool:
@@ -627,6 +653,14 @@ def run_onboard(
             expected_generation=initial_generation,
         )
         new_cache = authoritative
+        if committed_fresh_identity and not str(cache.get("uuid") or "").strip():
+            try:
+                from _session_lookup import adopt_unbound_subagent_proofs
+                for cand_s in {raw_req_candidate, (slot or "").strip()}:
+                    if cand_s:
+                        adopt_unbound_subagent_proofs(cand_s, str(new_cache.get("uuid") or ""))
+            except Exception:
+                pass
     else:
         # Preserve the injectable IO contract used by tests and embedders.
         write_cache(workspace, new_cache, slot)

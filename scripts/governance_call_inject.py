@@ -123,7 +123,6 @@ import hashlib
 import json
 import os
 import re
-from typing import Any
 import stat
 import sys
 import time
@@ -481,7 +480,7 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
-def _identity_call_mints_without_proof(tool_input:dict)->bool:
+def _identity_call_mints_without_proof(tool_input):
   eff=_flatten_proof_input(tool_input)
   if eff is None:
     return True
@@ -495,7 +494,7 @@ def _identity_call_mints_without_proof(tool_input:dict)->bool:
     return False
   return True
 
-def _is_colliding_driver_slot_call(suffix:str,tool_input:dict,*,inner_tool:str|None=None,is_sub_evt:bool=False)->bool:
+def _is_colliding_driver_slot_call(suffix,tool_input,*,inner_tool=None,is_sub_evt=False):
   if suffix in GATEWAY_SUFFIXES:
     it=_extract_agy_gateway_inner_tool(tool_input)if inner_tool is None else inner_tool
     ia,_,_=_parse_agy_gateway_args(tool_input)
@@ -508,7 +507,7 @@ def _is_colliding_driver_slot_call(suffix:str,tool_input:dict,*,inner_tool:str|N
     return False
   return bool(suffix in ANCHORED_MINT_SUFFIXES or suffix in IDENTITY_ASSERT_SUFFIXES or suffix in PROOF_GUARD_SUFFIXES or _has_slot_bound_proof(tool_input))
 
-def _agy_rejected_slot_identity_mint_reason(tool_input:dict,raw:str,*,binding:dict|None=None,evicted_binding:dict|None=None)->str:
+def _agy_rejected_slot_identity_mint_reason(tool_input,raw,*,binding=None,evicted_binding=None):
   if binding or not _identity_call_mints_without_proof(tool_input):
     return ''
   in_turn_evicted=evicted_binding is not None
@@ -705,7 +704,7 @@ def agy_pre_tool_use_matcher() -> str:
 _AGY_TURN_MINT_TTL_S = 1800.0
 
 
-def _flatten_proof_input(tool_input:dict)->dict|None:
+def _flatten_proof_input(tool_input):
   if 'kwargs' not in tool_input:
     return tool_input
   try:
@@ -1133,7 +1132,7 @@ _SERVER_FORWARDED_USE_TOOL_FIELDS=("client_session_id","continuity_token","agent
 _AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"})
 _KNOWLEDGE_BROWSE_ACTIONS=frozenset({"search","list","stats","details","get"})
 
-def _gateway_target_treats_agent_id_as_filter_or_target(outer_input:dict,inner_flat:dict)->bool:
+def _gateway_target_treats_agent_id_as_filter_or_target(outer_input,inner_flat):
   target=_extract_agy_gateway_inner_tool(outer_input)
   if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
     return True
@@ -1196,8 +1195,8 @@ def _merge_agy_gateway_inner_args(
     return merged
 
 
-def _peel_kwargs_only(tool_input:dict)->dict|None:
-  cur:object=tool_input
+def _peel_kwargs_only(tool_input):
+  cur=tool_input
   for _ in range(10):
     if not isinstance(cur,dict):
       return None
@@ -1220,8 +1219,8 @@ def _peel_kwargs_only(tool_input:dict)->dict|None:
       return None
   return cur if isinstance(cur,dict)else None
 
-def _extract_agy_gateway_inner_tool(tool_input:dict)->str:
-  outer_flat:dict|None=None
+def _extract_agy_gateway_inner_tool(tool_input):
+  outer_flat=None
   try:
     try:
       from stop_hook_event import _flatten_onboard_tool_args
@@ -1231,7 +1230,7 @@ def _extract_agy_gateway_inner_tool(tool_input:dict)->str:
   except Exception:
     outer_flat=None
   peeled=_peel_kwargs_only(tool_input)
-  raw_gw_name:object=None
+  raw_gw_name=None
   for cand_map in(outer_flat,tool_input,peeled):
     if isinstance(cand_map,dict):
       val=cand_map.get('tool_name')or cand_map.get('name')
@@ -1303,7 +1302,7 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
     return None,pre_was_str,field_key
 
 
-def _set_in_kwargs_chain(container:dict,field_key:str,encoded_inner:object,*,_depth:int=0)->dict|None:
+def _set_in_kwargs_chain(container,field_key,encoded_inner,*,_depth=0):
   if _depth>10:
     return None
   updated=dict(container)
@@ -1328,8 +1327,8 @@ def _set_in_kwargs_chain(container:dict,field_key:str,encoded_inner:object,*,_de
     return updated
   return None
 
-def _rewrite_agy_gateway_outer_with_inner(tool_input:dict,updated_inner:dict,*,field_key:str,inner_was_str:bool)->dict:
-  encoded_inner:object=json.dumps(updated_inner)if inner_was_str else updated_inner
+def _rewrite_agy_gateway_outer_with_inner(tool_input,updated_inner,*,field_key,inner_was_str):
+  encoded_inner=json.dumps(updated_inner)if inner_was_str else updated_inner
   if field_key not in tool_input and 'kwargs' in tool_input:
     rewritten=_set_in_kwargs_chain(tool_input,field_key,encoded_inner)
     if rewritten is not None:
@@ -1378,12 +1377,12 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
     return binding,state
 
 
-def _agy_effective_binding_with_eviction(data:dict,raw:str,*,in_flight_tool_suffix:str='')->tuple[dict,str,dict|None]:
+def _agy_effective_binding_with_eviction(data,raw,*,in_flight_tool_suffix=''):
   binding,state,evicted,_slot,_cid,_lstep,_tfp=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=in_flight_tool_suffix)
   return(binding,state,evicted)
 
 
-def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:str="")->tuple[dict,str,dict|None,str,str,int|None,str]:
+def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
   'Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``.'
   try:
     from stop_hook_event import _has_conflicting_agy_slot_ids
@@ -1394,16 +1393,16 @@ def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:s
   raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{}
   raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or ''
   in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else ''
-  last_step:int|None=None
+  last_step=None
   turn_fp=''
   slot_str=''
-  def _ret_ag(b_d:dict,st_s:str,ev_d:dict|None=None)->tuple[dict,str,dict|None,str,str,int|None,str]:
+  def _ret_ag(b_d,st_s,ev_d=None):
     return(b_d,st_s,ev_d,slot_str,in_flight_call_id,last_step,turn_fp)
-  cached:dict={}
-  prior_cached:dict={}
+  cached={}
+  prior_cached={}
   is_live_cache=False
   is_idle_cache=False
-  slot:str|None=None
+  slot=None
   try:
     from _session_lookup import _extract_slot,colliding_slot_owner_for_hook,load_authoritative_session_for_hook,resolve_proof_session_file
     slot=_extract_slot(raw)
@@ -1444,7 +1443,7 @@ def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:s
       last_step=inspection.last_step
       turn_fp=inspection.turn_fp
       in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
-      def _attach_sub(b_rec:dict)->dict:
+      def _attach_sub(b_rec):
         if not b_rec or not in_turn_sub_pairs:
           return b_rec
         bu=str(b_rec.get('uuid')or '').strip()
@@ -1773,8 +1772,8 @@ def _has_proof_field(tool_input: dict) -> bool:
         return True
     return False
 
-def _nested_kwargs_declares_proof_key(tool_input:dict)->bool:
-  layer:Any=tool_input
+def _nested_kwargs_declares_proof_key(tool_input):
+  layer=tool_input
   for _ in range(10):
     if not isinstance(layer,dict)or 'kwargs' not in layer:
       return False
@@ -1796,7 +1795,7 @@ def _nested_kwargs_declares_proof_key(tool_input:dict)->bool:
   return True
 
 
-def _has_flattened_proof_field(tool_input:dict)->bool:
+def _has_flattened_proof_field(tool_input):
   if _has_proof_field(tool_input):
     return True
   if 'kwargs' not in tool_input:
@@ -1807,11 +1806,11 @@ def _has_flattened_proof_field(tool_input:dict)->bool:
   return _has_proof_field(flat)
 
 
-def _blocks_auto_injection(tool_input:dict)->bool:
+def _blocks_auto_injection(tool_input):
   return _has_flattened_proof_field(tool_input)or _nested_kwargs_declares_proof_key(tool_input)
 
 
-def _declares_any_non_null_proof_key(tool_input:dict)->bool:
+def _declares_any_non_null_proof_key(tool_input):
   if any((k in tool_input and tool_input.get(k)is not None for k in PROOF_FIELDS)):
     return True
   if _nested_kwargs_declares_proof_key(tool_input):
@@ -1883,7 +1882,7 @@ def _foreign_slot_proof_reason(
                 if not rec_sub_uuid:
                     try:
                         from _session_lookup import lookup_subagent_session_proof
-                        rec_sub_uuid=lookup_subagent_session_proof(raw,value.strip())
+                        rec_sub_uuid=lookup_subagent_session_proof(raw,value.strip(),expected_owner_uuid=uuid)
                     except Exception:
                         rec_sub_uuid=None
                 if rec_sub_uuid:

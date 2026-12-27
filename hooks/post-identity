@@ -153,6 +153,8 @@ def _inline_flatten(arguments):
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
+        if wrapped is None or (isinstance(wrapped, str) and not wrapped.strip()):
+            return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
             if len(stripped) > 1048576 or not stripped.startswith("{"):
@@ -815,7 +817,7 @@ try:
           print('__SKIP_NO_SNAPSHOT__:subagent_proof_not_cached_as_driver')
           sys.exit(0)
         _skip('subagent_proof_not_cached_as_driver')
-      if _sub_st=='unavailable':
+      if _sub_st=='unavailable' and(not _creates_new_identity):
         _skip('subagent_proof_ledger_unavailable')
 except Exception:
   _skip('subagent_proof_check_failed')

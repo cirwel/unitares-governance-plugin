@@ -4116,3 +4116,51 @@ def test_sidecar_assurance_subagent_owner_long_sid_and_write_bytes_red_step(tmp_
   assert rcdx(cxej(sl_wb,tr_wb),sl_wb,None,oks)==HELD
   wjl(tr_wb,ccmd('kwb3','pytest tests/test_wb89.py -q',sl_wb,t2,'uwb89',COMP,0,OK1))
   assert otcs(pcdx(tr_wb,sl_wb))==[PASS]
+
+def test_empty_slot_subagent_proof_agy_tenure_sidecar_envelope_and_warm_stop_block(tmp_path,monkeypatch):
+  from identity_sidecar import IdentitySidecar
+  cenv(tmp_path,monkeypatch);_,ts,t1,t2,t3=tssq(40,30,20,10);env={**hkev_e(tmp_path),'PWD':str(tmp_path)}
+  sl_emp=mslt('emp90')
+  assert ridh(hkev(sl_emp,'kemp1',CXSS,mint(None,RSUB),mrsp(nid2())),tmp_path,env).returncode==0
+  assert not slp(sl_emp).exists()
+  assert sprf(sdjs(sl_emp),CSD2)==UID2
+  ev_cbs=hkev(sl_emp,'kemp2',CXBS,{CSD:CSD2},mrsp({OK:True,BND:True,AUID:UID2,CSD:CSD2}))
+  assert rhk(HPRE,ev_cbs,tmp_path,env).returncode==0
+  assert rjs(sc._session_snapshot_path(tmp_path,'kemp2')).get('read_only')is True
+  assert rhk(HPID,ev_cbs,tmp_path,env).returncode==0
+  assert not slp(sl_emp).exists()
+  assert ridh(hkev(sl_emp,'kemp3',CXSS,mint(),mrsp(nid())),tmp_path,env).returncode==0
+  assert rslt(sl_emp)[UID]==UUID
+  assert dcal(CDX,sl_emp,tmp_path,CXSF,{CSD:CSD2,SUM:'pre-onboard-child'})is None
+  old_t=nows()-108000;utime(slp(sl_emp),(old_t,old_t))
+  assert ridh(hkev(sl_emp,'kemp4',CXSS,mint(UUID,REXP),mrsp(nid(UID3,'agent-emp90-b'))),tmp_path,env).returncode==0
+  assert rslt(sl_emp)[UID]==UID3
+  assert dcal(CDX,sl_emp,tmp_path,CXSF,{CSD:CSD2,SUM:'prior-driver-child'})[HOUT][PDEC]==DENY
+  sl_ag=mslt('agt90');ab_ag,tr_ag=bagy(sl_ag,ts,extra={HSID:sl_ag})
+  wag(tr_ag,1,'go',*agss(2,mint(UUID,RSUB),'kags1',nid2(),t1),*agss(4,mint(UUID,REXP),'kags2',nid(UID3,'agent-ag90-b'),t2))
+  assert dagy(agpv(sl_ag,ab_ag,AGPX+TSF,{CSD:CSD2,SUM:'child-of-a'}))[DEC]==DENY
+  ragx(agej(sl_ag,ab_ag,[tmp_path]),workspace=tmp_path,slot=sl_ag)
+  assert rslt(sl_ag)[UID]==UID3
+  assert sprf(cdjs(sl_ag),CSD2)is None
+  sl_sc=mslt('sc90');bslt(sl_sc,ts,extra={HSID:sl_sc});sc90=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag90',model_type=CDX,default_slot=sl_sc)
+  assert sc90.process_tool_response(name=TBS,slot=sl_sc,raw={RES:scrs({OK:True,BND:True,AUID:UUID,CSD:'agent-sc90-a'},{OK:True,BND:True,AUID:UUID,CSD:'agent-sc90-b'})},arguments={CSD:'agent-sc90-a'})=='refused_malformed_identity'
+  assert sc90.process_tool_response(name=TBS,slot=sl_sc,raw={'is_error':True,RES:{OK:True,BND:True,AUID:UUID,CSD:'agent-sc90-err'}},arguments={CSD:'agent-sc90-err'})=='refused_failed_response'
+  assert sc90.process_tool_response(name=TID,slot=sl_sc,raw={RES:scrs({OK:True,AUID:UUID,CSD:'agent-c9e0ec04-30e-w90',RSMD:True},{OK:True,AUID:UUID,CSD:'agent-c9e0ec04-30e-w90',RSMD:True,ASR:{TIER:WEAK,PRV:False}})},arguments={RSM:True})=='refused_weak_assurance'
+  assert rslt(sl_sc)[CSD]==CSID
+  sl_wm=mslt('wm90');ab_wm,tr_wm=bagy(sl_wm,ts,extra={HSID:sl_wm});ev_wm=agdj(sl_wm,ab_wm)
+  wag(tr_wm,1,'t1',*apyt(2,'wm_t1','kwm1',t1))
+  assert ptgt(epst(ev_wm,sl_wm,AGY,tmp_path))==[tpy('wm_t1')]
+  wag(tr_wm,4,'t2',*apyt(5,'wm_pre','kwm2',t2),agsy_m(7,SYME),*apyt(8,'wm_post','kwm3',t3))
+  assert ptgt(epst(ev_wm,sl_wm,AGY,tmp_path))==[tpy('wm_post')]
+  long_sc='s'*300;sc_long=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='aglong90',model_type=CDX,default_slot=long_sc)
+  monkeypatch.setitem(oh.run_onboard.__kwdefaults__,'post_json',lambda*_a:{RES:{OK:True,UID:UUID,CSD:CSID,NEW:True}})
+  assert sc_long.ensure_session(long_sc)[STAT]=='ok'
+  assert sc_long.ensure_session(long_sc)[STAT]=='cached'
+  assert sc_long.process_tool_response(name=TBS,slot=long_sc,raw={RES:{OK:True,BND:True,AUID:UUID}},arguments={CSD:'agent-long-rot90'})=='updated'
+  assert sc_long.read_session(long_sc)[CSD]=='agent-long-rot90'
+  rep_py="python3 -c \"from pathlib import Path; Path('staged.py').replace('tests/test_rep90.py')\""
+  sl_rp=mslt('rp90');tr_rp=bcdx(sl_rp,'rp90.jsonl',ts,extra={HSID:sl_rp})
+  wjl(tr_rp,cmta(sl_rp,WS),ctrn('urp90',t1),ccmd('krp1',rep_py,sl_rp,t1,'urp90',COMP,0,''),ccmd('krp2','pytest tests/test_rep90.py -q',sl_rp,t1,'urp90',FAI2,1,'FAILED tests/test_rep90.py::test_x\n'+FL1))
+  assert rcdx(cxej(sl_rp,tr_rp),sl_rp,None,oks)==HELD
+  wjl(tr_rp,ccmd('krp3','pytest tests/test_rep90.py -q',sl_rp,t2,'urp90',COMP,0,OK1))
+  assert otcs(pcdx(tr_rp,sl_rp))==[PASS]

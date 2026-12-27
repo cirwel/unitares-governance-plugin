@@ -375,9 +375,12 @@ def cmd_set(args: argparse.Namespace) -> int:
         expected_generation = snapshot["generation"]
         expected_authority_generation = snapshot.get("authority_generation")
 
+    was_unbound_slot = False
+
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal payload, result_code
+        nonlocal payload, result_code, was_unbound_slot
         prev_uuid=str(existing.get("uuid")or "").strip()
+        was_unbound_slot=not prev_uuid
         prev_csid=str(existing.get("client_session_id")or "").strip()
         prev_bound_at=existing.get("bound_at")
         prev_inactive=bool(existing.get("prior_process")is True)
@@ -532,6 +535,15 @@ def cmd_set(args: argparse.Namespace) -> int:
         return 4
     if committed:
         payload = authoritative
+        if was_unbound_slot and slot and authoritative.get("prior_process") is not True:
+            try:
+                from _session_lookup import adopt_unbound_subagent_proofs
+                new_drv_u = str(authoritative.get("uuid") or "").strip()
+                for cand_s in {slot, str(authoritative.get("host_session_id") or "").strip()}:
+                    if cand_s and not cand_s.startswith("sha256:"):
+                        adopt_unbound_subagent_proofs(cand_s, new_drv_u)
+            except Exception:
+                pass
 
     if args.echo:
         print(json.dumps(payload))
@@ -883,10 +895,9 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
       if csid_clean==drv_c or uuid_clean==drv_u:
         return False
       from _session_lookup import record_subagent_session_proof
-      act_owner=drv_u if current.get('prior_process')is not True else ''
-      if not act_owner:
+      if current.get('prior_process')is True:
         return False
-      return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=act_owner))
+      return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
     return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot['clear_generation'],expected_mirror_clear_generation=snapshot['mirror_clear_generation'],expected_owner_uuid=exp_owner,action=_commit_proof)
   finally:
     snapshot_path.unlink(missing_ok=True)

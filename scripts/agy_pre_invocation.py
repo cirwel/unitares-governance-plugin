@@ -307,8 +307,11 @@ def _load_active_backstop_binding(
     if sess.get("prior_process") is True:
         return None
     cached_hsid=str(sess.get('host_session_id')or '').strip()
-    if cached_hsid and expected_conv_id and cached_hsid!=expected_conv_id:
-        return None
+    if cached_hsid and expected_conv_id:
+        from _slot_from_stdin import canonical_vendor_owner_id
+        canon_exp_cid=canonical_vendor_owner_id(expected_conv_id)
+        if not canon_exp_cid or cached_hsid!=canon_exp_cid:
+            return None
     if str(sess.get("onboard_origin") or "").strip() != HARNESS_BACKSTOP_ORIGIN:
         return None
     uuid_str = _canonical_uuid(sess.get("uuid"))
@@ -484,7 +487,9 @@ def _persist_legacy_agy_host_session_id_if_unique(parent:Path,slot_clean:str,con
       return None
     if str(cur.get('uuid')or '').strip().lower()!=expected_uuid.strip().lower():
       return None
-    return{**cur,'host_session_id':conv_clean}
+    from _slot_from_stdin import canonical_vendor_owner_id
+    canon_conv=canonical_vendor_owner_id(conv_clean)
+    return{**cur,'host_session_id':canon_conv}if canon_conv else None
   try:
     update_session_cache(home_cache,_stamp_owner,home_path=home_cache)
   except Exception:
