@@ -104,6 +104,7 @@ fi
 EXTRACTED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
+from pathlib import Path
 import secrets
 import sys
 

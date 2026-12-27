@@ -2080,8 +2080,9 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
     written={p for p in cw if _is_real_tree_write_target(p)}
     is_ambig=bool('other' in ck or cia or has_unexpanded_argv_redir or(ctc>1)or argv_oversized)
     a_cwds=m_argv.get('cwds')or[]
-    (amf,amb,amd,ahp)=_build_test_match_shas(m_argv.get('files')or[],m_argv.get('dirs')or[],bool(m_argv.get('extra_pos')),a_cwds[0]if len(a_cwds)==1 else norm_cwd,ignores=m_argv.get('ignores'),ignore_globs=m_argv.get('ignore_globs'),collection_filtered=bool(m_argv.get('collection_filtered')))if('test' in ck and not is_ambig)else([],[],[],False)
-    return{'has_test_cmd':'test' in ck,'test_clause_count':ctc,'has_other_cmd':'other' in ck,'ambiguous_shell':is_ambig,'non_executing_flag':cne,'pytest_only_in_heredoc':False,'runner':cr,'targets':sorted(set(ct))[:32]if not argv_oversized else[],'scope_keys':list(dict.fromkeys(csc))[:16]if not is_ambig else[],'wrote_test':any((_looks_like_test_path(p)for p in written)),'tree_modified':bool(written),'induced':_argv_has_induced_marker(raw_command)if 'test' in ck else False,'match_file_shas':amf,'match_base_shas':amb,'match_dir_shas':amd,'has_pos_filter':ahp,'file_subset_filtered':bool(m_argv.get('file_subset_filtered')),'early_abort':bool(m_argv.get('early_abort'))}
+    resolved_argv_cwd=a_cwds[0]if len(a_cwds)==1 else norm_cwd
+    (amf,amb,amd,ahp)=_build_test_match_shas(m_argv.get('files')or[],m_argv.get('dirs')or[],bool(m_argv.get('extra_pos')),resolved_argv_cwd,ignores=m_argv.get('ignores'),ignore_globs=m_argv.get('ignore_globs'),collection_filtered=bool(m_argv.get('collection_filtered')))if('test' in ck and not is_ambig)else([],[],[],False)
+    return{'has_test_cmd':'test' in ck,'test_clause_count':ctc,'has_other_cmd':'other' in ck,'ambiguous_shell':is_ambig,'non_executing_flag':cne,'pytest_only_in_heredoc':False,'runner':cr,'targets':sorted(set(ct))[:32]if not argv_oversized else[],'scope_keys':list(dict.fromkeys(csc))[:16]if not is_ambig else[],'wrote_test':any((_looks_like_test_path(p)for p in written)),'tree_modified':bool(written),'induced':_argv_has_induced_marker(raw_command)if 'test' in ck else False,'match_file_shas':amf,'match_base_shas':amb,'match_dir_shas':amd,'has_pos_filter':ahp,'file_subset_filtered':bool(m_argv.get('file_subset_filtered')),'early_abort':bool(m_argv.get('early_abort')),'effective_cwd':resolved_argv_cwd,'rootdir':m_argv.get('rootdir')}
   (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
   (clauses,operators,lexed_redirects,has_cmd_subst,has_var_expansion)=_split_shell_clauses_with_redirects(stripped)
   kinds:set[str]=set()
@@ -2119,8 +2120,7 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   for(prefix,body)in heredocs:
     (_,_,prefix_redirs,_pcs,_pve)=_split_shell_clauses_with_redirects(prefix)
     raw_redirects.extend(prefix_redirs)
-    if _WRITE_CALL.search(body):
-      raw_redirects.extend(_extract_py_paths_linear(body))
+    raw_redirects.extend(_extract_heredoc_written_paths(body,allow_patch='apply_patch' in prefix))
   raw_redirects.extend(inline_written)
   has_unexpanded_redirect=any((any((ch in path for ch in('$','`','*','?','[')))for path in raw_redirects))
   has_test_cmd='test' in kinds
@@ -2134,6 +2134,14 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files')or[],m_shell.get('dirs')or[],bool(m_shell.get('extra_pos')),resolved_test_cwd,ignores=m_shell.get('ignores'),ignore_globs=m_shell.get('ignore_globs'),collection_filtered=bool(m_shell.get('collection_filtered')))if(has_test_cmd and not ambiguous_shell)else([],[],[],False)
   return{'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32]if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16]if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped)if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort')),'effective_cwd':resolved_test_cwd,'rootdir':m_shell.get('rootdir')}
 
+def _extract_heredoc_written_paths(body:str,*,allow_patch:bool=False)->list[str]:
+  out_hp:list[str]=[]
+  if _WRITE_CALL.search(body):
+    out_hp.extend(_extract_py_paths_linear(body))
+  if allow_patch and '*** ' in body:
+    out_hp.extend((m_ap.group(1).strip()for m_ap in _APPLY_PATCH_FILE_RE.finditer(body[:MAX_HEREDOC_INPUT_CHARS])))
+  return out_hp
+
 def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[str]:
   if isinstance(raw_command,list):
     if not raw_command:
@@ -2143,6 +2151,8 @@ def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[
       return[]
     if not any(('test' in x.lower()or 'conftest' in x.lower()for x in parts_s)):
       return[]
+    if len(parts_s)>=2 and parts_s[0].rsplit('/',1)[-1]=='apply_patch':
+      return _extract_apply_patch_test_tokens(parts_s[1],base_cwd)
     if len(parts_s)>=3 and parts_s[1]in{'-c','-lc'}and(parts_s[0].rsplit('/',1)[-1]in{'sh','bash','zsh','dash','ksh'}):
       return _extract_shell_written_test_tokens(parts_s[2],base_cwd)
     (_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,_wc,_cu,_ad,_aa)=_inspect_clause(parts_s,is_argv=True,working_cwd=base_cwd,cwd_unknown=base_cwd is None)
@@ -2178,15 +2188,16 @@ def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[
     (c_redirs,c_hdocs)=clause_io[c_idx]if c_idx<len(clause_io)else([],[])
     for lr in c_redirs:
       cand_pairs.append((lr,clause_cwd))
+    is_ap_cl=any((tok.rsplit('/',1)[-1]=='apply_patch' for tok in clause))
     for h_i in c_hdocs:
       seen_hdocs.add(h_i)
-      if 0<=h_i<len(heredocs)and _WRITE_CALL.search(heredocs[h_i][1]):
-        for bp in _extract_py_paths_linear(heredocs[h_i][1]):
+      if 0<=h_i<len(heredocs):
+        for bp in _extract_heredoc_written_paths(heredocs[h_i][1],allow_patch=is_ap_cl or('apply_patch' in heredocs[h_i][0])):
           cand_pairs.append((bp,clause_cwd))
   eff_redir_cwd=None if cur_unk else cur_cwd
-  for(h_i,(_h_pref,h_body))in enumerate(heredocs):
-    if h_i not in seen_hdocs and _WRITE_CALL.search(h_body):
-      for bp in _extract_py_paths_linear(h_body):
+  for(h_i,(h_pref,h_body))in enumerate(heredocs):
+    if h_i not in seen_hdocs:
+      for bp in _extract_heredoc_written_paths(h_body,allow_patch='apply_patch' in h_pref):
         cand_pairs.append((bp,eff_redir_cwd))
   out_sh:list[str]=[]
   for(raw_p,p_cwd)in cand_pairs:
@@ -2542,10 +2553,29 @@ def _flatten_codex_args(m:Mapping[str,Any],*,check_proof_conflicts:bool=True)->d
     layer=kw
   return None
 
+def _match_codex_gov_tool_suffix(tool_name:Any,server_hint:Any)->str:
+  if not isinstance(tool_name,str)or not tool_name.strip()or(server_hint is not None and(not isinstance(server_hint,str))):
+    return ''
+  clean=tool_name.strip().casefold()
+  if isinstance(server_hint,str)and server_hint.strip():
+    srv=server_hint.strip().casefold()
+    if srv not in _CODEX_GOVERNANCE_SERVERS:
+      return ''
+    if clean.startswith('mcp__'):
+      rest=clean[len('mcp__'):]
+      return rest[len(srv)+2:]if rest.startswith(f'{srv}__')else ''
+    return clean
+  if clean.startswith('mcp__'):
+    rest=clean[len('mcp__'):]
+    for srv in sorted(_CODEX_GOVERNANCE_SERVERS,key=len,reverse=True):
+      if rest.startswith(f'{srv}__'):
+        return rest[len(srv)+2:]
+  return ''
+
 def _codex_driver_onboard_call_meta(name:Any,args_raw:Any,*,server_hint:Any=None)->dict[str,str]|None:
-  if not isinstance(name,str)or not name.strip():
+  raw_suffix=_match_codex_gov_tool_suffix(name,server_hint)
+  if not raw_suffix:
     return None
-  clean=name.strip().casefold()
   matched_tool=''
   args_obj:Any=args_raw
   if isinstance(args_raw,str)and args_raw.strip():
@@ -2614,49 +2644,13 @@ def _codex_driver_onboard_call_meta(name:Any,args_raw:Any,*,server_hint:Any=None
   if flat_top is None:
     return None
   args_obj=flat_top
-  if server_hint is not None and(not isinstance(server_hint,str)):
-    return None
-  if isinstance(server_hint,str)and server_hint.strip():
-    srv=server_hint.strip().casefold()
-    if srv not in _CODEX_GOVERNANCE_SERVERS:
+  if raw_suffix in _AGY_ONBOARD_TOOLS:
+    matched_tool=raw_suffix
+  elif raw_suffix=='use_tool':
+    unwrapped=_unwrap_codex_use_tool(args_obj)
+    if unwrapped is None:
       return None
-    if clean in _AGY_ONBOARD_TOOLS:
-      matched_tool=clean
-    elif clean=='use_tool':
-      unwrapped=_unwrap_codex_use_tool(args_obj)
-      if unwrapped is None:
-        return None
-      (matched_tool,args_obj)=unwrapped
-    elif clean.startswith('mcp__'):
-      tag=f'{srv}__'
-      rest=clean[len('mcp__'):]
-      if rest.startswith(tag):
-        suffix=rest[len(tag):]
-        if suffix in _AGY_ONBOARD_TOOLS:
-          matched_tool=suffix
-        elif suffix=='use_tool':
-          unwrapped=_unwrap_codex_use_tool(args_obj)
-          if unwrapped is None:
-            return None
-          (matched_tool,args_obj)=unwrapped
-    if not matched_tool:
-      return None
-  if not matched_tool and clean.startswith('mcp__'):
-    rest=clean[len('mcp__'):]
-    for srv in sorted(_CODEX_GOVERNANCE_SERVERS,key=len,reverse=True):
-      tag=f'{srv}__'
-      if not rest.startswith(tag):
-        continue
-      suffix=rest[len(tag):]
-      if suffix in _AGY_ONBOARD_TOOLS:
-        matched_tool=suffix
-        break
-      if suffix=='use_tool':
-        unwrapped=_unwrap_codex_use_tool(args_obj)
-        if unwrapped is None:
-          return None
-        (matched_tool,args_obj)=unwrapped
-        break
+    (matched_tool,args_obj)=unwrapped
   if not matched_tool:
     return None
   spawn_reason=str(args_obj.get('spawn_reason')or '').strip().casefold()
@@ -2712,31 +2706,7 @@ def _response_created_new_identity(resp:Mapping[str,Any]|None)->bool:
 _CODEX_AUTO_INJECT_TOOLS=tuple(sorted(CODEX_REWRITE_SUFFIXES))
 
 def _codex_governance_call_sent_csid(tool_name:Any,raw_args:Any,*,server_hint:Any=None)->tuple[bool,str,bool]:
-  if not isinstance(tool_name,str)or not tool_name.strip():
-    return(False,'',False)
-  clean=tool_name.strip().casefold()
-  matched_tool=''
-  if server_hint is not None and(not isinstance(server_hint,str)):
-    return(False,'',False)
-  if isinstance(server_hint,str)and server_hint.strip():
-    srv=server_hint.strip().casefold()
-    if srv not in _CODEX_GOVERNANCE_SERVERS:
-      return(False,'',False)
-    if clean.startswith('mcp__'):
-      tag=f'{srv}__'
-      rest=clean[len('mcp__'):]
-      if not rest.startswith(tag):
-        return(False,'',False)
-      matched_tool=rest[len(tag):]
-    else:
-      matched_tool=clean
-  elif clean.startswith('mcp__'):
-    rest=clean[len('mcp__'):]
-    for srv in sorted(_CODEX_GOVERNANCE_SERVERS,key=len,reverse=True):
-      tag=f'{srv}__'
-      if rest.startswith(tag):
-        matched_tool=rest[len(tag):]
-        break
+  matched_tool=_match_codex_gov_tool_suffix(tool_name,server_hint)
   if not matched_tool:
     return(False,'',False)
   args_obj=raw_args
@@ -3585,6 +3555,46 @@ def _set_cursor_sha_pair(st_dict:dict[str,Any],sha_v:str,blks_v:list[str]|None)-
   else:
     st_dict.pop('cursor_block_shas',None)
 
+def _has_foreign_gov_uuid_in_objs(raw_obj:Any,target_u:str)->bool:
+  if not target_u:
+    return False
+  for g_obj in _unwrap_json_text_blocks(raw_obj):
+    g_bi=g_obj.get('bound_identity')if isinstance(g_obj.get('bound_identity'),Mapping)else{}
+    g_u=str(g_bi.get('agent_uuid')or g_obj.get('agent_uuid')or '').strip()
+    if g_u and _UUID_RE.fullmatch(g_u)and(g_u!=target_u)and('verdict' in g_obj or 'bound_identity' in g_obj or 'continuity_health' in g_obj):
+      return True
+  return False
+
+def _probe_is_test_or_withheld(cmd_m:Any,out_s:str,ec_s:str,home_p:Path|None=None)->bool:
+  pv=classify_test_command(command=cmd_m,output=out_s,exit_code=ec_s,slot='',home=home_p,apply_ledger=False)
+  return bool(pv.get('emit')in('test_passed','test_failed')or pv.get('kind')is not None)
+
+def _matches_known_subagent_rebind(sub_map:dict[str,str],*,tool_s:str,req_sha:str,readonly_lookup:bool,target_agent_uuid:str,target_csid:str,cand:Mapping[str,Any]|None,parse_empty_fn:Callable[[],dict[str,Any]|None],allow_empty_uuid_fallback:bool=False)->bool:
+  resp_sha=_csid_sha(str(cand.get('client_session_id')or ''))if cand is not None else ''
+  resp_u=str(cand.get('uuid')or '').strip()if cand is not None else ''
+  if req_sha:
+    exp_u=sub_map.get(req_sha)
+    if not exp_u:
+      if tool_s in('bind_session','identity')and(not target_csid or req_sha!=_csid_sha(target_csid)):
+        rot_c=cand if cand is not None else(parse_empty_fn()if tool_s=='bind_session' else None)
+        rot_u=str((rot_c or{}).get('uuid')or '').strip()
+        rot_ok=bool(rot_c is not None and(rot_c.get('_bound_ok')is True if tool_s=='bind_session' else(rot_c.get('_server_proven_identity')is True and not readonly_lookup)))
+        if rot_ok and rot_c is not None and(not rot_c.get('_non_binding'))and(not rot_c.get('_explicitly_unproven'))and(rot_c.get('_positive_mint')is not True)and rot_u and(not target_agent_uuid or rot_u!=target_agent_uuid)and rot_u in set(sub_map.values())and(cand is None or resp_sha==req_sha):
+          sub_map[req_sha]=rot_u
+          return True
+      return False
+    if cand is not None:
+      return bool(resp_sha==req_sha and resp_u==exp_u)
+    emp_c=parse_empty_fn()
+    return bool(emp_c is None or str(emp_c.get('uuid')or '').strip()==exp_u)
+  if cand is not None and resp_sha in sub_map and(resp_u==sub_map[resp_sha]):
+    return True
+  if allow_empty_uuid_fallback and tool_s in{'bind_session','identity'}:
+    emp_u=parse_empty_fn()
+    if emp_u is not None and str(emp_u.get('uuid')or '').strip()in set(sub_map.values()):
+      return True
+  return False
+
 def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slot:str,expected_thread_id:str|None=None,home:Path|None=None,target_agent_uuid:str='',target_client_session_id:str='',bind_ts:float|None=None,refusal_cutoff_ts:float|None=None,is_auto_origin:bool=False,identity_changed:bool=False,ignore_pre_turn_binds:bool=False,skip_watermark_only:bool=False,read_bound:int=READ_BOUND_BYTES,deadline:float|None=None)->tuple[list[dict[str,Any]],dict[str,Any]]|None:
   """Extract unread Codex CommandExecution items for ``slot``."""
   fd=_open_trusted_codex_jsonl_fd(transcript_path,home=home)
@@ -3911,14 +3921,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     target_csid_sha=_csid_sha(target_client_session_id)
     has_exp_csid=bool(eff_exp_sha)
     if _predates_auto_origin_cutoff(evt_ts,evt_has_subsec,is_auto_origin=is_auto_origin,refusal_cutoff_ts=refusal_cutoff_ts,last_target_bind_ts=last_target_bind_ts,initial_auto_scan=initial_codex_auto_scan):
-      has_foreign_pre_gov=bool(has_exp_csid and target_csid_sha and(eff_exp_sha!=target_csid_sha))
-      if not has_foreign_pre_gov and target_agent_uuid:
-        for g_obj in _unwrap_json_text_blocks(raw_out_obj):
-          g_bi=g_obj.get('bound_identity')if isinstance(g_obj.get('bound_identity'),Mapping)else{}
-          g_u=str(g_bi.get('agent_uuid')or g_obj.get('agent_uuid')or '').strip()
-          if g_u and _UUID_RE.fullmatch(g_u)and(g_u!=target_agent_uuid)and('verdict' in g_obj or 'bound_identity' in g_obj or 'continuity_health' in g_obj):
-            has_foreign_pre_gov=True
-            break
+      has_foreign_pre_gov=bool(has_exp_csid and target_csid_sha and(eff_exp_sha!=target_csid_sha))or _has_foreign_gov_uuid_in_objs(raw_out_obj,target_agent_uuid)
       if has_foreign_pre_gov:
         _taint_codex_inflight(cold=True,inv=True)
         if refusal_cutoff_ts is not None:
@@ -3982,24 +3985,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if resp_text and _parse_onboard_json_lines_detailed(resp_text,fallback_csid='',allow_bound_identity=tool_s=='bind_session')[1]:
       return False
     cand_s=_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)if resp_text else None
-    resp_c_sha=_csid_sha(str(cand_s.get('client_session_id')or ''))if cand_s is not None else ''
-    resp_u=str(cand_s.get('uuid')or '').strip()if cand_s is not None else ''
-    if req_s:
-      exp_sub_u=subagent_codex_map.get(req_s)
-      if not exp_sub_u:
-        if tool_s in('bind_session','identity')and(not target_client_session_id or req_s!=_csid_sha(target_client_session_id)):
-          rot_c=cand_s if cand_s is not None else(_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)if(resp_text and tool_s=='bind_session')else None)
-          rot_u=str((rot_c or{}).get('uuid')or '').strip()
-          rot_ok=bool(rot_c is not None and(rot_c.get('_bound_ok')is True if tool_s=='bind_session' else(rot_c.get('_server_proven_identity')is True and cmeta.get('readonly_lookup')!='1')))
-          if rot_ok and rot_c is not None and(not rot_c.get('_non_binding'))and(not rot_c.get('_explicitly_unproven'))and(rot_c.get('_positive_mint')is not True)and rot_u and(not target_agent_uuid or rot_u!=target_agent_uuid)and rot_u in set(subagent_codex_map.values())and(cand_s is None or resp_c_sha==req_s):
-            subagent_codex_map[req_s]=rot_u
-            return True
-        return False
-      if cand_s is not None:
-        return bool(resp_c_sha==req_s and resp_u==exp_sub_u)
-      cand_e=_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)if resp_text else None
-      return bool(cand_e is None or str(cand_e.get('uuid')or '').strip()==exp_sub_u)
-    return bool(cand_s is not None and resp_c_sha in subagent_codex_map and(resp_u==subagent_codex_map[resp_c_sha]))
+    return _matches_known_subagent_rebind(subagent_codex_map,tool_s=tool_s,req_sha=req_s,readonly_lookup=cmeta.get('readonly_lookup')=='1',target_agent_uuid=target_agent_uuid,target_csid=target_client_session_id,cand=cand_s,parse_empty_fn=lambda:_parse_valid_binding_json_lines(resp_text,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)if resp_text else None)
   def _taint_if_contradictory_codex_onboard(resp_text:str,cmeta:Mapping[str,str])->bool:
     nonlocal foreign_tainted,scan_incomplete
     tool_n_c=str(cmeta.get('tool')or '')
@@ -4507,13 +4493,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     processed_end=max(processed_end,entry_end)
     if skip_watermark_only or entry_start<disabled_skip_until or is_disabled_turn_item or foreign_tainted or scan_incomplete or was_incomplete_start or was_tainted_start:
       if not skip_watermark_only and entry_start>=disabled_skip_until and(not is_disabled_turn_item):
-        if(scan_incomplete or was_incomplete_start)and(not foreign_tainted)and(not was_tainted_start):
-          probe_v=classify_test_command(command=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True),output=output,exit_code=exit_code,slot='',home=home,apply_ledger=False)
-          if probe_v.get('emit')in('test_passed','test_failed')or probe_v.get('kind')is not None:
+        need_inc=bool((scan_incomplete or was_incomplete_start)and(not foreign_tainted)and(not was_tainted_start))
+        if(need_inc or foreign_tainted)and _probe_is_test_or_withheld(extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True),output,exit_code,home):
+          if need_inc:
             scan_incomplete_dropped+=1
-        elif foreign_tainted:
-          probe_ft=classify_test_command(command=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True),output=output,exit_code=exit_code,slot='',home=home,apply_ledger=False)
-          if probe_ft.get('emit')in('test_passed','test_failed')or probe_ft.get('kind')is not None:
+          else:
             codex_foreign_tainted_dropped+=1
       continue
     if bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):
@@ -4883,30 +4867,17 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if ent.get('status')not in('RUNNING','ERROR')and(not ent.get('error'))and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid='',allow_bound_identity=tool_s=='bind_session')[1]:
       return False
     unc_a=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=False,tool_hint=tool_s)
-    resp_sha_a=_csid_sha(str(unc_a.get('client_session_id')or ''))if unc_a is not None else ''
-    resp_u_a=str(unc_a.get('uuid')or '').strip()if unc_a is not None else ''
-    if req_sha_a:
-      exp_sub_ua=subagent_agy_map.get(req_sha_a)
-      if not exp_sub_ua:
-        if tool_s in('bind_session','identity')and(not target_client_session_id or req_sha_a!=_csid_sha(target_client_session_id)):
-          rot_ca=unc_a if unc_a is not None else(_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)if tool_s=='bind_session' else None)
-          rot_ua=str((rot_ca or{}).get('uuid')or '').strip()
-          rot_oka=bool(rot_ca is not None and(rot_ca.get('_bound_ok')is True if tool_s=='bind_session' else(rot_ca.get('_server_proven_identity')is True and ob_meta.get('readonly_lookup')!='1')))
-          if rot_oka and rot_ca is not None and(not rot_ca.get('_non_binding'))and(not rot_ca.get('_explicitly_unproven'))and(rot_ca.get('_positive_mint')is not True)and rot_ua and(not target_agent_uuid or rot_ua!=target_agent_uuid)and rot_ua in set(subagent_agy_map.values())and(unc_a is None or resp_sha_a==req_sha_a):
-            subagent_agy_map[req_sha_a]=rot_ua
-            return True
-        return False
-      if unc_a is not None:
-        return bool(resp_sha_a==req_sha_a and resp_u_a==exp_sub_ua)
-      emp_a=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)
-      return bool(emp_a is None or str(emp_a.get('uuid')or '').strip()==exp_sub_ua)
-    if unc_a is not None and resp_sha_a in subagent_agy_map and(resp_u_a==subagent_agy_map[resp_sha_a]):
-      return True
-    if tool_s in{'bind_session','identity'}:
-      emp_u=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s)
-      if emp_u is not None and str(emp_u.get('uuid')or '').strip()in set(subagent_agy_map.values()):
-        return True
-    return False
+    return _matches_known_subagent_rebind(subagent_agy_map,tool_s=tool_s,req_sha=req_sha_a,readonly_lookup=ob_meta.get('readonly_lookup')=='1',target_agent_uuid=target_agent_uuid,target_csid=target_client_session_id,cand=unc_a,parse_empty_fn=lambda:_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid='',allow_empty_csid=True,tool_hint=tool_s),allow_empty_uuid_fallback=True)
+  def _reset_agy_lists(inv_list:list[dict[str,Any]]|None=None,*,taint:bool=False,inc:bool=False)->None:
+    nonlocal foreign_tainted,scan_incomplete
+    if taint:
+      foreign_tainted=True
+    if inc:
+      scan_incomplete=True
+    if inv_list is not None:
+      inv_list.clear()
+    pending_tasks.clear()
+    agy_dirty_test_shas.clear()
   def _agy_rebind_has_csid_mismatch(ent:Mapping[str,Any],*,tool_n:str,requested_csid:str,parsed_info:Mapping[str,Any]|None)->bool:
     if tool_n not in('bind_session','identity')or not requested_csid or ent.get('status')in('RUNNING','ERROR')or ent.get('error'):
       return False
@@ -4929,12 +4900,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       (ob_is_sp,ob_sp_txt)=_read_agy_full_spilled_text(str(ent.get('content')or ''),transcript_path)
       if ob_is_sp and ob_sp_txt is None:
         if not is_uuid_ro_ob and(not _is_agy_subagent_req(ob_meta)):
-          foreign_tainted=True
-          scan_incomplete=True
-          if inv_list is not None:
-            inv_list.clear()
-          pending_tasks.clear()
-          agy_dirty_test_shas.clear()
+          _reset_agy_lists(inv_list,taint=True,inc=True)
         return(None,False)
     if _is_ignored_agy_subagent_bind(ent,ob_meta):
       return(None,False)
@@ -4944,12 +4910,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     fb_csid=req_c_a if is_bs_a else ''
     resp_info=_extract_valid_agy_binding_response(ent,transcript_path,fallback_csid=fb_csid,allow_empty_csid=is_bs_a,tool_hint=tool_n)
     if not is_uuid_ro_ob and ent.get('status')not in('RUNNING','ERROR')and(not ent.get('error'))and(_agy_rebind_has_csid_mismatch(ent,tool_n=tool_n,requested_csid=req_c_a,parsed_info=resp_info)or(resp_info is None and _extract_onboard_response_from_generic_detailed(ent,transcript_path,fallback_csid=fb_csid,allow_bound_identity=is_bs_a)[1])):
-      foreign_tainted=True
-      scan_incomplete=True
-      if inv_list is not None:
-        inv_list.clear()
-      pending_tasks.clear()
-      agy_dirty_test_shas.clear()
+      _reset_agy_lists(inv_list,taint=True,inc=True)
       return(None,False)
     if is_ro_ob and(not _response_created_new_identity(resp_info)):
       return(None,False)
@@ -4962,10 +4923,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       cand_sl_u=str((resp_info or{}).get('uuid')or(resp_info or{}).get('agent_uuid')or '').strip()
       cand_sl_c=str((resp_info or{}).get('client_session_id')or '').strip()
       if not(target_agent_uuid and cand_sl_u==target_agent_uuid and(not target_client_session_id or cand_sl_c==target_client_session_id)):
-        if inv_list is not None:
-          inv_list.clear()
-        pending_tasks.clear()
-        agy_dirty_test_shas.clear()
+        _reset_agy_lists(inv_list)
         if refusal_cutoff_ts is not None:
           eff_sl_cut=refusal_cutoff_ts+1e-06 if initial_agy_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts)else refusal_cutoff_ts
           agy_auto_origin_cmd_cutoff_ts=eff_sl_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts,eff_sl_cut)
@@ -5010,18 +4968,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if not has_foreign_pre_gov and target_agent_uuid:
       g_raw_c=str(ent_g.get('content')or '')
       (g_sp,g_full_txt)=_read_agy_full_spilled_text(g_raw_c,transcript_path)
-      g_chk_txt=g_full_txt if g_sp and g_full_txt is not None else g_raw_c
-      for g_obj in _unwrap_json_text_blocks(g_chk_txt):
-        g_bi=g_obj.get('bound_identity')if isinstance(g_obj.get('bound_identity'),Mapping)else{}
-        g_u=str(g_bi.get('agent_uuid')or g_obj.get('agent_uuid')or '').strip()
-        if g_u and _UUID_RE.fullmatch(g_u)and(g_u!=target_agent_uuid)and('verdict' in g_obj or 'bound_identity' in g_obj or 'continuity_health' in g_obj):
-          has_foreign_pre_gov=True
-          break
+      has_foreign_pre_gov=_has_foreign_gov_uuid_in_objs(g_full_txt if g_sp and g_full_txt is not None else g_raw_c,target_agent_uuid)
     if has_foreign_pre_gov:
-      if inv_list is not None:
-        inv_list.clear()
-      pending_tasks.clear()
-      agy_dirty_test_shas.clear()
+      _reset_agy_lists(inv_list)
       if refusal_cutoff_ts is not None:
         eff_ag_cut=refusal_cutoff_ts+1e-06 if initial_agy_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts)else refusal_cutoff_ts
         agy_auto_origin_cmd_cutoff_ts=eff_ag_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts,eff_ag_cut)
@@ -5086,10 +5035,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           foreign_tainted=False
           seen_bound_uuid=f'{target_agent_uuid}:{_pair_csid_token(target_client_session_id)}' if target_agent_uuid else seen_bound_uuid
           ever_active_under_target=True
-          if inv_list is not None:
-            inv_list.clear()
-          pending_tasks.clear()
-          agy_dirty_test_shas.clear()
+          _reset_agy_lists(inv_list)
           (_ag_st,ag_ok_ts)=_extract_agy_step_start_and_end_ts(ent_g,raw_c)
           if ag_ok_ts is not None:
             last_target_bind_ts=ag_ok_ts if last_target_bind_ts is None else max(last_target_bind_ts,ag_ok_ts)
@@ -5801,10 +5747,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       (output,exit_code,cache_hit,cache_miss)=parsed
       _advance_agy_end(abs_end)
       if skip_watermark_only or batch_planner_start<disabled_skip_until or abs_start<disabled_skip_until or foreign_tainted or scan_incomplete or(not post_bind_proven)or(not start_ts_ok):
-        if scan_incomplete and(not skip_watermark_only)and(batch_planner_start>=disabled_skip_until)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and post_bind_proven and start_ts_ok:
-          probe_ag_v=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,apply_ledger=False)
-          if probe_ag_v.get('emit')in('test_passed','test_failed')or probe_ag_v.get('kind')is not None:
-            agy_scan_incomplete_dropped+=1
+        if scan_incomplete and(not skip_watermark_only)and(batch_planner_start>=disabled_skip_until)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and post_bind_proven and start_ts_ok and _probe_is_test_or_withheld(cmd_meta,output,exit_code):
+          agy_scan_incomplete_dropped+=1
         continue
       if bind_ts is not None and step_start_ts is not None and(step_start_ts>=bind_ts):
         ever_active_under_target=True
@@ -5851,10 +5795,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       bg_launch_ok=bg_cutoff is None or(isinstance(bg_launch_ts,(int,float))and(not isinstance(bg_launch_ts,bool))and(float(bg_launch_ts)>=bg_cutoff))
       msg_post_bind=not awaiting_in_delta_bind or(bind_ts is not None and msg_ts is not None and(msg_ts>=bind_ts))
       if skip_watermark_only or abs_start<disabled_skip_until or foreign_tainted or scan_incomplete or(not msg_post_bind)or(not bg_launch_ok):
-        if scan_incomplete and(not skip_watermark_only)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and msg_post_bind and bg_launch_ok:
-          probe_bg_v=classify_test_command(command=cmd_meta,output=output,exit_code=exit_code,slot='',home=None,apply_ledger=False)
-          if probe_bg_v.get('emit')in('test_passed','test_failed')or probe_bg_v.get('kind')is not None:
-            agy_scan_incomplete_dropped+=1
+        if scan_incomplete and(not skip_watermark_only)and(abs_start>=disabled_skip_until)and(not foreign_tainted)and msg_post_bind and bg_launch_ok and _probe_is_test_or_withheld(cmd_meta,output,exit_code):
+          agy_scan_incomplete_dropped+=1
         continue
       if bind_ts is not None and isinstance(bg_launch_ts,(int,float))and(not isinstance(bg_launch_ts,bool))and(float(bg_launch_ts)>=bind_ts):
         ever_active_under_target=True
@@ -6766,26 +6708,24 @@ def _run_inner(payload_text:str,*,agent_uuid:str,client_session_id:str,slot:str,
         _prune_stale_cursor_files(w_path.parent,deadline=min(deadline,time.monotonic()+0.05))
     except(TimeoutError,OSError):
       pass
+  def _skip_wm(code:str)->str:
+    _record_skip_watermark_if_bound()
+    return code
   mode=_outcome_mode()
   if mode=='off':
-    _record_skip_watermark_if_bound()
-    return 'skip_disabled'
+    return _skip_wm('skip_disabled')
   if not agent_uuid or not client_session_id or(not slot):
     return 'skip_unbound'
   (_verified_uds,uds_st)=_resolve_verified_outcome_unix_socket()
   if uds_st=='untrusted':
-    _record_skip_watermark_if_bound()
-    return 'skip_untrusted_outcome_socket'
+    return _skip_wm('skip_untrusted_outcome_socket')
   if uds_st=='unset' and(not _server_is_loopback(server_url))and(not _explicit_opt_in(os.environ.get('UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN'))):
-    _record_skip_watermark_if_bound()
-    return 'skip_untrusted_remote_server'
+    return _skip_wm('skip_untrusted_remote_server')
   (operator_token,token_kind)=resolve_operator_token_with_source(resolved_home)
   if not operator_token:
-    _record_skip_watermark_if_bound()
-    return 'skip_no_operator_token'
+    return _skip_wm('skip_no_operator_token')
   if mode=='auto' and token_kind!='outcome' and uds_st!='ok':
-    _record_skip_watermark_if_bound()
-    return 'skip_disabled'
+    return _skip_wm('skip_disabled')
   try:
     payload=json.loads(payload_text)if payload_text.strip()else{}
   except json.JSONDecodeError:

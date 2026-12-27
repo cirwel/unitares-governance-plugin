@@ -732,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory the host session resumes from (the vendor's project "
              "directory). Declared with --host-harness.",
     )
-    parser.add_argument('--raw-host-session-id',default='',help='Unsanitized raw vendor session ID for local slot-collision isolation.')
+    parser.add_argument('--raw-host-session-id',default=None,help='Unsanitized raw vendor session ID for local slot-collision isolation.')
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
 
@@ -763,7 +763,7 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap=args.bootstrap,
         host_harness=(args.host_harness or "").strip() or None,
         host_session_id=(args.host_session_id or "").strip() or None,
-        raw_host_session_id=(args.raw_host_session_id or "").strip() or None,
+        raw_host_session_id=args.raw_host_session_id.strip() if args.raw_host_session_id is not None else None,
         host_session_dir=_optional_dir(args.host_session_dir),
     )
     print(json.dumps(result))

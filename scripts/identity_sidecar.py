@@ -931,21 +931,28 @@ class IdentitySidecar:
         """
         if not isinstance(parsed, dict):
             return "no_identity"
-        canonical = parsed.get("raw_governance")
-        if not isinstance(canonical, dict):
-            canonical = {}
-        if parsed.get("success") is False or canonical.get("success") is False:
-            return "refused_failed_response"
-        if parsed.get("bound") is False or canonical.get("bound") is False:
-            # bind_session resolved the agent but declined the bind.
-            return "refused_failed_response"
-        for src_d,id_k in((parsed,'uuid'),(parsed,'agent_uuid'),(canonical,'uuid'),(canonical,'agent_uuid'),(parsed,'client_session_id'),(canonical,'client_session_id')):
-            if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):
-                return 'refused_malformed_identity'
-        u_cands=[v.strip()for v in(parsed.get('uuid'),parsed.get('agent_uuid'),canonical.get('uuid'),canonical.get('agent_uuid'))if isinstance(v,str)and v.strip()]
+        raw_gov=parsed.get('raw_governance')
+        if raw_gov is not None and(not isinstance(raw_gov,dict)):
+            return 'refused_malformed_identity'
+        canonical=raw_gov if isinstance(raw_gov,dict)else{}
+        p_bi=parsed.get('bound_identity')
+        c_bi=canonical.get('bound_identity')
+        if(p_bi is not None and(not isinstance(p_bi,dict)))or(c_bi is not None and(not isinstance(c_bi,dict))):
+            return 'refused_malformed_identity'
+        p_bi_d=p_bi if isinstance(p_bi,dict)else{}
+        c_bi_d=c_bi if isinstance(c_bi,dict)else{}
+        for resp_d in(parsed,canonical):
+            if resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or(resp_d.get('error')not in(None,False,''))or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','rejected'}):
+                return 'refused_failed_response'
+        id_layers=(parsed,canonical,p_bi_d,c_bi_d)
+        for src_d in id_layers:
+            for id_k in('uuid','agent_uuid','client_session_id'):
+                if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):
+                    return 'refused_malformed_identity'
+        u_cands=[v.strip()for d_l in id_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
         if len(set(u_cands))>1:
             return 'refused_malformed_identity'
-        c_cands=[v.strip()for v in(parsed.get('client_session_id'),canonical.get('client_session_id'))if isinstance(v,str)and v.strip()]
+        c_cands=[v.strip()for d_l in id_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         if len(set(c_cands))>1:
             return 'refused_malformed_identity'
         uuid=u_cands[0]if u_cands else ''

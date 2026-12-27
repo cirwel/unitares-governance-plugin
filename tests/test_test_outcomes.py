@@ -3923,6 +3923,10 @@ def test_identity_sidecar_refuses_ambiguous_legacy_unstamped_slot_cache(tmp_path
   assert sc1.read_session('myslot86')[UID]==UUID
   assert HSID not in rjs(slp('myslot86'))
   assert sc1.read_session('bad85')=={}
+  assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:{OK:True,BND:True,AUID:UUID,CSD:'c-new',BID:{UID:UID2,CSD:'c-other'}}})=='refused_malformed_identity'
+  assert sc1.read_session('myslot86')[CSD]==CSID
+  assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:{OK:True,BND:True,BID:{AUID:UUID,CSD:'c-rot87'}}})=='updated'
+  assert sc1.read_session('myslot86')[CSD]=='c-rot87'
   sc2=id_sc.IdentitySidecar(workspace=tmp_path,server_url=HT12,agent_name='sc86',model_type=CDX,default_slot=TE2,capability_token='tk86')
   ptch(oh,AUSA,lambda*_a,**_k:io_mod.BytesIO(jst({RES:mrsp({OK:True,UID:UID3,CSD:'c-3',NEW:True})}).encode()))
   srv=id_sc.ThreadingHTTPServer((C_13,0),id_sc.make_handler(sc2));thr=threading_v.Thread(target=srv.serve_forever,daemon=True);thr.start()
@@ -3995,6 +3999,14 @@ def test_readonly_subagent_snapshot_preserves_driver_across_idle_transition(tmp_
   assert rslt(sl)[UID]==UUID
   assert rslt(sl)[CSD]==CSID
   assert sprf(sdjs(sl),CSD2)==UID2
+  sl_exp=mslt('ro87');bslt(sl_exp,ts,extra={HSID:sl_exp})
+  ev_exp=hkev(sl_exp,'kexp87',CXSS,mint(UUID,REXP),mrsp(nid(UID3,'agent-exp87')))
+  assert rhk(HPRE,ev_exp,tmp_path,env).returncode==0
+  utime(slp(sl_exp),(old_t,old_t))
+  assert rhk(HPID,ev_exp,tmp_path,env).returncode==0
+  assert rslt(sl_exp)[UID]==UUID
+  assert rslt(sl_exp)[CSD]==CSID
+  assert sprf(sdjs(sl_exp),'agent-exp87')==UID3
 
 def test_conflicting_vendor_session_ids_skip_eager_session_start_and_refuse_hook_onboard(tmp_path,monkeypatch):
   cenv(tmp_path,monkeypatch)
@@ -4006,6 +4018,9 @@ def test_conflicting_vendor_session_ids_skip_eager_session_start_and_refuse_hook
   out=onbc(tmp_path,'s-conf-86','ag-conf',CDX,CDX,HT13,lambda*_a:{RES:nid2()},host_session_id='',raw_host_session_id='')
   assert out[STAT]=='invalid_host_session_id'
   assert not slp('s-conf-86').exists()
+  cli_r=subprocess.run([PYEX,str(ROOT/SCRI/'onboard_helper.py'),'--server-url',HT13,'--name','ag-conf',FWS,str(tmp_path),FSL,'over256-slot','--host-harness',CDX,'--raw-host-session-id',''],env=env,capture_output=True,text=True,timeout=10,check=True)
+  assert jld(cli_r.stdout)[STAT]=='invalid_host_session_id'
+  assert not slp('over256-slot').exists()
 
 def test_codex_hashed_fallback_slots_emit_outcomes_and_record_disabled_watermarks(tmp_path,monkeypatch):
   cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(45,30,15)
@@ -4032,3 +4047,10 @@ def test_pytest_rootdir_flag_with_cwd_relative_failure_withholds_tdd_red_step(tm
   assert rcdx(cxej(sl,tr),sl,None,oks)==HELD
   wjl(tr,ccmd('krd3','pytest --rootdir=tests tests/test_rd86.py -q',sl,t2,'urd86',COMP,0,OK1))
   assert otcs(pcdx(tr,sl))==[PASS]
+  patch_sh='apply_patch <<PATCH\n*** Begin Patch\n*** Add File: tests/test_argv87.py\n+def test_x(): assert False\n*** End Patch\nPATCH\n'
+  assert to._extract_shell_written_test_tokens(patch_sh,WS)==[to._edited_test_token('tests/test_argv87.py',WS)]
+  sl_av=mslt('av87');tr_av=bcdx(sl_av,'av87.jsonl',ts,extra={HSID:sl_av})
+  wjl(tr_av,cmta(sl_av,WS),ctrn('uav87',t1),ccmd('kav1',patch_sh,sl_av,t1,'uav87',COMP,0,''),ccmd('kav2',['pytest','--rootdir=tests','tests','-v'],sl_av,t1,'uav87',FAI2,1,'FAILED test_argv87.py::test_x - assert False\n'+FL1))
+  assert rcdx(cxej(sl_av,tr_av),sl_av,None,oks)==HELD
+  wjl(tr_av,ccmd('kav3',['pytest','--rootdir=tests','tests','-v'],sl_av,t2,'uav87',COMP,0,OK1))
+  assert otcs(pcdx(tr_av,sl_av))==[PASS]
