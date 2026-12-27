@@ -30,6 +30,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+try:import fcntl as _fc_sl
+except ImportError:_fc_sl=None
+try:import msvcrt as _ms_sl
+except ImportError:_ms_sl=None
 K_INACTI='__inactive__';K_OWNUUI='owner_uuid';K_CORES='co_resident';K_UNAVAI='unavailable';K_BID='bound_identity';K_CONVID='conversationId';K_CSID='client_session_id';K_HSID='host_session_id';K_SCT='structuredContent';K_SVER='schema_version'
 import re
 import stat
@@ -458,14 +462,28 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
  return''if data.get('prior_process')is True else u_str
 def _subagent_lock_path(path):shard=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];return path.parent/f'.shard-{shard}.lock'
 def _acquire_subagent_lock(lock_path,timeout_s=0.5):
- if os.name=='nt':return-1
- import fcntl;flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0);end_t=time.monotonic()+max(0.02,timeout_s)
+ if _fc_sl is None and _ms_sl is None:return-1
+ flags=os.O_CREAT|os.O_RDWR|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0);end_t=time.monotonic()+max(0.02,timeout_s)
+ if _fc_sl is None:
+  fd=os.open(str(lock_path),flags,384)
+  try:
+   if os.fstat(fd).st_size==0:os.write(fd,b'\0')
+   while True:
+    os.lseek(fd,0,os.SEEK_SET)
+    try:_ms_sl.locking(fd,_ms_sl.LK_NBLCK,1);return fd
+    except OSError:
+     if time.monotonic()>=end_t:os.close(fd);return None
+     time.sleep(0.005)
+  except BaseException:
+   try:os.close(fd)
+   except OSError:pass
+   raise
  while True:
   fd=os.open(str(lock_path),flags,384)
   try:
    while True:
     try:
-     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+     _fc_sl.flock(fd,_fc_sl.LOCK_EX|_fc_sl.LOCK_NB);break
     except BlockingIOError:
      if time.monotonic()>=end_t:os.close(fd);return None
      time.sleep(0.005)
@@ -473,7 +491,7 @@ def _acquire_subagent_lock(lock_path,timeout_s=0.5):
     if os.fstat(fd).st_ino==os.lstat(str(lock_path)).st_ino:return fd
    except FileNotFoundError:pass
    try:
-    fcntl.flock(fd,fcntl.LOCK_UN)
+    _fc_sl.flock(fd,_fc_sl.LOCK_UN)
    except OSError:pass
    os.close(fd)
    if time.monotonic()>=end_t:return None
@@ -485,7 +503,8 @@ def _acquire_subagent_lock(lock_path,timeout_s=0.5):
 def _release_subagent_lock(lock_fd):
  if lock_fd is None or lock_fd<0:return
  try:
-  import fcntl;fcntl.flock(lock_fd,fcntl.LOCK_UN)
+  if _fc_sl is not None:_fc_sl.flock(lock_fd,_fc_sl.LOCK_UN)
+  elif _ms_sl is not None:os.lseek(lock_fd,0,os.SEEK_SET);_ms_sl.locking(lock_fd,_ms_sl.LK_UNLCK,1)
  except Exception:pass
  try:
   os.close(lock_fd)

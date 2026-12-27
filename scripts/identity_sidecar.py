@@ -1007,7 +1007,7 @@ class IdentitySidecar:
          b1d,b2d=(b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{});flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));cand_full_c.extend((cd,cn_c,b1d,b2d));layers_c.extend((cd,cn_c,b1d,b2d));cand_groups.append(((cd,cn_c),(cd,cn_c,b1d,b2d)))
         for resp_d in flat_c:
          surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
-         if'Err'in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or'').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or'').strip())or(str(resp_d.get(K_IDSTAT)or'').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or'').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):return K_RFAIL
+         if'Err'in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or bool(resp_d.get('unbound_reason'))or bool(str(surf_d.get('resume_rejected_reason')or'').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or'').strip())or(str(resp_d.get(K_IDSTAT)or'').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or'').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'})or str(resp_d.get('status')or'').strip().lower().endswith('unbound')or(isinstance(resp_d.get('state_summary'),dict)and str(resp_d['state_summary'].get('status')or'').strip().lower().endswith('unbound')):return K_RFAIL
         for src_d in layers_c:
          for id_k in('uuid',K_AUUID,K_CSID):
           if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):return K_RMALF
@@ -1064,7 +1064,11 @@ class IdentitySidecar:
               if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))):decision=K_RFAIL;return None
             prev_csid=str(existing.get(K_CSID)or'').strip()
             if weak_assur and(not creates_new):
-             if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):decision='refused_weak_assurance';return None
+             _sc_idle=False
+             try:
+              from binding_activity import is_idle as _ba_idle_sc;_sc_idle=bool(bound_uuid and prev_csid and _ba_idle_sc(self._home_cache_path(slot),slot,bound_uuid,prev_csid))
+             except Exception:_sc_idle=False
+             if _sc_idle or not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):decision='refused_weak_assurance';return None
             eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else'')
             if not eff_sid and(not prev_csid or creates_new):
                 # A bind_session reply names the agent but not the session;

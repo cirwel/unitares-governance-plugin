@@ -481,15 +481,15 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
-UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','search_shared_memory','search_knowledge_graph','check_working_state','get_governance_metrics','get_dialectic_session','list_dialectic_sessions','list_agents','detect_stuck_agents','dashboard','get_workspace_health','get_telemetry_metrics','get_server_info'})
-_UNBOUND_READ_ACTIONS={'knowledge':{'search','get','list','details','stats','audit','notices'},'dialectic':{'get','list'},'agent':{'get','list','detect_stuck'},'observe':{'agent','compare','similar','anomalies','aggregate'},'calibration':{'check','get','status'}}
+UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','get_server_info','get_connection_status','skills','list_inference_hosts','describe_inference_host','search_shared_memory','search_knowledge_graph','check_working_state','get_governance_metrics','detect_stuck_agents'});_UNBOUND_READ_ACTIONS={'knowledge':{'search','get','list','details','stats'},'dialectic':{'get','list'},'agent':{'get','list'},'observe':{'agent','compare','similar','anomalies','aggregate'},'calibration':{'check'},'admin':{'server_info','connections'}};_UNBOUND_DEFAULT_ACTION={'dialectic':'list','calibration':'check','config':'get'}
 def _is_unbound_safe_read(target,args):
  if target in UNBOUND_READ_SUFFIXES:return True
- fl=_flatten_proof_input(args)if isinstance(args,dict)else None;m=fl if isinstance(fl,dict)else(args if isinstance(args,dict)else{});act=m.get('action');act_s=act.strip().casefold()if isinstance(act,str)else''
- if target=='config':return(not act_s or act_s=='get')and not m.get('thresholds')and m.get('auto_persist')is None
- if target=='observe'and not act_s:return True
+ fl=_flatten_proof_input(args)if isinstance(args,dict)else None;m=fl if isinstance(fl,dict)else(args if isinstance(args,dict)else{});act=m.get('action');act_s=act.strip().casefold()if isinstance(act,str)and act.strip()else _UNBOUND_DEFAULT_ACTION.get(target,'')
+ if target=='config':return act_s=='get'and not m.get('thresholds')and m.get('auto_persist')is None
  return target in _UNBOUND_READ_ACTIONS and act_s in _UNBOUND_READ_ACTIONS[target]
-def _idle_proofless_deny_msg(target,uuid):return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
+def _idle_proofless_deny_msg(target,uuid):
+ if _env_anchor():return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; resume this orchestrated thread\'s anchor first with bare start_session() (never force_new=true on an anchored thread), or pass client_session_id explicitly.'
+ return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
 def _idle_unmarked_slot_uuid(raw):
  try:
   from _session_lookup import _extract_slot,load_authoritative_session_for_hook,load_usable_session_for_hook,resolve_proof_session_file;from binding_activity import is_idle;auth=load_authoritative_session_for_hook(Path.cwd(),raw)or{};au,ac=str(auth.get('uuid')or'').strip(),str(auth.get(K_CSID)or'').strip()
@@ -501,8 +501,7 @@ def _idle_unmarked_slot_uuid(raw):
 def _has_caller_identity_proof(target,args):
  fl=_flatten_proof_input(args)if isinstance(args,dict)else None
  if not isinstance(fl,dict):return False
- pfs=(K_CSID,'continuity_token','agent_uuid')if(target in _AGENT_ID_FILTER_OR_TARGET_TOOLS or(target=='knowledge'and str(fl.get('action')or'').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS))else PROOF_FIELDS
- return any((fl.get(f)is not None and(not(isinstance(fl.get(f),str)and not fl.get(f).strip()))for f in pfs))
+ pfs=(K_CSID,'continuity_token','agent_uuid')if(target in _AGENT_ID_FILTER_OR_TARGET_TOOLS or(target=='knowledge'and str(fl.get('action')or'').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS))else PROOF_FIELDS;return any((fl.get(f)is not None and(not(isinstance(fl.get(f),str)and not fl.get(f).strip()))for f in pfs))
 def _identity_call_mints_without_proof(tool_input):
  eff=_flatten_proof_input(tool_input)
  if eff is None:return True
@@ -564,7 +563,8 @@ def _proofless_identity_reason(
     if not uuid or not csid:
         return ""
     if binding is None and _idle_unmarked_slot_uuid(raw):
-        return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id="{csid}", resume=true), or start a new governed session with start_session(force_new=true).'
+     if _env_anchor():return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume this orchestrated thread\'s anchor with bare start_session() (never force_new=true on an anchored thread), or inspect with identity(client_session_id="{csid}", resume=true).'
+     return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id="{csid}", resume=true), or start a new governed session with start_session(force_new=true).'
     return (
         f"This process is already bound to governance as agent_uuid {uuid}. "
         "Bare identity() has no read-only meaning: the server treats it as "

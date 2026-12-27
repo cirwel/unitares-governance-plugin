@@ -339,6 +339,7 @@ def cmd_set(args: argparse.Namespace) -> int:
     result_code = 0
     expected_generation: int | None = None
     expected_authority_generation: int | None = None
+    expected_peek_seq:int|None=None
     snapshot_path: Path | None = None
     snapshot_id = str(getattr(args, "snapshot_id", "") or "").strip()
     if snapshot_id:
@@ -366,6 +367,8 @@ def cmd_set(args: argparse.Namespace) -> int:
             return 3
         expected_generation = snapshot["generation"]
         expected_authority_generation = snapshot.get("authority_generation")
+        raw_pseq=snapshot.get("peek_seq")
+        if isinstance(raw_pseq,int)and(not isinstance(raw_pseq,bool))and raw_pseq>0:expected_peek_seq=raw_pseq
 
     was_unbound_slot=False
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
@@ -460,6 +463,7 @@ def cmd_set(args: argparse.Namespace) -> int:
             home_path=home_path,
             expected_generation=expected_generation,
             expected_authority_generation=expected_authority_generation,
+            peek_seq=expected_peek_seq,
             on_mirror_error=mirror_error,
         )
     finally:
@@ -768,13 +772,12 @@ def _discard_session_snapshot_file(
     *,
     event_id: str,
     generation: int | None = None,
-    slot: str | None = None,
+    slot:str|None=None,
 ) -> bool:
     snapshot = _read_json(path)
     if snapshot.get("event_id") != event_id:
         return False
-    if slot and _slot_suffix(str(snapshot.get("slot") or "")) != _slot_suffix(slot):
-        return False
+    if slot and _slot_suffix(str(snapshot.get("slot")or""))!=_slot_suffix(slot):return False
     if generation is not None and snapshot.get("generation") != generation:
         return False
     path.unlink(missing_ok=True)
@@ -803,7 +806,9 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
-    if getattr(args,'read_only',False)or getattr(args,'peek',False):current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
+    peek_seq:int|None=None
+    if getattr(args,'read_only',False):current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
+    elif getattr(args,'peek',False):current,generation,authority_generation,clear_gen,mirror_clear_gen,peek_seq=peek_session_cache_snapshot(path,home_path=home_path,reserve_peek=True)
     else:current,generation,authority_generation,clear_gen,mirror_clear_gen=reserve_session_cache_snapshot(path,home_path=home_path,include_clear_counters=True)
     owner_uuid=(
         str(current.get("uuid")or"").strip()
@@ -823,6 +828,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "owner_uuid":owner_uuid,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    if peek_seq is not None:snapshot["peek_seq"]=peek_seq
     _write_json(_session_snapshot_path(workspace, args.event_id), snapshot)
     if args.echo:
         print(json.dumps(snapshot))
@@ -835,7 +841,7 @@ def cmd_discard_session_snapshot(args: argparse.Namespace) -> int:
     _discard_session_snapshot_file(
         _session_snapshot_path(workspace, args.event_id),
         event_id=args.event_id,
-        slot=getattr(args, "slot", None) or None,
+        slot=getattr(args,"slot",None)or None,
     )
     return 0
 
@@ -1151,7 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Discard one identity-call generation snapshot",
     )
     p_discard_session_snapshot.add_argument("--workspace")
-    p_discard_session_snapshot.add_argument("--slot", default="")
+    p_discard_session_snapshot.add_argument("--slot",default="")
     p_discard_session_snapshot.add_argument("--event-id", required=True)
     p_discard_session_snapshot.set_defaults(func=cmd_discard_session_snapshot)
 

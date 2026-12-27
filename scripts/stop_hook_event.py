@@ -1712,7 +1712,10 @@ def _onboard_json_is_refused(resp,canonical,*,check_error_fields=True):
  if resp.get(K_OUTERF)is True or canonical.get(K_OUTERF)is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get(K_RSMFLD)is True)or(canonical.get(K_RSMFLD)is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get(K_UNBRSN),Mapping)or isinstance(canonical.get(K_UNBRSN),Mapping)or(_strict_str_id(resp.get(K_IDSTAT)).lower()=='unbound')or(_strict_str_id(canonical.get(K_IDSTAT)).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or'').strip())):return True
  refused_statuses={K_RBREFR,'duplicate_mint_refused','refused','error','failed','rejected'}
  for raw_st in(resp.get('status'),canonical.get('status')):
-  if str(raw_st or'').strip().lower()in refused_statuses:return True
+  s_low=str(raw_st or'').strip().lower()
+  if s_low in refused_statuses or s_low.endswith('unbound'):return True
+ for sum_d in(resp.get(K_STASUM),canonical.get(K_STASUM)):
+  if isinstance(sum_d,Mapping)and str(sum_d.get('status')or'').strip().lower().endswith('unbound'):return True
  return False
 def _dict_carries_positive_onboard_signal(resp,canonical,*,allow_bound_identity=False):
  success=resp.get('success')

@@ -3,6 +3,9 @@
 try:
  import fcntl
 except ImportError:fcntl=None
+try:
+ import msvcrt
+except ImportError:msvcrt=None
 sys.path.insert(0,str(Path(__file__).resolve().parent));from _http_auth import InsecureBearerTransportError,_http_origin,_is_loopback_host,authorization_safe_urlopen,governance_json_headers,read_limited_response;from _session_cache_io import home_session_mirror_is_valid,read_cache_generation_unlocked;from _session_lookup import _slot_filename,load_subagent_proof_csid_map;from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id;from activity_observer import _lock_timeout_s,_read_state;from edit_hook_event import _AGY_EDIT_TOOLS;from governance_call_inject import CODEX_REWRITE_SUFFIXES,PROOF_FIELDS;from governance_tool_name import CODEX_GOVERNANCE_SERVER_ALIASES;from stop_hook_event import _AGY_GOVERNANCE_SERVERS,_AGY_ONBOARD_TOOLS,_AGY_TRANSCRIPT_TAIL_BYTES,_UUID_RE,_agy_current_turn_slice_detailed,_agy_driver_onboard_call_meta,_agy_extract_planner_gov_tool_suffix,_agy_governance_call_sent_csid,_agy_transcript_candidates,_agy_turn_fp_from_boundary,_coerce_bool_arg,_dir_is_safe_owned,_extract_agy_generic_dead_binding_objs,_extract_dead_binding_transport_objs,_extract_onboard_response_from_generic_detailed,_extract_top_level_json_dicts,_filter_dead_binding_candidate_objs,_has_conflicting_agy_slot_ids,_is_agy_stop_hook_block,_is_proven_identity_csid_canonicalization,_match_agy_pretool_injected_csid,_onboard_json_is_refused,_open_regular_transcript_fd,_parse_onboard_json_lines,_parse_onboard_json_lines_detailed,_read_agy_full_spilled_text,_extract_agy_step_timestamp_iso,_unwrap_agy_arg_string,_unwrap_agy_system_message_strict,_unwrap_json_text_blocks,load_agy_pretool_injections;from tool_outcomes import READ_BOUND_BYTES,_read_range,_slot_hash;SCHEMA_VERSION=20;K_CSID='client_session_id';K_FOLDED_MKR='last_folded_disabled_marker_id';K_DIS_INC='disabled_scan_incomplete';K_DIS_SKIP='disabled_skip_until_offset';K_DIS_EOF='disabled_pending_eof';K_DIS_SHA='disabled_tail_sha256';K_DIS_FSIZE='disabled_file_size';K_CUR_SHA='cursor_prefix_sha256';K_BLK_SHAS='cursor_block_shas';K_EXC_TURNS='excluded_turn_ids';K_DIS_TURNS='disabled_turn_ids';K_TAINT_IDS='tainted_call_ids';K_INFLIGHT='active_in_flight_ids';K_KNOWN_TURNS='known_turn_ids';K_RETRIES='post_retry_counts';K_FOREIGN_TNT='foreign_tainted';K_SYS_MSG='SYSTEM_MESSAGE';K_CORRUPT='__corrupt_jsonl__';KEY_COLD_GAP='cold_gap_scan';KEY_PREFIX_DIRTY='prefix_verify_dirty_before';KEY_LOGGED_FAILS='logged_post_failures';K_OVF='__UNITARES_OUTPUT_PREFIX_OVERFLOW__';K_CMDOUT='\n\nCommand output:\n';K_LEGRES='legacy_identity_resume';K_PCGOV='pending_codex_gov_calls';K_BSESS='bind_session';K_PCID='pending_codex_id_calls';K_TCACHE='test-cache.sh';K_ROLOOK='readonly_lookup';K_FSFILT='file_subset_filtered';K_SRVPRV='_server_proven_identity';K_TS='timestamp';K_AGCGAP='agy_cold_gap_scan';K_SUPP='suppress_reason';K_CATMS='completed_at_ms';K_DEFCK='deferred_call_keys';K_AUUID='agent_uuid';K_PTASKS='pending_tasks';K_UTMO='uncertain_timeout';K_PYHDOC='pytest_only_in_heredoc';K_DISTS='disabled_skip_until_ts';K_AWAITD='awaiting_in_delta_bind';K_CMDEX='CommandExecution';K_NONEX='non_executing_flag';K_SATMS='started_at_ms';K_HASTST='has_test_cmd';K_CSTART='cursor_start';K_REQCS='requested_csid';K_THRID='thread_id';K_SCKEYS='_scope_keys';K_AMBSH='ambiguous_shell';K_SVER='schema_version';K_SCT='structuredContent';K_RGOV='raw_governance';K_BID='bound_identity';K_PMINT='_positive_mint';K_NBIND='_non_binding';K_AGCBND='agy_cold_saw_boundary';K_PVNXT='prefix_verify_next_block';K_PVHEAD='prefix_verify_head_sha';K_PVMTM='prefix_verify_mtime_ns';K_PVCTM='prefix_verify_ctime_ns';K_PVFSZ='prefix_verify_fsize';K_UULOOK='uuid_only_lookup';K_DIRTYS='dirty_test_shas';K_SEENBU='seen_bound_uuid';K_LTBTS='last_target_bind_ts';K_SCANINC='scan_incomplete'
 def _is_plain_int(val):return isinstance(val,int)and(not isinstance(val,bool))
 def _is_plain_number(val):return isinstance(val,(int,float))and(not isinstance(val,bool))
@@ -2370,7 +2373,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    if not item_tid or(item_tid in excluded_set and(not is_disabled_turn_item)):processed_end=max(processed_end,entry_end);continue
    if known_turn_ids and item_tid not in known_turn_ids and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
   elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
-  if isinstance(item,dict)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(item.get(K_STAT)not in('failed','declined')):
+  if isinstance(item,dict)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(isinstance(item.get(K_STAT),str)and item[K_STAT].strip().lower()in(K_COMP,'applied','succeeded','ok','done')):
    fc_ts=_parse_entry_timestamp(p.get(K_SATMS)or p.get(K_CATMS)or entry.get(K_TS));fc_cut_ok=not any((c_ts is not None and fc_ts is not None and fc_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts));fc_cwd,_=_normalize_host_cwd(item.get('cwd')or p.get('cwd')or raw_meta_cwd);fc_paths=[]
    if fc_cut_ok and isinstance(item.get('path'),str):fc_paths.append(item['path'])
    raw_chgs=item.get('changes')if fc_cut_ok else None
@@ -3354,38 +3357,49 @@ def _probe_disabled_transcript_fingerprint(payload,*,slot,host,home,deadline=Non
   except OSError:pass
 @contextmanager
 def _flock_exclusive_file(lock_file,*,timeout_s,err_msg):
- if fcntl is None:yield;return
- lock_file.parent.mkdir(parents=True,exist_ok=True);flags=os.O_RDWR|os.O_CREAT|getattr(os,K_ONO,0);end_t=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s));fd=os.open(str(lock_file),flags,0o600);locked=False
+ if fcntl is None and msvcrt is None:yield;return
+ lock_file.parent.mkdir(parents=True,exist_ok=True);flags=os.O_RDWR|os.O_CREAT|getattr(os,'O_BINARY',0)|getattr(os,K_ONO,0);end_t=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s));fd=os.open(str(lock_file),flags,0o600);locked=False;used_ms=fcntl is None
  try:
-  while True:
-   try:
-    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  if used_ms:
+   if os.fstat(fd).st_size==0:os.write(fd,b'\0')
+   while True:
+    os.lseek(fd,0,os.SEEK_SET)
     try:
-     same_ino=os.fstat(fd).st_ino==os.lstat(str(lock_file)).st_ino
-    except FileNotFoundError:same_ino=False
-    if not same_ino:
-     try:
-      fcntl.flock(fd,fcntl.LOCK_UN)
-     except OSError:pass
-     os.close(fd)
-     if time.monotonic()>=end_t:fd=-1;raise TimeoutError(err_msg)
-     fd=os.open(str(lock_file),flags,0o600);continue
-    locked=True
+     msvcrt.locking(fd,msvcrt.LK_NBLCK,1);locked=True;break
+    except OSError:
+     if time.monotonic()>=end_t:raise TimeoutError(err_msg)
+     time.sleep(0.002)
+  else:
+   while True:
     try:
-     os.utime(fd,None)
-    except Exception:
+     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
      try:
-      os.utime(str(lock_file),None)
-     except OSError:pass
-    break
-   except BlockingIOError:
-    if time.monotonic()>=end_t:raise TimeoutError(err_msg)
-    time.sleep(0.002)
+      same_ino=os.fstat(fd).st_ino==os.lstat(str(lock_file)).st_ino
+     except FileNotFoundError:same_ino=False
+     if not same_ino:
+      try:
+       fcntl.flock(fd,fcntl.LOCK_UN)
+      except OSError:pass
+      os.close(fd)
+      if time.monotonic()>=end_t:fd=-1;raise TimeoutError(err_msg)
+      fd=os.open(str(lock_file),flags,0o600);continue
+     locked=True
+     try:
+      os.utime(fd,None)
+     except Exception:
+      try:
+       os.utime(str(lock_file),None)
+      except OSError:pass
+     break
+    except BlockingIOError:
+     if time.monotonic()>=end_t:raise TimeoutError(err_msg)
+     time.sleep(0.002)
   yield
  finally:
   if locked and fd>=0:
    try:
-    fcntl.flock(fd,fcntl.LOCK_UN)
+    if used_ms:os.lseek(fd,0,os.SEEK_SET);msvcrt.locking(fd,msvcrt.LK_UNLCK,1)
+    else:fcntl.flock(fd,fcntl.LOCK_UN)
    except OSError:pass
   if fd>=0:
    try:
