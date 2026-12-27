@@ -318,6 +318,8 @@ def test_a_subagent_cannot_release_everything_its_driver_claimed(project, monkey
     assert "permissionDecision" not in _release(gateway, all="false", paths=[str(project / "client.py")])
     wrapped = _release(gateway, action=None, kwargs={"action": "release", "all": True})
     assert wrapped["permissionDecision"] == "deny"
+    layered = _release(gateway, all=True, kwargs={"all": False, "kwargs": {"all": False}})
+    assert layered["permissionDecision"] == "deny"
     named = _release(gateway, paths=[str(project / "client.py")])
     assert "permissionDecision" not in named and named["updatedInput"]["client_session_id"] == "agent-1"
     driver = _release(gateway, agent_id=None, all=True)
@@ -495,3 +497,11 @@ def test_modules_in_the_workspace_are_not_loaded(server, project, tmp_path):
         env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(project), "UNITARES_SERVER_URL": server.url},
     )
     assert BO["uuid"] in done.stdout
+
+
+def test_a_subagents_other_gateway_calls_are_left_alone():
+    given = {"tool_name": "knowledge", "arguments": {"action": "note", "summary": "about file_claim", "kwargs": {}}}
+    assert inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", given) is None
+    assert inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", {"tool_name": "file_claim"}) is None
+    as_text = {"tool_name": "file_claim", "arguments": '{"action": "release", "all": true}'}
+    assert "by name" in inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", as_text)

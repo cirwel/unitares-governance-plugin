@@ -352,21 +352,27 @@ def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str |
         return None
     if suffix not in GATEWAY_SUFFIXES and suffix != "file_claim":
         return None
-    try:
-        # Read the call as the server will, "kwargs" wrappers included.
-        from stale_binding import flatten_kwargs, unwrap_use_tool_arguments
-
-        arguments: Any = flatten_kwargs(tool_input, "tool_input")
-        if suffix in GATEWAY_SUFFIXES:
-            target, arguments = unwrap_use_tool_arguments(arguments)
-            if target != "file_claim":
-                return None
-    except Exception:
-        arguments = None
-    if not isinstance(arguments, dict):
-        if "file_claim" not in f"{suffix} {json.dumps(tool_input, default=str)}".casefold():
+    unreadable = "This file_claim call could not be read. Pass plain arguments, without kwargs."
+    arguments = tool_input
+    if suffix in GATEWAY_SUFFIXES:
+        if "file_claim" not in json.dumps(tool_input, default=str).casefold():
             return None
-        return "This file_claim call could not be read. Pass plain arguments."
+        if "kwargs" in tool_input:
+            return unreadable
+        target = tool_input.get("tool_name")
+        if isinstance(target, str) and "file_claim" not in target.casefold():
+            return None
+        arguments = tool_input.get("arguments")
+        if arguments is None:
+            return None  # a plain check
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                return unreadable
+    # The server unwraps kwargs by its own rules; two readings could disagree.
+    if not isinstance(arguments, dict) or "kwargs" in arguments:
+        return unreadable
     everything = arguments.get("all")
     if not everything or str(everything).strip().casefold() in ("false", "0", "no", "n", "off", "f"):
         return None
