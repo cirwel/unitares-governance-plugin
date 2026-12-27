@@ -99,7 +99,7 @@ exec 3< <(
   exec 2>/dev/null
   [[ -f "${CLAIM_NOTICE_HELPER}" ]] || exit 0
   [[ "${UNITARES_FILE_CLAIM_NOTICES:-on}" =~ ^(0|false|off|no)$ ]] && exit 0
-  printf '%s' "${HOOK_INPUT}" | python3 "${CLAIM_NOTICE_HELPER}" notice \
+  printf '%s' "${HOOK_INPUT}" | python3 -I "${CLAIM_NOTICE_HELPER}" notice \
     --workspace "${PWD}" --host "${HOOK_HOST}"
 )
 
@@ -112,7 +112,7 @@ _print_claim_notice() {
   output="$(cat <&3)"
   [[ -n "${output}" ]] || return 1
   printf '%s\n' "${output}" || return 1
-  printf '%s' "${HOOK_INPUT}" | python3 "${CLAIM_NOTICE_HELPER}" said --keys "${keys}" >/dev/null 2>&1
+  printf '%s' "${HOOK_INPUT}" | python3 -I "${CLAIM_NOTICE_HELPER}" said --keys "${keys}" >/dev/null 2>&1
   return 0
 }
 

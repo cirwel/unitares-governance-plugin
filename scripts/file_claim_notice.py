@@ -269,6 +269,8 @@ def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
             absolute = os.path.join(workspace, os.path.expanduser(path))
             # A claim made without the plugin keeps the spelling its agent used.
             names += [os.path.normpath(absolute), on_disk_path(absolute)]
+        if not names:
+            return []
         return read_claims(list(dict.fromkeys(names)), session_id(payload, host, workspace), budget)
 
     try:
@@ -324,8 +326,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "release":
             # Claims outlive the switch that silences notices, so release anyway.
             payload = sys.stdin.read()
-            if _agent_id(payload):
-                return 0  # the claims belong to the session, which goes on
+            if _agent_id(payload) or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1":
+                return 0  # the claims may be the driver's, which goes on
             try:
                 within(args.budget, lambda: release(payload, args.host, args.workspace, args.budget))
             finally:

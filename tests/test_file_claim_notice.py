@@ -462,6 +462,10 @@ def test_the_end_of_a_subagent_releases_nothing(server, monkeypatch, capsys):
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
         notice.main(["release", "--budget", "2"])
         assert len(server.calls) == calls
+    monkeypatch.setenv("UNITARES_ORCHESTRATED_SUBAGENT", "1")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"session_id": "s"}'))
+    notice.main(["release", "--budget", "2"])
+    assert len(server.calls) == 1
 
 
 @pytest.mark.parametrize("tool, given", [
@@ -475,3 +479,19 @@ def test_the_real_codex_hook_refuses_too(tmp_path, tool, given):
         env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "UNITARES_ORCHESTRATED_SUBAGENT": "1"},
     )
     assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_modules_in_the_workspace_are_not_loaded(server, project, tmp_path):
+    """Run the helper the way each hook does, with a hostile PYTHONPATH."""
+    hooks = [(ROOT / "hooks" / name).read_text() for name in ("pre-edit", "session-end", "session-start")]
+    calls = [line for text in hooks for line in text.splitlines() if "python3" in line and "CLAIM" in line]
+    assert len(calls) == 4 and all("python3 -I " in line for line in calls)
+    (project / "_http_auth.py").write_text("raise SystemExit('loaded from the workspace')\n")
+    server.claim(project / "client.py")
+    payload = {"session_id": "s", "tool_name": "Edit", "tool_use_id": "t", "tool_input": {"file_path": str(project / "client.py")}}
+    done = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "scripts/file_claim_notice.py"), "notice", "--workspace", str(project)],
+        input=json.dumps(payload), cwd=project, text=True, capture_output=True, timeout=20,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": str(project), "UNITARES_SERVER_URL": server.url},
+    )
+    assert BO["uuid"] in done.stdout

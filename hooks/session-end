@@ -44,7 +44,7 @@ fi
 # End the file claims this session made. Claims also expire by themselves.
 CLAIM_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
 if [[ -f "${CLAIM_HELPER}" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${CLAIM_HELPER}" release \
+  printf '%s' "${PAYLOAD}" | python3 -I "${CLAIM_HELPER}" release \
     --workspace "${PWD}" --budget 0.6 >/dev/null 2>&1 &
 fi
 
