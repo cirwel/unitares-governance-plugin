@@ -57,13 +57,14 @@ fi
 SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
 
 _discard_snapshots() {
-  local event_id="$1"
-  [[ -z "${event_id}" ]] && return 0
+  local event_id="$1" _rs
+  [[ -z "${event_id}" || "${event_id}" == *$'\n'* || "${event_id}" == *$'\r'* ]] && return 0
+  _rs="${UNITARES_HOOK_RAW_SLOT:-$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)}"
   python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
     --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
-    --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
+    --workspace "${PWD}" --slot "${_rs:-${SLOT}}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
 }
 
@@ -237,10 +238,10 @@ def _response_conflicts_slot(val,exp_uuid,exp_csid,depth=0):
    except Exception:return False
   return False
  if not isinstance(val,dict):return False
- bi=val.get("bound_identity")if isinstance(val.get("bound_identity"),dict)else{}
- for u_cand in(val.get("agent_uuid"),val.get("uuid"),bi.get("agent_uuid"),bi.get("uuid")):
+ bi=val.get("bound_identity")if isinstance(val.get("bound_identity"),dict)else{};surf=val.get("surface_context")if isinstance(val.get("surface_context"),dict)else{};ubr=val.get("unbound_reason")if isinstance(val.get("unbound_reason"),dict)else{}
+ for u_cand in(val.get("agent_uuid"),val.get("uuid"),bi.get("agent_uuid"),bi.get("uuid"),surf.get("agent_uuid"),surf.get("uuid"),ubr.get("agent_uuid"),ubr.get("uuid")):
   if isinstance(u_cand,str)and u_cand.strip()and u_cand.strip()!=exp_uuid:return True
- for c_cand in(val.get("client_session_id"),bi.get("client_session_id")):
+ for c_cand in(val.get("client_session_id"),val.get("session_key"),bi.get("client_session_id"),bi.get("session_key"),surf.get("client_session_id"),surf.get("session_key"),ubr.get("client_session_id"),ubr.get("session_key")):
   if isinstance(c_cand,str)and c_cand.strip()and c_cand.strip()!=exp_csid:return True
  for key in("structuredContent","result","content","text","raw_governance","Ok"):
   if key in val and _response_conflicts_slot(val[key],exp_uuid,exp_csid,depth+1):return True
@@ -291,10 +292,10 @@ def _response_positively_matches_slot(val,exp_uuid,exp_csid,depth=0):
       except Exception:return False
      return False
     if not isinstance(val,dict):return False
-    bi=val.get("bound_identity")if isinstance(val.get("bound_identity"),dict)else{}
-    for u_cand in(val.get("agent_uuid"),val.get("uuid"),bi.get("agent_uuid"),bi.get("uuid")):
+    bi=val.get("bound_identity")if isinstance(val.get("bound_identity"),dict)else{};surf=val.get("surface_context")if isinstance(val.get("surface_context"),dict)else{}
+    for u_cand in(val.get("agent_uuid"),val.get("uuid"),bi.get("agent_uuid"),bi.get("uuid"),surf.get("agent_uuid"),surf.get("uuid")):
      if isinstance(u_cand,str)and u_cand.strip()==exp_uuid:return True
-    for c_cand in(val.get("client_session_id"),bi.get("client_session_id")):
+    for c_cand in(val.get("client_session_id"),val.get("session_key"),bi.get("client_session_id"),bi.get("session_key"),surf.get("client_session_id"),surf.get("session_key")):
      if isinstance(c_cand,str)and c_cand.strip()==exp_csid:return True
     return any(
         key in val and _response_positively_matches_slot(val[key],exp_uuid,exp_csid,depth+1)
@@ -353,6 +354,8 @@ else:
  print(json.dumps({"uuid":session.get("uuid"),"client_session_id":session.get("client_session_id")}))
 PY
 )" "${PLUGIN_ROOT}/scripts" 2>/dev/null || echo "{}")
+[[ "${TOOL_USE_ID}" == *$'\n'* || "${TOOL_USE_ID}" == *$'\r'* ]] && TOOL_USE_ID=""
+export UNITARES_HOOK_RAW_SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)
 if [[ -z "${SESSION_PAYLOAD}" || "${SESSION_PAYLOAD}" == "{}" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0

@@ -76,8 +76,7 @@ def _write_proof_cache(
         "slot": slot if embedded_slot is None else embedded_slot,
         "schema_version": schema_version,
     }
-    if host_session_id is not None:
-        record['host_session_id']=host_session_id
+    if host_session_id is not None:record['host_session_id']=host_session_id
     cache_path.write_text(json.dumps(record), encoding="utf-8")
     cache_path.chmod(0o600)
     return cache_path
@@ -829,9 +828,7 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
         )
         assert _pending_path(home_dir, cid).is_file()
 
-    def _ss(cid:str)->subprocess.CompletedProcess[str]:
-        return subprocess.run([str(POST_STOP_HOOK),'--host','agy','--session-start'],input=json.dumps({'conversationId':cid,'workspacePaths':[str(ws)]}),env=_base_env(home_dir,ws),cwd=str(ws),capture_output=True,text=True,timeout=15)
-
+    _ss=lambda cid:subprocess.run([str(POST_STOP_HOOK),'--host','agy','--session-start'],input=json.dumps({'conversationId':cid,'workspacePaths':[str(ws)]}),env=_base_env(home_dir,ws),cwd=str(ws),capture_output=True,text=True,timeout=15)
     for cid in('team:1','team/1'):
         r_amb=_ss(cid)
         assert r_amb.returncode==0 and r_amb.stdout=='{}\n' and _pending_path(home_dir,cid).is_file()

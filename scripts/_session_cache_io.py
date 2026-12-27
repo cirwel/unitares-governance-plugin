@@ -858,7 +858,7 @@ def _advance_authority_unlocked(
 
 
 def home_session_mirror_is_valid(home_path: Path) -> bool:
-    """Reject stale mirrors invalidated by a failed write or explicit clear."""
+    """Reject stale mirrors invalidated by a failed write."""
     home_path = home_path.expanduser()
     authority_path = _normalized_final_path(cache_authority_path(home_path))
     home_path = _normalized_final_path(home_path)

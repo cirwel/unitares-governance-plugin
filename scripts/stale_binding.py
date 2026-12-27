@@ -1071,11 +1071,12 @@ def evict_if_stale(
                 if not isinstance(val, dict):
                     return None
                 surf = val.get("surface_context") if isinstance(val.get("surface_context"), dict) else {}
+                ubr = val.get("unbound_reason") if isinstance(val.get("unbound_reason"), dict) else {}
                 st_low = str(val.get("status") or "").strip().lower()
                 sm_low = str(val["state_summary"].get("status") or "").strip().lower() if isinstance(val.get("state_summary"), dict) else ""
                 bi = val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
-                resp_u = {u.strip() for u in (val.get("agent_uuid"), val.get("uuid"), bi.get("agent_uuid"), bi.get("uuid")) if isinstance(u, str) and u.strip()}
-                resp_c = {c.strip() for c in (val.get("client_session_id"), bi.get("client_session_id")) if isinstance(c, str) and c.strip()}
+                resp_u = {u.strip() for u in (val.get("agent_uuid"), val.get("uuid"), bi.get("agent_uuid"), bi.get("uuid"), surf.get("agent_uuid"), surf.get("uuid"), ubr.get("agent_uuid"), ubr.get("uuid")) if isinstance(u, str) and u.strip()}
+                resp_c = {c.strip() for c in (val.get("client_session_id"), val.get("session_key"), bi.get("client_session_id"), bi.get("session_key")) if isinstance(c, str) and c.strip()}
                 bad_flags = (
                     val.get("isError") is True or val.get("is_error") is True or "Err" in val
                     or val.get("success") is False or val.get("refused") is True or val.get("archived") is True
@@ -1087,6 +1088,7 @@ def evict_if_stale(
                     or str(val.get("identity_status") or "").strip().lower() in {"unbound", "archived"}
                     or st_low in {"error", "failed", "refused", "rejected", "rebind_refused", "duplicate_mint_refused"}
                     or st_low.endswith("unbound") or sm_low.endswith("unbound") or _is_failure_or_unbound_envelope(val)
+                    or _response_csid_check(val, cached_csid)[0]
                     or bool(resp_u - {cached_uuid}) or bool(resp_c - {cached_csid})
                 )
                 if bad_flags:

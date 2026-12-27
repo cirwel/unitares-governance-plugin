@@ -801,6 +801,37 @@ class IdentitySidecar:
     def read_session(self, slot: str) -> dict[str, Any]:
      payload_str=json.dumps({'session_id':slot});return load_authoritative_session_for_hook(self.workspace,payload_str)
 
+    def _verified_active_binding(self, slot: str, sent_csid: str = "") -> tuple[str, str, CacheGenerationToken]:
+        cache_slot, host_sid = self._cache_slot_and_owner(slot)
+        snap_session, generation = _peek_cache_snapshot(self.workspace, cache_slot)
+        auth_session = self.read_session(slot)
+        cached_hsid = str(snap_session.get("host_session_id") or "").strip()
+        auth_csid = str(auth_session.get(K_CSID) or "").strip()
+        auth_uuid = str(auth_session.get("uuid") or "").strip()
+        if (
+            not auth_session or (cached_hsid and host_sid and cached_hsid != host_sid)
+            or snap_session.get("prior_process") is True or not auth_csid or not auth_uuid
+            or str(snap_session.get(K_CSID) or "").strip() != auth_csid
+            or str(snap_session.get("uuid") or "").strip() != auth_uuid
+            or (sent_csid and sent_csid != auth_csid)
+        ):
+            raise ForeignSlotProofError("sidecar session binding invalidated before forwarding")
+        return auth_csid, auth_uuid, generation
+
+    def _verify_post_prepare_binding(self, slot: str, name: str, arguments: dict[str, Any], lifecycle: dict[str, Any]) -> CacheGenerationToken | None:
+        cache_slot, _ = self._cache_slot_and_owner(slot)
+        if name in IDENTITY_TOOL_NAMES:
+            return _read_cache_snapshot(self.workspace, cache_slot)[1]
+        if name not in INJECT_SUFFIXES:
+            return None
+        nested = arguments.get("arguments") if name in GATEWAY_SUFFIXES and isinstance(arguments.get("arguments"), dict) else {}
+        sent_csid = str(arguments.get(K_CSID) or nested.get(K_CSID) or "").strip()
+        ens_status = str((lifecycle.get("ensure_session") or {}).get("status") or "")
+        if not sent_csid and not (name in CHECKIN_TOOL_NAMES and ens_status in {"cached", "ok"}):
+            return None
+        _, _, generation = self._verified_active_binding(slot, sent_csid)
+        return generation if name in CHECKIN_TOOL_NAMES else None
+
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
         slot,hsid=self._cache_slot_and_owner(slot)
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
@@ -1420,10 +1451,8 @@ class IdentitySidecar:
             )
         except ForeignSlotProofError as exc:
             return 409, {"success": False, "error": str(exc)}
-        identity_generation = None
-        if name in IDENTITY_TOOL_NAMES:
-         _session,identity_generation=_read_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
-        elif name in CHECKIN_TOOL_NAMES:_session,identity_generation=_peek_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
+        try:identity_generation=self._verify_post_prepare_binding(slot,name,arguments,lifecycle)
+        except ForeignSlotProofError as exc:return 409,{"success":False,"error":str(exc)}
 
         upstream_payload = {"name": name, "arguments": arguments}
         raw, latency_ms, error = _post_json(
@@ -1522,13 +1551,8 @@ class IdentitySidecar:
                 if not onboard:
                     continue
                 prepared_calls[id(item)] = (name, prepared, lifecycle)
-                identity_generation = None
-                if name in IDENTITY_TOOL_NAMES:
-                    _session, identity_generation = _read_cache_snapshot(
-                        self.workspace,
-                        self._cache_slot_and_owner(slot)[0],
-                    )
-                elif name in CHECKIN_TOOL_NAMES:_session,identity_generation=_peek_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
+                try:identity_generation=self._verify_post_prepare_binding(slot,name,prepared,lifecycle)
+                except ForeignSlotProofError as exc:return 409,{"jsonrpc":"2.0","id":item.get("id"),"error":{"code":-32001,"message":str(exc)}}
                 metadata_by_id[item.get("id")] = (
                     name,
                     lifecycle,
@@ -1588,27 +1612,14 @@ class IdentitySidecar:
                 "error": "sidecar could not establish client_session_id",
                 "onboard": ensured,
             })
-        c_slot, hsid = self._cache_slot_and_owner(slot)
-        snap_session, tc_gen = _peek_cache_snapshot(self.workspace, c_slot)
-        auth_session = self.read_session(slot)
-        cached_hsid = str(snap_session.get("host_session_id") or "").strip()
-        sid_s = str(auth_session.get(K_CSID) or "").strip()
-        uuid_s = str(auth_session.get("uuid") or "").strip()
-        if (
-            not auth_session
-            or (cached_hsid and hsid and cached_hsid != hsid)
-            or snap_session.get("prior_process") is True
-            or str(snap_session.get(K_CSID) or "").strip() != sid_s
-            or str(snap_session.get("uuid") or "").strip() != uuid_s
-            or not sid_s
-            or not uuid_s
-        ):
+        try:
+            sid, uuid_s, tc_gen = self._verified_active_binding(slot)
+        except ForeignSlotProofError:
             return 409, sanitize_model_visible_payload({
                 "success": False,
                 "error": "sidecar session binding invalidated before check-in",
                 "slot": slot,
             })
-        sid = sid_s
         session = {"uuid": uuid_s}
         event = str(body.get("event") or "turn_stop")
         status = submit_checkin(

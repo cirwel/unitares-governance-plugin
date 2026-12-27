@@ -89,9 +89,7 @@ def _write_transcript(path: Path, entries: list[dict]) -> str:
 
 
 def _slot_tx_path(h:Path,s:str)->Path:
-  p=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs'/'transcript.jsonl'
-  p.parent.mkdir(parents=True,exist_ok=True)
-  return p
+  p=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs'/'transcript.jsonl';p.parent.mkdir(parents=True,exist_ok=True);return p
 
 
 def _agy_pre_tool_payload(

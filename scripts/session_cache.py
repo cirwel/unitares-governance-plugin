@@ -353,7 +353,10 @@ def cmd_set(args: argparse.Namespace) -> int:
             )
             return 2
         snapshot_path = _session_snapshot_path(workspace, snapshot_id)
-        incoming_snap_hsid = canonical_vendor_owner_id(str(payload.get(K_HSID) or "").strip())
+        raw_env_slot = canonical_vendor_owner_id(os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip())
+        if raw_env_slot and _slot_suffix(raw_env_slot) != _slot_suffix(slot):
+            raw_env_slot = ""
+        incoming_snap_hsid = canonical_vendor_owner_id(str(payload.get(K_HSID) or "").strip()) or raw_env_slot
         snap_lookup_slot = incoming_snap_hsid or slot
         snapshot = _read_session_snapshot(workspace, snapshot_id, snap_lookup_slot)
         snap_recorded_hsid = canonical_vendor_owner_id(str(snapshot.get(K_HSID) or "").strip())
@@ -387,7 +390,7 @@ def cmd_set(args: argparse.Namespace) -> int:
            from _session_lookup import _has_matching_agy_pending_notice
            if _has_matching_agy_pending_notice(incoming_hsid,prev_slot,prev_uuid):legacy_hsid_mismatch=False
           except Exception:pass
-        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))));has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
+        has_legacy_slot_collision=bool(not prev_hsid and prev_slot and(legacy_hsid_mismatch or(not incoming_hsid and req_slot and(prev_slot!=req_slot)and(not _slot_matches_owner_hsid(prev_slot,req_slot))and(_slot_filename(prev_slot)==_slot_filename(req_slot))and(changes_identity or(args.merge and req_slot!=_slot_suffix(prev_slot))))));has_owner_collision=bool(prev_hsid and eff_incoming_owner and(eff_incoming_owner!=prev_hsid)or has_legacy_slot_collision)
         if has_owner_collision and(not prev_inactive)and prev_uuid and prev_csid:
          slot_is_idle=False;check_slot=prev_slot or req_slot
          if check_slot:
@@ -494,9 +497,9 @@ def cmd_set(args: argparse.Namespace) -> int:
         payload = authoritative
         if was_unbound_slot and slot and authoritative.get(K_PPROC)is not True:
          try:
-          from _session_lookup import adopt_unbound_subagent_proofs;new_drv_u=str(authoritative.get("uuid")or"").strip()
-          for cand_s in{slot,str(authoritative.get(K_HSID)or"").strip()}:
-           if cand_s and not cand_s.startswith("sha256:"):adopt_unbound_subagent_proofs(cand_s,new_drv_u)
+          from _session_lookup import adopt_unbound_subagent_proofs;new_drv_u=str(authoritative.get("uuid")or"").strip();adopt_s=str(authoritative.get(K_HSID)or"").strip()or slot.strip()
+          if len(adopt_s)==71 and adopt_s.startswith("sha256:"):adopt_s=f"sid-{adopt_s[7:23]}"
+          if adopt_s:adopt_unbound_subagent_proofs(adopt_s,new_drv_u)
          except Exception:pass
 
     if args.echo:
@@ -787,12 +790,7 @@ def _extract_snapshot_by_slot(doc:dict[str,Any],event_id:str)->dict[str,dict[str
  return{top_key:{k:v for k,v in doc.items()if k!='by_slot'}}if top_key else{}
 def _resolve_snapshot_slot_key(by_slot:dict[str,dict[str,Any]],slot:str)->str|None:
  key=_snap_slot_key(slot)
- if not key:return None
- if key in by_slot:return key
- if key==_slot_suffix(key):
-  matches=[k for k in by_slot if _slot_suffix(k)==key]
-  if len(matches)==1:return matches[0]
- return None
+ return key if(key and key in by_slot)else None
 def _write_session_snapshot(workspace:Path,event_id:str,slot:str,snapshot:dict[str,Any])->None:
  path=_session_snapshot_path(workspace,event_id);slot_key=_snap_slot_key(slot)
  with _cache_lock(_session_snapshot_lock_target(path),timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):

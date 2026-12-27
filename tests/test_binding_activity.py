@@ -334,21 +334,13 @@ def test_the_cli_exits_non_zero_when_the_mark_fails(tmp_path, monkeypatch):
 
 
 def _run_mint_hooks(ws: Path, env: dict[str, str], slot: str, tid: str, inp: dict, u: str, c: str) -> None:
-    inner = json.dumps({"success": True, "agent_uuid": u, "client_session_id": c, "is_new": True})
-    ev = json.dumps({
-        "session_id": slot, "tool_use_id": tid, "tool_name": "mcp__unitares-governance__start_session",
-        "tool_input": inp, "tool_response": {"content": [{"type": "text", "text": inner}]},
-    })
+    ev = json.dumps({"session_id": slot, "tool_use_id": tid, "tool_name": "mcp__unitares-governance__start_session", "tool_input": inp, "tool_response": {"content": [{"type": "text", "text": json.dumps({"success": True, "agent_uuid": u, "client_session_id": c, "is_new": True})}]}})
     for hook in ("pre-governance-call", "post-identity"):
         res = subprocess.run([str(PLUGIN_ROOT / "hooks" / hook), "--host", "codex"], input=ev, text=True, capture_output=True, timeout=10, cwd=str(ws), env=env)
         assert res.returncode == 0 and (hook != "pre-governance-call" or not _denied(res))
 
 
-@pytest.mark.parametrize("mint_input", [
-    {"force_new": True},
-    {"force_new": True, "spawn_reason": "explicit"},
-    {"force_new": True, "parent_agent_id": "99999999-9999-4999-8999-999999999999", "spawn_reason": "explicit"},
-])
+@pytest.mark.parametrize("mint_input", [{"force_new": True}, {"force_new": True, "spawn_reason": "explicit"}, {"force_new": True, "parent_agent_id": "99999999-9999-4999-8999-999999999999", "spawn_reason": "explicit"}])
 def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mint_input):
     path, env = _cache(tmp_path, age_s=2 * DAY), _env(tmp_path)
     new_u, new_c = "22222222-3333-4444-8555-666666666666", "agent-22222222-333-idle-rebound"
@@ -363,10 +355,8 @@ def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mint_inpu
 @pytest.mark.parametrize("spawn_reason", ["dispatch", "dialectic_reviewer"])
 def test_dispatched_cli_caches_on_empty_slot_and_records_child_on_owned_slot(tmp_path, spawn_reason):
     from _session_lookup import lookup_subagent_session_proof
-
     env, tag = _env(tmp_path), spawn_reason[:4]
-    cu, cc, mi = "33333333-3333-4333-8333-333333333333", f"agent-33333333-{tag}", {"force_new": True, "spawn_reason": spawn_reason}
-    es = f"{SLOT}-e-{tag}"
+    cu, cc, mi, es = "33333333-3333-4333-8333-333333333333", f"agent-33333333-{tag}", {"force_new": True, "spawn_reason": spawn_reason}, f"{SLOT}-e-{tag}"
     _run_mint_hooks(tmp_path, env, es, f"tu-e-{tag}", mi, cu, cc)
     ec = json.loads((tmp_path / ".unitares" / f"session-{es}.json").read_text())
     assert ec["uuid"] == cu and ec["client_session_id"] == cc and lookup_subagent_session_proof(json.dumps({"session_id": es}), cc) is None

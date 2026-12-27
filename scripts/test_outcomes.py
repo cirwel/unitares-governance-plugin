@@ -2340,6 +2340,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    if pt_b=='mcp_tool_call_end':return True
    if pt_b==K_ITCO and p_obj.get(K_THRID)==transcript_tid:it_b=p_obj.get('item');return _is_dict(it_b)and it_b.get('type')in('McpToolCall',K_MCTC)
   return False
+ cold_active_offset=None
  if not continuous_cursor:
   if partial_gap:
    cold_processed_end=offset;hit_cold_deadline=False
@@ -2361,12 +2362,12 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       _taint_codex_inflight(cold=True);cold_last_turn_id=clean_old_tid;cold_last_turn_start=_gs;cold_last_turn_ts=_parse_entry_timestamp(row.get(K_TS)or p.get(K_TS));cur_turn_id=clean_old_tid
       if skip_watermark_only or _gs<disabled_skip_until:_mark_codex_turn_excluded(clean_old_tid,disabled=True)
     elif not skip_watermark_only and _gs>=disabled_skip_until and row.get('type')==K_REIT and cold_last_turn_id and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024)and(p.get('type')in(K_FUNCAL,K_CUSTOO)or(p.get('type')in(K_FNCL,K_CSTC)and _clean_str(p.get('name')or p.get(K_TLNM))==K_APAT)):
-     cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+     cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-64:]
      if not ignore_pre_turn_binds:_process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)
      cold_processed_end=_ge;continue
     elif not ignore_pre_turn_binds and _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_gs)[0]:cold_processed_end=_ge;continue
     elif ignore_pre_turn_binds and _is_codex_binding_row(row,p):
-     if not skip_watermark_only and _gs>=disabled_skip_until and cold_last_turn_id and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+     if not skip_watermark_only and _gs>=disabled_skip_until and cold_last_turn_id and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-64:]
      cold_processed_end=_ge;continue
     elif row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid):
      it_pre=p.get('item')
@@ -2377,11 +2378,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
        if skip_watermark_only or _gs<disabled_skip_until or(not cold_last_turn_id)or(s_tid_pre and s_tid_pre!=cold_last_turn_id)or foreign_tainted or scan_incomplete or awaiting_in_delta_bind or(bind_ts is not None and s_ts_pre is not None and(s_ts_pre<bind_ts))or(last_target_bind_ts is not None and s_ts_pre is not None and(s_ts_pre<last_target_bind_ts))or(auto_origin_cmd_cutoff_ts is not None and s_ts_pre is not None and(s_ts_pre<auto_origin_cmd_cutoff_ts)):_append_bounded_unique(tainted_call_ids,cid_pre,128)
        else:_append_bounded_unique(active_in_flight_ids,cid_pre,64)
     elif row.get('type')==K_EVTM and p.get('type')==K_ITCO and(p.get(K_THRID)==transcript_tid):
-     it_done=p.get('item');it_tid=_get_str(p,K_TUID)
+     it_done=p.get('item')
      if(skip_watermark_only or _gs<disabled_skip_until)and _is_dict(it_done)and(it_done.get('type')==K_CMDEX):
       dis_cid=it_done.get('id')
       if _is_str(dis_cid)and dis_cid and(_codex_raw_command_passes_prefilter(it_done.get(K_CMD))is not None):_append_bounded_unique(completed,_sha_hex(dis_cid),MAX_COMPLETED_TEST_IDS)
-     if not skip_watermark_only and _gs>=disabled_skip_until and _is_dict(it_done)and(it_done.get('type')in(K_CMDEX,'FileChange'))and cold_last_turn_id and(not it_tid or it_tid==cold_last_turn_id)and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-32:]
+     if not skip_watermark_only and _gs>=disabled_skip_until and _is_dict(it_done)and(it_done.get('type')in(K_CMDEX,'FileChange'))and cold_last_turn_id and(not foreign_tainted)and(not scan_incomplete)and(not awaiting_in_delta_bind)and(_gs<_ge)and(_ge-_gs<=1024*1024):cold_test_spans=(cold_test_spans+[[_gs,_ge]])[-64:]
     cold_processed_end=_ge
    if skip_watermark_only:_taint_codex_inflight()
    return([],_codex_state(cold_processed_end if hit_cold_deadline else gap_scanned_end,cold_gap=True,awaiting_delta=awaiting_in_delta_bind,cold_last_turn_id=cold_last_turn_id,cold_last_turn_start=cold_last_turn_start,cold_last_turn_ts=cold_last_turn_ts,cold_test_spans=cold_test_spans))
@@ -2392,32 +2393,9 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    row=combined_cold[index][2];p=row.get('payload',{})
    if row.get('type')==K_EVTM and _is_dict(p)and(p.get('type')=='task_started'):last_turn_idx=index;break
   if last_turn_idx is not None:
-   if cold_last_turn_id:_mark_codex_turn_excluded(cold_last_turn_id)
-   _taint_codex_inflight()
-   for(_as,_ae,row)in combined_cold[:last_turn_idx]:
-    if row.get(K_CORRUPT)is True:
-     if not ignore_pre_turn_binds:_taint_codex_inflight();scan_incomplete=True
-     continue
-    p=row.get('payload')
-    if not _is_dict(p):continue
-    if row.get('type')==K_EVTM and p.get('type')=='task_started':
-     tid=p.get(K_TUID)
-     if _is_str(tid)and tid.strip():clean_old_tid=tid.strip();cur_turn_id=clean_old_tid;_mark_codex_turn_excluded(clean_old_tid)
-    elif not ignore_pre_turn_binds and _process_codex_binding_record(row,p,allow_activate_turn=False,entry_start_offset=_as)[0]:continue
-    elif row.get('type')==K_EVTM and p.get('type')=='item_started'and(p.get(K_THRID)==transcript_tid)and _is_dict(p.get('item'))and p['item'].get('type')==K_CMDEX and _is_str(p['item'].get('id'))and p['item']['id']:_append_bounded_unique(tainted_call_ids,p['item']['id'],128)
-   (start_row_start,_start_row_end,start_row)=combined_cold[last_turn_idx];start_row_p=start_row.get('payload',{})
-   if _is_dict(start_row_p):
-    cur_tid=start_row_p.get(K_TUID)
-    if _is_str(cur_tid)and cur_tid.strip():
-     clean_tid=cur_tid.strip();cur_turn_id=clean_tid;start_turn_ts=_parse_entry_timestamp(start_row.get(K_TS)or start_row_p.get(K_TS))
-     if skip_watermark_only or start_row_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and start_turn_ts is not None and(start_turn_ts>=bind_ts)))):
-      _mark_codex_turn_excluded(clean_tid,disabled=bool(skip_watermark_only or start_row_start<disabled_skip_until))
-      if start_turn_ts is not None and start_row_start<disabled_skip_until:disabled_skip_until_ts=start_turn_ts if disabled_skip_until_ts is None else max(disabled_skip_until_ts,start_turn_ts)
-     elif clean_tid not in excluded_set:_append_bounded_unique(known_turn_ids,clean_tid,MAX_TRACKED_TURNS);awaiting_post_rebind_turn=False;awaiting_in_delta_bind=False
-    elif not awaiting_in_delta_bind:awaiting_post_rebind_turn=False
-   initial_processed_end=combined_cold[last_turn_idx][1];active_entries=combined_cold[last_turn_idx+1:]
+   cold_active_offset=combined_cold[last_turn_idx][0];initial_processed_end=combined_cold[last_turn_idx][1];active_entries=[*prior_cold_rows,*combined_cold]
   elif cold_last_turn_id:
-   cur_turn_id=cold_last_turn_id
+   cur_turn_id=cold_last_turn_id;cold_active_offset=cold_last_turn_start
    if skip_watermark_only or cold_last_turn_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and cold_last_turn_ts is not None and(cold_last_turn_ts>=bind_ts)))):_mark_codex_turn_excluded(cold_last_turn_id,disabled=bool(skip_watermark_only or cold_last_turn_start<disabled_skip_until))
    elif cold_last_turn_id not in excluded_set:_append_bounded_unique(known_turn_ids,cold_last_turn_id,MAX_TRACKED_TURNS);awaiting_post_rebind_turn=False;awaiting_in_delta_bind=False
    initial_processed_end=offset;active_entries=prior_cold_rows+combined_cold
@@ -2437,58 +2415,81 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    if last_nl<0 and(not active_entries):return([],_codex_state(start))
  seen=set(completed);processed_end=initial_processed_end;loop_hit_deadline=False;rem_cold_spans=[]
  for(entry_idx,(entry_start,entry_end,entry))in enumerate(active_entries):
+  is_cold_hist=bool(cold_active_offset is not None and entry_start<cold_active_offset)
   if(not partial_gap or entry_idx>0)and deadline is not None and(time.monotonic()>=deadline):loop_hit_deadline=True;rem_cold_spans=[[s_rem,e_rem]for(s_rem,e_rem,_)in active_entries[entry_idx:]if e_rem<=offset];break
   if entry.get(K_CORRUPT)is True:
+   if is_cold_hist and ignore_pre_turn_binds:continue
    for inflight_cid in active_in_flight_ids:_append_bounded_unique(incomplete_call_ids,inflight_cid,128)
-   active_in_flight_ids.clear();scan_incomplete=True;max_codex_corrupt_offset=entry_start if max_codex_corrupt_offset is None else max(max_codex_corrupt_offset,entry_start);processed_end=max(processed_end,entry_end);continue
+   active_in_flight_ids.clear();scan_incomplete=True
+   if not is_cold_hist:max_codex_corrupt_offset=entry_start if max_codex_corrupt_offset is None else max(max_codex_corrupt_offset,entry_start);processed_end=max(processed_end,entry_end)
+   continue
   etype=entry.get('type');p=entry.get('payload')
-  if not _is_dict(p):processed_end=max(processed_end,entry_end);continue
+  if not _is_dict(p):
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   if entry_start<disabled_skip_until:
    obs_e_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_CATMS)or p.get(K_SATMS)or p.get(K_TS))
    if obs_e_ts is not None:disabled_skip_until_ts=obs_e_ts if disabled_skip_until_ts is None else max(disabled_skip_until_ts,obs_e_ts)
   elif not skip_watermark_only and etype==K_REIT:
-   ri_pt=p.get('type');ri_cid=_clean_str(p.get('call_id')or p.get('id'))
+   ri_pt=p.get('type');ri_cid=_clean_str(p.get('call_id')or p.get('id'));bad_t_ap=bool(cur_turn_id and(cur_turn_id in disabled_turn_set or(not is_cold_hist and cur_turn_id in excluded_set)))
    if ri_pt in(K_FNCL,K_CSTC)and _clean_str(p.get('name')or p.get(K_TLNM))==K_APAT:
-    ap_call_ok=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set))));ap_toks=_extract_apply_patch_test_tokens(p.get('input')if p.get('input')is not None else p.get(K_ARGS),norm_meta_cwd)if ap_call_ok else[]
+    ap_call_ok=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not bad_t_ap));ap_toks=_extract_apply_patch_test_tokens(p.get('input')if p.get('input')is not None else p.get(K_ARGS),norm_meta_cwd)if ap_call_ok else[]
     if ap_toks and ri_cid:_put_bounded_dict(pending_codex_edit_calls,ri_cid,ap_toks,32)
    elif ri_pt in(K_FUNCAL,K_CUSTOO)and ri_cid and ri_cid in pending_codex_edit_calls:
-    prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[]);ap_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_TS));ap_active=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set)))and(not any((c_ts is not None and ap_ts is not None and ap_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts))))and(not(disabled_skip_until_ts is not None and ap_ts is not None and ap_ts<=disabled_skip_until_ts)))
+    prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[]);ap_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_TS));ap_active=bool(not foreign_tainted and(not awaiting_in_delta_bind)and(not awaiting_post_rebind_turn)and(not bad_t_ap)and(not any((c_ts is not None and ap_ts is not None and ap_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts))))and(not(disabled_skip_until_ts is not None and ap_ts is not None and ap_ts<=disabled_skip_until_ts)))
     if ap_active and _codex_apply_patch_output_succeeded(p.get(K_OUT))and prev_ap_toks:
      for t_ap in prev_ap_toks:_record_dirty_edit(dirty_test_shas,dirty_edit_ts,t_ap,ap_ts)
-  if _process_codex_binding_record(entry,p,entry_start_offset=entry_start)[0]:processed_end=max(processed_end,entry_end);continue
-  if etype!=K_EVTM:processed_end=max(processed_end,entry_end);continue
+  if(not(is_cold_hist and ignore_pre_turn_binds))and _process_codex_binding_record(entry,p,allow_activate_turn=not is_cold_hist,entry_start_offset=entry_start)[0]:
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
+  if etype!=K_EVTM:
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   ptype=p.get('type')
   if skip_watermark_only or entry_start<disabled_skip_until:
    raw_dis_tid=p.get(K_TUID)
    if _is_str(raw_dis_tid)and raw_dis_tid.strip():_mark_codex_turn_excluded(raw_dis_tid.strip(),disabled=True,drop_known=True)
   if ptype=='task_started':
+   if cold_active_offset is not None and entry_start==cold_active_offset:
+    if cold_last_turn_id:_mark_codex_turn_excluded(cold_last_turn_id)
+    _taint_codex_inflight()
    tid=p.get(K_TUID);clean_tid=tid.strip()if _is_str(tid)and tid.strip()else''
    if clean_tid:cur_turn_id=clean_tid
    turn_ts=_parse_entry_timestamp(entry.get(K_TS)or p.get(K_TS))
-   if skip_watermark_only or entry_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and turn_ts is not None and(turn_ts>=bind_ts)))):_mark_codex_turn_excluded(clean_tid,disabled=bool(skip_watermark_only or entry_start<disabled_skip_until))
+   if skip_watermark_only or entry_start<disabled_skip_until or(awaiting_in_delta_bind and(not(bind_ts is not None and turn_ts is not None and(turn_ts>=bind_ts)))):
+    _mark_codex_turn_excluded(clean_tid,disabled=bool(skip_watermark_only or entry_start<disabled_skip_until))
+    if turn_ts is not None and entry_start<disabled_skip_until:disabled_skip_until_ts=turn_ts if disabled_skip_until_ts is None else max(disabled_skip_until_ts,turn_ts)
+   elif is_cold_hist:awaiting_post_rebind_turn=False;awaiting_in_delta_bind=False;_mark_codex_turn_excluded(clean_tid)
    else:
     awaiting_post_rebind_turn=False;awaiting_in_delta_bind=False
     if clean_tid and clean_tid not in excluded_set:_append_bounded_unique(known_turn_ids,clean_tid,MAX_TRACKED_TURNS)
-   processed_end=max(processed_end,entry_end);continue
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   if ptype=='item_started'and p.get(K_THRID)==transcript_tid:
    s_item=p.get('item')
    if _is_dict(s_item)and s_item.get('type')==K_CMDEX:
     s_cid=s_item.get('id')
     if _is_str(s_cid)and s_cid:
-     s_ts=_parse_entry_timestamp(p.get(K_SATMS)or s_item.get(K_SATMS)or s_item.get('started_at')or s_item.get(K_CRAT)or entry.get(K_TS));s_tid_raw=p.get(K_TUID);s_tid=s_tid_raw.strip()if _is_str(s_tid_raw)else'';turn_blocked=bool(awaiting_post_rebind_turn or awaiting_in_delta_bind or(s_tid and s_tid in excluded_set)or((known_turn_ids or excluded_set)and(not s_tid)))
+     s_ts=_parse_entry_timestamp(p.get(K_SATMS)or s_item.get(K_SATMS)or s_item.get('started_at')or s_item.get(K_CRAT)or entry.get(K_TS));s_tid_raw=p.get(K_TUID);s_tid=s_tid_raw.strip()if _is_str(s_tid_raw)else'';turn_blocked=bool(awaiting_post_rebind_turn or awaiting_in_delta_bind or(s_tid and(s_tid in disabled_turn_set if is_cold_hist else s_tid in excluded_set))or(not is_cold_hist and(known_turn_ids or excluded_set)and(not s_tid)))
      if s_ts is not None:_put_bounded_dict(codex_start_ts_by_id,s_cid,s_ts,256)
      if skip_watermark_only or entry_start<disabled_skip_until or foreign_tainted or turn_blocked or(bind_ts is not None and s_ts is not None and(s_ts<bind_ts))or(last_target_bind_ts is not None and s_ts is not None and(s_ts<last_target_bind_ts))or(auto_origin_cmd_cutoff_ts is not None and s_ts is not None and(s_ts<auto_origin_cmd_cutoff_ts)):_append_bounded_unique(tainted_call_ids,s_cid,128)
      elif scan_incomplete:_append_bounded_unique(incomplete_call_ids,s_cid,128)
      else:_append_bounded_unique(active_in_flight_ids,s_cid,64)
-   processed_end=max(processed_end,entry_end);continue
-  if ptype!=K_ITCO or p.get(K_THRID)!=transcript_tid:processed_end=max(processed_end,entry_end);continue
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
+  if ptype!=K_ITCO or p.get(K_THRID)!=transcript_tid:
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   item=p.get('item')
-  if awaiting_post_rebind_turn or awaiting_in_delta_bind:processed_end=max(processed_end,entry_end);continue
+  if awaiting_post_rebind_turn or awaiting_in_delta_bind:
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   item_tid_raw=p.get(K_TUID);item_tid=item_tid_raw.strip()if _is_str(item_tid_raw)and item_tid_raw.strip()else'';is_disabled_turn_item=bool(item_tid and item_tid in disabled_turn_set)
-  if known_turn_ids or excluded_set:
-   if not item_tid or(item_tid in excluded_set and(not is_disabled_turn_item)):processed_end=max(processed_end,entry_end);continue
-   if known_turn_ids and item_tid not in known_turn_ids and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
-  elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
+  if not is_cold_hist:
+   if known_turn_ids or excluded_set:
+    if not item_tid or(item_tid in excluded_set and(not is_disabled_turn_item)):processed_end=max(processed_end,entry_end);continue
+    if known_turn_ids and item_tid not in known_turn_ids and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
+   elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
   if _is_dict(item)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(_is_str(item.get(K_STAT))and item[K_STAT].strip().lower()in(K_COMP,'applied','succeeded','ok','done')):
    fc_ts=_parse_entry_timestamp(p.get(K_SATMS)or p.get(K_CATMS)or entry.get(K_TS));fc_cut_ok=not any((c_ts is not None and(fc_ts is None or fc_ts<c_ts)for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts));fc_cwd,_=_normalize_host_cwd(item.get('cwd')or p.get('cwd')or raw_meta_cwd);fc_paths=[]
    if fc_cut_ok and _is_str(item.get('path')):fc_paths.append(item['path'])
@@ -2533,21 +2534,25 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if seen_raw_cmd is not None:
      (s_out,s_hit,s_miss)=_codex_command_output_and_cache_flags(item);s_meta=extract_command_metadata(seen_raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True);s_pr=classify_test_command(command=s_meta,output=s_out,exit_code=exit_code,slot='',home=home,cache_hit=s_hit,cache_miss=s_miss,apply_ledger=False)
      if s_pr.get('emit')in(K_TESPAS,K_TESFAI):_consume_matching_dirty_tests(dirty_test_shas,s_meta,item_cwd,outcome_emit=str(s_pr.get('emit')),output=s_out,cmd_start_ts=item_started_ts,edit_ts_map=dirty_edit_ts)
-   processed_end=max(processed_end,entry_end);continue
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
   raw_cmd=_codex_raw_command_passes_prefilter(item.get(K_CMD))
   if raw_cmd is None:
    if raw_code==0 and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(not was_tainted_start):
     for sh_tok in _extract_shell_written_test_tokens(item.get(K_CMD),item_cwd if not item_cwd_bad else norm_meta_cwd):_record_dirty_edit(dirty_test_shas,dirty_edit_ts,sh_tok,item_completed_ts)
-   processed_end=max(processed_end,entry_end);continue
-  (output,cache_hit,cache_miss)=_codex_command_output_and_cache_flags(item);seen.add(key);completed.append(key);processed_end=max(processed_end,entry_end)
+   if not is_cold_hist:processed_end=max(processed_end,entry_end)
+   continue
+  (output,cache_hit,cache_miss)=_codex_command_output_and_cache_flags(item)
+  if not is_cold_hist:seen.add(key);completed.append(key);processed_end=max(processed_end,entry_end)
+  elif skip_watermark_only or entry_start<disabled_skip_until or is_disabled_turn_item:seen.add(key);completed.append(key);continue
   if skip_watermark_only or entry_start<disabled_skip_until or is_disabled_turn_item or foreign_tainted or scan_incomplete or was_incomplete_start or was_tainted_start:
-   if not skip_watermark_only and entry_start>=disabled_skip_until and(not is_disabled_turn_item):
+   if not is_cold_hist and(not skip_watermark_only)and entry_start>=disabled_skip_until and(not is_disabled_turn_item):
     need_inc=bool((scan_incomplete or was_incomplete_start)and(not foreign_tainted)and(not was_tainted_start))
     if(need_inc or foreign_tainted)and _probe_is_test_or_withheld(extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True),output,exit_code,home):
      if need_inc:scan_incomplete_dropped+=1
      else:codex_foreign_tainted_dropped+=1
    continue
-  if bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):ever_active_under_target=True
+  if not is_cold_hist and bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):ever_active_under_target=True
   cdx_cmd_meta=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
   if(not cdx_cmd_meta[K_HASTST]and raw_code==0)or(cdx_cmd_meta[K_HASTST]and cdx_cmd_meta[K_WTST]and(raw_code==0 or bool(_SUMMARY.search(output)or _PYTEST_FAILURE_EVIDENCE.search(output)))):
    (pre_sh_c,post_sh_c)=_extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd,partition=True,exit_ok=raw_code==0,test_failed_ev=bool(raw_code!=0 or _PYTEST_FAILURE_EVIDENCE.search(output)))
@@ -2556,6 +2561,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if cdx_cmd_meta[K_HASTST]and dirty_test_shas:
    cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
    if cdx_probe.get('emit')in(K_TESPAS,K_TESFAI)and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit')),output=output,cmd_start_ts=item_started_ts,edit_ts_map=dirty_edit_ts):cdx_cmd_meta[K_PRTED]=True
+  if is_cold_hist:continue
   invocations.append({K_CMD:cdx_cmd_meta,K_OUT:output,K_EXCO:exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,K_CSTART:entry_start,K_CEND:entry_end,K_CKEY:key,K_PBIND:pre_binding_snapshot})
  broke_on_deadline=bool(loop_hit_deadline or partial_gap)
  if loop_hit_deadline:final_codex_offset=offset if rem_cold_spans else processed_end

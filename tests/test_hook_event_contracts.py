@@ -236,13 +236,8 @@ def _transcript(tmp_path, entries, name="session.jsonl"):
 
 
 def _agy_slot_dir(h,s:str):
-  d=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs'
-  d.mkdir(parents=True,exist_ok=True)
-  return d
-
-
-def _agy_slot_transcript(home,slot:str,entries):
-  return _transcript(_agy_slot_dir(home,slot),entries,name='transcript.jsonl')
+ d=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs';d.mkdir(parents=True,exist_ok=True);return d
+def _agy_slot_transcript(home,slot:str,entries):return _transcript(_agy_slot_dir(home,slot),entries,name='transcript.jsonl')
 
 
 def _assistant(model):
@@ -603,10 +598,7 @@ def test_agy_transcript_identity_recovery_binds_driver_start_session(
     ws = tmp_path / "ws"
     ws.mkdir()
     conv_id = "6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"
-    transcript = _agy_slot_transcript(
-        fake_home,
-        conv_id,
-        [
+    transcript = _agy_slot_transcript(fake_home, conv_id, [
             {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
             {
                 "step_index": 1,
@@ -1342,10 +1334,7 @@ def test_agy_mid_turn_system_messages_do_not_split_turn_or_drop_earlier_onboard(
     uuid = "77777777-7777-4777-8777-777777777777"
     csid = "agent-77777777-midturn"
 
-    transcript = _agy_slot_transcript(
-        fake_home,
-        conv_id,
-        [
+    transcript = _agy_slot_transcript(fake_home, conv_id, [
             {"step_index": 0, "type": "USER_INPUT", "content": "implement feature"},
             {
                 "step_index": 1,
@@ -1429,10 +1418,7 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     uuid_pre = "88888888-8888-4888-8888-888888888888"
     csid_pre = "agent-88888888-preamble"
 
-    unflushed_preamble = _agy_slot_transcript(
-        fake_home,
-        conv_preamble,
-        [
+    unflushed_preamble = _agy_slot_transcript(fake_home, conv_preamble, [
             {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
             {
                 "step_index": 1,
@@ -1457,10 +1443,7 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     assert ev_empty.tool_count == 0
     assert ev_empty.tool_names == ()
 
-    _agy_slot_transcript(
-        fake_home,
-        conv_preamble,
-        [
+    _agy_slot_transcript(fake_home, conv_preamble, [
             {"step_index": 0, "type": "USER_INPUT", "content": "turn 1"},
             {
                 "step_index": 1,
@@ -1503,10 +1486,7 @@ def test_agy_user_input_preamble_and_checkpoint_compaction_preserve_turn_boundar
     conv_ckpt = "conv-checkpoint"
     uuid_ckpt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     csid_ckpt = "agent-aaaaaaaa-ckpt"
-    ckpt_transcript = _agy_slot_transcript(
-        fake_home,
-        conv_ckpt,
-        [
+    ckpt_transcript = _agy_slot_transcript(fake_home, conv_ckpt, [
             {"step_index": 10, "type": "USER_INPUT", "content": "long refactored turn"},
             {
                 "step_index": 11,
@@ -1603,10 +1583,7 @@ def test_agy_swarm_wait_wakeup_and_aborted_step_gap_vs_stop_hook_block_and_trunc
     swarm_blocked_dir = tmp_path / "swarm_blocked"
     swarm_blocked_dir.mkdir()
     conv_blocked = "conv-swarm-blocked"
-    swarm_blocked_tx = _agy_slot_transcript(
-        fake_home,
-        conv_blocked,
-        [
+    swarm_blocked_tx = _agy_slot_transcript(fake_home, conv_blocked, [
             {"step_index": 0, "type": "USER_INPUT", "content": "/swarm run"},
             {
                 "step_index": 1,
@@ -1812,10 +1789,7 @@ def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(
     conv_block = "conv-planner-stop-block"
     uuid_blk = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
     csid_blk = "agent-cccccccc-blk"
-    block_tx = _agy_slot_transcript(
-        fake_home,
-        conv_block,
-        [
+    block_tx = _agy_slot_transcript(fake_home, conv_block, [
             {"step_index": 0, "type": "USER_INPUT", "content": "finish task"},
             {
                 "step_index": 1,
@@ -2218,10 +2192,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     after_gen_dir = tmp_path / "after_generic"
     after_gen_dir.mkdir()
     conv_ag = "conv-after-generic"
-    after_gen_tx = _agy_slot_transcript(
-        fake_home,
-        conv_ag,
-        [
+    after_gen_tx = _agy_slot_transcript(fake_home, conv_ag, [
             {"step_index": 0, "type": "USER_INPUT", "content": "start"},
             {
                 "step_index": 1,
@@ -3515,10 +3486,7 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
     #         candidates when corruption hid an earlier step;
     #     (e) existing unreadable transcript (os.lstat succeeds) or cache-commit error
     #         returns rc=3, whereas ENOENT / malformed hint / missing path returns rc=4.
-    trailing_ok_tx = _agy_slot_transcript(
-        fake_home,
-        "conv-trailing-ok",
-        [
+    trailing_ok_tx = _agy_slot_transcript(fake_home, "conv-trailing-ok", [
             {"step_index": 0, "type": "USER_INPUT", "content": "go"},
             {
                 "step_index": 1,

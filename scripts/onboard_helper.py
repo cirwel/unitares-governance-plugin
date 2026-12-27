@@ -670,9 +670,8 @@ def run_onboard(
         new_cache = authoritative
         if committed_fresh_identity and(not str(cache.get("uuid")or"").strip()or cache.get("prior_process")is True):
          try:
-          from _session_lookup import adopt_unbound_subagent_proofs
-          for cand_s in{raw_req_candidate,(slot or"").strip()}:
-           if cand_s:adopt_unbound_subagent_proofs(cand_s,str(new_cache.get("uuid")or""))
+          from _session_lookup import adopt_unbound_subagent_proofs;adopt_s=raw_req_candidate or(slot or"").strip()
+          if adopt_s:adopt_unbound_subagent_proofs(adopt_s,str(new_cache.get("uuid")or""))
          except Exception:pass
     else:
         # Preserve the injectable IO contract used by tests and embedders.
