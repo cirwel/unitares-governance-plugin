@@ -1188,14 +1188,15 @@ def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False,ex
   if _is_real_tree_write_target(raw_p)and(not any((ch in raw_p for ch in'$`*?['))):
    tok_s=_edited_test_token(raw_p,p_cwd)
    if tok_s:
-    if partition:
+    if partition and last_test_idx>=0:
      if w_idx<last_test_idx:
-      if'||'not in clause_ops[w_idx:last_test_idx]:_append_bounded_unique(pre_sh,tok_s,64)
-     elif w_idx==last_test_idx:_append_bounded_unique(post_sh,tok_s,64)
+      if'||'not in clause_ops[w_idx:last_test_idx]and'||'not in clause_ops[:w_idx]:_append_bounded_unique(pre_sh,tok_s,64)
+     elif w_idx==last_test_idx:
+      if'||'not in clause_ops[:w_idx]:_append_bounded_unique(post_sh,tok_s,64)
      else:
-      ops_af=clause_ops[max(0,last_test_idx):min(w_idx,len(clause_ops))]
-      if exit_ok is not False and('||'not in ops_af or test_failed_ev is not False):_append_bounded_unique(post_sh,tok_s,64)
-    else:_append_bounded_unique(out_all,tok_s,64)
+      ops_af=clause_ops[last_test_idx:min(w_idx,len(clause_ops))]
+      if exit_ok is not False and('||'not in ops_af or(test_failed_ev is True and len(ops_af)==1)):_append_bounded_unique(post_sh,tok_s,64)
+    elif'||'not in clause_ops[:min(w_idx,len(clause_ops))]:_append_bounded_unique(post_sh if partition else out_all,tok_s,64)
  return(pre_sh,post_sh)if partition else out_all
 def _coerce_command_metadata(raw,*,cwd=None):
  if isinstance(raw,(str,list)):return extract_command_metadata(raw,cwd=cwd)
@@ -2706,9 +2707,10 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if isinstance(g_c,Mapping):
      (is_g,sent_c,auto_c)=_agy_governance_call_sent_csid(g_c)
      if is_g:dst_gov[str(g_i)]=(sent_c,auto_c,str(g_c.get('id')or g_c.get('toolUseId')or'').strip(),_agy_extract_planner_gov_tool_suffix(g_c))
- def _record_agy_generic_edit(g_ent,ed_v,*,fallback_ts=None):
+ planner_batch_id=0;target_bind_batch_id=0
+ def _record_agy_generic_edit(g_ent,ed_v,*,fallback_ts=None,post_bind=None):
   if g_ent.get(K_STAT)in(K_RUNN,'ERROR')or g_ent.get('error'):return
-  (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get(K_CNT)or''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet);disp_post_bind=bool((target_bind_batch_id>0 and planner_batch_id>target_bind_batch_id)or(target_bind_batch_id==0 and prior_in_tx_bind and not foreign_tainted))
+  (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get(K_CNT)or''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet);disp_post_bind=bool((target_bind_batch_id>0 and planner_batch_id>target_bind_batch_id)or(target_bind_batch_id==0 and prior_in_tx_bind and not foreign_tainted))if post_bind is None else bool(post_bind)
   if any((c_ag is not None and((eff_ets is None and not disp_post_bind)or(eff_ets is not None and eff_ets<c_ag))for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts))):return
   if isinstance(ed_v,tuple)and ed_v[0]=='shell_cmp':
    (_,raw_cm_s,cmp_m,cmp_c)=ed_v;ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get(K_CNT)or''),transcript_path)
@@ -2785,7 +2787,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     else:p_step=c_step
    if s_type==K_GENE:
     ob_m=p_ob.pop(str(g_idx),None);gov_m=p_gov.pop(str(g_idx),None);ed_m=p_edit.pop(str(g_idx),None);g_idx+=1
-    if ed_m is not None and(not skip_watermark_only)and(s_start>=disabled_skip_until)and(not foreign_tainted)and(not awaiting_in_delta_bind):_record_agy_generic_edit(s_ent,ed_m)
+    if ed_m is not None and(not skip_watermark_only)and(s_start>=disabled_skip_until)and(not foreign_tainted)and(not awaiting_in_delta_bind):_record_agy_generic_edit(s_ent,ed_m,post_bind=bool((sl_target_batch_id>0 and sl_batch_id>sl_target_batch_id)or(sl_target_batch_id==0 and prior_in_tx_bind and not foreign_tainted)))
     obs_inj_sl=_match_agy_obs_injected(gov_m,sl_rem_by_turn,sl_turn_fp,sl_batch_prev_step,sl_batch_planner_step,c_step,sl_consumed_pretool);sl_resp_info=None
     if ob_m is not None:
      if s_ent.get(K_STAT)==K_RUNN:

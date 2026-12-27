@@ -28,14 +28,21 @@ def clear_generation_path(path:Path)->Path:
  return path.with_suffix('.clear-generation')
 
 
-def read_clear_generation_unlocked(path:Path)->int:
- c_path=clear_generation_path(path)
- if c_path.is_symlink():return 0
+def _read_small_int_file_unlocked(g_path:Path)->int:
+ fd=-1
  try:
-  gen=int(c_path.read_text(encoding='ascii'))
- except(OSError,ValueError):
-  return 0
- return max(0,gen)
+  fd=os.open(str(g_path),os.O_RDONLY|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_NOFOLLOW',0));st=os.fstat(fd)
+  if not stat.S_ISREG(st.st_mode)or st.st_size<=0 or st.st_size>64:return 0
+  raw=os.read(fd,65);return 0 if len(raw)>64 else max(0,int(raw.decode('ascii')))
+ except(OSError,ValueError,UnicodeDecodeError):return 0
+ finally:
+  if fd>=0:
+   try:os.close(fd)
+   except OSError:pass
+
+
+def read_clear_generation_unlocked(path:Path)->int:
+ return _read_small_int_file_unlocked(clear_generation_path(path))
 
 
 def advance_clear_generation_unlocked(path:Path)->int:
@@ -56,14 +63,7 @@ def advance_clear_generation_unlocked(path:Path)->int:
 
 def read_cache_generation_unlocked(path: Path) -> int:
     """Read a generation while the caller holds ``session_cache_lock``."""
-    generation_path = cache_generation_path(path)
-    if generation_path.is_symlink():
-        return 0
-    try:
-        generation = int(generation_path.read_text(encoding="ascii"))
-    except (OSError, ValueError):
-        return 0
-    return max(0, generation)
+    return _read_small_int_file_unlocked(cache_generation_path(path))
 
 
 _CACHE_DIR_NAME = ".unitares"

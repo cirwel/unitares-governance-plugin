@@ -570,14 +570,7 @@ if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGI
     >/dev/null 2>&1 || true
 fi
 
-# Verified external test outcomes (pytest / test-cache.sh) for synchronous
-# Stop hosts (Codex and Antigravity). In default auto mode, activates only when
-# a dedicated outcome credential (UNITARES_OUTCOME_TOKEN) or verified Unix
-# domain socket (UNITARES_OUTCOME_UNIX_SOCKET) is configured; explicit
-# UNITARES_TEST_OUTCOMES=on also permits fallback UNITARES_OPERATOR_TOKEN over
-# loopback TCP. When unconfigured or disabled, performs zero network I/O while
-# recording a local skip watermark on bound slots so disabled runs are not
-# backfilled later.
+# Verified external test outcomes for synchronous Stop hosts (Codex, agy).
 if [[ ( "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ) && -f "${PLUGIN_ROOT}/scripts/run_test_outcomes.py" ]]; then
   printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/run_test_outcomes.py" \
     --host "${HOOK_HOST}" \

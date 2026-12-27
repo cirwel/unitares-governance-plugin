@@ -1588,8 +1588,19 @@ class IdentitySidecar:
                 "error": "sidecar could not establish client_session_id",
                 "onboard": ensured,
             })
-        session = self.read_session(slot)
-        _tc_s,tc_gen=_peek_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
+        c_slot, hsid = self._cache_slot_and_owner(slot)
+        session, tc_gen = _peek_cache_snapshot(self.workspace, c_slot)
+        cached_hsid = str(session.get("host_session_id") or "").strip()
+        if (cached_hsid and hsid and cached_hsid != hsid) or session.get("prior_process") is True:
+            session = {}
+        sid_s = str(session.get(K_CSID) or "").strip()
+        uuid_s = str(session.get("uuid") or "").strip()
+        if not sid_s or not uuid_s:
+            sid_s = sid.strip()
+            uuid_s = str(ensured.get("uuid") or "").strip()
+            tc_gen = None
+        sid = sid_s
+        session = {"uuid": uuid_s}
         event = str(body.get("event") or "turn_stop")
         status = submit_checkin(
             event=event,
@@ -1610,8 +1621,8 @@ class IdentitySidecar:
             plugin_version=_plugin_version(),
             epistemic_class=body.get("epistemic_class") or "agent_report",
         )
-        if status == "sent":
-         self.stamp_session(slot,expected_generation=tc_gen,arguments={K_CSID:sid.strip(),"uuid":str(session.get("uuid")or"")})
+        if status == "sent" and tc_gen is not None:
+            self.stamp_session(slot, expected_generation=tc_gen, arguments={K_CSID: sid.strip(), "uuid": uuid_s})
         return 200 if status in {"sent", "skip_kill_switch"} else 502, sanitize_model_visible_payload({
             "success": status in {"sent", "skip_kill_switch"},
             "status": status,
@@ -1913,7 +1924,6 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
                             self, 409, {"success": False, "slot": slot, "error": refusal}
                         )
                         return
-                else:sidecar.read_session(slot)
                 c_slot,_=sidecar._cache_slot_and_owner(slot)
                 result = run_onboard(
                     server_url=sidecar.server_url,

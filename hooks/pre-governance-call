@@ -332,7 +332,7 @@ existing_usable = (
     and bool(cached_uuid)
     and bool(cached_csid)
 )
-slot_idle=False
+slot_idle=bool(existing.get('prior_process')is True and str(existing.get('prior_process_reason')or'').strip()=='idle'and bool(cached_uuid))
 if existing_usable and proof_path is not None and slot:
  try:
   from binding_activity import is_idle;slot_idle=bool(is_idle(proof_path,slot,cached_uuid,cached_csid))

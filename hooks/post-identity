@@ -334,8 +334,8 @@ def _scan_outer_env(d_env):
  if'bound_identity'in d_env and d_env['bound_identity']is not None and(not isinstance(d_env['bound_identity'],dict))or('bound_identity'in c_env and c_env['bound_identity']is not None and(not isinstance(c_env['bound_identity'],dict))):_skip('malformed_outer_identity_type')
  bi_e=d_env.get('bound_identity')if isinstance(d_env.get('bound_identity'),dict)else{};cbi_e=c_env.get('bound_identity')if isinstance(c_env.get('bound_identity'),dict)else{};surf_e=d_env.get('surface_context')if isinstance(d_env.get('surface_context'),dict)else{};csurf_e=c_env.get('surface_context')if isinstance(c_env.get('surface_context'),dict)else{};st_eo=str(d_env.get('identity_status')or'').strip().lower();st_ec=str(c_env.get('identity_status')or'').strip().lower()
  if st_eo and st_ec and(st_eo!=st_ec):_skip('conflicting_identity_status')
- st_o=st_eo or st_ec
- if d_env.get('isError')is True or d_env.get('is_error')is True or c_env.get('isError')is True or(c_env.get('is_error')is True)or(d_env.get('refused')is True)or(c_env.get('refused')is True)or(d_env.get('success')is False)or(c_env.get('success')is False)or(d_env.get('resume_failed')is True)or(c_env.get('resume_failed')is True)or('Err'in d_env)or('Err'in c_env)or bool(d_env.get('credentials_withheld')or c_env.get('credentials_withheld'))or bool(d_env.get('archived')or c_env.get('archived'))or(d_env.get('bound')is False)or(c_env.get('bound')is False)or(d_env.get('rebound')is False)or(c_env.get('rebound')is False)or bool(d_env.get('rebind_refused')or c_env.get('rebind_refused'))or bool(d_env.get('unbound_reason')or c_env.get('unbound_reason'))or bool(str(surf_e.get('resume_rejected_reason')or'').strip())or bool(str(csurf_e.get('resume_rejected_reason')or'').strip())or(st_eo in('unbound','archived'))or(st_ec in('unbound','archived'))or(str(d_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or(str(c_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or str(d_env.get('status')or'').strip().lower().endswith('unbound')or str(c_env.get('status')or'').strip().lower().endswith('unbound')or(isinstance(d_env.get('state_summary'),dict)and str(d_env['state_summary'].get('status')or'').strip().lower().endswith('unbound'))or(isinstance(c_env.get('state_summary'),dict)and str(c_env['state_summary'].get('status')or'').strip().lower().endswith('unbound'))or any((bool(str(v or'').strip())for v in(d_env.get('error'),c_env.get('error'),d_env.get('error_code'),c_env.get('error_code')))):_skip('outer_envelope_failed')
+ st_o=st_eo or st_ec;sm_eo=d_env.get('state_summary')if isinstance(d_env.get('state_summary'),dict)else{};sm_ec=c_env.get('state_summary')if isinstance(c_env.get('state_summary'),dict)else{}
+ if d_env.get('isError')is True or d_env.get('is_error')is True or c_env.get('isError')is True or(c_env.get('is_error')is True)or(d_env.get('refused')is True)or(c_env.get('refused')is True)or(d_env.get('success')is False)or(c_env.get('success')is False)or(d_env.get('resume_failed')is True)or(c_env.get('resume_failed')is True)or('Err'in d_env)or('Err'in c_env)or bool(d_env.get('credentials_withheld')or c_env.get('credentials_withheld'))or bool(d_env.get('archived')or c_env.get('archived'))or(d_env.get('bound')is False)or(c_env.get('bound')is False)or(d_env.get('rebound')is False)or(c_env.get('rebound')is False)or bool(d_env.get('rebind_refused')or c_env.get('rebind_refused'))or bool(d_env.get('unbound_reason')or c_env.get('unbound_reason'))or bool(str(surf_e.get('resume_rejected_reason')or'').strip())or bool(str(csurf_e.get('resume_rejected_reason')or'').strip())or(st_eo in('unbound','archived'))or(st_ec in('unbound','archived'))or(str(d_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or(str(c_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or str(d_env.get('status')or'').strip().lower().endswith('unbound')or str(c_env.get('status')or'').strip().lower().endswith('unbound')or str(sm_eo.get('status')or'').strip().lower().endswith('unbound')or str(sm_ec.get('status')or'').strip().lower().endswith('unbound')or any((bool(str(v or'').strip())for v in(d_env.get('error'),c_env.get('error'),d_env.get('error_code'),c_env.get('error_code')))):_skip('outer_envelope_failed')
  for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(bi_e,'agent_uuid'),(bi_e,'uuid'),(cbi_e,'agent_uuid'),(cbi_e,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id'),(bi_e,'client_session_id'),(cbi_e,'client_session_id')):
   if k_e in s_e and s_e[k_e]is not None and(not isinstance(s_e[k_e],str)):_skip('malformed_outer_identity_type')
  loc_u=set();loc_c=set()
@@ -445,6 +445,7 @@ uuid_val = (
 )
 if not uuid_val:
     _skip("no_uuid_in_response")
+if not(resp.get('agent_uuid')or resp.get('uuid')or canonical.get('agent_uuid')or canonical.get('uuid'))and not((not _outer_weak_assurance and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get('rebind_refused')or canonical.get('rebind_refused')))if suffix=='bind_session'else(resp.get('is_new')is True or canonical.get('is_new')is True or _outer_created or resp.get('resumed')is True or canonical.get('resumed')is True or resp.get('rebound')is True or canonical.get('rebound')is True or str(resp.get('identity_status')or canonical.get('identity_status')or'').strip().lower()in('created','resumed'))):_skip('no_uuid_in_response')
 
 # Read the existing owner from the protected HOME primary, never the
 # workspace-controlled compatibility mirror. A different UUID may replace it
@@ -549,10 +550,13 @@ if suffix in ("identity", "bind_session"):
 elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _spawn_reason = str((_effective_input or {}).get("spawn_reason") or "").strip().lower()
     _parent = str((_effective_input or {}).get("parent_agent_id") or "").strip()
+    _sm_lin=resp.get("state_summary")if isinstance(resp.get("state_summary"),dict)else{};_csm_lin=canonical.get("state_summary")if isinstance(canonical.get("state_summary"),dict)else{};_lin_st=str(resp.get("lineage_state")or canonical.get("lineage_state")or _sm_lin.get("lineage_state")or _csm_lin.get("lineage_state")or resp.get("lineage_disposition")or canonical.get("lineage_disposition")or"").strip().lower();_exp_lin_rej=bool(resp.get("lineage_rejected")or canonical.get("lineage_rejected")or str(resp.get("lineage_error")or canonical.get("lineage_error")or"").strip());_st_lin_rej=_lin_st.startswith("rejected")or _lin_st in{"denied","invalid","failed","error"}
     _declared_successor = (
         not _pre_readonly_subagent
-        and(_existing.get("prior_process")is True or _slot_idle_post)
+        and((_existing.get("prior_process")is True and not _has_server_rejected_reason and not _slot_marked_idle)or((_slot_idle_post or _slot_marked_idle or _slot_is_server_rejected)and _positive_mint))
         and not _resumed
+        and not _exp_lin_rej
+        and(_slot_is_server_rejected or not _st_lin_rej)
         and _parent == _cached_uuid
         and _spawn_reason in {"explicit", "compaction"}
         and not _host_subagent_event
@@ -562,6 +566,8 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and not _has_server_rejected_reason
         and(_slot_idle_post or _slot_marked_idle or not _cached_csid)
         and _positive_mint
+        and not _exp_lin_rej
+        and(not _parent or not _st_lin_rej)
         and _spawn_reason!="subagent"
         and not _host_subagent_event
     )
@@ -661,7 +667,9 @@ if _req_au_s and _req_uu_s and(_req_au_s.lower()!=_req_uu_s.lower()):_skip('conf
 _req_uuid=_req_au_s or _req_uu_s
 if _req_uuid and not(_creates_new_identity and _truthy_id_flag((_effective_input or{}).get('force_new')))and(uuid_val.lower()!=_req_uuid.lower()):_skip('rebind_requested_uuid_mismatch')
 
-_raw_resp_csid=_response_field('client_session_id')or bound_identity.get('client_session_id')or canonical_bound_identity.get('client_session_id')or''
+_top_resp_csid=_response_field('client_session_id');_bi_resp_csid=bound_identity.get('client_session_id')or canonical_bound_identity.get('client_session_id')or'';_bi_csid_ok=bool((not _assurance_explicitly_weak)and((resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get('rebind_refused')or canonical.get('rebind_refused'))if suffix=='bind_session'else(_creates_new_identity or _server_proven_identity)))
+if not _top_resp_csid and _bi_resp_csid not in('',None)and not _bi_csid_ok:_skip('unverified_bound_identity_csid')
+_raw_resp_csid=_top_resp_csid or(_bi_resp_csid if _bi_csid_ok else'')
 if _raw_resp_csid not in('',None)and(not isinstance(_raw_resp_csid,str)):_skip('malformed_csid_in_response')
 _resolved_csid=str(_raw_resp_csid or'').strip()
 if _outer_csids and(not _resolved_csid or any((c!=_resolved_csid for c in _outer_csids))):_skip('conflicting_outer_csid')
@@ -797,7 +805,7 @@ if _resolved_csid or not (
 # while preserving `origin/master`'s `not _resumed` behavior elsewhere.
 _treat_as_mint = (
     _positive_mint
-    if (_slot_is_server_rejected and not _declared_successor)
+    if (_has_server_rejected_reason or _slot_idle_post or _slot_marked_idle)
     else not _resumed
 )
 
