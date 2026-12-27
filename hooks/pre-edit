@@ -4,6 +4,9 @@
 # Acquires BEAM file leases before a host mutates files. Missing lease-plane
 # configuration fails open by default so the plugin remains usable offline;
 # real contention (`held_by_other`) exits 2 and blocks the tool.
+#
+# It also adds a notice when another agent has claimed the file with the
+# `file_claim` tool. A claim never blocks.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -89,6 +92,29 @@ if ! command -v python3 >/dev/null 2>&1; then
   _missing_runtime "python3 is missing"
 fi
 
+# Ask about claims beside the lease, so both fit the host's hook timeout. The
+# answer is only ever added to an edit that is allowed; it cannot stop one.
+CLAIM_NOTICE_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
+exec 3< <(
+  exec 2>/dev/null
+  [[ -f "${CLAIM_NOTICE_HELPER}" ]] || exit 0
+  printf '%s' "${HOOK_INPUT}" | python3 "${CLAIM_NOTICE_HELPER}" notice \
+    --workspace "${PWD}" --host "${HOOK_HOST}"
+)
+
+# Print the notice, then remember it. An edit the lease refused shows nothing,
+# so its retry must still be told.
+_print_claim_notice() {
+  local keys=""
+  local output=""
+  IFS= read -r keys <&3 || return 1
+  output="$(cat <&3)"
+  [[ -n "${output}" ]] || return 1
+  printf '%s\n' "${output}" || return 1
+  printf '%s' "${HOOK_INPUT}" | python3 "${CLAIM_NOTICE_HELPER}" said --keys "${keys}" >/dev/null 2>&1
+  return 0
+}
+
 if [[ "${HOOK_HOST}" == "agy" ]]; then
   HELPER_ERR=""
   HELPER_ERR=$(printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
@@ -104,7 +130,8 @@ if [[ "${HOOK_HOST}" == "agy" ]]; then
     HELPER_LINE="${HELPER_LINE:0:240}"
     _agy_deny "BLOCKED: required file lease helper exited with status ${HELPER_STATUS}${HELPER_LINE:+: ${HELPER_LINE}}"
   fi
-  _agy_allow
+  _print_claim_notice || _agy_allow
+  exit 0
 fi
 
 printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
@@ -117,4 +144,5 @@ if [[ "${HELPER_STATUS}" -ne 0 ]] && _leases_required; then
   fi
   exit 2
 fi
+[[ "${HELPER_STATUS}" -eq 0 ]] && _print_claim_notice
 exit "${HELPER_STATUS}"

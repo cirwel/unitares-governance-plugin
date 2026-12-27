@@ -62,16 +62,25 @@ def test_session_end_releases_presence_and_sends_no_checkin(tmp_path):
         srv.shutdown()
         thread.join(timeout=2)
 
-    # Lease cleanup only: the one call is the presence release for this
-    # session's own identity. Turn-level governance delivery stays with Stop.
-    assert RecordingHandler.calls == [
+    # Cleanup only: the presence release and the file-claim release for this
+    # session's own identity, side by side. Turn-level governance delivery
+    # stays with Stop.
+    assert sorted(RecordingHandler.calls, key=lambda call: call["name"]) == [
         {
             "name": "agent",
             "arguments": {
                 "action": "release_presence",
                 "client_session_id": "agent-test1234",
             },
-        }
+        },
+        {
+            "name": "file_claim",
+            "arguments": {
+                "action": "release",
+                "all": True,
+                "client_session_id": "agent-test1234",
+            },
+        },
     ]
 
 
