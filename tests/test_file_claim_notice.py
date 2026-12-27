@@ -508,13 +508,26 @@ def test_a_subagents_other_gateway_calls_are_left_alone():
     assert "by name" in inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", as_text)
 
 
-def test_codex_covers_file_claim_without_changing_the_approved_entry():
-    """Codex approves hooks one by one; an edited matcher is off until re-approved."""
+def test_codex_covers_file_claim_without_changing_the_approved_entry(tmp_path):
+    """Codex approves hooks one by one; an edited matcher is off until re-approved.
+
+    The hook acts only on the two trusted server names, which the first branch
+    of the matcher covers whole. Naming file_claim there would gain nothing.
+    """
     entries = json.loads((ROOT / "hooks" / "codex-hooks.json").read_text())["hooks"]["PreToolUse"]
-    calls = [entry for entry in entries if "pre-governance-call" in json.dumps(entry)]
-    assert len(calls) == 2
-    assert "file_claim" not in calls[0]["matcher"]
-    assert calls[1] == entries[-1]
-    assert calls[1]["hooks"] == calls[0]["hooks"]
-    for server in ("unitares", "unitares_gateway", "unitares-governance"):
-        assert re.search(calls[1]["matcher"], f"mcp__{server}__file_claim")
+    calls = [entry["matcher"] for entry in entries if "pre-governance-call" in json.dumps(entry)]
+    assert "file_claim" not in "".join(calls)
+    for server, refused in (
+        ("unitares-governance", True), ("unitares_governance", True),
+        ("unitares", False), ("unitares_gateway", False),
+    ):
+        tool = f"mcp__{server}__file_claim"
+        assert sum(bool(re.search(matcher, tool)) for matcher in calls) == int(refused)
+        call = {"hook_event_name": "PreToolUse", "session_id": "s", "agent_id": "sub-1",
+                "tool_name": tool, "tool_input": {"action": "release", "all": True}}
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts" / "governance_call_inject.py"), "--host", "codex"],
+            input=json.dumps(call), env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+            text=True, capture_output=True, timeout=20,
+        )
+        assert ("deny" in result.stdout) is refused, result.stdout + result.stderr

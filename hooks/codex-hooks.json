@@ -25,18 +25,6 @@
             "timeout": 5
           }
         ]
-      },
-      {
-        "matcher": "mcp__.*__file_claim",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "_unitares_runner=\"${PLUGIN_ROOT}/hooks/run-hook.cmd\"; if [ ! -f \"$_unitares_runner\" ]; then for _unitares_candidate in \"${PLUGIN_ROOT%/*}\"/*/hooks/run-hook.cmd; do [ -f \"$_unitares_candidate\" ] && /usr/bin/grep -q UNITARES_ORCHESTRATED_OWNER_PID \"$_unitares_candidate\" && _unitares_runner=\"$_unitares_candidate\"; done; fi; exec \"$_unitares_runner\" pre-governance-call --host codex",
-            "commandWindows": "\"%PLUGIN_ROOT%\\hooks\\run-hook.cmd\" pre-governance-call --host codex",
-            "statusMessage": "Preparing governance context",
-            "timeout": 5
-          }
-        ]
       }
     ],
     "SessionStart": [
