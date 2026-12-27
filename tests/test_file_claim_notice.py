@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -505,3 +506,15 @@ def test_a_subagents_other_gateway_calls_are_left_alone():
     assert inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", {"tool_name": "file_claim"}) is None
     as_text = {"tool_name": "file_claim", "arguments": '{"action": "release", "all": true}'}
     assert "by name" in inject._subagent_release_reason({"agent_id": "sub-1"}, "use_tool", as_text)
+
+
+def test_codex_covers_file_claim_without_changing_the_approved_entry():
+    """Codex approves hooks one by one; an edited matcher is off until re-approved."""
+    entries = json.loads((ROOT / "hooks" / "codex-hooks.json").read_text())["hooks"]["PreToolUse"]
+    calls = [entry for entry in entries if "pre-governance-call" in json.dumps(entry)]
+    assert len(calls) == 2
+    assert "file_claim" not in calls[0]["matcher"]
+    assert calls[1] == entries[-1]
+    assert calls[1]["hooks"] == calls[0]["hooks"]
+    for server in ("unitares", "unitares_gateway", "unitares-governance"):
+        assert re.search(calls[1]["matcher"], f"mcp__{server}__file_claim")
