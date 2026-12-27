@@ -94,6 +94,9 @@ def _slot_suffix(slot: str | None) -> str:
     """Safe-filename slot suffix. Matches onboard_helper/_session_lookup."""
     if not slot or not slot.strip():
         return ""
+    clean = slot.strip()
+    if len(clean) == 71 and clean.startswith("sha256:") and all(c in "0123456789abcdef" for c in clean[7:]):
+        return f"sid-{clean[7:23]}"
     return slot_key_for_vendor_id(slot,sanitize=True)
 def _slot_matches_owner_hsid(slot_str:str,hsid_str:str)->bool:
  if not slot_str or not hsid_str:return False
@@ -349,12 +352,17 @@ def cmd_set(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        snapshot = _read_session_snapshot(workspace, snapshot_id, slot)
+        snapshot_path = _session_snapshot_path(workspace, snapshot_id)
+        incoming_snap_hsid = canonical_vendor_owner_id(str(payload.get(K_HSID) or "").strip())
+        snap_lookup_slot = incoming_snap_hsid or slot
+        snapshot = _read_session_snapshot(workspace, snapshot_id, snap_lookup_slot)
+        snap_recorded_hsid = canonical_vendor_owner_id(str(snapshot.get(K_HSID) or "").strip())
         if (
             snapshot.get("schema_version") != 1
             or snapshot.get("event_id") != snapshot_id
-            or snapshot.get("read_only")is True
+            or snapshot.get("read_only") is True
             or _slot_suffix(str(snapshot.get("slot") or "")) != _slot_suffix(slot)
+            or (incoming_snap_hsid and snap_recorded_hsid and incoming_snap_hsid != snap_recorded_hsid)
             or not isinstance(snapshot.get("generation"), int)
             or not isinstance(snapshot.get("authority_generation"), int)
         ):
@@ -471,6 +479,7 @@ def cmd_set(args: argparse.Namespace) -> int:
                 snapshot_path,
                 event_id=snapshot_id,
                 generation=expected_generation,
+                slot=incoming_snap_hsid or slot,
             )
     if result_code:
         return result_code
@@ -766,29 +775,43 @@ def _prune_session_snapshots(
     return removed
 
 
+def _snap_slot_key(raw_slot:str|None)->str:
+ clean=(raw_slot or'').strip();return canonical_vendor_owner_id(clean)or _slot_suffix(clean)
+def _session_snapshot_lock_target(path:Path)->Path:
+ return path.parent.parent/'.session-snapshots'
 def _extract_snapshot_by_slot(doc:dict[str,Any],event_id:str)->dict[str,dict[str,Any]]:
  if doc.get('event_id')!=event_id:return{}
  raw_map=doc.get('by_slot')
- if isinstance(raw_map,dict):return{_slot_suffix(str(k)):dict(v)for k,v in raw_map.items()if _slot_suffix(str(k))and isinstance(v,dict)and v.get('event_id')==event_id}
- top_slot=_slot_suffix(str(doc.get('slot')or''))
- return{top_slot:{k:v for k,v in doc.items()if k!='by_slot'}}if top_slot else{}
+ if isinstance(raw_map,dict):return{_snap_slot_key(str(k)):dict(v)for k,v in raw_map.items()if _snap_slot_key(str(k))and isinstance(v,dict)and v.get('event_id')==event_id}
+ top_key=_snap_slot_key(str(doc.get(K_HSID)or doc.get('slot')or''))
+ return{top_key:{k:v for k,v in doc.items()if k!='by_slot'}}if top_key else{}
+def _resolve_snapshot_slot_key(by_slot:dict[str,dict[str,Any]],slot:str)->str|None:
+ key=_snap_slot_key(slot)
+ if not key:return None
+ if key in by_slot:return key
+ if key==_slot_suffix(key):
+  matches=[k for k in by_slot if _slot_suffix(k)==key]
+  if len(matches)==1:return matches[0]
+ return None
 def _write_session_snapshot(workspace:Path,event_id:str,slot:str,snapshot:dict[str,Any])->None:
- path=_session_snapshot_path(workspace,event_id);safe_slot=_slot_suffix(slot)
- with _cache_lock(path,timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
-  by_slot=_extract_snapshot_by_slot(_read_json(path),event_id);clean={k:v for k,v in snapshot.items()if k!='by_slot'};by_slot[safe_slot]=clean;_write_json(path,{**clean,'by_slot':by_slot})
+ path=_session_snapshot_path(workspace,event_id);slot_key=_snap_slot_key(slot)
+ with _cache_lock(_session_snapshot_lock_target(path),timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
+  by_slot=_extract_snapshot_by_slot(_read_json(path),event_id);clean={k:v for k,v in snapshot.items()if k!='by_slot'};clean.setdefault(K_HSID,slot_key);by_slot[slot_key]=clean;_write_json(path,{**clean,'by_slot':by_slot})
 def _read_session_snapshot(workspace:Path,event_id:str,slot:str|None=None)->dict[str,Any]:
  doc=_read_json(_session_snapshot_path(workspace,event_id))
  if doc.get('event_id')!=event_id:return{}
- return dict(_extract_snapshot_by_slot(doc,event_id).get(_slot_suffix(slot))or{})if slot else{k:v for k,v in doc.items()if k!='by_slot'}
+ if slot:
+  by_slot=_extract_snapshot_by_slot(doc,event_id);hit=_resolve_snapshot_slot_key(by_slot,slot);return dict(by_slot[hit])if hit else{}
+ return{k:v for k,v in doc.items()if k!='by_slot'}
 def _discard_session_snapshot_file(path:Path,*,event_id:str,generation:int|None=None,slot:str|None=None)->bool:
  if not path.parent.is_dir():return False
- with _cache_lock(path,timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
+ with _cache_lock(_session_snapshot_lock_target(path),timeout_s=_milestone_lock_timeout_s(),label='session snapshot'):
   doc=_read_json(path)
   if doc.get('event_id')!=event_id:return False
   if slot:
-   safe_slot=_slot_suffix(slot);by_slot=_extract_snapshot_by_slot(doc,event_id);entry=by_slot.get(safe_slot)
-   if not entry or(generation is not None and entry.get('generation')!=generation):return False
-   del by_slot[safe_slot]
+   by_slot=_extract_snapshot_by_slot(doc,event_id);hit=_resolve_snapshot_slot_key(by_slot,slot);entry=by_slot.get(hit)if hit else None
+   if not entry or not hit or(generation is not None and entry.get('generation')!=generation):return False
+   del by_slot[hit]
    if by_slot:rem_top=max(by_slot.values(),key=lambda v:_snapshot_created_epoch(path,v));_write_json(path,{**rem_top,'by_slot':by_slot});return True
    path.unlink(missing_ok=True);return True
   if generation is not None and doc.get('generation')!=generation:return False
@@ -796,9 +819,9 @@ def _discard_session_snapshot_file(path:Path,*,event_id:str,generation:int|None=
 
 
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
- snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
+ snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);raw_key=_snap_slot_key(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
  if not snap_id or not clean_raw_slot or(not safe_slot):return False
- ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_session_snapshot(ws_path,snap_id,safe_slot);slot_matched=bool(snapshot.get('schema_version')==1 and snapshot.get('event_id')==snap_id and _slot_suffix(str(snapshot.get('slot')or''))==safe_slot)
+ ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_session_snapshot(ws_path,snap_id,raw_key);rec_hsid=_snap_slot_key(str(snapshot.get(K_HSID)or''));slot_matched=bool(snapshot.get('schema_version')==1 and snapshot.get('event_id')==snap_id and _slot_suffix(str(snapshot.get('slot')or''))==safe_slot and(not rec_hsid or rec_hsid==raw_key))
  if not slot_matched:return False
  try:
   if(not isinstance(snapshot.get(K_CGEN),int))or isinstance(snapshot.get(K_CGEN),bool)or(not isinstance(snapshot.get(K_MCGEN),int))or isinstance(snapshot.get(K_MCGEN),bool)or(not csid_clean)or(not uuid_clean):return False
@@ -808,12 +831,14 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
    if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u):return False
    from _session_lookup import record_subagent_session_proof;return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
   return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot[K_CGEN],expected_mirror_clear_generation=snapshot[K_MCGEN],expected_owner_uuid=exp_owner,action=_commit_proof)
- finally:_discard_session_snapshot_file(snapshot_path,event_id=snap_id,slot=safe_slot)
+ finally:_discard_session_snapshot_file(snapshot_path,event_id=snap_id,slot=raw_key)
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
-    slot = _slot_suffix(args.slot.strip())
+    raw_slot_arg = args.slot.strip()
+    slot = _slot_suffix(raw_slot_arg)
     if not slot:
         raise ValueError("snapshot-session requires a non-empty --slot")
+    snap_key = _snap_slot_key(raw_slot_arg)
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
@@ -831,6 +856,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "schema_version": 1,
         "event_id": args.event_id,
         "slot": slot,
+        K_HSID: snap_key,
         "read_only":bool(getattr(args,"read_only",False)),
         "generation": generation,
         "authority_generation": authority_generation,
@@ -840,7 +866,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if peek_seq is not None:snapshot["peek_seq"]=peek_seq
-    _write_session_snapshot(workspace, args.event_id, slot, snapshot)
+    _write_session_snapshot(workspace, args.event_id, snap_key, snapshot)
     if args.echo:
         print(json.dumps(snapshot))
     return 0

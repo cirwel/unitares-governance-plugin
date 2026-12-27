@@ -4,10 +4,11 @@
 # Runs synchronously after governance MCP calls so eviction completes before
 # the model's next recovery tool call starts. Healthy responses exit in bash
 # after a buffered `head -c` read and `LC_ALL=C` case-insensitive pattern check
-# without starting `stale_binding.py` (note: on Codex, `run-hook.cmd` still
-# wraps hook entry in `hook_invocations.py`). When a refusal or unbound token is
-# present, `stale_binding.py` verifies the envelope and marks
-# `~/.unitares/session-<slot>.json` `prior_process=true`
+# without starting `stale_binding.py` unless a pre-call observation `.json` is
+# pending in `~/.unitares/call-generations` to refresh binding activity (note:
+# on Codex, `run-hook.cmd` still wraps hook entry in `hook_invocations.py`).
+# When a refusal or unbound token is present, `stale_binding.py` verifies the
+# envelope and marks `~/.unitares/session-<slot>.json` `prior_process=true`
 # (`prior_process_reason=server_rejected`, scoped to binding + verified host proc).
 #
 # Never blocks or produces output on failure (always exits 0).
@@ -60,7 +61,7 @@ if [[ -z "${HOOK_INPUT}" ]]; then
 fi
 
 # Case-insensitive byte-wise ASCII match skips starting `stale_binding.py` on
-# healthy responses while avoiding Bash 3.2 UTF-8 mbrtowc scans.
+# healthy responses unless a recorded pre-call observation `.json` is waiting.
 shopt -s nocasematch
 case "${HOOK_INPUT}" in
   *stable_session_id_rejected*|*session_resolve_miss*|*session_id_names_no_identity*|*"names no identity on this server"*|*resume_failed*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"no active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
@@ -68,7 +69,7 @@ case "${HOOK_INPUT}" in
     ;;
   *)
     shopt -u nocasematch
-    [[ -d "${HOME}/.unitares/call-generations" ]] || exit 0
+    compgen -G "${HOME}/.unitares/call-generations/*.json" >/dev/null 2>&1 || exit 0
     ;;
 esac
 

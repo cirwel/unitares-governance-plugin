@@ -3797,21 +3797,15 @@ def test_agy_synthetic_edge_cases_pending_meta_after_generic_swarm_wait_and_intr
             == 4
         )
 
-    # Blocking $HOME/.unitares as a regular file triggers OSError on the authority
-    # cache path inside _update_cache_transaction -> returns rc=3 (inconclusive).
-    blocked_home=tmp_path/'blocked_home'
+    blocked_home = tmp_path / "blocked_home"
     blocked_home.mkdir()
-    (blocked_home/'.unitares').write_text('not a directory')
-    clean_cand_tx = _agy_slot_transcript(
-        blocked_home,
-        "conv-commit-err",
-        [
-            {"step_index": 0, "type": "USER_INPUT", "content": "go"},
-            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
-            _agy_start_session_generic(2, uuid_e, csid_e),
-            {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
-        ],
-    )
+    (blocked_home / ".unitares").write_text("not a directory")
+    clean_cand_tx = _agy_slot_transcript(blocked_home, "conv-commit-err", [
+        {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+        {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [_agy_start_session_call()]},
+        _agy_start_session_generic(2, uuid_e, csid_e),
+        {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "done"},
+    ])
     monkeypatch.setenv("HOME", str(blocked_home))
     assert (
         stop_hook_event.main(

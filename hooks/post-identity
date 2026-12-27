@@ -77,9 +77,9 @@ raw=sys.stdin.read()
 try:payload=json.loads(raw or"{}")
 except Exception:payload={}
 if not isinstance(payload,dict):payload={}
-print(str(payload.get("tool_use_id")or payload.get("tool_call_id")or"").strip())
+_tuid_raw=str(payload.get("tool_use_id")or payload.get("tool_call_id")or"").strip();print(""if("\n"in _tuid_raw or"\r"in _tuid_raw)else _tuid_raw)
 try:
- from _slot_from_stdin import slot_from_payload;print(str(slot_from_payload(raw)or"").strip())
+ from _slot_from_stdin import raw_vendor_session_id_from_payload,slot_from_payload;print(str(raw_vendor_session_id_from_payload(raw)or slot_from_payload(raw)or"").strip())
 except Exception:print("")
 PY
 )" "${PLUGIN_ROOT}/scripts" 2>/dev/null || true)
@@ -89,7 +89,7 @@ SNAP_SLOT="${SNAP_PRE#*$'\n'}"; [[ "${SNAP_PRE}" != *$'\n'* ]] && SNAP_SLOT=""
 _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
   [[ -d "${PWD}/.unitares/session-snapshots" || -d "${HOME}/.unitares/session-snapshots" ]] || return 0
-  local _ds_slot="${SLOT:-${SNAP_SLOT:-}}"
+  local _ds_slot="${SNAP_SLOT:-${SLOT:-}}"
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
     ${_ds_slot:+--slot="${_ds_slot}"} \
@@ -143,6 +143,7 @@ if not isinstance(data, dict):
 
 tool_name = str(data.get("tool_name") or "")
 _tool_event_id=str(data.get('tool_use_id')or data.get('tool_call_id')or'').strip()
+if'\n'in _tool_event_id or'\r'in _tool_event_id:_tool_event_id=''
 
 # Primary import block matches origin/master so identity caching never breaks
 # even if optional stale_binding helpers are unavailable.
@@ -529,7 +530,7 @@ _declared_successor = False
 _resume_uuid_mismatch=False;_pre_readonly_subagent=False
 if _tool_event_id and _cached_uuid!=str(uuid_val):
  try:
-  from _session_lookup import _extract_slot as _ro_ext_slot;from session_cache import _read_session_snapshot as _sc_read_snap;_ro_sl=_ro_ext_slot(raw_stdin)or session_id;_pre_readonly_subagent=bool(_sc_read_snap(Path(os.getcwd()),_tool_event_id,_ro_sl).get('read_only')is True)
+  from _session_lookup import _extract_slot as _ro_ext_slot;from session_cache import _read_session_snapshot as _sc_read_snap;_ro_sl=_raw_vendor_sid or _ro_ext_slot(raw_stdin)or session_id;_pre_readonly_subagent=bool(_sc_read_snap(Path(os.getcwd()),_tool_event_id,_ro_sl).get('read_only')is True)
  except Exception:_pre_readonly_subagent=False
 if suffix in ("identity", "bind_session"):
     # A new process may inherit the predecessor's lineage anchor (or an idle

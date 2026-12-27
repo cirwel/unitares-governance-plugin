@@ -1062,15 +1062,57 @@ def evict_if_stale(
             input_matches_cached_csid=used_cached_csid,
         )
         if not rejection:
-            inner_s=unwrap_use_tool_arguments(outer_flat)[0]if suffix=="use_tool"else suffix;is_sub_evt=bool(str(data.get("agent_id")or"").strip())or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT")=="1"
-            if used_cached_csid and not is_sub_evt and inner_s not in{"onboard","start_session","identity","bind_session"}and _identity_binding_digest(session)==expected_cache_digest and not(isinstance(raw_response,dict)and(raw_response.get("isError")is True or raw_response.get("is_error")is True)):
-             ok_resp=_unwrap_mcp_envelope(raw_response)
-             if isinstance(ok_resp,dict)and not _is_failure_or_unbound_envelope(ok_resp)and ok_resp.get("isError")is not True and ok_resp.get("is_error")is not True and ok_resp.get("success")is not False and not ok_resp.get("error"):
-              resp_bi=ok_resp.get("bound_identity")if isinstance(ok_resp.get("bound_identity"),dict)else{};resp_uuids={u.strip()for u in(ok_resp.get("agent_uuid"),ok_resp.get("uuid"),resp_bi.get("agent_uuid"),resp_bi.get("uuid"))if isinstance(u,str)and u.strip()};resp_csids={c.strip()for c in(ok_resp.get("client_session_id"),resp_bi.get("client_session_id"))if isinstance(c,str)and c.strip()}
-              if not(resp_uuids-{cached_uuid})and not(resp_csids-{cached_csid}):
-               try:
-                from binding_activity import touch;touch(slot,cached_uuid,cached_csid)
-               except Exception:pass
+            def _affirmative_ok(val: Any, depth: int = 0) -> bool | None:
+                if depth > 8:
+                    return None
+                if isinstance(val, list):
+                    verdicts = [_affirmative_ok(item, depth + 1) for item in val]
+                    return False if False in verdicts else (True if True in verdicts else None)
+                if not isinstance(val, dict):
+                    return None
+                surf = val.get("surface_context") if isinstance(val.get("surface_context"), dict) else {}
+                st_low = str(val.get("status") or "").strip().lower()
+                sm_low = str(val["state_summary"].get("status") or "").strip().lower() if isinstance(val.get("state_summary"), dict) else ""
+                bi = val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
+                resp_u = {u.strip() for u in (val.get("agent_uuid"), val.get("uuid"), bi.get("agent_uuid"), bi.get("uuid")) if isinstance(u, str) and u.strip()}
+                resp_c = {c.strip() for c in (val.get("client_session_id"), bi.get("client_session_id")) if isinstance(c, str) and c.strip()}
+                bad_flags = (
+                    val.get("isError") is True or val.get("is_error") is True or "Err" in val
+                    or val.get("success") is False or val.get("refused") is True or val.get("archived") is True
+                    or val.get("resume_failed") is True or val.get("bound") is False or val.get("rebound") is False
+                    or bool(val.get("rebind_refused")) or bool(val.get("credentials_withheld")) or bool(val.get("unbound_reason"))
+                    or bool(str(surf.get("resume_rejected_reason") or "").strip()) or val.get("error") not in (None, False, "")
+                    or bool(str(val.get("error_code") or "").strip())
+                    or str(val.get("decision") or "").strip().lower() in {"deny", "block", "reject"}
+                    or str(val.get("identity_status") or "").strip().lower() in {"unbound", "archived"}
+                    or st_low in {"error", "failed", "refused", "rejected", "rebind_refused", "duplicate_mint_refused"}
+                    or st_low.endswith("unbound") or sm_low.endswith("unbound") or _is_failure_or_unbound_envelope(val)
+                    or bool(resp_u - {cached_uuid}) or bool(resp_c - {cached_csid})
+                )
+                if bad_flags:
+                    return False
+                nested = [_affirmative_ok(val[k], depth + 1) for k in ("structuredContent", "result", "content", "raw_governance", "Ok") if k in val]
+                txt = val.get("text")
+                if isinstance(txt, str) and txt.strip().startswith(("{", "[")):
+                    try:
+                        nested.append(_affirmative_ok(json.loads(txt), depth + 1))
+                    except Exception:
+                        pass
+                return False if False in nested else (True if (val.get("success") is True or True in nested) else None)
+
+            inner_s = unwrap_use_tool_arguments(outer_flat)[0] if suffix == "use_tool" else suffix
+            is_sub_evt = bool(str(data.get("agent_id") or "").strip()) or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+            if (
+                used_cached_csid and not is_sub_evt
+                and inner_s not in {"onboard", "start_session", "identity", "bind_session"}
+                and _identity_binding_digest(session) == expected_cache_digest
+                and _affirmative_ok(raw_response) is True
+            ):
+                try:
+                    from binding_activity import touch
+                    touch(slot, cached_uuid, cached_csid)
+                except Exception:
+                    pass
             return "none"
 
         host_proc_anchor = current_host_process_anchor()

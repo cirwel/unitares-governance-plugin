@@ -1589,13 +1589,17 @@ class IdentitySidecar:
                 "onboard": ensured,
             })
         c_slot, hsid = self._cache_slot_and_owner(slot)
-        session, tc_gen = _peek_cache_snapshot(self.workspace, c_slot)
-        cached_hsid = str(session.get("host_session_id") or "").strip()
-        sid_s = str(session.get(K_CSID) or "").strip()
-        uuid_s = str(session.get("uuid") or "").strip()
+        snap_session, tc_gen = _peek_cache_snapshot(self.workspace, c_slot)
+        auth_session = self.read_session(slot)
+        cached_hsid = str(snap_session.get("host_session_id") or "").strip()
+        sid_s = str(auth_session.get(K_CSID) or "").strip()
+        uuid_s = str(auth_session.get("uuid") or "").strip()
         if (
-            (cached_hsid and hsid and cached_hsid != hsid)
-            or session.get("prior_process") is True
+            not auth_session
+            or (cached_hsid and hsid and cached_hsid != hsid)
+            or snap_session.get("prior_process") is True
+            or str(snap_session.get(K_CSID) or "").strip() != sid_s
+            or str(snap_session.get("uuid") or "").strip() != uuid_s
             or not sid_s
             or not uuid_s
         ):
