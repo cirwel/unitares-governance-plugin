@@ -118,7 +118,7 @@ def _inline_flatten(args):
         if "kwargs" not in layer:
             return flat
         w = layer["kwargs"]
-        if w is None or (isinstance(w, str) and not w.strip()):return flat
+        if w is None or(isinstance(w,str)and not w.strip()):return flat
         if isinstance(w, str):
             try:
                 w = json.loads(w)
@@ -163,7 +163,7 @@ def _inline_unwrap_use_tool(outer_flat):
     inner_flat = _inline_flatten(inner_dict)
     if inner_flat is None:
         return "", None
-    skip_aid=target in{'bind_session','search_knowledge_graph','search_shared_memory','dialectic','request_review','request_dialectic_review','submit_thesis','submit_antithesis','submit_synthesis','get_dialectic_session','list_dialectic_sessions','agent','archive_agent','delete_agent','list_agents','detect_stuck_agents','archive_old_test_agents','operator_resume_agent','dashboard'}or(target=='knowledge' and str(inner_flat.get('action')or '').strip().casefold()in{'search','list','stats','details','get'});chk_keys=('client_session_id','continuity_token','agent_uuid')if skip_aid else('client_session_id','continuity_token','agent_uuid','agent_id')
+    skip_aid=target in{'bind_session','search_knowledge_graph','search_shared_memory','dialectic','request_review','request_dialectic_review','submit_thesis','submit_antithesis','submit_synthesis','get_dialectic_session','list_dialectic_sessions','agent','archive_agent','delete_agent','list_agents','detect_stuck_agents','archive_old_test_agents','operator_resume_agent','dashboard'}or(target=='knowledge'and str(inner_flat.get('action')or'').strip().casefold()in{'search','list','stats','details','get'});chk_keys=('client_session_id','continuity_token','agent_uuid')if skip_aid else('client_session_id','continuity_token','agent_uuid','agent_id')
     for pk in chk_keys:
         ha, va = _non_empty(outer_flat, pk)
         hb, vb = _non_empty(inner_flat, pk)
@@ -171,7 +171,7 @@ def _inline_unwrap_use_tool(outer_flat):
             return "", None
     merged = dict(inner_flat)
     for fk in('client_session_id','continuity_token','agent_id'):
-     if fk=='agent_id' and skip_aid:continue
+     if fk=='agent_id'and skip_aid:continue
      has_ov,ov_v=_non_empty(outer_flat,fk)
      if fk not in merged and has_ov:merged[fk]=ov_v
     return target, merged
@@ -197,27 +197,27 @@ def _emit_deny(msg):
     sys.exit(0)
 
 raw_stdin = sys.stdin.read()
-_parse_ok = True
+_parse_ok=True
 try:
- payload = json.loads(raw_stdin or "{}")
-except Exception:_parse_ok = False; payload = {}
-_gci_d = _gci_ho = _gci_ins = _gci_unr = None
+ payload=json.loads(raw_stdin or"{}")
+except Exception:_parse_ok=False;payload={}
+_gci_d=_gci_ho=_gci_ins=_gci_unr=None
 try:
- from governance_call_inject import _decide as _gci_d, _hook_output as _gci_ho, _insecure_bundled_transport_reason as _gci_ins, _unreadable_call_reason as _gci_unr
+ from governance_call_inject import _decide as _gci_d,_hook_output as _gci_ho,_insecure_bundled_transport_reason as _gci_ins,_unreadable_call_reason as _gci_unr
 except Exception:
  pass
 if not _parse_ok:
- if _gci_unr is not None and (_u_msg := _gci_unr(host)): _emit_deny(_u_msg)
+ if _gci_unr is not None and(_u_msg:=_gci_unr(host)):_emit_deny(_u_msg)
  sys.exit(0)
 if not isinstance(payload, dict):
  sys.exit(0)
-_inj_out = None
+_inj_out=None
 if _gci_d is not None:
  try:
-  _inj_out = _gci_d(host, payload, raw_stdin)
- except Exception:_inj_out = None
-if _gci_ins is not None and (_i_msg := _gci_ins(host, payload, _inj_out)): _emit_deny(_i_msg)
-if isinstance(_inj_out, dict) and (_inj_out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":print("deny"); print(json.dumps(_inj_out)); sys.exit(0)
+  _inj_out=_gci_d(host,payload,raw_stdin)
+ except Exception:_inj_out=None
+if _gci_ins is not None and(_i_msg:=_gci_ins(host,payload,_inj_out)):_emit_deny(_i_msg)
+if isinstance(_inj_out,dict)and(_inj_out.get("hookSpecificOutput")or{}).get("permissionDecision")=="deny":print("deny");print(json.dumps(_inj_out));sys.exit(0)
 
 tool_name = str(payload.get("tool_name") or "")
 tool_use_id = str(payload.get("tool_use_id") or payload.get("tool_call_id") or "").strip()
@@ -288,13 +288,13 @@ spawn_reason_pre = (
 
 if suffix is not None and has_conflicting_sids and(not is_subagent):
  has_conf_proof=any((_non_empty(d,f)[0]for d in(raw_dict,flat_input,effective_args)if isinstance(d,dict)for f in('client_session_id','continuity_token')))
- if effective_suffix in('onboard','start_session','identity','bind_session')or has_conf_proof or(suffix=='use_tool' and effective_args is None):_emit_deny('Refusing governance identity or proof call because hook payload carries conflicting conversationId and session_id.')
+ if effective_suffix in('onboard','start_session','identity','bind_session')or has_conf_proof or(suffix=='use_tool'and effective_args is None):_emit_deny('Refusing governance identity or proof call because hook payload carries conflicting conversationId and session_id.')
 
 kind = ""
 if suffix in ("process_agent_update", "sync_state"):
     kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
- if not is_subagent:kind='subagent_identity' if effective_suffix in('onboard','start_session')and spawn_reason_pre=='subagent' else 'identity'
+ if not is_subagent:kind='subagent_identity'if effective_suffix in('onboard','start_session')and spawn_reason_pre=='subagent'else'identity'
 
 # Single authoritative read of the protected HOME slot binding.
 existing = {}
@@ -307,7 +307,7 @@ if suffix is not None and slot:
             load_authoritative_session_for_hook,
             resolve_proof_session_file,
         )
-        colliding_owner=str(colliding_slot_owner_for_hook(raw_stdin)or '').strip()
+        colliding_owner=str(colliding_slot_owner_for_hook(raw_stdin)or'').strip()
         existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
         proof_path = resolve_proof_session_file(slot)
     except Exception:
@@ -317,16 +317,16 @@ if suffix is not None and slot:
 
 if colliding_owner:
  kind='';has_slot_proof=any((_non_empty(d,f)[0]for d in(raw_dict,flat_input,effective_args)if isinstance(d,dict)for f in('client_session_id','continuity_token')))
- if not(is_subagent or(spawn_reason_pre=='subagent' and(not has_slot_proof))):
-  if effective_suffix in('onboard','start_session','identity','bind_session')or has_slot_proof or(suffix=='use_tool' and effective_args is None):
-   _caller_raw_sid=raw_sid_pre.strip()if isinstance(raw_sid_pre,str)and raw_sid_pre.strip()else(raw_cid_pre.strip()if isinstance(raw_cid_pre,str)and raw_cid_pre.strip()else '')
+ if not(is_subagent or(spawn_reason_pre=='subagent'and(not has_slot_proof))):
+  if effective_suffix in('onboard','start_session','identity','bind_session')or has_slot_proof or(suffix=='use_tool'and effective_args is None):
+   _caller_raw_sid=raw_sid_pre.strip()if isinstance(raw_sid_pre,str)and raw_sid_pre.strip()else(raw_cid_pre.strip()if isinstance(raw_cid_pre,str)and raw_cid_pre.strip()else'')
    if colliding_owner==_caller_raw_sid:_emit_deny(f"Refusing driver slot identity or proof call because sanitized slot cache for '{colliding_owner}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{colliding_owner}').")
    _emit_deny(f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner}'.")
 
 cached_uuid = str(existing.get("uuid") or "").strip() if isinstance(existing.get("uuid"), str) else ""
 cached_csid = str(existing.get("client_session_id") or "").strip() if isinstance(existing.get("client_session_id"), str) else ""
 cached_token = str(existing.get("continuity_token") or "").strip() if isinstance(existing.get("continuity_token"), str) else ""
-cached_aid=str(existing.get('agent_id')or '').strip()if isinstance(existing.get('agent_id'),str)else ''
+cached_aid=str(existing.get('agent_id')or'').strip()if isinstance(existing.get('agent_id'),str)else''
 existing_usable = (
     existing.get("prior_process") is not True
     and bool(cached_uuid)
@@ -352,14 +352,14 @@ if (
 ):
     kind = ""
 
-if kind=='identity' and effective_suffix=='identity' and isinstance(effective_args,dict)and existing_usable and(not slot_idle)and(not is_subagent):
+if kind=='identity'and effective_suffix=='identity'and isinstance(effective_args,dict)and existing_usable and(not slot_idle)and(not is_subagent):
  if _truthy(effective_args.get('force_new'))or(isinstance(effective_args.get('name'),str)and bool(effective_args['name'].strip())and(not _has_proof_field(effective_args))and(not _truthy(effective_args.get('resume')))):kind='subagent_identity'
 
-if kind=='identity' and effective_suffix in('identity','bind_session')and isinstance(effective_args,dict)and(not is_subagent):
- _req_sub_c=str(effective_args.get('client_session_id')or(flat_input.get('client_session_id')if isinstance(flat_input,dict)else '')or '').strip();_req_sub_u=str(effective_args.get('agent_uuid')or effective_args.get('uuid')or(flat_input.get('agent_uuid')if isinstance(flat_input,dict)else '')or '').strip();_req_sub_t=str(effective_args.get('continuity_token')or(flat_input.get('continuity_token')if isinstance(flat_input,dict)else '')or '').strip()
+if kind=='identity'and effective_suffix in('identity','bind_session')and isinstance(effective_args,dict)and(not is_subagent):
+ _req_sub_c=str(effective_args.get('client_session_id')or(flat_input.get('client_session_id')if isinstance(flat_input,dict)else'')or'').strip();_req_sub_u=str(effective_args.get('agent_uuid')or effective_args.get('uuid')or(flat_input.get('agent_uuid')if isinstance(flat_input,dict)else'')or'').strip();_req_sub_t=str(effective_args.get('continuity_token')or(flat_input.get('continuity_token')if isinstance(flat_input,dict)else'')or'').strip()
  if(_req_sub_c and _req_sub_c!=cached_csid)or(_req_sub_u and _req_sub_u!=cached_uuid)or(_req_sub_t and _req_sub_t!=cached_token and not _req_sub_c and not _req_sub_u):
   try:
-   from _session_lookup import check_subagent_session_proof_entry,has_any_subagent_session_proofs;_chk_u=_req_sub_u if(_req_sub_u and _req_sub_u!=cached_uuid)else '';_chk_c=_req_sub_c if(_req_sub_c and _req_sub_c!=cached_csid)else ''
+   from _session_lookup import check_subagent_session_proof_entry,has_any_subagent_session_proofs;_chk_u=_req_sub_u if(_req_sub_u and _req_sub_u!=cached_uuid)else'';_chk_c=_req_sub_c if(_req_sub_c and _req_sub_c!=cached_csid)else''
    if(_chk_c or _chk_u)and check_subagent_session_proof_entry(raw_stdin,_chk_c,agent_uuid=_chk_u)[0]=='present':kind='subagent_identity'
    elif existing_usable and(not slot_idle)and(not _req_sub_u)and(_chk_c or(_req_sub_t and _req_sub_t!=cached_token and not _req_sub_c))and has_any_subagent_session_proofs(raw_stdin,expected_owner_uuid=cached_uuid):kind='peek_identity'
   except Exception:pass
@@ -371,7 +371,7 @@ if (
 ):
     parent_id = str(effective_args.get("parent_agent_id") or "").strip()
     is_force_new = _truthy(effective_args.get("force_new"))
-    if kind=='identity' and bool(cached_uuid)and(((not slot_idle)and spawn_reason_pre in('dispatch','dialectic_reviewer'))or(existing.get('prior_process')is not True and(not slot_idle)and is_force_new and(spawn_reason_pre in('explicit','compaction')or bool(parent_id)))):kind='subagent_identity'
+    if kind=='identity'and bool(cached_uuid)and(((not slot_idle)and spawn_reason_pre in('dispatch','dialectic_reviewer'))or(existing.get('prior_process')is not True and(not slot_idle)and is_force_new and(spawn_reason_pre in('explicit','compaction')or bool(parent_id)))):kind='subagent_identity'
 
     # 1. Live-slot progressive `use_tool` -> `onboard|start_session` duplicate-mint
     # guard (`governance_call_inject.py` skips `use_tool`, so enforce the exact
@@ -453,7 +453,7 @@ def _args_match_slot(mapping):
     if hu and (not isinstance(uv, str) or uv.strip() != cached_uuid):
         return False, False
     ht, tv = _non_empty(mapping, "continuity_token")
-    if ht and (not cached_token or not isinstance(tv, str) or tv.strip() != cached_token):
+    if ht and(not cached_token or not isinstance(tv,str)or tv.strip()!=cached_token):
         return False, False
     ha,av=_non_empty(mapping,'agent_id')
     if ha:
@@ -467,10 +467,10 @@ def _args_match_slot(mapping):
     return True, False
 
 def _nested_kwargs_has_proof_key(mapping):
- if not isinstance(mapping,dict)or 'kwargs' not in mapping:return False
+ if not isinstance(mapping,dict)or'kwargs'not in mapping:return False
  layer=mapping
  for _ in range(2):
-  if 'kwargs' not in layer:return False
+  if'kwargs'not in layer:return False
   w=layer['kwargs']
   if w is None or(isinstance(w,str)and(not w.strip())):return False
   if isinstance(w,str):
@@ -480,7 +480,7 @@ def _nested_kwargs_has_proof_key(mapping):
   if not isinstance(w,dict):return True
   if any((pk in w for pk in PROOF_FIELDS)):return True
   layer=w
- return 'kwargs' in layer
+ return'kwargs'in layer
 
 def _will_auto_inject():
     if raw_dict is None or flat_input is None:
@@ -490,7 +490,7 @@ def _will_auto_inject():
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
     if is_subagent and any((isinstance(d_m,dict)and any((pf in d_m and d_m.get(pf)is not None for pf in PROOF_FIELDS))for d_m in(raw_dict,flat_input,effective_args))):return False
-    if (
+    if(
         _has_proof_field(raw_dict)
         or _has_proof_field(flat_input)
         or _nested_kwargs_has_proof_key(raw_dict)
@@ -515,19 +515,19 @@ def _apply_injected_csid(target_csid):
   if _gci_ins is not None and(_i_msg2:=_gci_ins(host,payload,_inj_out)):_emit_deny(_i_msg2)
  elif isinstance(_inj_out,dict)and isinstance((_inj_out.get('hookSpecificOutput')or{}).get('updatedInput'),dict):
   _u_d=dict(_inj_out['hookSpecificOutput']['updatedInput'])
-  if 'client_session_id' in _u_d and not _non_empty(raw_dict,'client_session_id')[0]:
-   if 'client_session_id' in raw_dict:_u_d['client_session_id']=raw_dict['client_session_id']
+  if'client_session_id'in _u_d and not _non_empty(raw_dict,'client_session_id')[0]:
+   if'client_session_id'in raw_dict:_u_d['client_session_id']=raw_dict['client_session_id']
    else:_u_d.pop('client_session_id',None)
    _inj_out=_gci_ho(_u_d,host)if _u_d!=raw_dict else None
-if _auto_inj:_apply_injected_csid(cached_csid if _active_for_inject else '')
+if _auto_inj:_apply_injected_csid(cached_csid if _active_for_inject else'')
 used_cached_csid=False;matched_cached_token=False;matched_cached_uuid=False
 if existing_usable and isinstance(effective_args,dict):
- outer_ok=_args_match_slot(flat_input)[0]if suffix=='use_tool' else True;eff_ok,eff_has_csid=_args_match_slot(effective_args)
+ outer_ok=_args_match_slot(flat_input)[0]if suffix=='use_tool'else True;eff_ok,eff_has_csid=_args_match_slot(effective_args)
  if outer_ok and eff_ok:used_cached_csid=eff_has_csid or(_auto_inj and _active_for_inject);ht_ck,tv_ck=_non_empty(effective_args,'continuity_token');matched_cached_token=bool(not is_subagent and cached_token and ht_ck and isinstance(tv_ck,str)and tv_ck.strip()==cached_token);hu_ck,uv_ck=_non_empty(effective_args,'agent_uuid');ha_ck,av_ck=_non_empty(effective_args,'agent_id');matched_cached_uuid=bool(not is_subagent and cached_uuid and(hu_ck and isinstance(uv_ck,str)and uv_ck.strip()==cached_uuid or(ha_ck and isinstance(av_ck,str)and av_ck.strip()in{v for v in(cached_uuid,cached_aid)if v})))
-if kind=='checkin' and existing_usable and not(used_cached_csid or matched_cached_token or matched_cached_uuid):kind=''
-if kind=='checkin' and tool_use_id and slot:
+if kind=='checkin'and existing_usable and not(used_cached_csid or matched_cached_token or matched_cached_uuid):kind=''
+if kind=='checkin'and tool_use_id and slot:
  try:
-  import argparse as _ap;from datetime import datetime as _dt,timezone as _tz;from pathlib import Path as _Path;from _session_cache_io import reserve_session_cache_snapshot;from _session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from session_cache import _cache_path,_prune_session_snapshots,_session_snapshot_path,_slot_suffix,_workspace_path,_write_json,cmd_snapshot_milestone;_safe_ck=_slot_suffix(slot);_ws_ck=_workspace_path(os.getcwd());_p_hm=_cache_path('session',_Path.home(),_safe_ck);_lk_cur,_lk_gen,_lk_agen,_lk_cg,_lk_mcg=reserve_session_cache_snapshot(_cache_path('session',_ws_ck,_safe_ck),home_path=_p_hm,include_clear_counters=True);_lk_u=str(_lk_cur.get('uuid')or '').strip();_lk_c=str(_lk_cur.get('client_session_id')or '').strip();_pf_ck=resolve_proof_session_file(slot);_au_ck=load_authoritative_session_for_hook(os.getcwd(),raw_stdin)if _pf_ck is not None else{};_lk_ok=bool(_pf_ck is not None and _au_ck and _au_ck.get('prior_process')is not True and _lk_cur.get('prior_process')is not True and _lk_u and _lk_c and str(_au_ck.get('uuid')or '').strip()==_lk_u and str(_au_ck.get('client_session_id')or '').strip()==_lk_c);_lk_idle=slot_idle if(_lk_u==cached_uuid and _lk_c==cached_csid)else False
+  import argparse as _ap;from datetime import datetime as _dt,timezone as _tz;from pathlib import Path as _Path;from _session_cache_io import reserve_session_cache_snapshot;from _session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from session_cache import _cache_path,_prune_session_snapshots,_session_snapshot_path,_slot_suffix,_workspace_path,_write_json,cmd_snapshot_milestone;_safe_ck=_slot_suffix(slot);_ws_ck=_workspace_path(os.getcwd());_p_hm=_cache_path('session',_Path.home(),_safe_ck);_lk_cur,_lk_gen,_lk_agen,_lk_cg,_lk_mcg=reserve_session_cache_snapshot(_cache_path('session',_ws_ck,_safe_ck),home_path=_p_hm,include_clear_counters=True);_lk_u=str(_lk_cur.get('uuid')or'').strip();_lk_c=str(_lk_cur.get('client_session_id')or'').strip();_pf_ck=resolve_proof_session_file(slot);_au_ck=load_authoritative_session_for_hook(os.getcwd(),raw_stdin)if _pf_ck is not None else{};_lk_ok=bool(_pf_ck is not None and _au_ck and _au_ck.get('prior_process')is not True and _lk_cur.get('prior_process')is not True and _lk_u and _lk_c and str(_au_ck.get('uuid')or'').strip()==_lk_u and str(_au_ck.get('client_session_id')or'').strip()==_lk_c);_lk_idle=slot_idle if(_lk_u==cached_uuid and _lk_c==cached_csid)else False
   if _lk_ok and not(_lk_u==cached_uuid and _lk_c==cached_csid):
    try:
     from binding_activity import is_idle as _ck_is_idle;_lk_idle=bool(_ck_is_idle(_pf_ck,slot,_lk_u,_lk_c))
@@ -539,7 +539,7 @@ if kind=='checkin' and tool_use_id and slot:
     _apply_injected_csid('');existing_usable=False;used_cached_csid=False
     if not _lk_emp:kind=''
   elif not _lk_emp and not(_lk_ok and _lk_u==cached_uuid and _lk_c==cached_csid):used_cached_csid=False;kind=''
-  if kind=='checkin':_prune_session_snapshots(_ws_ck);_write_json(_session_snapshot_path(_ws_ck,tool_use_id),{'schema_version':1,'event_id':tool_use_id,'slot':_safe_ck,'read_only':False,'generation':_lk_gen,'authority_generation':_lk_agen,'clear_generation':_lk_cg,'mirror_clear_generation':_lk_mcg,'owner_uuid':_lk_u if _lk_ok else '','created_at':_dt.now(_tz.utc).isoformat()});cmd_snapshot_milestone(_ap.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,echo=False));kind='checkin_reserved'
+  if kind=='checkin':_prune_session_snapshots(_ws_ck);_write_json(_session_snapshot_path(_ws_ck,tool_use_id),{'schema_version':1,'event_id':tool_use_id,'slot':_safe_ck,'read_only':False,'generation':_lk_gen,'authority_generation':_lk_agen,'clear_generation':_lk_cg,'mirror_clear_generation':_lk_mcg,'owner_uuid':_lk_u if _lk_ok else'','created_at':_dt.now(_tz.utc).isoformat()});cmd_snapshot_milestone(_ap.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,echo=False));kind='checkin_reserved'
  except Exception:pass
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
@@ -557,7 +557,7 @@ if existing_usable and suffix is not None and tool_use_id and slot and _record_f
 print(kind)
 print(tool_use_id)
 print(slot)
-print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "")
+print(json.dumps(_inj_out)if isinstance(_inj_out,dict)else"")
 PY
 )" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 

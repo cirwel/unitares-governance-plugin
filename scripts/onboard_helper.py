@@ -407,7 +407,6 @@ def unwrap_tool_response(raw: dict) -> dict:
 
 
 def is_successful_onboard(parsed: dict) -> bool:
- """Onboard is successful iff the response has no failure marker and a uuid."""
  if not isinstance(parsed,dict)or parsed.get("_weak_non_mint")is True:
         return False
  rg=parsed.get(K_RGOV)
@@ -418,7 +417,7 @@ def is_successful_onboard(parsed: dict) -> bool:
  p_assur=[da for dl in layers for da in(dl.get(K_IDEASS),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get(K_IDEASS))if isinstance(da,dict)]
  if not(p_new and not p_res)and any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in p_assur):return False
  if _tool_layer_failed(parsed)or(isinstance(rg,dict)and _tool_layer_failed(rg)):return False
- u_val=parsed.get("uuid");return isinstance(u_val,str)and bool(u_val.strip())
+ u_val=parsed.get("uuid");c_val=parsed.get(K_CSID);return isinstance(u_val,str)and bool(u_val.strip())and isinstance(c_val,str)and bool(c_val.strip())
 
 
 def trajectory_required(parsed: dict) -> bool:
@@ -615,7 +614,7 @@ def run_onboard(
         recovery = parsed.get("recovery") or {}
         return {
             "status": "trajectory_required" if trajectory_required(parsed) else "onboard_failed",
-            "error": parsed.get("error", "onboard returned no uuid"),
+            "error":parsed.get("error")or("onboard returned no uuid"if not str(parsed.get("uuid")or"").strip()else"onboard returned no client_session_id"),
             "recovery_reason": recovery.get("reason", ""),
             "recovery_hint": recovery.get("hint", ""),
         }

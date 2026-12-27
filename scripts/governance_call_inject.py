@@ -119,7 +119,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-K_INTURS='_in_turn_subagent_proofs';K_CONVID='conversationId';K_CSID='client_session_id';K_PAID='parent_agent_id';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SUBEV='_superseded_by_in_turn_eviction';import hashlib
+K_INTURS='_in_turn_subagent_proofs';K_CONVID='conversationId';K_CSID='client_session_id';K_PAID='parent_agent_id';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SUBEV='_superseded_by_in_turn_eviction';import hashlib;K_TNAM='tool_name'
 import json
 import os
 import re
@@ -483,7 +483,7 @@ def _is_unbound_safe_read(target,args):
  if target in UNBOUND_READ_SUFFIXES:return True
  if target=='knowledge'and isinstance(args,dict):fl=_flatten_proof_input(args);act=(fl if isinstance(fl,dict)else args).get('action');return isinstance(act,str)and act.strip().casefold()in{'search','get','list','details','stats','audit','notices'}
  return False
-def _idle_proofless_deny_msg(target,uuid):return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
+def _idle_proofless_deny_msg(target,uuid):return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
 def _idle_unmarked_slot_uuid(raw):
  try:
   from _session_lookup import _extract_slot,load_usable_session_for_hook,resolve_proof_session_file;from binding_activity import is_idle;sess=load_usable_session_for_hook(Path.cwd(),raw)or{};u,c=str(sess.get('uuid')or'').strip(),str(sess.get(K_CSID)or'').strip()
@@ -1150,7 +1150,7 @@ def _extract_agy_gateway_inner_tool(tool_input):
  peeled=_peel_kwargs_only(tool_input);raw_gw_name=None
  for cand_map in(outer_flat,tool_input,peeled):
   if isinstance(cand_map,dict):
-   val=cand_map.get('tool_name')or cand_map.get('name')
+   val=cand_map.get(K_TNAM)or cand_map.get('name')
    if isinstance(val,str)and val.strip():raw_gw_name=val;break
  if not(isinstance(raw_gw_name,str)and raw_gw_name.strip()):return''
  raw_clean=raw_gw_name.strip()
@@ -1263,7 +1263,6 @@ def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
  return binding,state
 def _agy_effective_binding_with_eviction(data,raw,*,in_flight_tool_suffix=''):binding,state,evicted,_slot,_cid,_lstep,_tfp=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=in_flight_tool_suffix);return(binding,state,evicted)
 def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
- 'Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``.'
  try:
   from stop_hook_event import _has_conflicting_agy_slot_ids
  except ModuleNotFoundError:from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
@@ -1761,9 +1760,9 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     if"kwargs"in tool_input or"args"in tool_input:
         return False
     if _has_flattened_proof_field(tool_input):return False
-    target_raw=tool_input.get("tool_name")
+    target_raw=tool_input.get(K_TNAM)
     if not isinstance(target_raw,str):return False
-    target=_extract_agy_gateway_inner_tool({"tool_name":target_raw})
+    target=_extract_agy_gateway_inner_tool({K_TNAM:target_raw})
     if not target or target not in INJECT_SUFFIXES or target in GATEWAY_SUFFIXES:
         return False
     nested = tool_input.get("arguments")
@@ -1944,7 +1943,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return None
 
     is_sub_evt=bool(str(data.get('agent_id')or'').strip())or os.environ.get('UNITARES_ORCHESTRATED_SUBAGENT')=='1';raw_sid_v=data.get('session_id');raw_cid_v=data.get(K_CONVID);has_conflicting_sids=isinstance(raw_sid_v,str)and bool(raw_sid_v.strip())and isinstance(raw_cid_v,str)and bool(raw_cid_v.strip())and(raw_sid_v.strip()!=raw_cid_v.strip())
-    if has_conflicting_sids and(not is_sub_evt)and(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure()):
+    if has_conflicting_sids and(not is_sub_evt)and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure()):
      conf_msg='Refusing governance identity or proof call because hook payload carries conflicting conversationId and session_id.'
      if suffix in GATEWAY_SUFFIXES:
       cf_inner_tool=_extract_agy_gateway_inner_tool(tool_input);cf_inner_args,_,_=_parse_agy_gateway_args(tool_input);cf_merged=_merge_agy_gateway_inner_args(tool_input,cf_inner_args)if isinstance(cf_inner_args,dict)else None
@@ -1953,7 +1952,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     try:
      from _session_lookup import colliding_slot_owner_for_hook;colliding_owner_c=str(colliding_slot_owner_for_hook(raw)or'').strip()
     except Exception:colliding_owner_c=''
-    if colliding_owner_c and(not is_sub_evt)and(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure()):
+    if colliding_owner_c and(not is_sub_evt)and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure()):
      if _is_colliding_driver_slot_call(suffix,tool_input,is_sub_evt=is_sub_evt):caller_sid_c=raw_sid_v.strip()if isinstance(raw_sid_v,str)and raw_sid_v.strip()else(raw_cid_v.strip()if isinstance(raw_cid_v,str)and raw_cid_v.strip()else '');return _deny_output(f"Refusing driver slot identity or proof call because sanitized slot cache for '{colliding_owner_c}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{colliding_owner_c}')." if colliding_owner_c==caller_sid_c else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner_c}'.")
     if suffix in PROOF_GUARD_SUFFIXES:
      if _flatten_proof_input(tool_input)is None and _current_slot_binding(raw,idle_is_inherited=True):return _deny_output('Refusing bind_session call with unparseable or conflicting kwargs.')
@@ -1967,14 +1966,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
          try:
           from _session_lookup import load_usable_session_for_hook;gw_bound_sess=load_usable_session_for_hook(Path.cwd(),raw)
          except Exception:gw_bound_sess=None
-         if gw_bound_sess and(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure()):
+         if gw_bound_sess and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure()):
           if isinstance(gw_inner_c,dict)and gw_merged_c is None:return _deny_output('Refusing use_tool call with conflicting outer and inner identity proof.')
           if _carries_proof(tool_input):return _deny_output('Refusing use_tool call with unparseable or conflicting identity arguments.')
         elif gw_target_c in PROOF_GUARD_SUFFIXES:return None
         else:
          gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex'or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get(K_PAID)or'').strip());gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
          if gw_mismatch:return _deny_output(gw_mismatch)
-        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_merged_c))and not(isinstance(gw_merged_c,dict)and _flatten_proof_input(gw_merged_c)is not None and _has_flattened_proof_field(gw_merged_c)):
+        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_merged_c))and not(isinstance(gw_merged_c,dict)and _flatten_proof_input(gw_merged_c)is not None and _has_flattened_proof_field(gw_merged_c)):
          if(_idl_u:=_idle_unmarked_slot_uuid(raw)):return _deny_output(_idle_proofless_deny_msg(gw_target_c,_idl_u))
         if not _gateway_target_injectable(tool_input):
          if host=="claude":
@@ -2011,7 +2010,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if suffix in ANCHORED_MINT_SUFFIXES:
         eff_c_mint=_flatten_proof_input(tool_input)
         if eff_c_mint is None:
-         if(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure())and _current_slot_binding(raw,idle_is_inherited=True):return _deny_output('Refusing start_session/onboard call with unparseable or conflicting kwargs.')
+         if(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and _current_slot_binding(raw,idle_is_inherited=True):return _deny_output('Refusing start_session/onboard call with unparseable or conflicting kwargs.')
          return None
         # Anchored dispatch/beam conversations provide a stable per-thread
         # resume proof through the environment. A manual bare start_session()
@@ -2036,7 +2035,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             return None
         return _hook_output(updated, host)
 
-    if not is_sub_evt and suffix not in GATEWAY_SUFFIXES and(host!='claude'or not _is_bundled_claude_tool(data.get('tool_name'))or _bundled_transport_is_secure())and(not _is_unbound_safe_read(suffix,tool_input))and not(_flatten_proof_input(tool_input)is not None and _has_flattened_proof_field(tool_input)):
+    if not is_sub_evt and suffix not in GATEWAY_SUFFIXES and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(not _is_unbound_safe_read(suffix,tool_input))and not(_flatten_proof_input(tool_input)is not None and _has_flattened_proof_field(tool_input)):
      if(_idl_u2:=_idle_unmarked_slot_uuid(raw)):return _deny_output(_idle_proofless_deny_msg(suffix,_idl_u2))
     if host=="codex"and suffix not in CODEX_REWRITE_SUFFIXES:return None
     # Tag normalization runs independently of identity injection: it applies

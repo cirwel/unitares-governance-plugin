@@ -779,7 +779,7 @@ def _discard_session_snapshot_file(
 
 
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
- """Atomically validate clear/owner snapshot under cache locks and persist subagent proof.""";snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
+ snap_id=str(snapshot_id or'').strip();clean_raw_slot=str(raw_slot or'').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or'').strip();uuid_clean=str(agent_uuid or'').strip()
  if not snap_id or not clean_raw_slot or(not safe_slot):return False
  ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
  try:

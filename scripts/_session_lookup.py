@@ -169,7 +169,7 @@ def _extract_slot(stdin_payload: str) -> Optional[str]:
         return None
     sid = data.get("session_id")
     cid = data.get("conversationId")
-    sid_clean=sid.strip()if isinstance(sid,str)and sid.strip()else '';cid_clean=cid.strip()if isinstance(cid,str)and cid.strip()else ''
+    sid_clean=sid.strip()if isinstance(sid,str)and sid.strip()else'';cid_clean=cid.strip()if isinstance(cid,str)and cid.strip()else''
     if sid_clean and cid_clean and(sid_clean!=cid_clean):return None
     if sid_clean:return slot_key_for_vendor_id(sid_clean,sanitize=False)or None
     if cid_clean:return slot_key_for_vendor_id(cid_clean,sanitize=True)or None
@@ -177,13 +177,13 @@ def _extract_slot(stdin_payload: str) -> Optional[str]:
 
 
 def _raw_vendor_session_id(stdin_payload):
- if not stdin_payload:return ''
+ if not stdin_payload:return''
  try:
   data=json.loads(stdin_payload)
- except Exception:return ''
- if not isinstance(data,dict):return ''
- raw_sid=data.get('session_id');raw_cid=data.get(K_CONVID);sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else '';cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else ''
- if sid and cid and(sid!=cid):return ''
+ except Exception:return''
+ if not isinstance(data,dict):return''
+ raw_sid=data.get('session_id');raw_cid=data.get(K_CONVID);sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else'';cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else''
+ if sid and cid and(sid!=cid):return''
  return canonical_vendor_owner_id(sid or cid)
 def _has_conflicting_vendor_session_ids(stdin_payload):
  if not stdin_payload:return False
@@ -191,13 +191,13 @@ def _has_conflicting_vendor_session_ids(stdin_payload):
   data=json.loads(stdin_payload)
  except Exception:return False
  if not isinstance(data,dict):return False
- raw_sid=data.get('session_id');raw_cid=data.get(K_CONVID);sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else '';cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else '';return bool(sid and cid and(sid!=cid))
+ raw_sid=data.get('session_id');raw_cid=data.get(K_CONVID);sid=raw_sid.strip()if isinstance(raw_sid,str)and raw_sid.strip()else'';cid=raw_cid.strip()if isinstance(raw_cid,str)and raw_cid.strip()else'';return bool(sid and cid and(sid!=cid))
 def _has_host_session_id_mismatch(data,stdin_payload):
  if _has_conflicting_vendor_session_ids(stdin_payload):return True
- cached_hsid=str(data.get(K_HSID)or '').strip()
+ cached_hsid=str(data.get(K_HSID)or'').strip()
  if not cached_hsid:return False
  raw_in_sid=_raw_vendor_session_id(stdin_payload)
- if not raw_in_sid:fb_slot=_extract_slot(stdin_payload)or '';return not(bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(fb_slot))and cached_hsid==fb_slot and str(data.get('slot')or '').strip()==fb_slot)
+ if not raw_in_sid:fb_slot=_extract_slot(stdin_payload)or'';return not(bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(fb_slot))and cached_hsid==fb_slot and str(data.get('slot')or'').strip()==fb_slot)
  return cached_hsid!=raw_in_sid
 def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
  if not raw_cid or not data_slot or(not uuid_str):return False
@@ -209,7 +209,7 @@ def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
   rec=json.loads(notice_path.read_text(encoding='utf-8'))
  except Exception:return False
  if not isinstance(rec,dict):return False
- if not(str(rec.get('conversation_id')or '').strip()==raw_cid and str(rec.get('slot')or '').strip()==data_slot and(str(rec.get('uuid')or '').strip().lower()==uuid_str.strip().lower())):return False
+ if not(str(rec.get('conversation_id')or'').strip()==raw_cid and str(rec.get('slot')or'').strip()==data_slot and(str(rec.get('uuid')or'').strip().lower()==uuid_str.strip().lower())):return False
  target_slot_file=_slot_filename(data_slot);sibling_prefix=f'.agy-pending-notice-{slot_safe_prefix}-';raw_dentries=0;notice_candidates=0
  try:
   with os.scandir(str(unitares_dir))as it:
@@ -233,41 +233,41 @@ def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
     if not isinstance(other,dict):
      if same_slot_prefix:return False
      continue
-    other_slot=str(other.get('slot')or '').strip();other_cid=str(other.get('conversation_id')or '').strip()
+    other_slot=str(other.get('slot')or'').strip();other_cid=str(other.get('conversation_id')or'').strip()
     if other_slot and(other_slot==data_slot or _slot_filename(other_slot)==target_slot_file)and(other_cid!=raw_cid):return False
  except OSError:return False
  return True
 _CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$')
 def _legacy_owner_ambiguous(data,stdin_payload):
- cached_hsid=str(data.get(K_HSID)or '').strip()
+ cached_hsid=str(data.get(K_HSID)or'').strip()
  if cached_hsid:return False
- raw_in_sid=_raw_vendor_session_id(stdin_payload);data_slot=str(data.get('slot')or '').strip()
+ raw_in_sid=_raw_vendor_session_id(stdin_payload);data_slot=str(data.get('slot')or'').strip()
  if not raw_in_sid or not data_slot:return False
- if raw_in_sid==data_slot and('_' not in data_slot and len(data_slot)<64 or bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot))):return False
+ if raw_in_sid==data_slot and('_'not in data_slot and len(data_slot)<64 or bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot))):return False
  uses_agy_cid=False
  try:
   parsed=json.loads(stdin_payload)if stdin_payload else None
   if isinstance(parsed,dict):has_cid=isinstance(parsed.get(K_CONVID),str)and bool(parsed[K_CONVID].strip());uses_agy_cid=has_cid
  except Exception:uses_agy_cid=False
  if uses_agy_cid:
-  uuid_str=str(data.get('uuid')or '').strip()
+  uuid_str=str(data.get('uuid')or'').strip()
   if _has_matching_agy_pending_notice(raw_in_sid,data_slot,uuid_str):return False
  return True
 def colliding_slot_owner_for_hook(stdin_payload:str)->str:
- """Return active colliding ``host_session_id`` owning this sanitized slot, else ``""``.""";slot=_extract_slot(stdin_payload);path=resolve_proof_session_file(slot)
- if path is None or slot is None:return ''
+ slot=_extract_slot(stdin_payload);path=resolve_proof_session_file(slot)
+ if path is None or slot is None:return''
  try:
   with path.open('r',encoding='utf-8')as f:data=json.load(f)
- except Exception:return ''
- data_slot=str(data.get('slot')or '').strip()if isinstance(data,dict)else ''
- if not isinstance(data,dict)or not data_slot or _slot_filename(data_slot)!=_slot_filename(slot)or(data.get(K_SVER)!=2)or(data.get('prior_process')is True):return ''
- cached_hsid=str(data.get(K_HSID)or '').strip();has_mismatch=_has_host_session_id_mismatch(data,stdin_payload)or _legacy_owner_ambiguous(data,stdin_payload)
- if not has_mismatch:return ''
- uuid=str(data.get('uuid')or '').strip();csid=str(data.get(K_CSID)or '').strip()
- if not uuid or not csid:return ''
+ except Exception:return''
+ data_slot=str(data.get('slot')or'').strip()if isinstance(data,dict)else''
+ if not isinstance(data,dict)or not data_slot or _slot_filename(data_slot)!=_slot_filename(slot)or(data.get(K_SVER)!=2)or(data.get('prior_process')is True):return''
+ cached_hsid=str(data.get(K_HSID)or'').strip();has_mismatch=_has_host_session_id_mismatch(data,stdin_payload)or _legacy_owner_ambiguous(data,stdin_payload)
+ if not has_mismatch:return''
+ uuid=str(data.get('uuid')or'').strip();csid=str(data.get(K_CSID)or'').strip()
+ if not uuid or not csid:return''
  try:
   from binding_activity import is_idle
-  if is_idle(path,data_slot,uuid,csid):return ''
+  if is_idle(path,data_slot,uuid,csid):return''
  except Exception:pass
  return cached_hsid or data_slot
 def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str, Any]:
@@ -282,7 +282,7 @@ def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str
             data = json.load(f)
         if isinstance(data, dict):
             if _has_host_session_id_mismatch(data,stdin_payload)or _legacy_owner_ambiguous(data,stdin_payload):return{}
-            cached_hsid_w=str(data.get(K_HSID)or '').strip();raw_in_w=_raw_vendor_session_id(stdin_payload);data_slot_w=str(data.get('slot')or '').strip();slot_matches_w=not data_slot_w or data_slot_w==slot or(bool(slot)and _slot_filename(data_slot_w)==_slot_filename(slot)and bool(cached_hsid_w)and(cached_hsid_w==raw_in_w))
+            cached_hsid_w=str(data.get(K_HSID)or'').strip();raw_in_w=_raw_vendor_session_id(stdin_payload);data_slot_w=str(data.get('slot')or'').strip();slot_matches_w=not data_slot_w or data_slot_w==slot or(bool(slot)and _slot_filename(data_slot_w)==_slot_filename(slot)and bool(cached_hsid_w)and(cached_hsid_w==raw_in_w))
             if not slot_matches_w:return{}
             return data
         return {}
@@ -314,9 +314,9 @@ def load_authoritative_session_for_hook(
         return {}
     if not isinstance(data, dict):
         return {}
-    data_slot=str(data.get('slot')or '').strip();raw_in_sid=_raw_vendor_session_id(stdin_payload);cached_hsid=str(data.get(K_HSID)or '').strip();slot_matches=data_slot==slot or(bool(data_slot)and _slot_filename(data_slot)==_slot_filename(slot)and bool(cached_hsid)and(cached_hsid==raw_in_sid))
+    data_slot=str(data.get('slot')or'').strip();raw_in_sid=_raw_vendor_session_id(stdin_payload);cached_hsid=str(data.get(K_HSID)or'').strip();slot_matches=data_slot==slot or(bool(data_slot)and _slot_filename(data_slot)==_slot_filename(slot)and bool(cached_hsid)and(cached_hsid==raw_in_sid))
     if not slot_matches or data.get(K_SVER)!=2:return{}
-    if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+    if _has_host_session_id_mismatch(data,stdin_payload)or _legacy_owner_ambiguous(
         data,stdin_payload
     ):
         return {}
@@ -342,26 +342,26 @@ def load_usable_session_for_hook(
 
 _SUBAGENT_PROOF_TTL_S=86400.0;_SUBAGENT_PROOF_CAP=64
 def _subagent_proof_ledger_path(raw_slot,*,home=None):
- clean=(raw_slot or '').strip()
+ clean=(raw_slot or'').strip()
  if not clean:return None
  key=(slot_key_for_vendor_id(clean,sanitize=False)or clean)if len(clean)>256 else clean;safe=''.join((c if c.isalnum()or c in('-','_')else '_' for c in key))[:64];digest=hashlib.sha256(key.encode('utf-8')).hexdigest()[:16];return(home or Path.home())/'.unitares'/'subagent-proofs'/f'sub-{safe}-{digest}.json'
 def _raw_nonconflicting_hook_slot(stdin_payload):
  try:
-  parsed=json.loads(stdin_payload or '{}')
- except Exception:return ''
- if not isinstance(parsed,dict):return ''
- sid=parsed.get('session_id');cid=parsed.get(K_CONVID);sid_s=sid.strip()if isinstance(sid,str)else '';cid_s=cid.strip()if isinstance(cid,str)else ''
- if sid_s and cid_s and(sid_s!=cid_s):return ''
- if sid_s or cid_s:chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else ''
- return str(_extract_slot(stdin_payload)or '').strip()
+  parsed=json.loads(stdin_payload or'{}')
+ except Exception:return''
+ if not isinstance(parsed,dict):return''
+ sid=parsed.get('session_id');cid=parsed.get(K_CONVID);sid_s=sid.strip()if isinstance(sid,str)else'';cid_s=cid.strip()if isinstance(cid,str)else''
+ if sid_s and cid_s and(sid_s!=cid_s):return''
+ if sid_s or cid_s:chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else''
+ return str(_extract_slot(stdin_payload)or'').strip()
 def _envelope_dict_failed(d):
  surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{}
- if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err' in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or '').strip()):return True
- if str(d.get('identity_status')or '').strip().lower()in('unbound','archived'):return True
- if str(d.get('status')or '').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'):return True
- return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or '').strip())
+ if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err'in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or'').strip()):return True
+ if str(d.get('identity_status')or'').strip().lower()in('unbound','archived'):return True
+ if str(d.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'):return True
+ return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or'').strip())
 def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
- """Return ``(client_session_id, uuid)`` from a positive subagent mint response.""";resp=tool_response;env_uuids:set[str]=set();env_csids:set[str]=set()
+ resp=tool_response;env_uuids:set[str]=set();env_csids:set[str]=set()
  def _inspect_mint_obj(d_obj:dict[str,Any])->Optional[tuple[set[str],set[str],str,dict[str,Any]]]:
   c_obj=d_obj.get('raw_governance')if isinstance(d_obj.get('raw_governance'),dict)else{}
   if _envelope_dict_failed(d_obj)or _envelope_dict_failed(c_obj):return None
@@ -371,7 +371,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
   for src_o in layers:
    for k_o in('agent_uuid','uuid',K_CSID):
     if k_o in src_o and src_o[k_o]is not None and(not isinstance(src_o[k_o],str)):return None
-  st_o=str(d_obj.get('identity_status')or '').strip().lower();st_c=str(c_obj.get('identity_status')or '').strip().lower()
+  st_o=str(d_obj.get('identity_status')or'').strip().lower();st_c=str(c_obj.get('identity_status')or'').strip().lower()
   if st_o and st_c and(st_o!=st_c):return None
   id_st=st_o or st_c
   if d_obj.get('is_new')is False or c_obj.get('is_new')is False or d_obj.get('resumed')is True or(c_obj.get('resumed')is True)or(id_st=='resumed'):return None
@@ -384,7 +384,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
   if not isinstance(resp,dict):break
   if not _collect_env_ids(resp):return None
   for wk in('result','Ok'):
-   if wk in resp and 'success' not in resp and isinstance(resp.get(wk),(dict,list)):resp=resp[wk];break
+   if wk in resp and'success'not in resp and isinstance(resp.get(wk),(dict,list)):resp=resp[wk];break
   else:break
  if isinstance(resp,dict)and(not _collect_env_ids(resp)or(K_SCT in resp and resp[K_SCT]is not None and(not isinstance(resp[K_SCT],dict)))):return None
  candidates:list[dict[str,Any]]=[resp[K_SCT]]if isinstance(resp,dict)and isinstance(resp.get(K_SCT),dict)else[];parts=resp if isinstance(resp,list)else resp.get('content')if isinstance(resp,dict)and isinstance(resp.get('content'),list)else None
@@ -396,7 +396,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
    if isinstance(raw_txt,str)and raw_txt.strip():
     txt=raw_txt.strip()
     if not(txt.startswith('{')and txt.endswith('}')):
-     if '{' in txt or not candidates:return None
+     if'{'in txt or not candidates:return None
      continue
     try:
      dec=json.loads(txt)
@@ -410,8 +410,7 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
   insp_c=_inspect_mint_obj(obj)
   if insp_c is None:return None
   (u_vals,c_vals,id_st,canon)=insp_c;ok=obj.get('success')
-  if(canon.get('success',True)if ok is None else ok)is not True:
-   return None
+  if(canon.get('success',True)if ok is None else ok)is not True:return None
   if not(obj.get('is_new')is True or canon.get('is_new')is True or id_st=='created')or len(u_vals)!=1 or len(c_vals)!=1:return None
   cur_pair=(next(iter(c_vals)),next(iter(u_vals)))
   if pair is not None and cur_pair!=pair:return None
@@ -422,7 +421,7 @@ def _load_subagent_proof_entries(path,now):
   st=os.lstat(path)
  except OSError:return{}
  getuid=getattr(os,'getuid',None)
- if not stat.S_ISREG(st.st_mode)or(callable(getuid)and st.st_uid!=getuid())or(os.name!='nt' and st.st_mode&63!=0):return{}
+ if not stat.S_ISREG(st.st_mode)or(callable(getuid)and st.st_uid!=getuid())or(os.name!='nt'and st.st_mode&63!=0):return{}
  try:
   loaded=json.loads(path.read_text(encoding='utf-8'))
  except(OSError,ValueError):return{}
@@ -431,8 +430,8 @@ def _load_subagent_proof_entries(path,now):
  out={}
  for k,rec in raw_ent.items():
   if not isinstance(k,str)or len(k)!=32 or(not isinstance(rec,dict)):continue
-  ts_v,u_v=(rec.get('ts'),rec.get('uuid'));k_v=K_CORES if rec.get('kind')==K_CORES else 'child'
-  if isinstance(ts_v,(int,float))and(not isinstance(ts_v,bool))and(-5.0<=now-float(ts_v)<_SUBAGENT_PROOF_TTL_S)and isinstance(u_v,str)and u_v.strip():out[k]={'ts':float(ts_v),'uuid':u_v.strip(),'kind':k_v,K_OWNUUI:str(rec.get(K_OWNUUI)or '').strip()}
+  ts_v,u_v=(rec.get('ts'),rec.get('uuid'));k_v=K_CORES if rec.get('kind')==K_CORES else'child'
+  if isinstance(ts_v,(int,float))and(not isinstance(ts_v,bool))and(-5.0<=now-float(ts_v)<_SUBAGENT_PROOF_TTL_S)and isinstance(u_v,str)and u_v.strip():out[k]={'ts':float(ts_v),'uuid':u_v.strip(),'kind':k_v,K_OWNUUI:str(rec.get(K_OWNUUI)or'').strip()}
  return out
 def _active_slot_driver_uuid(raw_slot,*,home=None):
  slot_key=slot_key_for_vendor_id(raw_slot,sanitize=False)
@@ -440,7 +439,7 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
  cand=(home or Path.home())/'.unitares'/_slot_filename(slot_key)
  try:
   st_c=os.lstat(cand)
- except FileNotFoundError:return ''
+ except FileNotFoundError:return''
  except OSError:return K_INACTI
  getuid_c=getattr(os,'getuid',None)
  if cand.is_symlink()or(not home_session_mirror_is_valid(cand))or(not stat.S_ISREG(st_c.st_mode))or(st_c.st_mode&63!=0)or(callable(getuid_c)and st_c.st_uid!=getuid_c()):return K_INACTI
@@ -448,15 +447,15 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
   data=json.loads(cand.read_text(encoding='utf-8'))
  except(OSError,ValueError):return K_INACTI
  if not isinstance(data,dict)or data.get(K_SVER)!=2:return K_INACTI
- u_str=str(data.get('uuid')or '').strip();c_str=str(data.get(K_CSID)or '').strip()
+ u_str=str(data.get('uuid')or'').strip();c_str=str(data.get(K_CSID)or'').strip()
  if not u_str or not c_str:return K_INACTI
- cached_hsid=str(data.get(K_HSID)or '').strip();canon_owner=canonical_vendor_owner_id(raw_slot);data_slot=str(data.get('slot')or '').strip()
+ cached_hsid=str(data.get(K_HSID)or'').strip();canon_owner=canonical_vendor_owner_id(raw_slot);data_slot=str(data.get('slot')or'').strip()
  if cached_hsid:
   hsid_hashed_slot=f'sid-{cached_hsid[7:23]}' if len(cached_hsid)==71 and cached_hsid.startswith('sha256:')else ''
   if canon_owner and cached_hsid!=canon_owner and(canon_owner!=hsid_hashed_slot):return K_INACTI
  elif data_slot and _slot_filename(data_slot)!=_slot_filename(slot_key):return K_INACTI
- elif data_slot and data_slot!=slot_key and(not(home is None and _has_matching_agy_pending_notice((raw_slot or '').strip(),data_slot,u_str))):return K_INACTI
- return '' if data.get('prior_process')is True else u_str
+ elif data_slot and data_slot!=slot_key and(not(home is None and _has_matching_agy_pending_notice((raw_slot or'').strip(),data_slot,u_str))):return K_INACTI
+ return''if data.get('prior_process')is True else u_str
 def _subagent_lock_path(path):shard=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];return path.parent/f'.shard-{shard}.lock'
 def _acquire_subagent_lock(lock_path,timeout_s=0.5):
  if os.name=='nt':return-1
@@ -511,7 +510,7 @@ def _prune_stale_subagent_proof_files(parent,now):
  try:
   with os.scandir(str(parent))as it:
    for dent in it:
-    nm=dent.name;is_js=nm.startswith('sub-')and nm.endswith('.json')and(len(nm)>=26)and all((c in '0123456789abcdef' for c in nm[-21:-5]));is_tm=nm.endswith('.tmp')
+    nm=dent.name;is_js=nm.startswith('sub-')and nm.endswith('.json')and(len(nm)>=26)and all((c in'0123456789abcdef'for c in nm[-21:-5]));is_tm=nm.endswith('.tmp')
     if not(is_js or is_tm):continue
     seen_n+=1
     if seen_n>256:break
@@ -531,7 +530,7 @@ def _prune_stale_subagent_proof_files(parent,now):
     except OSError:continue
  except OSError:return
 def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:str,*,kind:str='child',owner_uuid:Optional[str]=None)->bool:
- """Record a hashed live-slot child or co-resident mint proof for shared-``session_id`` calls.""";csid_clean=(client_session_id or '').strip();uuid_clean=(agent_uuid or '').strip();norm_kind=K_CORES if kind==K_CORES else 'child';path=_subagent_proof_ledger_path(raw_slot)
+ csid_clean=(client_session_id or'').strip();uuid_clean=(agent_uuid or'').strip();norm_kind=K_CORES if kind==K_CORES else'child';path=_subagent_proof_ledger_path(raw_slot)
  if path is None or not csid_clean or(not uuid_clean):return False
  eff_owner=owner_uuid.strip()if isinstance(owner_uuid,str)else _active_slot_driver_uuid(raw_slot)
  if eff_owner==K_INACTI:return False
@@ -545,13 +544,13 @@ def record_subagent_session_proof(raw_slot:str,client_session_id:str,agent_uuid:
  try:
   lock_fd=_acquire_subagent_lock(_subagent_lock_path(path))
   if lock_fd is None:return False
-  entries={k:v for(k,v)in _load_subagent_proof_entries(path,now).items()if not eff_owner or str(v.get(K_OWNUUI)or '')==eff_owner};entries[csid_sha]={'ts':now,'uuid':uuid_clean,'kind':norm_kind,K_OWNUUI:eff_owner};ok=_write_subagent_proof_entries_unlocked(path,entries)
+  entries={k:v for(k,v)in _load_subagent_proof_entries(path,now).items()if not eff_owner or str(v.get(K_OWNUUI)or'')==eff_owner};entries[csid_sha]={'ts':now,'uuid':uuid_clean,'kind':norm_kind,K_OWNUUI:eff_owner};ok=_write_subagent_proof_entries_unlocked(path,entries)
  except OSError:return False
  finally:_release_subagent_lock(lock_fd)
  if ok:_prune_stale_subagent_proof_files(parent,now)
  return ok
 def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='',expected_owner_uuid:Optional[str]=None)->tuple[str,Optional[str],str]:
- """Return ``('present', uuid, kind)``, ``('absent', None, '')``, or ``('unavailable', None, '')``.""";csid_clean=(client_session_id or '').strip();uuid_clean=(agent_uuid or '').strip()
+ csid_clean=(client_session_id or'').strip();uuid_clean=(agent_uuid or'').strip()
  if not csid_clean and(not uuid_clean):return('absent',None,'')
  raw_slot=_raw_nonconflicting_hook_slot(stdin_payload);path=_subagent_proof_ledger_path(raw_slot)
  if path is None:return('absent',None,'')
@@ -563,7 +562,7 @@ def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='
  except(FileNotFoundError,NotADirectoryError):return('absent',None,'')
  except OSError:return(K_UNAVAI,None,'')
  if stat.S_ISLNK(pst.st_mode)or not stat.S_ISDIR(pst.st_mode):return(K_UNAVAI,None,'')
- digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]if csid_clean else '';lock_fd:Optional[int]=None
+ digest=hashlib.sha256(csid_clean.encode('utf-8')).hexdigest()[:32]if csid_clean else'';lock_fd:Optional[int]=None
  try:
   lock_fd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.5)
   if lock_fd is None:return(K_UNAVAI,None,'')
@@ -572,52 +571,52 @@ def check_subagent_session_proof_entry(stdin_payload:str,client_session_id:str='
   except FileNotFoundError:return('absent',None,'')
   except OSError:return(K_UNAVAI,None,'')
   getuid=getattr(os,'getuid',None)
-  if not stat.S_ISREG(fst.st_mode)or(callable(getuid)and fst.st_uid!=getuid())or(os.name!='nt' and fst.st_mode&63!=0):return(K_UNAVAI,None,'')
+  if not stat.S_ISREG(fst.st_mode)or(callable(getuid)and fst.st_uid!=getuid())or(os.name!='nt'and fst.st_mode&63!=0):return(K_UNAVAI,None,'')
   try:
    loaded_chk=json.loads(path.read_text(encoding='utf-8'))
   except(OSError,ValueError):return(K_UNAVAI,None,'')
   if not isinstance(loaded_chk,dict)or not isinstance(loaded_chk.get('entries'),dict):return(K_UNAVAI,None,'')
-  now=time.time();cur={k:v for(k,v)in _load_subagent_proof_entries(path,now).items()if str(v.get(K_OWNUUI)or '')==active_owner};matched_key=digest if digest and digest in cur else ''
+  now=time.time();cur={k:v for(k,v)in _load_subagent_proof_entries(path,now).items()if str(v.get(K_OWNUUI)or'')==active_owner};matched_key=digest if digest and digest in cur else''
   if not matched_key and uuid_clean:
    for k_u,rec_u in cur.items():
-    if str(rec_u.get('uuid')or '').strip()==uuid_clean:matched_key=k_u;break
+    if str(rec_u.get('uuid')or'').strip()==uuid_clean:matched_key=k_u;break
   rec=cur.get(matched_key)if matched_key else None
   if not rec:return('absent',None,'')
-  found_uuid=str(rec.get('uuid')or '').strip()
+  found_uuid=str(rec.get('uuid')or'').strip()
   if not found_uuid:return('absent',None,'')
-  found_kind=K_CORES if rec.get('kind')==K_CORES else 'child';cur[matched_key]={'ts':now,'uuid':found_uuid,'kind':found_kind,K_OWNUUI:active_owner};_write_subagent_proof_entries_unlocked(path,cur);return('present',found_uuid,found_kind)
+  found_kind=K_CORES if rec.get('kind')==K_CORES else'child';cur[matched_key]={'ts':now,'uuid':found_uuid,'kind':found_kind,K_OWNUUI:active_owner};_write_subagent_proof_entries_unlocked(path,cur);return('present',found_uuid,found_kind)
  except OSError:return(K_UNAVAI,None,'')
  finally:_release_subagent_lock(lock_fd)
-def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='',expected_owner_uuid:Optional[str]=None)->tuple[str,Optional[str]]:"""Return ``('present', uuid)``, ``('absent', None)``, or ``('unavailable', None)``.""";st_p,u_p,_k_p=check_subagent_session_proof_entry(stdin_payload,client_session_id,agent_uuid=agent_uuid,expected_owner_uuid=expected_owner_uuid);return(st_p,u_p)
-def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str,*,expected_owner_uuid:Optional[str]=None)->Optional[str]:"""Return recorded ``uuid`` if ``client_session_id`` holds an active proof on this exact slot.""";st_p,found_u=check_subagent_session_proof_status(stdin_payload,client_session_id,expected_owner_uuid=expected_owner_uuid);return found_u if st_p=='present' else None
+def check_subagent_session_proof_status(stdin_payload:str,client_session_id:str='',*,agent_uuid:str='',expected_owner_uuid:Optional[str]=None)->tuple[str,Optional[str]]:st_p,u_p,_k_p=check_subagent_session_proof_entry(stdin_payload,client_session_id,agent_uuid=agent_uuid,expected_owner_uuid=expected_owner_uuid);return(st_p,u_p)
+def lookup_subagent_session_proof(stdin_payload:str,client_session_id:str,*,expected_owner_uuid:Optional[str]=None)->Optional[str]:st_p,found_u=check_subagent_session_proof_status(stdin_payload,client_session_id,expected_owner_uuid=expected_owner_uuid);return found_u if st_p=='present'else None
 def load_all_subagent_proof_entries(raw_slot:str,*,home:Optional[Path]=None)->dict[str,tuple[str,str]]:
- """Return active ``{csid_sha32:(recorded_uuid,kind)}`` proofs minted on ``raw_slot``.""";path=_subagent_proof_ledger_path(raw_slot,home=home)
+ path=_subagent_proof_ledger_path(raw_slot,home=home)
  if path is None:return{}
  active_owner=_active_slot_driver_uuid(raw_slot,home=home)
  if active_owner==K_INACTI:return{}
- return{k:(str(v['uuid']),K_CORES if v.get('kind')==K_CORES else 'child')for k,v in _load_subagent_proof_entries(path,time.time()).items()if str(v.get(K_OWNUUI)or '')==active_owner}
-def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:"""Return active ``{csid_sha32: recorded_uuid}`` child proofs minted on ``raw_slot``.""";return{k:u for k,(u,kd)in load_all_subagent_proof_entries(raw_slot,home=home).items()if kd=='child'}
-def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:"""Return active 32-hex ``client_session_id`` digests minted as subagents on ``raw_slot``.""";return set(load_subagent_proof_csid_map(raw_slot,home=home).keys())
+ return{k:(str(v['uuid']),K_CORES if v.get('kind')==K_CORES else'child')for k,v in _load_subagent_proof_entries(path,time.time()).items()if str(v.get(K_OWNUUI)or'')==active_owner}
+def load_subagent_proof_csid_map(raw_slot:str,*,home:Optional[Path]=None)->dict[str,str]:return{k:u for k,(u,kd)in load_all_subagent_proof_entries(raw_slot,home=home).items()if kd=='child'}
+def load_subagent_proof_csid_shas(raw_slot:str,*,home:Optional[Path]=None)->set[str]:return set(load_subagent_proof_csid_map(raw_slot,home=home).keys())
 def has_any_subagent_session_proofs(stdin_payload:str,*,expected_owner_uuid:Optional[str]=None)->bool:
- """Return True if ``stdin_payload``'s slot holds any active subagent or co-resident proof.""";raw_slot=_raw_nonconflicting_hook_slot(stdin_payload);path=_subagent_proof_ledger_path(raw_slot)
+ raw_slot=_raw_nonconflicting_hook_slot(stdin_payload);path=_subagent_proof_ledger_path(raw_slot)
  if path is None:return False
  active_owner=expected_owner_uuid.strip()if isinstance(expected_owner_uuid,str)and expected_owner_uuid.strip()else _active_slot_driver_uuid(raw_slot)
  if active_owner==K_INACTI:return False
- return any((str(v.get(K_OWNUUI)or '')==active_owner and bool(str(v.get('uuid')or '').strip())for v in _load_subagent_proof_entries(path,time.time()).values()))
+ return any((str(v.get(K_OWNUUI)or'')==active_owner and bool(str(v.get('uuid')or'').strip())for v in _load_subagent_proof_entries(path,time.time()).values()))
 def adopt_unbound_subagent_proofs(raw_slot:str,owner_uuid:str,*,home:Optional[Path]=None)->None:
- path=_subagent_proof_ledger_path(raw_slot,home=home);u_clean=(owner_uuid or '').strip()
+ path=_subagent_proof_ledger_path(raw_slot,home=home);u_clean=(owner_uuid or'').strip()
  if path is None or not u_clean or(not path.is_file()):return
  lfd=_acquire_subagent_lock(_subagent_lock_path(path),timeout_s=0.2)
  if lfd is None:return
  try:
   cur=_load_subagent_proof_entries(path,time.time())
-  if any((not str(v.get(K_OWNUUI)or '')for v in cur.values())):
+  if any((not str(v.get(K_OWNUUI)or'')for v in cur.values())):
    for v in cur.values():
-    if not str(v.get(K_OWNUUI)or ''):v[K_OWNUUI]=u_clean
+    if not str(v.get(K_OWNUUI)or''):v[K_OWNUUI]=u_clean
    _write_subagent_proof_entries_unlocked(path,cur)
  finally:_release_subagent_lock(lfd)
 def clear_subagent_session_proofs(raw_slot:str,*,home:Optional[Path]=None)->bool:
- """Remove ``raw_slot`` subagent proofs while holding the persistent ``.lock`` sidecar.""";path=_subagent_proof_ledger_path(raw_slot,home=home)
+ path=_subagent_proof_ledger_path(raw_slot,home=home)
  if path is None:return True
  parent=path.parent
  try:

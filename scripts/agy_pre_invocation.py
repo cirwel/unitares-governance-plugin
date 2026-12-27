@@ -295,7 +295,6 @@ def _load_active_backstop_binding(
     *,
     expected_conv_id:str="",
 )->tuple[str,str,str]|None:
-    'Return ``(uuid, csid, cached_host_session_id)`` iff ``slot`` holds a live ``harness_backstop`` binding.'
     proof_path = resolve_proof_session_file(slot)
     if proof_path is None:
         return None
@@ -455,7 +454,6 @@ def write_pending_notice(
 
 
 def _persist_legacy_agy_host_session_id_if_unique(parent:Path,slot_clean:str,conv_clean:str,expected_uuid:str)->None:
- """Stamp ``host_session_id`` on a legacy slot cache when consuming its sole pending notice."""
  if not slot_clean or not conv_clean or(not expected_uuid):return
  try:
   for entry in parent.iterdir():
