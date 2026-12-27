@@ -32,8 +32,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-K_AUUID='agent_uuid';K_BID='bound_identity';K_CSID='client_session_id';K_HSID='host_session_id';K_RGOV='raw_governance';K_SCT='structuredContent';K_ONBORG='onboard_origin';K_ONBSUP='onboard_superseded'
-from datetime import datetime,timezone
+K_AUUID='agent_uuid';K_BID='bound_identity';K_CSID='client_session_id';K_HSID='host_session_id';K_RGOV='raw_governance';K_SCT='structuredContent';K_ONBORG='onboard_origin';K_ONBSUP='onboard_superseded';from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -389,9 +388,12 @@ def unwrap_tool_response(raw: dict) -> dict:
     for pk in("agent_id","resolved_agent_id","session_resolution_source","display_name","continuity_token","continuity_token_supported",K_ONBORG,"onboard_origin_basis","is_new"):
         if merged_d.get(pk)in(None,"")and pk in rg_m and rg_m.get(pk)not in(None,""):
             merged_d[pk]=rg_m[pk]
-    assur_l=[da for dl in all_d for da in(dl.get("identity_assurance"),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get("identity_assurance"))if isinstance(da,dict)];weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or "").strip().lower()=="server_inferred" or str(da.get("tier")or "").strip().lower()=="weak" for da in assur_l);norm_layers=all_d if weak_a else id_layers;norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()];norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
+    any_new=any(d.get("is_new")is True or str(d.get("identity_status")or "").strip().lower()=="created" for d in all_d);any_res=any(d.get("is_new")is False or d.get("resumed")is True or str(d.get("identity_status")or "").strip().lower()=="resumed" for d in all_d);exp_res=any(d.get("resumed")is True or str(d.get("identity_status")or "").strip().lower()=="resumed" for d in all_d);res_false=any(d.get("resumed")is False for d in all_d)
+    if(any_new and any_res)or(exp_res and res_false)or(res_false and not any_new):return{}
+    assur_l=[da for dl in all_d for da in(dl.get("identity_assurance"),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get("identity_assurance"))if isinstance(da,dict)];weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or "").strip().lower()=="server_inferred" or str(da.get("tier")or "").strip().lower()=="weak" for da in assur_l);creates_new=bool(any_new and not any_res);norm_layers=all_d if weak_a else id_layers;norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()];norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
     if norm_u and not(isinstance(merged_d.get("uuid"),str)and merged_d["uuid"].strip()):merged_d["uuid"]=norm_u[0]
     if norm_c and not(isinstance(merged_d.get(K_CSID),str)and merged_d[K_CSID].strip()):merged_d[K_CSID]=norm_c[0]
+    if weak_a and not creates_new:merged_d["_weak_non_mint"]=True
     if env_failed or any(_tool_layer_failed(d)for d in all_d):
         merged_err:dict[str,Any]={}
         for d in(*all_d,merged_d):
@@ -403,11 +405,15 @@ def unwrap_tool_response(raw: dict) -> dict:
 
 def is_successful_onboard(parsed: dict) -> bool:
     """Onboard is successful iff the response has no failure marker and a uuid."""
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed,dict)or parsed.get("_weak_non_mint")is True:
         return False
     rg=parsed.get(K_RGOV)
     if rg is not None and not isinstance(rg,dict):
         return False
+    layers=(parsed,rg)if isinstance(rg,dict)else(parsed,);p_new=any(d.get("is_new")is True or str(d.get("identity_status")or "").strip().lower()=="created" for d in layers);p_res=any(d.get("is_new")is False or d.get("resumed")is True or str(d.get("identity_status")or "").strip().lower()=="resumed" for d in layers);p_rf=any(d.get("resumed")is False for d in layers)
+    if(p_new and p_res)or(p_rf and not p_new):return False
+    p_assur=[da for dl in layers for da in(dl.get("identity_assurance"),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get("identity_assurance"))if isinstance(da,dict)]
+    if not(p_new and not p_res)and any(da.get("caller_proven")is False or str(da.get("proof_origin")or "").strip().lower()=="server_inferred" or str(da.get("tier")or "").strip().lower()=="weak" for da in p_assur):return False
     if _tool_layer_failed(parsed)or(isinstance(rg,dict)and _tool_layer_failed(rg)):return False
     u_val=parsed.get("uuid");return isinstance(u_val,str)and bool(u_val.strip())
 

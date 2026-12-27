@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Emit verified external test outcomes at synchronous Stop for Codex and Antigravity.""";from __future__ import annotations;from contextlib import contextmanager;from datetime import datetime,timezone;from pathlib import Path;from typing import Any,Callable,Mapping;import argparse,ast,errno,fnmatch,hashlib,http.client,inspect,json,math,os,re,shlex,signal,socket,stat,sys,time,urllib.error,urllib.parse,urllib.request
-K_CONVID='conversationId';K_CTOK='continuity_token';K_PLANR='PLANNER_RESPONSE';K_SESSID='session_id';K_AGUTO='agy_user_turn_ord';K_AUTCUT='auto_origin_cmd_cutoff_ts';K_AWPRB='awaiting_post_rebind_turn';K_CLTID='cold_last_turn_id';K_CLTST='cold_last_turn_start';K_CLTTS='cold_last_turn_ts';K_COLFLT='collection_filtered';K_EFFCWD='effective_cwd';K_EXCK='extra_call_key';K_HOTHC='has_other_cmd';K_HPFILT='has_pos_filter';K_PBIND='pre_binding_state';K_PITXB='post_in_tx_bind';K_PRTED='prior_test_edit';K_RAWSID='raw_session_id';K_REVFLR='reverify_cmd_floor';K_TCLC='test_clause_count';K_TNFP='turn_noid_fp';K_TRMOD='tree_modified';K_USRIN='USER_INPUT'
+"""Emit verified external test outcomes at synchronous Stop for Codex and Antigravity.""";from __future__ import annotations;from contextlib import contextmanager;from datetime import datetime,timezone;from pathlib import Path;from typing import Any,Callable,Mapping;import argparse,ast,errno,fnmatch,hashlib,http.client,inspect,json,math,os,re,shlex,signal,socket,stat,sys,time,urllib.error,urllib.parse,urllib.request;K_CONVID='conversationId';K_CTOK='continuity_token';K_PLANR='PLANNER_RESPONSE';K_SESSID='session_id';K_AGUTO='agy_user_turn_ord';K_AUTCUT='auto_origin_cmd_cutoff_ts';K_AWPRB='awaiting_post_rebind_turn';K_CLTID='cold_last_turn_id';K_CLTST='cold_last_turn_start';K_CLTTS='cold_last_turn_ts';K_COLFLT='collection_filtered';K_EFFCWD='effective_cwd';K_EXCK='extra_call_key';K_HOTHC='has_other_cmd';K_HPFILT='has_pos_filter';K_PBIND='pre_binding_state';K_PITXB='post_in_tx_bind';K_PRTED='prior_test_edit';K_RAWSID='raw_session_id';K_REVFLR='reverify_cmd_floor';K_TCLC='test_clause_count';K_TNFP='turn_noid_fp';K_TRMOD='tree_modified';K_USRIN='USER_INPUT'
 try:
  import fcntl
 except ImportError:fcntl=None
@@ -348,37 +347,58 @@ def _extract_py_written_paths(code):
   if isinstance(fn,ast.Attribute)and fn.attr=='open':m_arg=call_n.args[0]if call_n.args else next((kw.value for kw in call_n.keywords if kw.arg=='mode'),None);return _eval_p(fn.value)if m_arg is not None and _is_w_mode(m_arg)else[]
   return[]
  out_p=[]
- for node in ast.walk(tree):
-  if isinstance(node,ast.Assign)and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
-   v_nm=node.targets[0].id
-   if isinstance(node.value,ast.Call):
-    op_w=_open_w_paths(node.value)
-    if op_w:fh_paths[v_nm]=op_w;out_p.extend(op_w);continue
-   ev_v=_eval_p(node.value)
-   if ev_v:var_paths[v_nm]=ev_v
-  elif isinstance(node,ast.withitem)and isinstance(node.context_expr,ast.Call):
-   op_w=_open_w_paths(node.context_expr)
-   if op_w:
-    out_p.extend(op_w)
-    if isinstance(node.optional_vars,ast.Name):fh_paths[node.optional_vars.id]=op_w
- for node in ast.walk(tree):
-  if isinstance(node,ast.Call):
-   op_w=_open_w_paths(node)
-   if op_w:out_p.extend(op_w);continue
-   fn=node.func
+ def _scan_expr(en):
+  if en is None:return
+  for ch_n in ast.iter_child_nodes(en):_scan_expr(ch_n)
+  if isinstance(en,ast.Call):
+   op_w=_open_w_paths(en)
+   if op_w:out_p.extend(op_w);return
+   fn=en.func
    if isinstance(fn,ast.Attribute):
     if fn.attr in{'write_text','write_bytes'}:out_p.extend(_eval_p(fn.value)or['$*'])
     elif fn.attr in{'write','writelines'}and isinstance(fn.value,ast.Name)and fn.value.id in fh_paths:out_p.extend(fh_paths[fn.value.id])
-    elif fn.attr in{'copy','copy2','copyfile','move'}and(len(node.args)>=2 or any((kw.arg in{'dst','dst_dir'}for kw in node.keywords))):
-     dst_n=node.args[1]if len(node.args)>=2 else next((kw.value for kw in node.keywords if kw.arg in{'dst','dst_dir'}),None)
+    elif fn.attr in{'copy','copy2','copyfile','move'}and(len(en.args)>=2 or any((kw.arg in{'dst','dst_dir'}for kw in en.keywords))):
+     dst_n=en.args[1]if len(en.args)>=2 else next((kw.value for kw in en.keywords if kw.arg in{'dst','dst_dir'}),None)
      if dst_n is not None:out_p.extend(_eval_p(dst_n)or['$*'])
     elif fn.attr in{'replace','rename'}:
-     dst_n=(node.args[1]if len(node.args)>=2 else next((kw.value for kw in node.keywords if kw.arg=='dst'),None))if isinstance(fn.value,ast.Name)and fn.value.id in{'os','posix','nt'}else(node.args[0]if len(node.args)==1 and(not node.keywords)and(not isinstance(fn.value,ast.Constant))else(node.keywords[0].value if(not node.args)and len(node.keywords)==1 and node.keywords[0].arg=='target' and(not isinstance(fn.value,ast.Constant))else None))
+     dst_n=(en.args[1]if len(en.args)>=2 else next((kw.value for kw in en.keywords if kw.arg=='dst'),None))if isinstance(fn.value,ast.Name)and fn.value.id in{'os','posix','nt'}else(en.args[0]if len(en.args)==1 and(not en.keywords)and(not isinstance(fn.value,ast.Constant))else(en.keywords[0].value if(not en.args)and len(en.keywords)==1 and en.keywords[0].arg=='target' and(not isinstance(fn.value,ast.Constant))else None))
      if dst_n is not None:out_p.extend(_eval_p(dst_n)or['$*'])
-   elif isinstance(fn,ast.Name)and fn.id in{'copy','copy2','copyfile','move','replace','rename'}and(len(node.args)>=2 or any((kw.arg in{'dst','dst_dir'}for kw in node.keywords))):
-    dst_n=node.args[1]if len(node.args)>=2 else next((kw.value for kw in node.keywords if kw.arg in{'dst','dst_dir'}),None)
+   elif isinstance(fn,ast.Name)and fn.id in{'copy','copy2','copyfile','move','replace','rename'}and(len(en.args)>=2 or any((kw.arg in{'dst','dst_dir'}for kw in en.keywords))):
+    dst_n=en.args[1]if len(en.args)>=2 else next((kw.value for kw in en.keywords if kw.arg in{'dst','dst_dir'}),None)
     if dst_n is not None:out_p.extend(_eval_p(dst_n)or['$*'])
- return out_p
+ def _walk_stmts(stmts):
+  nonlocal var_paths,fh_paths
+  for st in stmts:
+   if isinstance(st,ast.Assign):
+    _scan_expr(st.value)
+    if len(st.targets)==1 and isinstance(st.targets[0],ast.Name):
+     v_nm=st.targets[0].id;op_w=_open_w_paths(st.value)if isinstance(st.value,ast.Call)else[]
+     if op_w:fh_paths[v_nm]=op_w;var_paths.pop(v_nm,None)
+     else:fh_paths.pop(v_nm,None);var_paths[v_nm]=_eval_p(st.value)or['$*']
+   elif isinstance(st,ast.AnnAssign)and st.value is not None:
+    _scan_expr(st.value)
+    if isinstance(st.target,ast.Name):fh_paths.pop(st.target.id,None);var_paths[st.target.id]=_eval_p(st.value)or['$*']
+   elif isinstance(st,(ast.With,ast.AsyncWith)):
+    for wi in st.items:
+     _scan_expr(wi.context_expr)
+     if isinstance(wi.optional_vars,ast.Name):
+      op_w=_open_w_paths(wi.context_expr)if isinstance(wi.context_expr,ast.Call)else[]
+      if op_w:fh_paths[wi.optional_vars.id]=op_w
+    _walk_stmts(st.body)
+   elif isinstance(st,ast.If):
+    _scan_expr(st.test);vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);vp1,fp1=var_paths,fh_paths;var_paths,fh_paths=dict(vp0),dict(fp0);_walk_stmts(st.orelse)
+    for k in set(vp1)|set(var_paths):var_paths[k]=list(dict.fromkeys((*(vp1.get(k)or()),*(var_paths.get(k)or()))))[:8]
+    for k in set(fp1)|set(fh_paths):fh_paths[k]=list(dict.fromkeys((*(fp1.get(k)or()),*(fh_paths.get(k)or()))))[:8]
+   elif isinstance(st,(ast.For,ast.AsyncFor,ast.While)):
+    _scan_expr(getattr(st,'iter',None)or getattr(st,'test',None));_walk_stmts(st.body);_walk_stmts(st.orelse)
+   elif isinstance(st,ast.Try):
+    _walk_stmts(st.body)
+    for h in st.handlers:_walk_stmts(h.body)
+    _walk_stmts(st.orelse);_walk_stmts(st.finalbody)
+   elif isinstance(st,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+    vp0,fp0=dict(var_paths),dict(fh_paths);_walk_stmts(st.body);var_paths,fh_paths=vp0,fp0
+   else:_scan_expr(st)
+ _walk_stmts(tree.body);return out_p
 def _scan_line_for_unquoted_heredoc(line,*,in_single=False,in_double=False):
  found=None;malformed=False;idx=0;n=len(line)
  while idx<n:
@@ -1109,8 +1129,7 @@ def _walk_shell_script_clauses(script,*,depth=0,working_cwd=None,cwd_unknown=Fal
   targets.extend(ct);scopes.extend(csc);non_exec=non_exec or cne;inner_ambig=inner_ambig or cia;written.update(cw)
  has_unexpanded=any((any((ch in path for ch in '$`*?['))for path in written));is_ambig=bool(oversized or inner_ambig or has_unexpanded or(test_count>1)or clause_after_test or(operators&{'|','||','&','('}));return(kinds,runner,test_count,targets,scopes,non_exec,is_ambig,written,oversized,stripped,heredocs)
 def _finalize_command_metadata(*,kinds,test_clause_count,ambiguous_shell,non_exec,pytest_only_in_heredoc,runner,targets,scopes,raw_written,oversized,induced,match_info,norm_cwd):
- has_test_cmd='test' in kinds;written={path for path in raw_written if _is_real_tree_write_target(path)};cwds=match_info.get('cwds')or[];resolved_cwd=cwds[0]if len(cwds)==1 else norm_cwd;(mf,mb,md,hp)=_build_test_match_shas(match_info.get('files')or[],match_info.get('dirs')or[],bool(match_info.get('extra_pos')),resolved_cwd,ignores=match_info.get('ignores'),ignore_globs=match_info.get('ignore_globs'),collection_filtered=bool(match_info.get(K_COLFLT)))if(has_test_cmd and not ambiguous_shell)else([],[],[],False)
- return{K_HASTST:has_test_cmd,K_TCLC:test_clause_count,K_HOTHC:'other' in kinds,K_AMBSH:ambiguous_shell,K_NONEX:non_exec,K_PYHDOC:pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets))[:32]if not oversized else[],'scope_keys':list(dict.fromkeys(scopes))[:16]if not ambiguous_shell else[],'wrote_test':any((_looks_like_test_path(p)for p in written)),K_TRMOD:bool(written),'induced':induced if has_test_cmd else False,'match_file_shas':mf,'match_base_shas':mb,'match_dir_shas':md,K_HPFILT:hp,K_FSFILT:bool(match_info.get(K_FSFILT)),'early_abort':bool(match_info.get('early_abort')),K_EFFCWD:resolved_cwd,'rootdir':match_info.get('rootdir')}
+ has_test_cmd='test' in kinds;written={path for path in raw_written if _is_real_tree_write_target(path)};cwds=match_info.get('cwds')or[];resolved_cwd=cwds[0]if len(cwds)==1 else norm_cwd;(mf,mb,md,hp)=_build_test_match_shas(match_info.get('files')or[],match_info.get('dirs')or[],bool(match_info.get('extra_pos')),resolved_cwd,ignores=match_info.get('ignores'),ignore_globs=match_info.get('ignore_globs'),collection_filtered=bool(match_info.get(K_COLFLT)))if(has_test_cmd and not ambiguous_shell)else([],[],[],False);return{K_HASTST:has_test_cmd,K_TCLC:test_clause_count,K_HOTHC:'other' in kinds,K_AMBSH:ambiguous_shell,K_NONEX:non_exec,K_PYHDOC:pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets))[:32]if not oversized else[],'scope_keys':list(dict.fromkeys(scopes))[:16]if not ambiguous_shell else[],'wrote_test':any((_looks_like_test_path(p)for p in written)),K_TRMOD:bool(written),'induced':induced if has_test_cmd else False,'match_file_shas':mf,'match_base_shas':mb,'match_dir_shas':md,K_HPFILT:hp,K_FSFILT:bool(match_info.get(K_FSFILT)),'early_abort':bool(match_info.get('early_abort')),K_EFFCWD:resolved_cwd,'rootdir':match_info.get('rootdir')}
 def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_unknown:bool=False,require_cwd_for_scope:bool=False)->dict[str,Any]:
  """Reduce a shell string or argv list in memory to secret-free metadata.""";(parsed_cwd,parsed_cwd_bad)=_normalize_host_cwd(cwd);norm_cwd=None if cwd_unknown or parsed_cwd_bad else parsed_cwd;init_cwd_unknown=bool(cwd_unknown or parsed_cwd_bad)
  if isinstance(raw_command,list):
@@ -2403,9 +2422,11 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    continue
   if bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):ever_active_under_target=True
   cdx_cmd_meta=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
-  if not cdx_cmd_meta[K_HASTST]and raw_code==0:
-   for sh_tok2 in _extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd):_append_bounded_unique(dirty_test_shas,sh_tok2,64)
-  elif dirty_test_shas:
+  if(not cdx_cmd_meta[K_HASTST]and raw_code==0)or(cdx_cmd_meta[K_HASTST]and cdx_cmd_meta['wrote_test']and(raw_code==0 or bool(_SUMMARY.search(output)or _PYTEST_FAILURE_EVIDENCE.search(output)))):
+   sh_toks_c=_extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd)
+   if cdx_cmd_meta[K_HASTST]and sh_toks_c:_consume_matching_dirty_tests(sh_toks_c,{k:v for k,v in cdx_cmd_meta.items()if k!=K_HPFILT},item_cwd,outcome_emit='test_passed' if raw_code==0 else 'test_failed',output=output)
+   for sh_tok2 in sh_toks_c:_append_bounded_unique(dirty_test_shas,sh_tok2,64)
+  if cdx_cmd_meta[K_HASTST]and dirty_test_shas:
    cdx_probe=classify_test_command(command=cdx_cmd_meta,output=output,exit_code=exit_code,slot='',home=home,cache_hit=cache_hit,cache_miss=cache_miss,apply_ledger=False)
    if cdx_probe.get('emit')in('test_passed','test_failed')and _consume_matching_dirty_tests(dirty_test_shas,cdx_cmd_meta,item_cwd,outcome_emit=str(cdx_probe.get('emit')),output=output):cdx_cmd_meta[K_PRTED]=True
   invocations.append({'command':cdx_cmd_meta,'output':output,'exit_code':exit_code,'cache_hit':cache_hit,'cache_miss':cache_miss,'ts':item_completed_ts,'start_ts':item_started_ts,K_CSTART:entry_start,'cursor_end':entry_end,'call_key':key,K_PBIND:pre_binding_snapshot})
@@ -2668,10 +2689,15 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   if g_ent.get('status')in('RUNNING','ERROR')or g_ent.get('error'):return
   (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get('content')or ''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet)
   if any((c_ag is not None and eff_ets is not None and eff_ets<c_ag for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts))):return
-  (ed_kind,ed_toks)=ed_v if isinstance(ed_v,tuple)else('tool',[ed_v])
-  if ed_kind=='shell':
-   ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get('content')or ''),transcript_path)
-   if ed_p is None or ed_p[1]!='0':return
+  if isinstance(ed_v,tuple)and ed_v[0]=='shell_cmp':
+   (_,ed_toks,cmp_m,cmp_c)=ed_v;ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get('content')or ''),transcript_path)
+   if ed_p is None or not(ed_p[1]=='0' or bool(_SUMMARY.search(ed_p[0])or _PYTEST_FAILURE_EVIDENCE.search(ed_p[0]))):return
+   ed_toks=list(ed_toks);_consume_matching_dirty_tests(ed_toks,{k:v for k,v in cmp_m.items()if k!=K_HPFILT},cmp_c,outcome_emit='test_passed' if ed_p[1]=='0' else 'test_failed',output=ed_p[0])
+  else:
+   (ed_kind,ed_toks)=ed_v if isinstance(ed_v,tuple)else('tool',[ed_v])
+   if ed_kind=='shell':
+    ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get('content')or ''),transcript_path)
+    if ed_p is None or ed_p[1]!='0':return
   for et_k in ed_toks:_append_bounded_unique(agy_dirty_test_shas,et_k,64)
  def _match_agy_obs_injected(gov_v,rem_by_turn,tfp,prev_s,plan_s,cur_s,consumed):
   if gov_v is None or(not gov_v[1])or gov_v[0]or(not agy_pretool_records):return ''
@@ -2687,7 +2713,13 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   if nm_c in _AGY_TEST_EDIT_TOOLS:rp=_unwrap_agy_arg_string(ar_c.get('Path')or ar_c.get('TargetFile')or ar_c.get('file_path')or ar_c.get('path'));tk=_edited_test_token(rp,agy_cwd if not agy_cwd_bad else None);return('tool',[tk])if tk else None
   if nm_c=='run_command':
    cm_v=_unwrap_agy_arg_string(ar_c.get('CommandLine'))
-   if isinstance(cm_v,str)and(not _TEST_PREFILTER.search(cm_v[:MAX_HEREDOC_INPUT_CHARS])):(rc_c,rc_b)=_resolve_agy_run_command_cwd(ar_c,agy_cwd,agy_cwd_bad);st=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None);return('shell',st)if st else None
+   if isinstance(cm_v,str):
+    (rc_c,rc_b)=_resolve_agy_run_command_cwd(ar_c,agy_cwd,agy_cwd_bad)
+    if _TEST_PREFILTER.search(cm_v[:MAX_HEREDOC_INPUT_CHARS]):
+     em_c=extract_command_metadata(cm_v,cwd=rc_c,cwd_unknown=rc_b,require_cwd_for_scope=True)
+     if em_c[K_HASTST]and not em_c['wrote_test']:return None
+     st=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None);return(('shell_cmp',st,em_c,rc_c if not rc_b else None)if em_c[K_HASTST]else('shell',st))if st else None
+    st=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None);return('shell',st)if st else None
   return None
  def _scan_agy_binding_slice(slice_entries,*,init_state=None,stop_when_empty=False):
   nonlocal foreign_tainted,seen_bound_uuid,scan_incomplete
@@ -2920,9 +2952,9 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       has_tracked_call=True;(cmd_cwd,cmd_cwd_bad)=_resolve_agy_run_command_cwd(args,agy_cwd,agy_cwd_bad)
       if _TEST_PREFILTER.search(cmd_val[:MAX_HEREDOC_INPUT_CHARS]):
        extracted_meta=extract_command_metadata(cmd_val,cwd=cmd_cwd,cwd_unknown=cmd_cwd_bad,require_cwd_for_scope=True)
-       if not extracted_meta[K_HASTST]:
+       if not extracted_meta[K_HASTST]or extracted_meta['wrote_test']:
         sh_w_toks=_extract_shell_written_test_tokens(cmd_val,cmd_cwd if not cmd_cwd_bad else None)
-        if sh_w_toks:pending_edit_batch[str(idx)]=('shell',sh_w_toks)
+        if sh_w_toks:pending_edit_batch[str(idx)]=('shell_cmp',sh_w_toks,extracted_meta,cmd_cwd if not cmd_cwd_bad else None)if extracted_meta[K_HASTST]else('shell',sh_w_toks)
        extracted_meta['_eff_cwd']=cmd_cwd or '';extracted_meta['_raw_cmd_sig']=_sha_hex(cmd_val,16);cmd_call_id=str(call.get('id')or call.get('toolUseId')or '').strip()
        if cmd_call_id:extracted_meta['_call_id']=cmd_call_id
        pending_batch[str(idx)]=extracted_meta

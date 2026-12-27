@@ -759,7 +759,7 @@ if _outer_csids and(not _resolved_csid or any((c!=_resolved_csid for c in _outer
 if _req_csid and _resolved_csid and(_resolved_csid!=_req_csid):
   if suffix=='bind_session':
     _skip('rebind_requested_csid_mismatch')
-  elif suffix=='identity' and(not _creates_new_identity):
+  elif not _creates_new_identity:
     _u_low=uuid_val.lower()
     _c_low=_resolved_csid.lower()
     _p12= f'agent-{_u_low[:12]}' if len(_u_low)>=12 else ''

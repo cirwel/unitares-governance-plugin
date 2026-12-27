@@ -807,18 +807,20 @@ class IdentitySidecar:
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
-    def stamp_session(self, slot: str) -> None:
-        slot,_=self._cache_slot_and_owner(slot)
+    def stamp_session(self,slot:str,*,expected_generation:CacheGenerationToken|None=None,arguments:dict[str,Any]|None=None,response:dict[str,Any]|None=None)->None:
+        slot,_=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(rsp_d.get('uuid')or rsp_d.get(K_AUUID)or arg_d.get(K_AUUID)or arg_d.get('uuid')or '').strip();exp_c=str(rsp_d.get(K_CSID)or arg_d.get(K_CSID)or '').strip()
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
-            if not session:
-                return None
+            if not session or session.get('prior_process')is True:return None
+            cur_u=str(session.get('uuid')or '').strip();cur_c=str(session.get(K_CSID)or '').strip()
+            if(exp_u and cur_u and exp_u!=cur_u)or(exp_c and cur_c and exp_c!=cur_c):return None
             session.pop("continuity_token", None)
             session.setdefault("schema_version", 2)
             session["last_checkin_ts"] = int(time.time())
             session["updated_at"] = _now_iso()
             return session
 
-        _update_cache(self.workspace, stamp, slot)
+        if expected_generation is not None:_update_cache_transaction(self.workspace,stamp,slot,expected_generation=expected_generation)
+        else:_update_cache(self.workspace,stamp,slot)
 
     def ensure_session(self, slot: str) -> dict[str, Any]:
         raw_slot,(slot,hsid)=slot,self._cache_slot_and_owner(slot)
@@ -1365,7 +1367,7 @@ class IdentitySidecar:
                 or any(k in unwrapped for k in ("verdict", "metrics", "coherence", "guidance"))
                 or str(unwrapped.get("status") or "").strip().lower() in {"ok", "proceed", "guide", "pause", "recorded"}
             ):
-                self.stamp_session(slot)
+                self.stamp_session(slot,expected_generation=identity_generation,arguments=arguments,response=unwrapped)
         return decision
 
     def tool_call(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
@@ -1387,7 +1389,7 @@ class IdentitySidecar:
         except ForeignSlotProofError as exc:
             return 409, {"success": False, "error": str(exc)}
         identity_generation = None
-        if name in IDENTITY_TOOL_NAMES:
+        if name in IDENTITY_TOOL_NAMES or name in CHECKIN_TOOL_NAMES:
             _session,identity_generation=_read_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
 
         upstream_payload = {"name": name, "arguments": arguments}

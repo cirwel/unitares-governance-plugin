@@ -72,6 +72,10 @@ def build_payload(event_text: str, *, host: str, cwd: str) -> dict[str, Any] | N
         return None
     if not (isinstance(binding, str) and binding.strip()):
         return None
+    try:
+        from _session_lookup import _extract_slot,resolve_proof_session_file;from binding_activity import is_idle
+        if(_sl:=_extract_slot(event_text))and(_pp:=resolve_proof_session_file(_sl))is not None and is_idle(_pp,_sl,agent_uuid,binding.strip()):return None
+    except Exception:pass
     return {
         "agent_uuid": agent_uuid,
         "client_session_id": binding.strip(),

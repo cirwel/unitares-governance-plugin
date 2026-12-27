@@ -445,13 +445,14 @@ python3 -I "${SESSION_CACHE_HELPER}" reset-milestone \
   --snapshot-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 
 # Opportunistically clean up the pre-call observation after a healthy check-in.
-python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" <<'PY' >/dev/null 2>&1 || true
-import os
-import sys
-
-sys.path.insert(0, os.path.realpath(sys.argv[1]))
+python3 -I - "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${SESSION_PAYLOAD}" <<'PY' >/dev/null 2>&1 || true
+import json,os,sys
+sys.path.insert(0,os.path.realpath(sys.argv[1]))
+try:
+ from binding_activity import touch;r=json.loads(sys.argv[4]or'{}');u,c=str(r.get('uuid')or'').strip(),str(r.get('client_session_id')or'').strip()
+ if sys.argv[2]and u and c:touch(sys.argv[2],u,c)
+except Exception:pass
 from stale_binding import discard_call_generation
-
 discard_call_generation(sys.argv[2], sys.argv[3])
 PY
 
