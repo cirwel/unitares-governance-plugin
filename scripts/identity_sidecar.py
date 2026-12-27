@@ -1258,7 +1258,18 @@ class IdentitySidecar:
                     expected_generation=identity_generation,
                     arguments=arguments,
                 )
-        if name in CHECKIN_TOOL_NAMES:
+        result = raw.get("result", raw)
+        if (
+            name in CHECKIN_TOOL_NAMES
+            and (arguments or {}).get("receipt_only") is not True
+            and isinstance(result, dict)
+            and result.get("isError") is not True
+            and isinstance(parsed, dict)
+            and parsed.get("success") is True
+            and parsed.get("receipt_only") is not True
+            and parsed.get("refused") is not True
+            and str(parsed.get("identity_status") or "").strip().lower() != "unbound"
+        ):
             self.stamp_session(slot)
         return decision
 
