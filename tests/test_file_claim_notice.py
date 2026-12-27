@@ -530,4 +530,8 @@ def test_codex_covers_file_claim_without_changing_the_approved_entry(tmp_path):
             input=json.dumps(call), env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
             text=True, capture_output=True, timeout=20,
         )
-        assert ("deny" in result.stdout) is refused, result.stdout + result.stderr
+        assert result.returncode == 0, result.stderr
+        if refused:
+            assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            assert result.stdout.strip() == ""
