@@ -22,8 +22,8 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -41,7 +41,7 @@ from edit_hook_event import EditHookPayloadError, normalize_edit_hook  # noqa: E
 DEFAULT_SERVER_URL = "http://localhost:8767"
 MAX_PATHS_PER_CALL = 50
 MAX_SHOWN = 5
-MAX_REMEMBERED = 200
+KEEP_SECONDS = 7 * 86400
 UNCHECKED = (
     "UNITARES could not check whether another agent has claimed the files you are editing. "
     "This is said once per session; the edit was not held up."
@@ -101,7 +101,7 @@ def on_disk_path(path: str) -> str:
 
 
 def _post(route: str, body: dict[str, Any], timeout: float) -> Any:
-    url = os.environ.get("UNITARES_SERVER_URL", DEFAULT_SERVER_URL).rstrip("/")
+    url = (os.environ.get("UNITARES_SERVER_URL", "").strip() or DEFAULT_SERVER_URL).rstrip("/")
     request = urllib.request.Request(
         f"{url}{route}", data=json.dumps(body).encode("utf-8"), headers=governance_json_headers()
     )
@@ -117,7 +117,7 @@ def read_claims(paths: list[str], client_session_id: str, timeout: float) -> lis
             body["client_session_id"] = client_session_id
         answer = _post("/v1/file-claims/check", body, timeout)
         result = answer.get("result") if isinstance(answer, dict) else None
-        if not answer.get("success") or not isinstance(result, dict) or not isinstance(result.get("claims"), list):
+        if not isinstance(result, dict) or not answer.get("success") or not isinstance(result.get("claims"), list):
             raise ValueError("the server did not answer about claims")
         found.extend(claim for claim in result["claims"] if isinstance(claim, dict))
     return found
@@ -159,12 +159,16 @@ def _key(claim: dict[str, Any]) -> str:
     # Extending a claim moves expires_at, and is not news; a new claim is.
     # Without a proven identity only expires_at tells two claims apart.
     since = claim.get("claimed_at") or claim.get("expires_at")
-    parts = [claim.get("path"), (claim.get("holder") or {}).get("uuid"), since]
+    holder = claim.get("holder")
+    parts = [claim.get("path"), holder.get("uuid") if isinstance(holder, dict) else None, since]
     return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()[:16]
 
 
 class Said:
-    """What this session was already told, so one claim is one notice."""
+    """What this session was already told, so one claim is one notice.
+
+    One key per line, only ever appended: two edits at once lose nothing.
+    """
 
     def __init__(self, payload: str) -> None:
         slot = _extract_slot(payload)
@@ -173,24 +177,29 @@ class Said:
         if not slot:
             return
         digest = hashlib.sha256(slot.encode("utf-8")).hexdigest()[:24]
-        self.path = Path.home() / ".unitares" / f"file-claim-notices-{digest}.json"
+        self.path = Path.home() / ".unitares" / f"file-claim-notices-{digest}.txt"
         try:
-            loaded = json.loads(self.path.read_text(encoding="utf-8"))
-            self.keys = [key for key in loaded if isinstance(key, str)]
-        except (OSError, ValueError, TypeError):
+            self.keys = self.path.read_text(encoding="utf-8").split()
+        except (OSError, ValueError):
             pass
 
     def add(self, keys: list[str]) -> None:
         if self.path is None:
             return
+        self.path.parent.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            self.path.parent.mkdir(mode=0o700, exist_ok=True)
-            fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".file-claim-")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump((self.keys + keys)[-MAX_REMEMBERED:], handle)
-            os.replace(name, self.path)
-        except OSError:
-            pass
+            os.write(fd, "".join(f"{key}\n" for key in keys).encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def forget(self) -> None:
+        """Remove this session's file, and any left by a session that never ended."""
+        if self.path is None:
+            return
+        for path in self.path.parent.glob("file-claim-notices-*.txt"):
+            if path == self.path or time.time() - path.stat().st_mtime > KEEP_SECONDS:
+                path.unlink(missing_ok=True)
 
 
 def within(budget: float, work: Callable[[], Any]) -> Any:
@@ -227,14 +236,11 @@ def session_id(payload: str, host: str, workspace: str) -> str:
 
 def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
     """The text to show, and the keys to remember once it has been shown."""
-    try:
-        event = normalize_edit_hook(payload, host=host)
-    except EditHookPayloadError:
-        return "", []
     known: list[Said] = []
     budget = _budget()
 
     def _ask() -> list[dict[str, Any]]:
+        event = normalize_edit_hook(payload, host=host)
         known.append(Said(payload))
         names: list[str] = []
         for path in event.paths:
@@ -246,11 +252,17 @@ def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
     try:
         # Everything that touches a disk or the network shares the one deadline.
         claims = within(budget, _ask)
+    except EditHookPayloadError:
+        return "", []
     except Exception:
-        if not known or "unchecked" in known[0].keys:
+        # Without a session there is nowhere to remember that this was said.
+        if not known or known[0].path is None or "unchecked" in known[0].keys:
             return "", []
         return UNCHECKED, ["unchecked"]
-    news = [claim for claim in claims if not claim.get("yours") and _key(claim) not in known[0].keys]
+    news = list({
+        _key(claim): claim for claim in claims
+        if not claim.get("yours") and _key(claim) not in known[0].keys
+    }.values())
     # Only what is shown counts as told; the rest comes up with a later edit.
     return (notice_text(news), [_key(claim) for claim in news[:MAX_SHOWN]]) if news else ("", [])
 
@@ -290,11 +302,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "release":
             # Claims outlive the switch that silences notices, so release anyway.
             payload = sys.stdin.read()
-            within(args.budget, lambda: release(payload, args.workspace, args.budget))
+            try:
+                within(args.budget, lambda: release(payload, args.workspace, args.budget))
+            finally:
+                within(0.1, lambda: Said(payload).forget())
         elif args.command == "hint":
             output = hint(sys.stdin.read(), args.host) if enabled() else ""
         elif args.command == "said":
-            # Read again here: another edit may have been told something meanwhile.
             payload = sys.stdin.read()
             within(args.budget, lambda: Said(payload).add([key for key in args.keys.split(",") if key]))
         elif enabled():

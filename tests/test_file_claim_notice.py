@@ -314,6 +314,8 @@ def test_a_subagent_cannot_release_everything_its_driver_claimed(project, monkey
     for everything in (True, "true"):
         refused = _release(gateway, all=everything)
         assert refused["permissionDecision"] == "deny" and "by name" in refused["permissionDecisionReason"]
+    wrapped = _release(gateway, action=None, kwargs={"action": "release", "all": True})
+    assert wrapped["permissionDecision"] == "deny"
     named = _release(gateway, paths=[str(project / "client.py")])
     assert "permissionDecision" not in named and named["updatedInput"]["client_session_id"] == "agent-1"
     driver = _release(gateway, agent_id=None, all=True)
@@ -354,4 +356,71 @@ def test_every_command_keeps_its_deadline_on_a_slow_disk(monkeypatch, command):
     monkeypatch.setattr("sys.stdin", io.StringIO('{"session_id": "s1"}'))
     started = time.monotonic()
     assert notice.main([command, "--budget", "0.1", "--keys", "k"]) == 0
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_the_refusal_covers_orchestrated_agents_and_needs_no_session(monkeypatch, gateway):
+    monkeypatch.setattr("_session_lookup.load_usable_session_for_hook", lambda *a: {})
+    assert _release(gateway, all=True)["permissionDecision"] == "deny"
+    monkeypatch.setenv("UNITARES_ORCHESTRATED_SUBAGENT", "1")
+    assert _release(gateway, agent_id=None, all=True)["permissionDecision"] == "deny"
+
+
+def test_a_codex_claim_is_never_rewritten(project):
+    (project / "link.py").symlink_to(project / "client.py")
+    given = {"action": "claim", "paths": [str(project / "link.py")], "reason": "r"}
+    assert inject._decide("codex", {"tool_name": "mcp__unitares__file_claim", "tool_input": given}, "{}") is None
+
+
+def test_edits_at_the_same_time_forget_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    first, second = notice.Said('{"session_id": "s"}'), notice.Said('{"session_id": "s"}')
+    first.add(["a"])
+    second.add(["b"])
+    assert notice.Said('{"session_id": "s"}').keys == ["a", "b"]
+
+
+def test_the_end_of_a_session_removes_its_record(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ended, live, old = (notice.Said(json.dumps({"session_id": s})) for s in ("ended", "live", "old"))
+    for said in (ended, live, old):
+        said.add(["a"])
+    os.utime(old.path, (0, 0))
+    ended.forget()
+    assert [said.path.exists() for said in (ended, live, old)] == [False, True, False]
+
+
+def test_one_claim_returned_twice_is_one_line(monkeypatch, project, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = str(project / "client.py")
+    odd = {"path": path, "holder": "not an object", "expires_at": "2026-12-27T00:30:00+00:00"}
+    monkeypatch.setattr(notice, "read_claims", lambda *a: [odd, dict(odd)])
+    payload = json.dumps({"session_id": "s", "tool_name": "Edit", "tool_use_id": "t", "tool_input": {"file_path": path}})
+    text, keys = notice.notice(payload, "claude", str(project))
+    assert text.count(path) == 1 and len(keys) == 1
+
+
+def test_without_a_session_the_once_only_message_is_not_repeated(monkeypatch, project):
+    monkeypatch.setattr(notice, "read_claims", lambda *a: 1 / 0)
+    monkeypatch.setattr(notice, "_extract_slot", lambda payload: None)
+    payload = json.dumps({"session_id": "s", "tool_name": "Edit", "tool_use_id": "t",
+                          "tool_input": {"file_path": str(project / "client.py")}})
+    assert notice.notice(payload, "claude", str(project)) == ("", [])
+
+
+def test_an_empty_server_address_means_the_default(monkeypatch):
+    asked = []
+    monkeypatch.setenv("UNITARES_SERVER_URL", "")
+    monkeypatch.setattr(notice, "authorization_safe_urlopen", lambda request, timeout: asked.append(request.full_url) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        notice._post("/x", {}, 1.0)
+    assert asked == [notice.DEFAULT_SERVER_URL + "/x"]
+
+
+def test_reading_the_payload_shares_the_deadline(monkeypatch, project):
+    monkeypatch.setenv("UNITARES_FILE_CLAIM_TIMEOUT_S", "0.1")
+    monkeypatch.setattr(notice, "normalize_edit_hook", lambda *a, **k: time.sleep(5))
+    started = time.monotonic()
+    assert notice.notice("{}", "agy", str(project)) == ("", [])
     assert time.monotonic() - started < 2

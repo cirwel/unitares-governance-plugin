@@ -341,24 +341,33 @@ def _resolve_claim_paths(suffix: str, updated: dict) -> bool:
 
 
 def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str | None:
-    """Refuse a Claude subagent's proofless ``release(all=true)``.
+    """Refuse a subagent's proofless ``release(all=true)``.
 
     It would carry the driver's session, and so end every claim the driver made.
     """
-    if not data.get("agent_id"):  # Sent for agents inside the driver's process.
+    # agent_id is sent for agents inside the driver's process.
+    if not data.get("agent_id") and os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") != "1":
         return None
-    arguments = tool_input
-    if suffix in GATEWAY_SUFFIXES:
-        target = tool_input.get("tool_name")
-        arguments = tool_input.get("arguments")
-        if not isinstance(target, str) or target.strip().casefold() != "file_claim":
+    if suffix not in GATEWAY_SUFFIXES and suffix != "file_claim":
+        return None
+    try:
+        # Read the call as the server will, "kwargs" wrappers included.
+        from stale_binding import flatten_kwargs, unwrap_use_tool_arguments
+
+        arguments: Any = flatten_kwargs(tool_input, "tool_input")
+        if suffix in GATEWAY_SUFFIXES:
+            target, arguments = unwrap_use_tool_arguments(arguments)
+            if target != "file_claim":
+                return None
+    except Exception:
+        arguments = None
+    if not isinstance(arguments, dict):
+        if "file_claim" not in f"{suffix} {json.dumps(tool_input, default=str)}".casefold():
             return None
-    elif suffix != "file_claim":
+        return "This file_claim call could not be read. Pass plain arguments."
+    if _has_proof_field(arguments) or not _truthy(arguments.get("all")):
         return None
-    if not isinstance(arguments, dict) or _has_proof_field(arguments) or _has_proof_field(tool_input):
-        return None
-    action = arguments.get("action")
-    if not isinstance(action, str) or action.strip().casefold() != "release" or not _truthy(arguments.get("all")):
+    if str(arguments.get("action") or "").strip().casefold() != "release":
         return None
     return (
         "all=true would release every file claim of the session that started you. "
@@ -1742,6 +1751,11 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if not isinstance(tool_input, dict):
         return None
 
+    if host == "claude":
+        everything = _subagent_release_reason(data, suffix, tool_input)
+        if everything:
+            return _deny_output(everything)
+
     if suffix in GATEWAY_SUFFIXES and not _gateway_target_injectable(tool_input):
         nested = tool_input.get("arguments")
         mismatch = (
@@ -1765,11 +1779,6 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         if duplicate:
             return _deny_output(duplicate)
         return None
-
-    if host == "claude":
-        everything = _subagent_release_reason(data, suffix, tool_input)
-        if everything:
-            return _deny_output(everything)
 
     updated = dict(tool_input)
     changed = False
@@ -1831,7 +1840,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     if host == "claude" and _stamp_model(data, suffix, updated):
         changed = True
 
-    if _resolve_claim_paths(suffix, updated):
+    if host == "claude" and _resolve_claim_paths(suffix, updated):
         changed = True
 
     # Identity injection: add the slot-cached client_session_id only when the
