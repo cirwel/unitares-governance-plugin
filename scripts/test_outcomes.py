@@ -685,11 +685,14 @@ def _strip_heredocs(command:str)->tuple[str,list[tuple[str,str]],bool]:
     oversized=True
   return(joined_kept[:MAX_COMMAND_SCAN_CHARS],bodies,oversized)
 
-def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str],list[str],bool,bool]:
+def _split_shell_clauses_with_redirects(text:str,*,clause_io_out:list[tuple[list[str],list[int]]]|None=None)->tuple[list[list[str]],set[str],list[str],bool,bool]:
   clauses:list[list[str]]=[]
   operators:set[str]=set()
   pending_seq_ops:set[str]=set()
   output_redirects:list[str]=[]
+  current_redirects:list[str]=[]
+  current_hdocs:list[int]=[]
+  heredoc_ord=0
   has_cmd_subst=False
   has_var_expansion=False
   current_clause:list[str]=[]
@@ -709,14 +712,18 @@ def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str
       token_started=False
       token_had_quote=False
   def flush_clause()->None:
-    nonlocal current_clause,clause_had_redirect
+    nonlocal current_clause,clause_had_redirect,current_redirects,current_hdocs
     flush_token()
     if current_clause or clause_had_redirect:
       if clauses and pending_seq_ops:
         operators.update(pending_seq_ops)
       pending_seq_ops.clear()
       clauses.append(current_clause if current_clause else['__redir_only__'])
+      if clause_io_out is not None:
+        clause_io_out.append((list(current_redirects),list(current_hdocs)))
       current_clause=[]
+      current_redirects=[]
+      current_hdocs=[]
       clause_had_redirect=False
   def read_redirect_word(pos:int)->tuple[str,int]:
     nonlocal has_cmd_subst,has_var_expansion
@@ -874,8 +881,12 @@ def _split_shell_clauses_with_redirects(text:str)->tuple[list[list[str]],set[str
       clause_had_redirect=True
       (target_word,idx)=read_redirect_word(idx)
       is_dup_fd=op_str=='>&' and(target_word=='-' or target_word.isdigit())
-      if(op_str in {'>','>>','>|','<>'} or has_amp_prefix or(op_str=='>&' and(not is_dup_fd))) and target_word:
+      if op_str in {'<<','<<-'}:
+        current_hdocs.append(heredoc_ord)
+        heredoc_ord+=1
+      elif(op_str in {'>','>>','>|','<>'} or has_amp_prefix or(op_str=='>&' and(not is_dup_fd))) and target_word:
         output_redirects.append(target_word)
+        current_redirects.append(target_word)
       continue
     if ch in '|&':
       next_ch=text[idx+1] if idx+1<length else ''
@@ -1101,12 +1112,14 @@ def _build_test_match_shas(raw_files:list[str],raw_dirs:list[str],has_extra_pos:
       d_shas.add(hashlib.sha256(os.path.normpath(eff_cwd).encode('utf-8')).hexdigest()[:12])
   return(sorted(f_shas)[:32],sorted(b_shas)[:32],sorted(d_shas)[:32],has_pos)
 
-def _extract_failed_test_shas_from_output(output:str|None,effective_cwd:str|None)->tuple[set[str],set[str]]:
+def _extract_failed_test_shas_from_output(output:str|None,effective_cwd:str|None,*,rootdir:str|None=None,explicit_targets:Any=None)->tuple[set[str],set[str]]:
   if not isinstance(output,str) or not output.strip():
     return(set(),set())
   clean_text=_ANSI_ESCAPE_RE.sub('',output[:65536])
   observed_file_shas:set[str]=set()
   observed_base_shas:set[str]=set()
+  base_dir=rootdir or effective_cwd
+  clean_explicit=[str(t).split('::',1)[0].strip().replace('\\','/') for t in(explicit_targets or[]) if isinstance(t,str) and str(t).strip()]
   for match in _PYTEST_FAILED_NODE_RE.finditer(clean_text):
     progress_chars=match.group(4)
     if progress_chars is not None and('F' not in progress_chars and 'E' not in progress_chars):
@@ -1116,9 +1129,19 @@ def _extract_failed_test_shas_from_output(output:str|None,effective_cwd:str|None
       raw_test_path=raw_test_path[2:]
     if not raw_test_path or not _looks_like_test_path(raw_test_path):
       continue
-    normalized_path=os.path.normpath(raw_test_path) if raw_test_path.startswith('/') else(os.path.normpath(f'{effective_cwd}/{raw_test_path}') if effective_cwd else os.path.normpath(raw_test_path))
+    if raw_test_path.startswith('/'):
+      normalized_path=os.path.normpath(raw_test_path)
+    else:
+      chosen_rel=raw_test_path
+      used_cwd=base_dir
+      if not rootdir and clean_explicit and(raw_test_path not in clean_explicit):
+        suffix_hits={et for et in clean_explicit if et.endswith('/'+raw_test_path)}
+        if len(suffix_hits)==1:
+          chosen_rel=next(iter(suffix_hits))
+          used_cwd=effective_cwd
+      normalized_path=os.path.normpath(f'{used_cwd}/{chosen_rel}') if used_cwd else os.path.normpath(chosen_rel)
     observed_file_shas.add(hashlib.sha256(normalized_path.encode('utf-8')).hexdigest()[:24])
-    if not effective_cwd and not raw_test_path.startswith('/'):
+    if not base_dir and not raw_test_path.startswith('/'):
       observed_base_shas.add(hashlib.sha256(os.path.basename(normalized_path).encode('utf-8')).hexdigest()[:12])
   return(observed_file_shas,observed_base_shas)
 
@@ -1128,8 +1151,10 @@ def _consume_matching_dirty_tests(dirty_tokens:list[str],cmd_meta:Mapping[str,An
   if outcome_emit=='test_passed' and cmd_meta.get('file_subset_filtered'):
     return False
   effective_cwd=str(cmd_meta.get('effective_cwd') or '').strip() or cmd_cwd
+  raw_rootdir=str(cmd_meta.get('rootdir') or '').strip()
+  resolved_rootdir=os.path.normpath(raw_rootdir if raw_rootdir.startswith('/') else f'{effective_cwd}/{raw_rootdir}') if(raw_rootdir and(raw_rootdir.startswith('/') or effective_cwd)) else None
   if outcome_emit=='test_failed':
-    (observed_file_shas,observed_base_shas)=_extract_failed_test_shas_from_output(output,effective_cwd)
+    (observed_file_shas,observed_base_shas)=_extract_failed_test_shas_from_output(output,effective_cwd,rootdir=resolved_rootdir,explicit_targets=cmd_meta.get('targets'))
     if observed_file_shas or observed_base_shas:
       dirty_file_shas:set[str]=set()
       dirty_base_shas:set[str]=set()
@@ -1314,6 +1339,7 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
   output_paths:set[str]=set()
   ignore_paths:list[str]=[]
   ignore_globs:list[str]=[]
+  rootdir_val:str|None=None
   collection_filtered=False
   file_subset_filtered=False
   early_abort=False
@@ -1355,6 +1381,8 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
               has_unknown_flag=has_unknown_flag or ao_bad
             elif ao_kl=='testpaths' and any((_arg_resolves_to_untrusted_tmp(tp,effective_cwd) for tp in re.split('[\\s,]+',ao_v) if tp)):
               has_unknown_flag=True
+        if flag_name=='--rootdir':
+          rootdir_val=eq_val.strip().strip('\'"')
         if flag_name=='--ignore':
           ignore_paths.append(eq_val)
         elif flag_name=='--ignore-glob':
@@ -1441,6 +1469,8 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
                 has_unknown_flag=has_unknown_flag or ao_bad2
               elif ao_kl2=='testpaths' and any((_arg_resolves_to_untrusted_tmp(tp,effective_cwd) for tp in re.split('[\\s,]+',ao_v2) if tp)):
                 has_unknown_flag=True
+          if tok=='--rootdir':
+            rootdir_val=val.strip().strip('\'"')
           if tok=='--ignore':
             ignore_paths.append(val)
           elif tok=='--ignore-glob':
@@ -1508,6 +1538,8 @@ def _parse_runner_args_detailed(raw_args:list[str],*,effective_cwd:str|None=None
       match_out['file_subset_filtered']=True
     if early_abort:
       match_out['early_abort']=True
+    if rootdir_val:
+      match_out['rootdir']=rootdir_val
     if extra_pos_digests:
       match_out['extra_pos']=True
   dedup_targets=sorted(set(targets))[:32]
@@ -1822,6 +1854,8 @@ def _inspect_clause(tokens:list[str],*,depth:int=0,is_argv:bool=False,working_cw
     for fk in('collection_filtered','file_subset_filtered','early_abort','extra_pos'):
       if ao_env_match.get(fk):
         match_out[fk]=True
+    if ao_env_match.get('rootdir') and 'rootdir' not in match_out:
+      match_out['rootdir']=ao_env_match['rootdir']
   if addopts_ambig:
     untrusted_env=True
   if base in {'pytest','py.test','test-cache.sh'}:
@@ -2075,7 +2109,7 @@ def extract_command_metadata(raw_command:str|list[str],*,cwd:str|None=None,cwd_u
   s_cwds=m_shell.get('cwds') or[]
   resolved_test_cwd=s_cwds[0] if len(s_cwds)==1 else norm_cwd
   (smf,smb,smd,shp)=_build_test_match_shas(m_shell.get('files') or[],m_shell.get('dirs') or[],bool(m_shell.get('extra_pos')),resolved_test_cwd,ignores=m_shell.get('ignores'),ignore_globs=m_shell.get('ignore_globs'),collection_filtered=bool(m_shell.get('collection_filtered'))) if(has_test_cmd and not ambiguous_shell) else([],[],[],False)
-  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort')),'effective_cwd':resolved_test_cwd}
+  return {'has_test_cmd':has_test_cmd,'test_clause_count':test_clause_count,'has_other_cmd':has_other_cmd,'ambiguous_shell':ambiguous_shell,'non_executing_flag':non_exec,'pytest_only_in_heredoc':pytest_only_in_heredoc,'runner':runner,'targets':sorted(set(targets_accum))[:32] if not oversized else[],'scope_keys':list(dict.fromkeys(scopes_accum))[:16] if not ambiguous_shell else[],'wrote_test':wrote_test,'tree_modified':bool(written),'induced':_command_has_induced_marker(stripped) if has_test_cmd else False,'match_file_shas':smf,'match_base_shas':smb,'match_dir_shas':smd,'has_pos_filter':shp,'file_subset_filtered':bool(m_shell.get('file_subset_filtered')),'early_abort':bool(m_shell.get('early_abort')),'effective_cwd':resolved_test_cwd,'rootdir':m_shell.get('rootdir')}
 
 def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[str]:
   if isinstance(raw_command,list):
@@ -2104,26 +2138,31 @@ def _extract_shell_written_test_tokens(raw_command:Any,base_cwd:str|None)->list[
   (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
   if oversized:
     return[]
-  (clauses,operators,lexed_redirects,_hcs,_hve)=_split_shell_clauses_with_redirects(stripped)
+  clause_io:list[tuple[list[str],list[int]]]=[]
+  (clauses,operators,_lexed_redirects,_hcs,_hve)=_split_shell_clauses_with_redirects(stripped,clause_io_out=clause_io)
   cur_cwd=base_cwd
   cur_unk=base_cwd is None
   top_unc=bool(operators&{';','\n'})
   cand_pairs:list[tuple[str,str|None]]=[]
   p_env:dict[str,str]={}
   e_amb=False
-  for clause in clauses:
+  seen_hdocs:set[int]=set()
+  for(c_idx,clause) in enumerate(clauses):
     clause_cwd=None if cur_unk else cur_cwd
     (_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,cur_cwd,cur_unk,p_env,e_amb)=_inspect_clause(clause,working_cwd=cur_cwd,cwd_unknown=cur_unk,persisted_env=p_env,env_ambiguous=e_amb,unconditional_seq=top_unc)
     for p_c in sorted(cw):
       cand_pairs.append((p_c,clause_cwd))
+    (c_redirs,c_hdocs)=clause_io[c_idx] if c_idx<len(clause_io) else([],[])
+    for lr in c_redirs:
+      cand_pairs.append((lr,clause_cwd))
+    for h_i in c_hdocs:
+      seen_hdocs.add(h_i)
+      if 0<=h_i<len(heredocs) and _WRITE_CALL.search(heredocs[h_i][1]):
+        for bp in _extract_py_paths_linear(heredocs[h_i][1]):
+          cand_pairs.append((bp,clause_cwd))
   eff_redir_cwd=None if cur_unk else cur_cwd
-  for lr in lexed_redirects:
-    cand_pairs.append((lr,eff_redir_cwd))
-  for(h_pref,h_body) in heredocs:
-    (_,_,pref_r,_pcs,_pve)=_split_shell_clauses_with_redirects(h_pref)
-    for pr in pref_r:
-      cand_pairs.append((pr,eff_redir_cwd))
-    if _WRITE_CALL.search(h_body):
+  for(h_i,(_h_pref,h_body)) in enumerate(heredocs):
+    if h_i not in seen_hdocs and _WRITE_CALL.search(h_body):
       for bp in _extract_py_paths_linear(h_body):
         cand_pairs.append((bp,eff_redir_cwd))
   out_sh:list[str]=[]
@@ -2159,6 +2198,9 @@ def _coerce_command_metadata(raw:Mapping[str,Any]|str|list[str],*,cwd:str|None=N
   raw_effective_cwd=raw.get('effective_cwd') or raw.get('_eff_cwd')
   if isinstance(raw_effective_cwd,str) and raw_effective_cwd.strip().startswith('/'):
     out_meta['effective_cwd']=os.path.normpath(raw_effective_cwd.strip())
+  raw_rootdir=raw.get('rootdir')
+  if isinstance(raw_rootdir,str) and raw_rootdir.strip():
+    out_meta['rootdir']=raw_rootdir.strip()
   return out_meta
 
 def _parse_counts(clean_output:str)->tuple[dict[str,int|None],int]:
@@ -3878,8 +3920,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   tainted_call_ids=[str(x) for x in previous.get('tainted_call_ids',[]) if isinstance(x,str) and x][-128:] if isinstance(previous.get('tainted_call_ids'),list) else[]
   incomplete_call_ids=[str(x) for x in previous.get('incomplete_call_ids',[]) if isinstance(x,str) and x][-128:] if same and(not reverify_from_bof) and(not identity_changed) and isinstance(previous.get('incomplete_call_ids'),list) else[]
   seen_bound_uuid=str(previous.get('seen_bound_uuid') or '') if not identity_changed and(not reverify_from_bof) else ''
-  dirty_test_shas=[str(x) for x in previous.get('dirty_test_shas',[]) if isinstance(x,str) and ':' in x][-64:] if not identity_changed and(not reverify_from_bof) and isinstance(previous.get('dirty_test_shas'),list) else[]
-  pending_codex_edit_calls:dict[str,list[str]]={}
+  dirty_test_shas=[str(x) for x in previous.get('dirty_test_shas',[]) if isinstance(x,str) and ':' in x][-64:] if same and(not identity_changed) and(not reverify_from_bof) and(not previous.get('foreign_tainted')) and isinstance(previous.get('dirty_test_shas'),list) else[]
   (norm_meta_cwd,_meta_cwd_bad)=_normalize_host_cwd(raw_meta_cwd)
   foreign_tainted=bool(previous.get('foreign_tainted')) if not identity_changed and(not reverify_from_bof) else False
   scan_incomplete=bool(same and(not reverify_from_bof) and(not identity_changed) and(previous.get('scan_incomplete') is True))
@@ -3904,7 +3945,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
           prev_csha=_csid_sha(str(gv.get('exp_csid') or ''))
         pending_codex_gov_calls[gk]={'exp_csid_sha':prev_csha,'auto_match':bool(gv.get('auto_match')),'auto_inj':bool(gv.get('auto_inj',gv.get('auto_match')))}
   pending_codex_edit_calls:dict[str,list[str]]={}
-  if same and(not reverify_from_bof) and(not identity_changed) and isinstance(previous.get('pending_codex_edit_calls'),Mapping):
+  if same and(not reverify_from_bof) and(not identity_changed) and(not previous.get('foreign_tainted')) and isinstance(previous.get('pending_codex_edit_calls'),Mapping):
     for(ek,ev) in list(previous['pending_codex_edit_calls'].items())[-32:]:
       if isinstance(ek,str) and ek and isinstance(ev,list):
         etoks=[str(x) for x in ev if isinstance(x,str) and ':' in x][:64]
@@ -3938,10 +3979,10 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     if 'last_folded_disabled_marker_id' in previous:
       st_dict['last_folded_disabled_marker_id']=previous['last_folded_disabled_marker_id']
     st_dict.setdefault('pending_codex_gov_calls',pending_codex_gov_calls)
-    st_dict.setdefault('pending_codex_edit_calls',pending_codex_edit_calls)
+    st_dict.setdefault('pending_codex_edit_calls',{} if st_dict.get('foreign_tainted') else pending_codex_edit_calls)
     st_dict.setdefault('auto_origin_cmd_cutoff_ts',auto_origin_cmd_cutoff_ts)
     st_dict.setdefault('incomplete_call_ids',incomplete_call_ids)
-    st_dict['dirty_test_shas']=dirty_test_shas[-64:]
+    st_dict['dirty_test_shas']=[] if st_dict.get('foreign_tainted') else dirty_test_shas[-64:]
     if reverify_cmd_floor>0 and isinstance(cur_off,int) and(cur_off<reverify_cmd_floor):
       st_dict['reverify_cmd_floor']=reverify_cmd_floor
     else:
@@ -4005,6 +4046,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         active_in_flight_ids.clear()
         cold_test_spans.clear()
         invocations.clear()
+        dirty_test_shas.clear()
+        pending_codex_edit_calls.clear()
         if refusal_cutoff_ts is not None:
           eff_auto_cut=refusal_cutoff_ts+1e-06 if initial_codex_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts) else refusal_cutoff_ts
           auto_origin_cmd_cutoff_ts=eff_auto_cut if auto_origin_cmd_cutoff_ts is None else max(auto_origin_cmd_cutoff_ts,eff_auto_cut)
@@ -4019,6 +4062,9 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
         _append_bounded_unique(tainted_call_ids,inflight_cid,128)
       active_in_flight_ids.clear()
       cold_test_spans.clear()
+    if changed or foreign_tainted or(establishes_codex_bind and(was_tainted or was_awaiting or not ever_active_under_target)):
+      dirty_test_shas.clear()
+      pending_codex_edit_calls.clear()
     if changed or(establishes_codex_bind and(not was_tainted or not ever_active_under_target)):
       invocations.clear()
     if establishes_codex_bind and evt_ts is not None:
@@ -4120,6 +4166,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
           active_in_flight_ids.clear()
           cold_test_spans.clear()
           invocations.clear()
+          dirty_test_shas.clear()
+          pending_codex_edit_calls.clear()
           if evt_ts is not None:
             last_target_bind_ts=evt_ts if last_target_bind_ts is None else max(last_target_bind_ts,evt_ts)
         if scan_incomplete and(not foreign_tainted) and(max_codex_corrupt_offset is None or evt_entry_start>max_codex_corrupt_offset):
@@ -4138,6 +4186,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
           _append_bounded_unique(tainted_call_ids,inflight_cid,128)
         active_in_flight_ids.clear()
         cold_test_spans.clear()
+        dirty_test_shas.clear()
+        pending_codex_edit_calls.clear()
         break
   def _codex_target_active_for_auto_inject()->bool:
     if foreign_tainted or awaiting_in_delta_bind or(not target_client_session_id):
@@ -4205,6 +4255,8 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     active_in_flight_ids.clear()
     cold_test_spans.clear()
     invocations.clear()
+    dirty_test_shas.clear()
+    pending_codex_edit_calls.clear()
     return True
   def _process_codex_binding_record(entry_obj:Mapping[str,Any],p_obj:Mapping[str,Any],*,allow_activate_turn:bool=True,entry_start_offset:int=0)->tuple[bool,bool]:
     etype_val=entry_obj.get('type')
@@ -4569,14 +4621,17 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       ri_pt=p.get('type')
       ri_cid=str(p.get('call_id') or p.get('id') or '').strip()
       if ri_pt in('function_call','custom_tool_call') and str(p.get('name') or p.get('tool_name') or '').strip()=='apply_patch':
-        ap_toks=_extract_apply_patch_test_tokens(p.get('input') if p.get('input') is not None else p.get('arguments'),norm_meta_cwd)
+        ap_call_ok=bool(not foreign_tainted and(not awaiting_in_delta_bind) and(not awaiting_post_rebind_turn) and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set))))
+        ap_toks=_extract_apply_patch_test_tokens(p.get('input') if p.get('input') is not None else p.get('arguments'),norm_meta_cwd) if ap_call_ok else[]
         if ap_toks and ri_cid:
           pending_codex_edit_calls[ri_cid]=ap_toks
           while len(pending_codex_edit_calls)>32:
             pending_codex_edit_calls.pop(next(iter(pending_codex_edit_calls)))
       elif ri_pt in('function_call_output','custom_tool_call_output') and ri_cid and ri_cid in pending_codex_edit_calls:
         prev_ap_toks=pending_codex_edit_calls.pop(ri_cid,[])
-        if _codex_apply_patch_output_succeeded(p.get('output')) and prev_ap_toks:
+        ap_ts=_parse_entry_timestamp(entry.get('timestamp') or p.get('timestamp'))
+        ap_active=bool(not foreign_tainted and(not awaiting_in_delta_bind) and(not awaiting_post_rebind_turn) and(not(cur_turn_id and(cur_turn_id in excluded_set or cur_turn_id in disabled_turn_set))) and(not any((c_ts is not None and ap_ts is not None and ap_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))) and(not(disabled_skip_until_ts is not None and ap_ts is not None and ap_ts<=disabled_skip_until_ts)))
+        if ap_active and _codex_apply_patch_output_succeeded(p.get('output')) and prev_ap_toks:
           for t_ap in prev_ap_toks:
             _append_bounded_unique(dirty_test_shas,t_ap,64)
     if _process_codex_binding_record(entry,p,entry_start_offset=entry_start)[0]:
@@ -4653,12 +4708,14 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
     elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):
       processed_end=max(processed_end,entry_end)
       continue
-    if isinstance(item,dict) and item.get('type')=='FileChange' and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(item.get('status') not in('failed','declined')):
+    if isinstance(item,dict) and item.get('type')=='FileChange' and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(not foreign_tainted) and(item.get('status') not in('failed','declined')):
+      fc_ts=_parse_entry_timestamp(p.get('started_at_ms') or p.get('completed_at_ms') or entry.get('timestamp'))
+      fc_cut_ok=not any((c_ts is not None and fc_ts is not None and fc_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts))) and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts))
       fc_cwd,_=_normalize_host_cwd(item.get('cwd') or p.get('cwd') or raw_meta_cwd)
       fc_paths:list[Any]=[]
-      if isinstance(item.get('path'),str):
+      if fc_cut_ok and isinstance(item.get('path'),str):
         fc_paths.append(item['path'])
-      raw_chgs=item.get('changes')
+      raw_chgs=item.get('changes') if fc_cut_ok else None
       if isinstance(raw_chgs,list):
         for chg_it in raw_chgs:
           if isinstance(chg_it,Mapping):
@@ -4733,7 +4790,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
       continue
     raw_cmd=_codex_raw_command_passes_prefilter(item.get('command'))
     if raw_cmd is None:
-      if raw_code==0 and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item):
+      if raw_code==0 and(not skip_watermark_only) and(entry_start>=disabled_skip_until) and(not is_disabled_turn_item) and(not foreign_tainted) and(not was_tainted_start):
         for sh_tok in _extract_shell_written_test_tokens(item.get('command'),item_cwd if not item_cwd_bad else norm_meta_cwd):
           _append_bounded_unique(dirty_test_shas,sh_tok,64)
       processed_end=max(processed_end,entry_end)
@@ -5052,7 +5109,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
   reverify_agy_bof=bool(same and prev_offset==0 and(reverify_agy_floor>0))
   completed=[str(x) for x in previous.get('completed',[])][-MAX_COMPLETED_TEST_IDS:] if isinstance(previous.get('completed'),list) else[]
   pending_tasks={str(k):_coerce_command_metadata(v) for(k,v) in previous.get('pending_tasks',{}).items() if isinstance(v,Mapping)} if same and(not reverify_agy_bof) and(not identity_changed) and isinstance(previous.get('pending_tasks'),Mapping) else {}
-  agy_dirty_test_shas=[str(x) for x in previous.get('dirty_test_shas',[]) if isinstance(x,str) and ':' in x][-64:] if not identity_changed and(not reverify_agy_bof) and isinstance(previous.get('dirty_test_shas'),list) else[]
+  agy_dirty_test_shas=[str(x) for x in previous.get('dirty_test_shas',[]) if isinstance(x,str) and ':' in x][-64:] if same and(not identity_changed) and(not reverify_agy_bof) and(not previous.get('foreign_tainted')) and isinstance(previous.get('dirty_test_shas'),list) else[]
   seen_bound_uuid=str(previous.get('seen_bound_uuid') or '') if not identity_changed and(not reverify_agy_bof) else ''
   foreign_tainted=bool(previous.get('foreign_tainted')) if not identity_changed and(not reverify_agy_bof) else False
   scan_incomplete=bool(same and(not reverify_agy_bof) and(not identity_changed) and(previous.get('scan_incomplete') is True))
@@ -5174,6 +5231,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
           foreign_tainted=True
           scan_incomplete=True
           pending_tasks.clear()
+          agy_dirty_test_shas.clear()
         return(None,False)
     if _is_ignored_agy_subagent_bind(ent,ob_meta):
       return(None,False)
@@ -5186,6 +5244,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       foreign_tainted=True
       scan_incomplete=True
       pending_tasks.clear()
+      agy_dirty_test_shas.clear()
       return(None,False)
     if is_ro_ob and(not _response_created_new_identity(resp_info)):
       return(None,False)
@@ -5199,6 +5258,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       cand_sl_c=str((resp_info or {}).get('client_session_id') or '').strip()
       if not(target_agent_uuid and cand_sl_u==target_agent_uuid and(not target_client_session_id or cand_sl_c==target_client_session_id)):
         pending_tasks.clear()
+        agy_dirty_test_shas.clear()
         if refusal_cutoff_ts is not None:
           eff_sl_cut=refusal_cutoff_ts+1e-06 if initial_agy_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts) else refusal_cutoff_ts
           agy_auto_origin_cmd_cutoff_ts=eff_sl_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts,eff_sl_cut)
@@ -5210,6 +5270,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     establishes_sl_bind=bool(confirmed and(changed or was_agy_tainted or was_sl_awaiting or(not had_sl_prior_seen and(bind_ts is None or(ob_end_ts is not None and bind_ts>=ob_end_ts)))))
     if changed or establishes_sl_bind:
       pending_tasks.clear()
+    if changed or foreign_tainted or(establishes_sl_bind and(was_agy_tainted or was_sl_awaiting or not ever_active_under_target)):
+      agy_dirty_test_shas.clear()
     if establishes_sl_bind and ob_end_ts is not None:
       last_target_bind_ts=ob_end_ts if last_target_bind_ts is None else max(last_target_bind_ts,ob_end_ts)
     if confirmed:
@@ -5250,6 +5312,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       if inv_list is not None:
         inv_list.clear()
       pending_tasks.clear()
+      agy_dirty_test_shas.clear()
       if refusal_cutoff_ts is not None:
         eff_ag_cut=refusal_cutoff_ts+1e-06 if initial_agy_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts) else refusal_cutoff_ts
         agy_auto_origin_cmd_cutoff_ts=eff_ag_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts,eff_ag_cut)
@@ -5403,10 +5466,13 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
         gov_m=p_gov.pop(str(g_idx),None)
         ed_m=p_edit.pop(str(g_idx),None)
         g_idx+=1
-        if ed_m is not None and(not skip_watermark_only) and(s_start>=disabled_skip_until) and(s_ent.get('status') not in('RUNNING','ERROR')) and(not s_ent.get('error')):
+        if ed_m is not None and(not skip_watermark_only) and(s_start>=disabled_skip_until) and(not foreign_tainted) and(not awaiting_in_delta_bind) and(s_ent.get('status') not in('RUNNING','ERROR')) and(not s_ent.get('error')):
+          (_sl_est,sl_eet)=_extract_agy_step_start_and_end_ts(s_ent,str(s_ent.get('content') or ''))
+          eff_sl_ets=_sl_est if _sl_est is not None else sl_eet
+          sl_ecut_ok=not any((c_ag is not None and eff_sl_ets is not None and eff_sl_ets<c_ag for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts)))
           (ed_kind,ed_toks)=ed_m
-          ed_ok=True
-          if ed_kind=='shell':
+          ed_ok=sl_ecut_ok
+          if ed_ok and ed_kind=='shell':
             ed_parsed=_parse_agy_output_and_exit_code(s_ent,str(s_ent.get('content') or ''),transcript_path)
             ed_ok=bool(ed_parsed is not None and ed_parsed[1]=='0')
           if ed_ok:
@@ -5467,6 +5533,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                     seen_bound_uuid=f'{seen_bound_uuid}{_EVICTION_TAINT_TAG}'
                   sl_target_batch_id=0
                   pending_tasks.clear()
+                  agy_dirty_test_shas.clear()
                   break
         continue
       if s_type!='SYSTEM_MESSAGE':
@@ -5500,7 +5567,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     st_dict.setdefault('turn_noid_occ',dict(list(turn_noid_occ.items())[-64:]))
     st_dict.setdefault('turn_noid_fp',cur_noid_tfp)
     st_dict.setdefault('agy_user_turn_ord',agy_user_turn_ord)
-    st_dict['dirty_test_shas']=agy_dirty_test_shas[-64:]
+    st_dict['dirty_test_shas']=[] if st_dict.get('foreign_tainted') else agy_dirty_test_shas[-64:]
     if reverify_agy_floor>0 and isinstance(cur_off,int) and(cur_off<reverify_agy_floor):
       st_dict['reverify_cmd_floor']=reverify_agy_floor
     else:
@@ -5938,10 +6005,13 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
       edit_tok=pending_edit_batch.pop(slot_key_str,None)
       cmd_meta=pending_batch.pop(slot_key_str,None)
       generic_idx+=1
-      if edit_tok and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(entry.get('status') not in('RUNNING','ERROR')) and(not entry.get('error')) and(reverify_agy_bof or abs_end>effective_agy_floor):
+      if edit_tok and(not skip_watermark_only) and(abs_start>=disabled_skip_until) and(not foreign_tainted) and(not awaiting_in_delta_bind) and(not batch_established_target_bind) and(entry.get('status') not in('RUNNING','ERROR')) and(not entry.get('error')) and(reverify_agy_bof or abs_end>effective_agy_floor):
+        (_m_est,m_eet)=_extract_agy_step_start_and_end_ts(entry,str(entry.get('content') or ''))
+        eff_m_ets=_m_est if _m_est is not None else(batch_planner_created_ts if batch_planner_created_ts is not None else m_eet)
+        m_ecut_ok=not any((c_ag2 is not None and eff_m_ets is not None and eff_m_ets<c_ag2 for c_ag2 in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts)))
         (m_ekind,m_etoks)=edit_tok if isinstance(edit_tok,tuple) else('tool',[edit_tok])
-        m_eok=True
-        if m_ekind=='shell':
+        m_eok=m_ecut_ok
+        if m_eok and m_ekind=='shell':
           m_ep=_parse_agy_output_and_exit_code(entry,str(entry.get('content') or ''),transcript_path)
           m_eok=bool(m_ep is not None and m_ep[1]=='0')
         if m_eok:
@@ -5969,6 +6039,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
             target_bind_batch_id=0
             invocations.clear()
             pending_tasks.clear()
+            agy_dirty_test_shas.clear()
           elif not is_uuid_ro_main_ob and(not is_sub_main_ob):
             if unresolved_name_ob_offset is None:
               unresolved_name_ob_offset=batch_planner_start
@@ -5985,6 +6056,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               target_bind_batch_id=0
               invocations.clear()
               pending_tasks.clear()
+              agy_dirty_test_shas.clear()
           elif not _is_ignored_agy_subagent_bind(entry,onboard_meta):
             ob_tool=str(onboard_meta.get('tool') or '')
             is_agy_bs=ob_tool=='bind_session'
@@ -5999,6 +6071,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               target_bind_batch_id=0
               invocations.clear()
               pending_tasks.clear()
+              agy_dirty_test_shas.clear()
             (_ob_st,ob_end_ts)=_extract_agy_step_start_and_end_ts(entry,str(entry.get('content') or ''))
             raw_main_ob_iso=_extract_agy_step_timestamp_iso(entry)
             main_ob_has_subsec='.' in raw_main_ob_iso or ',' in raw_main_ob_iso
@@ -6012,6 +6085,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                 if not(target_agent_uuid and cand_m_u==target_agent_uuid and(not target_client_session_id or cand_m_c==target_client_session_id)):
                   invocations.clear()
                   pending_tasks.clear()
+                  agy_dirty_test_shas.clear()
                   if refusal_cutoff_ts is not None:
                     eff_m_cut=refusal_cutoff_ts+1e-06 if initial_agy_auto_scan and refusal_cutoff_ts==math.floor(refusal_cutoff_ts) else refusal_cutoff_ts
                     agy_auto_origin_cmd_cutoff_ts=eff_m_cut if agy_auto_origin_cmd_cutoff_ts is None else max(agy_auto_origin_cmd_cutoff_ts,eff_m_cut)
@@ -6026,6 +6100,8 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                 target_bind_batch_id=0
               if changed or establishes_main_bind:
                 pending_tasks.clear()
+              if changed or foreign_tainted or(establishes_main_bind and(was_agy_tainted or was_agy_awaiting or not ever_active_under_target)):
+                agy_dirty_test_shas.clear()
               if changed or(establishes_main_bind and(not was_agy_tainted or not ever_active_under_target)):
                 invocations.clear()
               if establishes_main_bind and ob_end_ts is not None:
@@ -6061,6 +6137,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
               ever_active_under_target=True
               invocations.clear()
               pending_tasks.clear()
+              agy_dirty_test_shas.clear()
               (_ag_st,ag_ok_ts)=_extract_agy_step_start_and_end_ts(entry,ag_raw_c)
               if ag_ok_ts is not None:
                 last_target_bind_ts=ag_ok_ts if last_target_bind_ts is None else max(last_target_bind_ts,ag_ok_ts)
@@ -6083,6 +6160,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
                     seen_bound_uuid=f'{seen_bound_uuid}{_EVICTION_TAINT_TAG}'
                   target_bind_batch_id=0
                   pending_tasks.clear()
+                  agy_dirty_test_shas.clear()
                   break
       if abs_end<=effective_agy_floor or unresolved_name_ob_offset is not None:
         continue

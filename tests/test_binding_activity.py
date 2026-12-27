@@ -363,3 +363,50 @@ def test_an_idle_mint_replaces_the_cache_for_follow_up_calls(tmp_path, mint_inpu
     assert not _denied(sync_res)
     assert json.loads(sync_res.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == new_c
     assert not _denied(_mint(tmp_path, env, "codex", tool="store_finding", tool_input={"client_session_id": new_c, "summary": "ok"}))
+
+
+@pytest.mark.parametrize("spawn_reason", ["dispatch", "dialectic_reviewer"])
+def test_dispatched_cli_caches_on_empty_slot_and_records_child_on_owned_slot(tmp_path, spawn_reason):
+    from _session_lookup import lookup_subagent_session_proof
+
+    env = _env(tmp_path)
+    child_u = "33333333-3333-4333-8333-333333333333"
+    child_c = f"agent-33333333-{spawn_reason[:4]}"
+    inner = json.dumps({"success": True, "agent_uuid": child_u, "client_session_id": child_c, "is_new": True})
+
+    empty_slot = f"{SLOT}-empty-{spawn_reason[:4]}"
+    empty_ev = json.dumps({
+        "session_id": empty_slot,
+        "tool_use_id": f"tu-empty-{spawn_reason[:4]}",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True, "spawn_reason": spawn_reason},
+        "tool_response": {"content": [{"type": "text", "text": inner}]},
+    })
+    for hook in ("pre-governance-call", "post-identity"):
+        res = subprocess.run(
+            [str(PLUGIN_ROOT / "hooks" / hook), "--host", "codex"],
+            input=empty_ev, text=True, capture_output=True, timeout=10, cwd=str(tmp_path), env=env,
+        )
+        assert res.returncode == 0 and (hook != "pre-governance-call" or not _denied(res))
+    empty_cached = json.loads((tmp_path / ".unitares" / f"session-{empty_slot}.json").read_text())
+    assert empty_cached["uuid"] == child_u and empty_cached["client_session_id"] == child_c
+    assert lookup_subagent_session_proof(json.dumps({"session_id": empty_slot}), child_c) is None
+
+    owned_path = _cache(tmp_path)
+    owned_ev = json.dumps({
+        "session_id": SLOT,
+        "tool_use_id": f"tu-owned-{spawn_reason[:4]}",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True, "spawn_reason": spawn_reason},
+        "tool_response": {"content": [{"type": "text", "text": inner}]},
+    })
+    for hook in ("pre-governance-call", "post-identity"):
+        res = subprocess.run(
+            [str(PLUGIN_ROOT / "hooks" / hook), "--host", "codex"],
+            input=owned_ev, text=True, capture_output=True, timeout=10, cwd=str(tmp_path), env=env,
+        )
+        assert res.returncode == 0 and (hook != "pre-governance-call" or not _denied(res))
+    owned_cached = json.loads(owned_path.read_text())
+    assert owned_cached["uuid"] == UUID and owned_cached["client_session_id"] == CSID
+    assert lookup_subagent_session_proof(json.dumps({"session_id": SLOT}), child_c) == child_u
+

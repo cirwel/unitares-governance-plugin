@@ -351,7 +351,8 @@ if proof_ok:
     if ht and (not expected_tok or is_subagent or not isinstance(sup_t, str) or sup_t.strip() != expected_tok):
         proof_ok = False
     ha, sup_a = _non_empty_pf(flat_input, "agent_id")
-    if ha and (not expected_aid or is_subagent or not isinstance(sup_a, str) or sup_a.strip() != expected_aid):
+    accepted_aids = {v for v in (expected_aid, exp_u) if v}
+    if ha and (not accepted_aids or is_subagent or not isinstance(sup_a, str) or sup_a.strip() not in accepted_aids):
         proof_ok = False
     if proof_ok and not hc:
         if is_subagent and not (
@@ -369,10 +370,10 @@ if proof_ok:
         matched_uuid_only = bool(
             not is_subagent
             and exp_u
-            and hu
-            and isinstance(sup_u, str)
-            and sup_u.strip() == exp_u
-            and not ha
+            and (
+                (hu and isinstance(sup_u, str) and sup_u.strip() == exp_u)
+                or (ha and isinstance(sup_a, str) and sup_a.strip() in accepted_aids)
+            )
         )
         if not (matched_tok_only or matched_uuid_only) and (
             any(_non_empty_pf(flat_input, k)[0] for k in PROOF_FIELDS)

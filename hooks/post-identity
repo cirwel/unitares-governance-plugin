@@ -302,8 +302,7 @@ else:
     suffix = raw_suffix
     _effective_input = _outer_input
 
-_early_spawn_reason = str(_effective_input.get("spawn_reason") or "").strip().lower()
-if _early_spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}:
+if str(_effective_input.get("spawn_reason") or "").strip().lower() == "subagent":
     if suffix in ("onboard", "start_session"):
         try:
             from _session_lookup import (
@@ -327,12 +326,7 @@ if _early_spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}:
                 )
         except Exception:
             pass
-        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
-        sys.exit(0)
-    if _early_spawn_reason == "subagent":
-        print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
-    else:
-        print("__SKIP__:child_spawn_reason_not_cached")
+    print("__SKIP_NO_SNAPSHOT__:subagent_onboard_not_cached")
     sys.exit(0)
 
 _raw_sid_top = data.get("session_id")

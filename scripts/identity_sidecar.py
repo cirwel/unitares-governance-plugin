@@ -84,8 +84,11 @@ from onboard_helper import (  # noqa: E402
     run_onboard,
     unwrap_tool_response,
 )
-from _session_cache_io import home_session_mirror_is_valid, session_cache_lock  # noqa: E402
-from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
+from _session_cache_io import session_cache_lock  # noqa: E402
+from _session_lookup import (  # noqa: E402
+    load_authoritative_session_for_hook,
+    resolve_proof_session_file,
+)
 
 
 IDENTITY_TOOL_NAMES = {"onboard", "start_session", "identity", "bind_session"}
@@ -797,15 +800,17 @@ class IdentitySidecar:
         if data:
             return data
         try:
+            proof_path = resolve_proof_session_file(slot)
             raw_home = (
-                _read_cache(Path.home(), slot)
-                if home_session_mirror_is_valid(_cache_path(Path.home(), slot))
+                json.loads(proof_path.read_text(encoding="utf-8"))
+                if proof_path is not None
                 else {}
             )
-        except OSError:
+        except (OSError, ValueError):
             return {}
         if (
-            raw_home.get("schema_version") == 2
+            isinstance(raw_home, dict)
+            and raw_home.get("schema_version") == 2
             and raw_home.get("slot") == slot
             and not str(raw_home.get("host_session_id") or "").strip()
         ):
@@ -821,7 +826,7 @@ class IdentitySidecar:
             try:
                 _update_cache_transaction(self.workspace, _stamp_hsid, slot)
             except (TimeoutError, OSError):
-                return dict(raw_home)
+                return {}
             return load_authoritative_session_for_hook(self.workspace, payload_str)
         return {}
 

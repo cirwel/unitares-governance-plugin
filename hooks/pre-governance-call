@@ -319,10 +319,7 @@ elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"
     if not is_subagent:
         kind = (
             "subagent_identity"
-            if (
-                effective_suffix in ("onboard", "start_session")
-                and spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
-            )
+            if (effective_suffix in ("onboard", "start_session") and spawn_reason_pre == "subagent")
             else "identity"
         )
 
@@ -353,13 +350,7 @@ if colliding_owner:
         if isinstance(d, dict)
         for f in ("client_session_id", "continuity_token")
     )
-    if not (
-        is_subagent
-        or (
-            spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
-            and not has_slot_proof
-        )
-    ):
+    if not (is_subagent or (spawn_reason_pre == "subagent" and not has_slot_proof)):
         if (
             effective_suffix in ("onboard", "start_session", "identity", "bind_session")
             or has_slot_proof
@@ -373,6 +364,7 @@ if colliding_owner:
 cached_uuid = str(existing.get("uuid") or "").strip() if isinstance(existing.get("uuid"), str) else ""
 cached_csid = str(existing.get("client_session_id") or "").strip() if isinstance(existing.get("client_session_id"), str) else ""
 cached_token = str(existing.get("continuity_token") or "").strip() if isinstance(existing.get("continuity_token"), str) else ""
+cached_aid = str(existing.get("agent_id") or "").strip() if isinstance(existing.get("agent_id"), str) else ""
 existing_usable = (
     existing.get("prior_process") is not True
     and bool(cached_uuid)
@@ -505,14 +497,16 @@ def _args_match_slot(mapping):
     ht, tv = _non_empty(mapping, "continuity_token")
     if ht and (not cached_token or not isinstance(tv, str) or tv.strip() != cached_token):
         return False, False
+    ha, av = _non_empty(mapping, "agent_id")
+    if ha:
+        accepted_aids = {v for v in (cached_aid, cached_uuid) if v}
+        if not accepted_aids or not isinstance(av, str) or av.strip() not in accepted_aids:
+            return False, False
     hc, cv = _non_empty(mapping, "client_session_id")
     if hc:
         if not isinstance(cv, str) or cv.strip() != cached_csid:
             return False, False
         return True, True
-    ha, _ = _non_empty(mapping, "agent_id")
-    if ha:
-        return False, False
     return True, False
 
 def _nested_kwargs_has_proof_key(mapping):
@@ -583,12 +577,18 @@ if existing_usable and isinstance(effective_args, dict):
             and tv_ck.strip() == cached_token
         )
         hu_ck, uv_ck = _non_empty(effective_args, "agent_uuid")
+        ha_ck, av_ck = _non_empty(effective_args, "agent_id")
         matched_cached_uuid = bool(
             not is_subagent
             and cached_uuid
-            and hu_ck
-            and isinstance(uv_ck, str)
-            and uv_ck.strip() == cached_uuid
+            and (
+                (hu_ck and isinstance(uv_ck, str) and uv_ck.strip() == cached_uuid)
+                or (
+                    ha_ck
+                    and isinstance(av_ck, str)
+                    and av_ck.strip() in ({v for v in (cached_uuid, cached_aid) if v})
+                )
+            )
         )
 
 if kind == "checkin" and existing_usable:
