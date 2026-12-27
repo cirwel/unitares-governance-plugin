@@ -3396,3 +3396,27 @@ def test_round95_sidecar_explicit_resume_child_peek_cat_heredoc_long_agy_clear_q
  assert rccr(tmp_path,sl_qh)[DITA].startswith('ht:')
  sevh(tmp_path,monkeypatch,token=OPTO,g='on');wjl(tr_qh,ctrn('uqh2',t2),ccmd('kqh2',pyt('qh_new'),sl_qh,t2,'uqh2'))
  assert ptgt(epst(cxej(sl_qh,tr_qh),sl_qh,CDX,tmp_path))==[tpy('qh_new')]
+def test_round96_agy_coresident_kind_atomic_checkin_snap_onboard_norm_idle_inject_and_long_standalone_slot(tmp_path,monkeypatch):
+ cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(30,20,10);env={**hkev_e(tmp_path),'PWD':str(tmp_path)};sl_co=mslt('co96');ab_co,tr_co=bagy(sl_co,ts,extra={HSID:sl_co});wag(tr_co,1,'go',*agss(2,{FNEW:True,SPWN:REXP},'kco96',nid2(),t1),*apyt(4,'zco96','kco96p',t2));ragx(agej(sl_co,ab_co,[tmp_path]),workspace=tmp_path,slot=sl_co)
+ assert sl.check_subagent_session_proof_entry(jst({CID:sl_co}),CSD2)==('present',UID2,'co_resident')
+ assert epst(agej(sl_co,ab_co,[tmp_path]),sl_co,AGY,tmp_path,IDLE)==[]
+ assert rjs(curp(tmp_path,sl_co,AGY))[KTNT]is True
+ sl_on1=mslt('on96a');r_on1=ronb(server_url=HTLO,agent_name='ag96',model_type=CDX,workspace=tmp_path,slot=sl_on1,post_json=lambda*_a:{RES:{SCT:{OK:True,AUID:UUID,CSD:CSID,NEW:True},CNT:[{TYP:TEXT,TEXT:jst({OK:True,UID:UUID,AUID:UUID,CSD:CSID,NEW:True})}]}})
+ assert r_on1[STAT]=='ok'
+ assert rslt(sl_on1)[UID]==UUID
+ sl_on2=mslt('on96b');r_on2=ronb(server_url=HTLO,agent_name='ag96',model_type=CDX,workspace=tmp_path,slot=sl_on2,post_json=lambda*_a:{RES:{SCT:{OK:True,UID:UID2,BID:{UID:UID2,CSD:CSD2}},CNT:[{TYP:TEXT,TEXT:jst({OK:True,UID:UID2,CSD:CSD2})}]}})
+ assert r_on2[STAT]=='ok'
+ assert rslt(sl_on2)[CSD]==CSD2
+ long_st='x'*257
+ assert ronb(server_url=HTLO,agent_name='ag96',model_type=CDX,workspace=tmp_path,slot=long_st,post_json=lambda*_a:{RES:{OK:True,UID:UUID,CSD:CSID,NEW:True}})[STAT]=='ok'
+ assert ronb(server_url=HTLO,agent_name='ag96',model_type=CDX,workspace=tmp_path,slot=long_st,post_json=lambda*_a:{RES:{OK:True,UID:UID2,CSD:CSD2,NEW:True}})[STAT]=='ok'
+ sl_id96=mslt('id96');bslt(sl_id96,ts,extra={HSID:sl_id96});old_t=nows()-108000;utime(slp(sl_id96),(old_t,old_t))
+ assert rhk(HPRE,jst({SID:sl_id96,TUID:'kidl96',TNAM:CXSY,TIN:{RTXT:'hi'}}),tmp_path,env).stdout.strip()==''
+ assert dhk(CLD,{SID:sl_id96,TNAM:CXSY,TIN:{RTXT:'hi'}},jst({SID:sl_id96}))is None
+ assert not sc._session_snapshot_path(tmp_path,'kidl96').exists()
+ sl_rc=mslt('rc96');bslt(sl_rc,ts,extra={HSID:sl_rc});fk96=mkd(tmp_path/'fk96');mkd(fk96/HOOK);mkd(fk96/SCRI);wtxt(fk96/HOOK/HPRE,rtxt(ROOT/HOOK/HPRE));chmod(fk96/HOOK/HPRE,0o755)
+ for sp_f in(ROOT/SCRI).glob('*.py'):
+  if sp_f.name!='_session_cache_io.py':wtxt(fk96/SCRI/sp_f.name,rtxt(sp_f))
+ wtxt(fk96/SCRI/'_session_cache_io.py',rtxt(ROOT/SCRI/'_session_cache_io.py')+'\n_orig_res=reserve_session_cache_snapshot\ndef reserve_session_cache_snapshot(p,*,home_path=None,include_clear_counters=False):\n replace_session_cache(p,{"uuid":"'+UID3+'","client_session_id":"agent-b-race96","slot":"'+sl_rc+'","host_session_id":"'+sl_rc+'","schema_version":2,"prior_process":False},home_path=home_path)\n return _orig_res(p,home_path=home_path,include_clear_counters=include_clear_counters)\n');out_rc=jld(sprc(['bash',str(fk96/HOOK/HPRE),HOST,CDX],input=jst({SID:sl_rc,TUID:'kck96',TNAM:CXSY,TIN:{RTXT:'hi'}}),text=True,capture_output=True,cwd=tmp_path,env={**env,'CLAUDE_PLUGIN_ROOT':str(fk96)}).stdout)
+ assert out_rc[HOUT][UPIN][CSD]=='agent-b-race96'
+ assert rjs(sc._session_snapshot_path(tmp_path,'kck96'))['owner_uuid']==UID3

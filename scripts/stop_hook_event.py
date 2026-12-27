@@ -7,6 +7,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+K_AUUID='agent_uuid';K_BID='bound_identity';K_CPRV='caller_proven';K_CSID='client_session_id';K_CTOK='continuity_token';K_EXUNP='_explicitly_unproven';K_HSID='host_session_id';K_IDASSR='identity_assurance';K_IDCTX='identity_context';K_IDSTAT='identity_status';K_LEGRES='legacy_identity_resume';K_LREJ='_lineage_rejected';K_NBIND='_non_binding';K_PAID='parent_agent_id';K_PMINT='_positive_mint';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_REQCS='requested_csid';K_RGOV='raw_governance';K_ROLOOK='readonly_lookup';K_SCT='structuredContent';K_SCTX='surface_context';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SRSRC='session_resolution_source';K_SRVPRV='_server_proven_identity';K_SUBEV='_superseded_by_in_turn_eviction';K_UULOOK='uuid_only_lookup';K_BSESS='bind_session';K_CRDWTH='credentials_withheld';K_ONBORB='onboard_origin_basis';K_ONBORG='onboard_origin';K_OUTERF='_outer_envelope_failed';K_RBREFR='rebind_refused';K_REJBND='rejected_binding';K_REJHPR='rejected_host_proc';K_RSMFLD='resume_failed';K_SLBNDT='_slot_bound_transcript';K_STSESS='start_session';K_UNBRSN='unbound_reason'
 import math
 import os
 import re
@@ -40,8 +41,7 @@ _UUID_RE = re.compile(
 _AGY_ONBOARD_TOOLS = frozenset({"onboard", "start_session", "identity", "bind_session"})
 _AGY_GOVERNANCE_SERVERS = frozenset({"unitares-governance", "unitares_governance", "governance", "unitares"})
 _AGY_DELIBERATE_SWITCH_REASONS = frozenset({"explicit", "compaction", "dispatch", "dialectic_reviewer"})
-_AGY_AUTO_INJECT_TOOLS=frozenset({'process_agent_update','sync_state','get_governance_metrics','check_working_state','outcome_event','record_result','knowledge','search_shared_memory','leave_note','store_finding','update_finding','dialectic','request_review','observe','calibration','export','config','agent','self_recovery','archive_orphan_agents','list_tools','describe_tool','health_check','consult','file_claim'})
-_AGY_PROOF_FIELDS=("client_session_id","continuity_token","agent_uuid","agent_id");_AGY_SPILL_META_PREFIX_RE=re.compile(r"^(?:[ \t\r\n]*(?:Created At|Completed At):[ \t]*[^\r\n]*(?:\r?\n|$))+[ \t\r\n]*");_SPILLED_FILE_RE=re.compile(r"^\s*The tool's output was truncated(?: due to being too long)?\." r"(?:[ \t]+|\r?\n[ \t]*)You can find the full output in a file at file://(/[^\s\"'<>]+)")
+_AGY_AUTO_INJECT_TOOLS=frozenset({'process_agent_update','sync_state','get_governance_metrics','check_working_state','outcome_event','record_result','knowledge','search_shared_memory','leave_note','store_finding','update_finding','dialectic','request_review','observe','calibration','export','config','agent','self_recovery','archive_orphan_agents','list_tools','describe_tool','health_check','consult','file_claim'});_AGY_PROOF_FIELDS=(K_CSID,K_CTOK,K_AUUID,"agent_id");_AGY_SPILL_META_PREFIX_RE=re.compile(r"^(?:[ \t\r\n]*(?:Created At|Completed At):[ \t]*[^\r\n]*(?:\r?\n|$))+[ \t\r\n]*");_SPILLED_FILE_RE=re.compile(r"^\s*The tool's output was truncated(?: due to being too long)?\." r"(?:[ \t]+|\r?\n[ \t]*)You can find the full output in a file at file://(/[^\s\"'<>]+)")
 _GIT_OVERRIDE_ENV_VARS = frozenset({
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -291,7 +291,7 @@ def normalize_claude(payload: Mapping[str, Any]) -> StopHookEvent:
 
 
 def normalize_codex(payload: Mapping[str, Any]) -> StopHookEvent:
-    if _has_conflicting_agy_slot_ids(payload): raise StopHookPayloadError('Codex Stop payload carries conflicting session_id and conversationId')
+    if _has_conflicting_agy_slot_ids(payload):raise StopHookPayloadError('Codex Stop payload carries conflicting session_id and conversationId')
     message = payload.get("last_assistant_message") or ""
     if not isinstance(message, str):
         raise StopHookPayloadError("Codex Stop payload last_assistant_message must be a string or null")
@@ -632,11 +632,10 @@ def _read_agy_transcript_tail(
         if start > 0:
             lines = lines[1:]
         is_subagent = _is_subagent_first_line(first_line) if check_subagent else False
-        if has_partial_eof_write and b'"GENERIC"' in partial_eof_bytes: has_partial_eof_write='generic'
+        if has_partial_eof_write and b'"GENERIC"' in partial_eof_bytes:has_partial_eof_write='generic'
         return lines, start > 0, is_subagent, path, has_partial_eof_write
     return None
 _AGY_TURN_MINT_MARKER_TTL_S=1800.0
-
 def _has_fresh_agy_turn_mint_marker(session_id):
  slot_clean=(session_id or '').strip()
  if not slot_clean:return False
@@ -673,7 +672,7 @@ def _tail_missing_is_inconclusive(
 ) -> bool:
     """Return True when a validated candidate transcript exists or fails stat with non-ENOENT."""
     _=workspace
-    if include_turn_mint_marker and _has_fresh_agy_turn_mint_marker(session_id): return True
+    if include_turn_mint_marker and _has_fresh_agy_turn_mint_marker(session_id):return True
     for cand in _agy_transcript_candidates(
         payload, session_id, require_slot_bound=require_slot_bound
     ):
@@ -686,7 +685,7 @@ def _tail_missing_is_inconclusive(
         if stat.S_ISREG(st.st_mode)and(not _mode_and_owner_safe(st,check_write_bits=True)):
           mode_oct=oct(st.st_mode&511);print(f'stop_hook_event.py: refusing Antigravity transcript with unsafe permissions/owner (slot={session_id!r}, mode={mode_oct}); identity recovery inconclusive',file=sys.stderr)
           try:
-            from safe_append_log import append_bytes;log_p=Path(os.environ.get('UNITARES_CHECKIN_LOG')or Path.home()/'.unitares'/'checkins.log');line= f'[{datetime.now(timezone.utc).isoformat()}] [AGY_RECOVER_UNSAFE_TRANSCRIPT_MODE] slot={session_id} mode={mode_oct}\n'.encode('utf-8');append_bytes(log_p,line)
+            from safe_append_log import append_bytes;log_p=Path(os.environ.get('UNITARES_CHECKIN_LOG')or Path.home()/'.unitares'/'checkins.log');line=f'[{datetime.now(timezone.utc).isoformat()}] [AGY_RECOVER_UNSAFE_TRANSCRIPT_MODE] slot={session_id} mode={mode_oct}\n'.encode('utf-8');append_bytes(log_p,line)
           except Exception:
             pass
         return True
@@ -1344,7 +1343,7 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
         if "kwargs" not in layer:
             return flat
         nested = _unwrap_agy_arg_string(layer.get("kwargs"))
-        if nested is None or (isinstance(nested,str) and not nested.strip()):
+        if nested is None or(isinstance(nested,str)and not nested.strip()):
             return flat
         if not isinstance(nested, dict):
             return None
@@ -1373,7 +1372,6 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
 
 
 def _strict_str_id(val):return val.strip()if isinstance(val,str)else ''
-
 def _parse_iso_timestamp_s(raw):
  if not isinstance(raw,str)or not raw.strip():return None
  text=raw.strip()
@@ -1383,7 +1381,6 @@ def _parse_iso_timestamp_s(raw):
  except ValueError:return None
  if dt.tzinfo is None:return None
  return dt.timestamp()
-
 def _mapping_has_agy_proof_field(args_map):
  for field in _AGY_PROOF_FIELDS:
   val=args_map.get(field)
@@ -1391,8 +1388,6 @@ def _mapping_has_agy_proof_field(args_map):
   if isinstance(val,str)and(not val.strip()):continue
   return True
  return False
-
-
 def _nested_agy_kwargs_has_proof_key(args_map):
  layer=args_map
  for _ in range(10):
@@ -1403,7 +1398,6 @@ def _nested_agy_kwargs_has_proof_key(args_map):
   if any((field in nested for field in _AGY_PROOF_FIELDS)):return True
   layer=nested
  return True
-
 def _strip_agy_mcp_server_prefix(lowered):
  for prefix in('mcp__','mcp_'):
   if lowered.startswith(prefix):
@@ -1413,18 +1407,15 @@ def _strip_agy_mcp_server_prefix(lowered):
      tag=f'{server}{sep}'
      if rest.startswith(tag):return rest[len(tag):]
  return None
-
 def _normalize_agy_gateway_tool_name(raw_name):
  s=str(_unwrap_agy_arg_string(raw_name)or '').strip().casefold()
  if not s:return ''
  cand=_strip_agy_mcp_server_prefix(s);return cand if cand else s
-
 def _coerce_bool_arg(val):
  if isinstance(val,bool):return val
  if isinstance(val,int):return val==1
  if isinstance(val,str):return val.strip().lower()in{'1','true','yes','on'}
  return False
-
 def _parse_agy_gov_tool_and_args(call):
  name=_strict_str_id(call.get('name'))
  if not name:return('',None)
@@ -1436,51 +1427,49 @@ def _parse_agy_gov_tool_and_args(call):
   if raw_inner is None or(isinstance(raw_inner,str)and(not raw_inner.strip())):return(tool,{})
   unwrapped=_unwrap_agy_arg_string(raw_inner);return(tool,{}if unwrapped is None else unwrapped)
  stripped_tool=_strip_agy_mcp_server_prefix(name.casefold());return(stripped_tool,dict(raw_args))if stripped_tool is not None else('',None)
-
 def _agy_governance_call_sent_csid(call):
  (tool,unwrapped_args)=_parse_agy_gov_tool_and_args(call)
  if not tool:return(False,'',False)
  if not isinstance(unwrapped_args,dict):return(True,'',False)
  flat=_flatten_onboard_tool_args(unwrapped_args)
  if flat is None:return(True,'',False)
- outer_csid=_strict_str_id(flat.get('client_session_id'))
+ outer_csid=_strict_str_id(flat.get(K_CSID))
  if tool=='use_tool':
   inner_raw=_unwrap_agy_arg_string(flat.get('arguments')if 'arguments' in flat else flat.get('args'));inner_flat=_flatten_onboard_tool_args(inner_raw)if isinstance(inner_raw,dict)else{}if inner_raw is None else None
   if inner_flat is None:return(True,'',False)
-  inner_csid=_strict_str_id(inner_flat.get('client_session_id'))
+  inner_csid=_strict_str_id(inner_flat.get(K_CSID))
   if outer_csid and inner_csid and(outer_csid!=inner_csid):return(True,'',False)
-  inner_has_csid_key=isinstance(inner_raw,dict)and 'client_session_id' in inner_raw or 'client_session_id' in inner_flat;eff_sent_csid=inner_csid if inner_has_csid_key else outer_csid;target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get('tool_name'));raw_nested=unwrapped_args.get('arguments');auto_injects=bool('kwargs' not in unwrapped_args and 'args' not in unwrapped_args and(not inner_has_csid_key)and(target_tool in _AGY_AUTO_INJECT_TOOLS)and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and(not _nested_agy_kwargs_has_proof_key(raw_nested))and(not _mapping_has_agy_proof_field(raw_nested))and(not _mapping_has_agy_proof_field(inner_flat)))));return(True,eff_sent_csid,auto_injects)
+  inner_has_csid_key=isinstance(inner_raw,dict)and K_CSID in inner_raw or K_CSID in inner_flat;eff_sent_csid=inner_csid if inner_has_csid_key else outer_csid;target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get('tool_name'));raw_nested=unwrapped_args.get('arguments');auto_injects=bool('kwargs' not in unwrapped_args and 'args' not in unwrapped_args and(not inner_has_csid_key)and(target_tool in _AGY_AUTO_INJECT_TOOLS)and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and(not _nested_agy_kwargs_has_proof_key(raw_nested))and(not _mapping_has_agy_proof_field(raw_nested))and(not _mapping_has_agy_proof_field(inner_flat)))));return(True,eff_sent_csid,auto_injects)
  auto_injects=bool(tool in _AGY_AUTO_INJECT_TOOLS and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(not _nested_agy_kwargs_has_proof_key(unwrapped_args)));return(True,outer_csid,auto_injects)
-
 def _unwrap_json_text_blocks(val,_depth=0):
  if _depth>12:return[]
  if isinstance(val,dict):
-  val_canon=val.get('raw_governance')if isinstance(val.get('raw_governance'),Mapping)else{};outer_failed=bool(val.get('_outer_envelope_failed')is True or _onboard_json_is_refused(val,val_canon)or 'Err' in val);outer_id_status=str(val.get('identity_status')or val_canon.get('identity_status')or '').strip().lower();outer_summary=val.get('state_summary')if isinstance(val.get('state_summary'),Mapping)else{};outer_canon_summary=val_canon.get('state_summary')if isinstance(val_canon.get('state_summary'),Mapping)else{};outer_lin=str(val.get('lineage_state')or val_canon.get('lineage_state')or outer_summary.get('lineage_state')or outer_canon_summary.get('lineage_state')or val.get('lineage_disposition')or val_canon.get('lineage_disposition')or '').strip().lower();outer_id_ctx=val.get('identity_context')if isinstance(val.get('identity_context'),Mapping)else{};outer_canon_id_ctx=val_canon.get('identity_context')if isinstance(val_canon.get('identity_context'),Mapping)else{};outer_assur=[d for d in(val.get('identity_assurance'),val_canon.get('identity_assurance'),outer_id_ctx.get('identity_assurance'),outer_canon_id_ctx.get('identity_assurance'))if isinstance(d,Mapping)];inherited_outer={}
-  if outer_failed:inherited_outer['_outer_envelope_failed']=True
-  if bool(val.get('credentials_withheld')or val_canon.get('credentials_withheld')):inherited_outer['credentials_withheld']=True
+  val_canon=val.get(K_RGOV)if isinstance(val.get(K_RGOV),Mapping)else{};outer_failed=bool(val.get(K_OUTERF)is True or _onboard_json_is_refused(val,val_canon)or 'Err' in val);outer_id_status=str(val.get(K_IDSTAT)or val_canon.get(K_IDSTAT)or '').strip().lower();outer_summary=val.get('state_summary')if isinstance(val.get('state_summary'),Mapping)else{};outer_canon_summary=val_canon.get('state_summary')if isinstance(val_canon.get('state_summary'),Mapping)else{};outer_lin=str(val.get('lineage_state')or val_canon.get('lineage_state')or outer_summary.get('lineage_state')or outer_canon_summary.get('lineage_state')or val.get('lineage_disposition')or val_canon.get('lineage_disposition')or '').strip().lower();outer_id_ctx=val.get(K_IDCTX)if isinstance(val.get(K_IDCTX),Mapping)else{};outer_canon_id_ctx=val_canon.get(K_IDCTX)if isinstance(val_canon.get(K_IDCTX),Mapping)else{};outer_assur=[d for d in(val.get(K_IDASSR),val_canon.get(K_IDASSR),outer_id_ctx.get(K_IDASSR),outer_canon_id_ctx.get(K_IDASSR))if isinstance(d,Mapping)];inherited_outer={}
+  if outer_failed:inherited_outer[K_OUTERF]=True
+  if bool(val.get(K_CRDWTH)or val_canon.get(K_CRDWTH)):inherited_outer[K_CRDWTH]=True
   if bool(val.get('archived')or val_canon.get('archived')or outer_id_status=='archived'):inherited_outer['archived']=True
-  if bool(val.get('rebind_refused')or val_canon.get('rebind_refused')):inherited_outer['rebind_refused']=True
+  if bool(val.get(K_RBREFR)or val_canon.get(K_RBREFR)):inherited_outer[K_RBREFR]=True
   if outer_lin.startswith('rejected')or outer_lin in('denied','invalid','failed','error')or bool(val.get('lineage_rejected')or val_canon.get('lineage_rejected')):inherited_outer['lineage_rejected']=True
   if(val.get('resumed')is False or val_canon.get('resumed')is False)and val.get('is_new')is not True and(val_canon.get('is_new')is not True)and(outer_id_status!='created'):
    inherited_outer['_outer_resumed_false']=True
-  if val.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in outer_assur)):inherited_outer['_outer_weak_assurance']=True
+  if val.get('_outer_weak_assurance')is True or any((d.get(K_CPRV)is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in outer_assur)):inherited_outer['_outer_weak_assurance']=True
   if val.get('_outer_resumed_false')is True:inherited_outer['_outer_resumed_false']=True
   if bool(val.get('_outer_claims_created')is True or val.get('is_new')is True or val_canon.get('is_new')is True or(outer_id_status=='created')):inherited_outer['_outer_claims_created']=True
   if bool(val.get('_outer_claims_not_new')is True or val.get('is_new')is False or val_canon.get('is_new')is False or(val.get('resumed')is True)or(val_canon.get('resumed')is True)or(outer_id_status=='resumed')):inherited_outer['_outer_claims_not_new']=True
   def _mark_failed(items):
    if not inherited_outer:return items
    return[{**d,**inherited_outer}for d in items]
-  has_wrapper_children=any((k in val for k in('structuredContent','content','result','output','text','Ok','Err')));is_direct_app=any((k in val for k in('agent_uuid','uuid','client_session_id','is_new','resumed','identity_status','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context')))or('error_code' in val and(not has_wrapper_children));combined_sub=[val]if is_direct_app else[]
-  if isinstance(val.get('structuredContent'),(dict,list,str)):combined_sub.extend(_unwrap_json_text_blocks(val['structuredContent'],_depth+1))
+  has_wrapper_children=any((k in val for k in(K_SCT,'content','result','output','text','Ok','Err')));is_direct_app=any((k in val for k in(K_AUUID,'uuid',K_CSID,'is_new','resumed',K_IDSTAT,K_BID,K_RGOV,'refused',K_RSMFLD,K_UNBRSN,K_SCTX)))or('error_code' in val and(not has_wrapper_children));combined_sub=[val]if is_direct_app else[]
+  if isinstance(val.get(K_SCT),(dict,list,str)):combined_sub.extend(_unwrap_json_text_blocks(val[K_SCT],_depth+1))
   if isinstance(val.get('content'),list):
    acc=[]
    for item in val['content']:
     if isinstance(item,dict):
      item_err=bool(item.get('isError')is True or item.get('is_error')is True)
-     if item_err:inherited_outer['_outer_envelope_failed']=True
+     if item_err:inherited_outer[K_OUTERF]=True
      if isinstance(item.get('text'),str):
       sub_d=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
-      if item_err:sub_d=[{**d,'_outer_envelope_failed':True}for d in sub_d]
+      if item_err:sub_d=[{**d,K_OUTERF:True}for d in sub_d]
       acc.extend(reversed(sub_d))
    if acc:acc.reverse();combined_sub.extend(acc)
   wrapper_keys=('result','output','Ok','Err')if is_direct_app else('result','output','text','Ok','Err')
@@ -1493,17 +1482,16 @@ def _unwrap_json_text_blocks(val,_depth=0):
   for item in val:
    if isinstance(item,dict)and isinstance(item.get('text'),str):
     sub_l=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
-    if list_err or item.get('isError')is True or item.get('is_error')is True:sub_l=[{**d,'_outer_envelope_failed':True}for d in sub_l]
+    if list_err or item.get('isError')is True or item.get('is_error')is True:sub_l=[{**d,K_OUTERF:True}for d in sub_l]
     acc_l.extend(reversed(sub_l))
    elif isinstance(item,(dict,list)):
     sub_u=_unwrap_json_text_blocks(item,_depth+1)
-    if list_err:sub_u=[{**d,'_outer_envelope_failed':True}for d in sub_u]
+    if list_err:sub_u=[{**d,K_OUTERF:True}for d in sub_u]
     acc_l.extend(reversed(sub_u))
   acc_l.reverse();return acc_l
  if isinstance(val,str):return _extract_top_level_json_dicts(val,_depth=_depth+1)
  return[]
 _MAX_JSON_EXTRACT_CHARS=8*1024*1024;_JSON_OBJ_START_RE=re.compile(r'^\{\s*(?:"|\})');_JSON_ARR_START_RE=re.compile(r'^\[\s*(?:[\{"\[]|$)')
-
 def _extract_top_level_json_dicts(content,*,_depth=0):
  """Extract top-level JSON object dicts (compact, multiline, or MCP blocks) in reverse order."""
  if _depth>12:return[]
@@ -1517,7 +1505,7 @@ def _extract_top_level_json_dicts(content,*,_depth=0):
    if isinstance(arr,list):
     unwrapped_arr=_unwrap_json_text_blocks(arr,_depth+1)
     if unwrapped_arr:
-     if saw_truncated_json:return[{**d,'_outer_envelope_failed':True}for d in unwrapped_arr]
+     if saw_truncated_json:return[{**d,K_OUTERF:True}for d in unwrapped_arr]
      return unwrapped_arr
    elif _JSON_ARR_START_RE.match(stripped_all):saw_truncated_json=True
   elif _JSON_ARR_START_RE.match(stripped_all):saw_truncated_json=True
@@ -1559,11 +1547,10 @@ def _extract_top_level_json_dicts(content,*,_depth=0):
  objs.reverse()
  if saw_truncated_json or saw_surrounding_prose:
   extra_flags={}
-  if saw_truncated_json:extra_flags['_outer_envelope_failed']=True
+  if saw_truncated_json:extra_flags[K_OUTERF]=True
   if saw_surrounding_prose:extra_flags['_has_surrounding_prose']=True
   return[{**d,**extra_flags}for d in objs]
  return objs
-
 def _filter_dead_binding_candidate_objs(objs):
  if not objs:return[]
  try:
@@ -1575,13 +1562,12 @@ def _filter_dead_binding_candidate_objs(objs):
  for obj in objs:
   unwrapped=_unwrap_mcp_envelope(obj)
   if not isinstance(unwrapped,dict):continue
-  surf=unwrapped.get('surface_context')if isinstance(unwrapped.get('surface_context'),dict)else{};unb=unwrapped.get('unbound_reason')if isinstance(unwrapped.get('unbound_reason'),dict)else{};probe_csid='__dead_binding_probe__'
-  for raw_ec in(unwrapped.get('session_key'),unwrapped.get('client_session_id'),surf.get('session_key'),surf.get('client_session_id'),unb.get('session_key'),unb.get('client_session_id')):
+  surf=unwrapped.get(K_SCTX)if isinstance(unwrapped.get(K_SCTX),dict)else{};unb=unwrapped.get(K_UNBRSN)if isinstance(unwrapped.get(K_UNBRSN),dict)else{};probe_csid='__dead_binding_probe__'
+  for raw_ec in(unwrapped.get('session_key'),unwrapped.get(K_CSID),surf.get('session_key'),surf.get(K_CSID),unb.get('session_key'),unb.get(K_CSID)):
    if isinstance(raw_ec,str)and raw_ec.strip():probe_csid=raw_ec.strip();break
   if classify_dead_binding_response(unwrapped,cached_csid=probe_csid,input_matches_cached_csid=True)is not None:kept.append(obj)
  return kept
-_DEAD_BIND_APP_MARKERS=frozenset({'success','resume_failed','error_code','identity_status','refused','unbound_reason','surface_context','state_summary','agent_uuid','uuid','bound_identity','raw_governance'})
-
+_DEAD_BIND_APP_MARKERS=frozenset({'success',K_RSMFLD,'error_code',K_IDSTAT,'refused',K_UNBRSN,K_SCTX,'state_summary',K_AUUID,'uuid',K_BID,K_RGOV})
 def _extract_dead_binding_transport_objs(raw_val,*,_depth=0):
  if raw_val is None or _depth>8:return[]
  if isinstance(raw_val,str):
@@ -1612,17 +1598,16 @@ def _extract_dead_binding_transport_objs(raw_val,*,_depth=0):
   return out_l
  if isinstance(raw_val,dict):
   if any((m in raw_val for m in _DEAD_BIND_APP_MARKERS)):
-   app_out=[raw_val];canon=raw_val.get('raw_governance')
+   app_out=[raw_val];canon=raw_val.get(K_RGOV)
    if isinstance(canon,dict)and raw_val.get('success')is not True:app_out.append(canon)
    return app_out
   trans_out=[];saw_wrapper=False
-  if isinstance(raw_val.get('structuredContent'),(dict,list,str)):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['structuredContent'],_depth=_depth+1))
+  if isinstance(raw_val.get(K_SCT),(dict,list,str)):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val[K_SCT],_depth=_depth+1))
   if isinstance(raw_val.get('content'),list):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['content'],_depth=_depth+1))
   for w_key in('result','output','Ok','Err'):
    if w_key in raw_val and isinstance(raw_val[w_key],(dict,list,str)):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val[w_key],_depth=_depth+1))
   return trans_out if saw_wrapper else trans_out or[raw_val]
  return[]
-
 def _extract_agy_generic_dead_binding_objs(entry,transcript_path=''):
  raw_c=entry.get('content')
  if not isinstance(raw_c,str)or not raw_c.strip():return([],False)
@@ -1631,7 +1616,6 @@ def _extract_agy_generic_dead_binding_objs(entry,transcript_path=''):
   if spilled_text is not None:return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(spilled_text)),False)
   return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),True)
  return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),False)
-
 def _evicted_candidate_csids_from_generic(entry,candidates,*,explicit_sent_csid,active_csid,auto_injects_csid=False,observed_injected_csid='',current_batch_id=0,preparsed_objs=None,transcript_path=''):
  objs=list(preparsed_objs)if preparsed_objs is not None else _extract_agy_generic_dead_binding_objs(entry,transcript_path)[0]
  if not objs:return set()
@@ -1643,14 +1627,13 @@ def _evicted_candidate_csids_from_generic(entry,candidates,*,explicit_sent_csid,
  obs_inj_clean=_strict_str_id(observed_injected_csid);evicted=set()
  for obj in objs:
   for prev_cand,_prev_meta in candidates:
-   if prev_cand.get('_superseded_by_in_turn_eviction'):continue
-   cand_csid=_strict_str_id(prev_cand.get('client_session_id'))
+   if prev_cand.get(K_SUBEV):continue
+   cand_csid=_strict_str_id(prev_cand.get(K_CSID))
    if not cand_csid:continue
    if explicit_sent_csid:input_matches=explicit_sent_csid==cand_csid
    else:same_batch=bool(current_batch_id>0 and prev_cand.get('_batch_id')==current_batch_id);input_matches=bool(auto_injects_csid and obs_inj_clean and(obs_inj_clean==cand_csid)and(not same_batch)and active_csid and(cand_csid==active_csid))
    if classify_dead_binding_response(obj,cached_csid=cand_csid,input_matches_cached_csid=input_matches)is not None:evicted.add(cand_csid)
  return evicted
-
 def _agy_extract_planner_gov_tool_suffix(call):
  (matched_tool,tool_args)=_parse_agy_gov_tool_and_args(call)
  if matched_tool=='use_tool' and isinstance(tool_args,Mapping):
@@ -1659,15 +1642,13 @@ def _agy_extract_planner_gov_tool_suffix(call):
    inner=_normalize_agy_gateway_tool_name(flat.get('tool_name')or flat.get('name'))
    if inner and inner!='use_tool':return inner
  return matched_tool
-
 def _is_proven_identity_csid_canonicalization(cand_uuid,cand_csid,*,server_proven,positive_mint=False):
  if positive_mint:return True
  if not server_proven or not cand_uuid or(not cand_csid):return False
  u_low=cand_uuid.strip().lower();c_low=cand_csid.strip().lower()
  if len(u_low)>=12:p12=f'agent-{u_low[:12]}';return c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1)
  return True
-
-def _agy_driver_onboard_call_meta(entry: Mapping[str, Any], *, include_subagents: bool = False) -> dict[int, dict[str, str]]:
+def _agy_driver_onboard_call_meta(entry:Mapping[str,Any],*,include_subagents:bool=False)->dict[int,dict[str,str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
     raw_calls = entry.get("tool_calls")
     if not isinstance(raw_calls, list):
@@ -1675,105 +1656,99 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any], *, include_subagents
     matched: dict[int, dict[str, str]] = {}
     def _merge_gw_onboard_args(outer_f:dict[str,Any],inner_d:dict[str,Any],inner_t:str='')->tuple[dict[str,Any]|None,bool]:
       t_args=_flatten_onboard_tool_args(inner_d)
-      if t_args is None: return(None,False)
-      skip_aid=inner_t=='bind_session'
-      for pf_k in('client_session_id','continuity_token','agent_uuid','agent_id'):
-        if pf_k=='agent_id' and skip_aid: continue
+      if t_args is None:return(None,False)
+      skip_aid=inner_t==K_BSESS
+      for pf_k in(K_CSID,K_CTOK,K_AUUID,'agent_id'):
+        if pf_k=='agent_id' and skip_aid:continue
         ov=outer_f.get(pf_k);iv=t_args.get(pf_k);has_o=ov is not None and(not(isinstance(ov,str)and(not ov.strip())));has_i=iv is not None and(not(isinstance(iv,str)and(not iv.strip())))
-        if has_o and has_i and(not isinstance(ov,str)or not isinstance(iv,str)or ov.strip()!=iv.strip()): return(None,False)
-      for fwd_k in('client_session_id','continuity_token','agent_id'):
-        if fwd_k=='agent_id' and skip_aid: continue
+        if has_o and has_i and(not isinstance(ov,str)or not isinstance(iv,str)or ov.strip()!=iv.strip()):return(None,False)
+      for fwd_k in(K_CSID,K_CTOK,'agent_id'):
+        if fwd_k=='agent_id' and skip_aid:continue
         if fwd_k not in t_args:
           ov_f=outer_f.get(fwd_k)
-          if isinstance(ov_f,str)and ov_f.strip(): t_args[fwd_k]=ov_f.strip()
-      outer_ro_hint=bool(_strict_str_id(outer_f.get('agent_uuid'))or _strict_str_id(outer_f.get('uuid'))or _strict_str_id(outer_f.get('name')));return(t_args,outer_ro_hint)
+          if isinstance(ov_f,str)and ov_f.strip():t_args[fwd_k]=ov_f.strip()
+      outer_ro_hint=bool(_strict_str_id(outer_f.get(K_AUUID))or _strict_str_id(outer_f.get('uuid'))or _strict_str_id(outer_f.get('name')));return(t_args,outer_ro_hint)
     def _unwrap_use_tool_ob(raw_outer:dict[str,Any])->tuple[str,dict[str,Any]|None,bool]:
       outer_flat=_flatten_onboard_tool_args(raw_outer)
-      if outer_flat is None: return('',None,False)
+      if outer_flat is None:return('',None,False)
       inner_tool=_normalize_agy_gateway_tool_name(outer_flat.get('tool_name')or outer_flat.get('name'))
-      if inner_tool not in _AGY_ONBOARD_TOOLS: return('',None,False)
+      if inner_tool not in _AGY_ONBOARD_TOOLS:return('',None,False)
       inner_raw=_unwrap_agy_arg_string(outer_flat.get('arguments')if 'arguments' in outer_flat else outer_flat.get('args'))
-      if inner_raw is None or(isinstance(inner_raw,str)and not inner_raw.strip()): inner_raw={}
-      if not isinstance(inner_raw,dict): return(inner_tool,None,False)
+      if inner_raw is None or(isinstance(inner_raw,str)and not inner_raw.strip()):inner_raw={}
+      if not isinstance(inner_raw,dict):return(inner_tool,None,False)
       (t_a,ro_h)=_merge_gw_onboard_args(outer_flat,inner_raw,inner_tool);return(inner_tool,t_a,ro_h)
     for(idx,call)in enumerate(raw_calls):
-      if not isinstance(call,dict): continue
+      if not isinstance(call,dict):continue
       name=str(call.get('name')or '').strip();args=call.get('args')if isinstance(call.get('args'),dict)else{};tool_args:dict[str,Any]|None=None;matched_tool='';gw_outer_lookup_hint=False
       if name=='call_mcp_tool':
         server=str(_unwrap_agy_arg_string(args.get('ServerName'))or '').strip().casefold();tool=str(_unwrap_agy_arg_string(args.get('ToolName'))or '').strip().casefold()
         if server in _AGY_GOVERNANCE_SERVERS:
           unwrapped_args=_unwrap_agy_arg_string(args.get('Arguments'))
-          if tool in _AGY_ONBOARD_TOOLS: matched_tool=tool;tool_args=_flatten_onboard_tool_args(unwrapped_args)if isinstance(unwrapped_args,dict)else({}if unwrapped_args is None else None)
-          elif tool=='use_tool' and isinstance(unwrapped_args,dict): (matched_tool,tool_args,gw_outer_lookup_hint)=_unwrap_use_tool_ob(unwrapped_args)
+          if tool in _AGY_ONBOARD_TOOLS:matched_tool=tool;tool_args=_flatten_onboard_tool_args(unwrapped_args)if isinstance(unwrapped_args,dict)else({}if unwrapped_args is None else None)
+          elif tool=='use_tool' and isinstance(unwrapped_args,dict):(matched_tool,tool_args,gw_outer_lookup_hint)=_unwrap_use_tool_ob(unwrapped_args)
       else:
         suffix_cand=_strip_agy_mcp_server_prefix(name.casefold())or ''
-        if suffix_cand in _AGY_ONBOARD_TOOLS: matched_tool=suffix_cand;tool_args=_flatten_onboard_tool_args(args)
-        elif suffix_cand=='use_tool': (matched_tool,tool_args,gw_outer_lookup_hint)=_unwrap_use_tool_ob(args)
-      if not matched_tool or tool_args is None: continue
-      spawn_reason=str(tool_args.get('spawn_reason')or '').strip().casefold();is_sub_mint=spawn_reason=='subagent'
-      if is_sub_mint and not include_subagents: continue
-      is_force_new_arg=_coerce_bool_arg(tool_args.get('force_new'));has_legacy_resume_arg=bool(matched_tool=='identity' and(_coerce_bool_arg(tool_args.get('resume'))or bool(_strict_str_id(tool_args.get('continuity_token')))or bool(_strict_str_id(tool_args.get('client_session_id')))))
-      has_uuid_lookup_arg=bool(_strict_str_id(tool_args.get('agent_uuid'))or _strict_str_id(tool_args.get('uuid')));has_any_lookup_arg=bool(has_uuid_lookup_arg or bool(_strict_str_id(tool_args.get('name')))or gw_outer_lookup_hint);is_bare_identity=bool(matched_tool=='identity' and not is_force_new_arg and not(has_legacy_resume_arg or has_any_lookup_arg))
-      is_readonly_lookup=bool(matched_tool=='identity' and not has_legacy_resume_arg and not is_bare_identity and not is_force_new_arg);raw_parent=tool_args.get('parent_agent_id');raw_req_csid=tool_args.get('client_session_id')
+        if suffix_cand in _AGY_ONBOARD_TOOLS:matched_tool=suffix_cand;tool_args=_flatten_onboard_tool_args(args)
+        elif suffix_cand=='use_tool':(matched_tool,tool_args,gw_outer_lookup_hint)=_unwrap_use_tool_ob(args)
+      if not matched_tool or tool_args is None:continue
+      spawn_reason=str(tool_args.get(K_SPWNR)or '').strip().casefold();is_sub_mint=spawn_reason=='subagent'
+      if is_sub_mint and not include_subagents:continue
+      is_force_new_arg=_coerce_bool_arg(tool_args.get('force_new'));has_legacy_resume_arg=bool(matched_tool=='identity' and(_coerce_bool_arg(tool_args.get('resume'))or bool(_strict_str_id(tool_args.get(K_CTOK)))or bool(_strict_str_id(tool_args.get(K_CSID)))));has_uuid_lookup_arg=bool(_strict_str_id(tool_args.get(K_AUUID))or _strict_str_id(tool_args.get('uuid')));has_any_lookup_arg=bool(has_uuid_lookup_arg or bool(_strict_str_id(tool_args.get('name')))or gw_outer_lookup_hint);is_bare_identity=bool(matched_tool=='identity' and not is_force_new_arg and not(has_legacy_resume_arg or has_any_lookup_arg));is_readonly_lookup=bool(matched_tool=='identity' and not has_legacy_resume_arg and not is_bare_identity and not is_force_new_arg);raw_parent=tool_args.get(K_PAID);raw_req_csid=tool_args.get(K_CSID)
       if(raw_parent is not None and not isinstance(raw_parent,str))or(raw_req_csid is not None and not isinstance(raw_req_csid,str)):
         continue
-      matched[idx]={'tool':matched_tool,'parent_agent_id':_strict_str_id(raw_parent),'spawn_reason':spawn_reason,'requested_csid':_strict_str_id(raw_req_csid),'call_id':_strict_str_id(call.get('id')),'bare_identity':'1' if is_bare_identity else '','legacy_identity_resume':'1' if has_legacy_resume_arg else '','readonly_lookup':'1' if is_readonly_lookup else '','uuid_only_lookup':'1' if is_readonly_lookup and has_uuid_lookup_arg else '','subagent_mint':'1' if is_sub_mint else ''}
+      matched[idx]={'tool':matched_tool,K_PAID:_strict_str_id(raw_parent),K_SPWNR:spawn_reason,K_REQCS:_strict_str_id(raw_req_csid),'call_id':_strict_str_id(call.get('id')),'bare_identity':'1' if is_bare_identity else '',K_LEGRES:'1' if has_legacy_resume_arg else '',K_ROLOOK:'1' if is_readonly_lookup else '',K_UULOOK:'1' if is_readonly_lookup and has_uuid_lookup_arg else '','subagent_mint':'1' if is_sub_mint else ''}
     return matched
 
 
 def _onboard_json_is_refused(resp,canonical,*,check_error_fields=True):
- resp_surface=resp.get('surface_context')if isinstance(resp.get('surface_context'),Mapping)else{};canon_surface=canonical.get('surface_context')if isinstance(canonical.get('surface_context'),Mapping)else{}
- if resp.get('_outer_envelope_failed')is True or canonical.get('_outer_envelope_failed')is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get('resume_failed')is True)or(canonical.get('resume_failed')is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get('rebind_refused')or canonical.get('rebind_refused'))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get('unbound_reason'),Mapping)or isinstance(canonical.get('unbound_reason'),Mapping)or(_strict_str_id(resp.get('identity_status')).lower()=='unbound')or(_strict_str_id(canonical.get('identity_status')).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip())):
+ resp_surface=resp.get(K_SCTX)if isinstance(resp.get(K_SCTX),Mapping)else{};canon_surface=canonical.get(K_SCTX)if isinstance(canonical.get(K_SCTX),Mapping)else{}
+ if resp.get(K_OUTERF)is True or canonical.get(K_OUTERF)is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get(K_RSMFLD)is True)or(canonical.get(K_RSMFLD)is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get(K_UNBRSN),Mapping)or isinstance(canonical.get(K_UNBRSN),Mapping)or(_strict_str_id(resp.get(K_IDSTAT)).lower()=='unbound')or(_strict_str_id(canonical.get(K_IDSTAT)).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip())):
   return True
- refused_statuses={'rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'}
+ refused_statuses={K_RBREFR,'duplicate_mint_refused','refused','error','failed','rejected'}
  for raw_st in(resp.get('status'),canonical.get('status')):
   if str(raw_st or '').strip().lower()in refused_statuses:return True
  return False
-
-
 def _dict_carries_positive_onboard_signal(resp,canonical,*,allow_bound_identity=False):
  success=resp.get('success')
  if success is None:success=canonical.get('success',True)
  if success is False:return False
- if bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld')or resp.get('archived')or canonical.get('archived')):return False
- bound_id=resp.get('bound_identity')if allow_bound_identity and isinstance(resp.get('bound_identity'),Mapping)else{};canon_bound_id=canonical.get('bound_identity')if allow_bound_identity and isinstance(canonical.get('bound_identity'),Mapping)else{};has_uuid=any((_UUID_RE.fullmatch(_strict_str_id(src.get(k)))for src in(resp,canonical,bound_id,canon_bound_id)for k in('agent_uuid','uuid')));has_csid=any((bool(_strict_str_id(src.get('client_session_id')))for src in(resp,canonical,bound_id,canon_bound_id)));is_created_or_bound=bool(resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or(resp.get('bound')is True)or(canonical.get('bound')is True));return bool(has_uuid and(has_csid or is_created_or_bound))
-
-
+ if bool(resp.get(K_CRDWTH)or canonical.get(K_CRDWTH)or resp.get('archived')or canonical.get('archived')):return False
+ bound_id=resp.get(K_BID)if allow_bound_identity and isinstance(resp.get(K_BID),Mapping)else{};canon_bound_id=canonical.get(K_BID)if allow_bound_identity and isinstance(canonical.get(K_BID),Mapping)else{};has_uuid=any((_UUID_RE.fullmatch(_strict_str_id(src.get(k)))for src in(resp,canonical,bound_id,canon_bound_id)for k in(K_AUUID,'uuid')));has_csid=any((bool(_strict_str_id(src.get(K_CSID)))for src in(resp,canonical,bound_id,canon_bound_id)));is_created_or_bound=bool(resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get(K_IDSTAT)or canonical.get(K_IDSTAT)or '').strip().lower()=='created' or(resp.get('bound')is True)or(canonical.get('bound')is True));return bool(has_uuid and(has_csid or is_created_or_bound))
 def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_identity=False,allow_empty_csid=False,tool_hint='',strict_error_refusal=True):
  'Return ``(parsed_candidate_or_None, has_contradictory_identity)``.';raw_extracted=_extract_top_level_json_dicts(text);decoded_objs=[];saw_prose_wrapped=False
  for resp in raw_extracted:
-  canonical=resp.get('raw_governance')if isinstance(resp.get('raw_governance'),dict)else{}
+  canonical=resp.get(K_RGOV)if isinstance(resp.get(K_RGOV),dict)else{}
   if _onboard_json_is_refused(resp,canonical,check_error_fields=strict_error_refusal):return(None,False)
   if not strict_error_refusal:
-   if('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict)):
+   if(K_BID in resp and resp[K_BID]is not None and not isinstance(resp[K_BID],dict))or(K_BID in canonical and canonical[K_BID]is not None and not isinstance(canonical[K_BID],dict)):
     return(None,False)
-   chk_bi=resp.get('bound_identity')if isinstance(resp.get('bound_identity'),dict)else{};chk_cbi=canonical.get('bound_identity')if isinstance(canonical.get('bound_identity'),dict)else{}
-   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('agent_uuid'),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1:return(None,False)
-   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('client_session_id'),)if isinstance(v,str)and v.strip()})>1:return(None,False)
+   chk_bi=resp.get(K_BID)if isinstance(resp.get(K_BID),dict)else{};chk_cbi=canonical.get(K_BID)if isinstance(canonical.get(K_BID),dict)else{}
+   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get(K_AUUID),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1:return(None,False)
+   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get(K_CSID),)if isinstance(v,str)and v.strip()})>1:return(None,False)
   if resp.get('_has_surrounding_prose')is True or canonical.get('_has_surrounding_prose')is True:saw_prose_wrapped=True;continue
   decoded_objs.append((resp,canonical))
- if saw_prose_wrapped:return(None,any((_dict_carries_positive_onboard_signal(r,r.get('raw_governance')if isinstance(r.get('raw_governance'),dict)else{},allow_bound_identity=allow_bound_identity)for r in raw_extracted)))
+ if saw_prose_wrapped:return(None,any((_dict_carries_positive_onboard_signal(r,r.get(K_RGOV)if isinstance(r.get(K_RGOV),dict)else{},allow_bound_identity=allow_bound_identity)for r in raw_extracted)))
  parsed_candidates=[];extra_uuids=set();extra_csids=set();saw_malformed_positive=False;saw_malformed_id_type=False;csidless_positive_mint=False;csidless_claims_not_new=False;csidless_non_binding=False;csidless_weak_assurance=False;csidless_lineage_rejected=False;csidless_archived=False;csidless_resumed_false=False
  for(resp,canonical)in decoded_objs:
   success=resp.get('success')
   if(canonical.get('success',True)if success is None else success)is not True:
    continue
-  obs_bi=resp['bound_identity']if isinstance(resp.get('bound_identity'),dict)else{};obs_cbi=canonical['bound_identity']if isinstance(canonical.get('bound_identity'),dict)else{};bound_id=obs_bi if allow_bound_identity else{};canon_bound_id=obs_cbi if allow_bound_identity else{};malformed_id_type=bool(('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi)for id_k in('agent_uuid','uuid','client_session_id'))))
+  obs_bi=resp[K_BID]if isinstance(resp.get(K_BID),dict)else{};obs_cbi=canonical[K_BID]if isinstance(canonical.get(K_BID),dict)else{};bound_id=obs_bi if allow_bound_identity else{};canon_bound_id=obs_cbi if allow_bound_identity else{};malformed_id_type=bool((K_BID in resp and resp[K_BID]is not None and not isinstance(resp[K_BID],dict))or(K_BID in canonical and canonical[K_BID]is not None and not isinstance(canonical[K_BID],dict))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi)for id_k in(K_AUUID,'uuid',K_CSID))))
   if malformed_id_type:
    saw_malformed_id_type=True
-   if resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or _dict_carries_positive_onboard_signal(resp,canonical,allow_bound_identity=allow_bound_identity):saw_malformed_positive=True
+   if resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get(K_IDSTAT)or canonical.get(K_IDSTAT)or '').strip().lower()=='created' or _dict_carries_positive_onboard_signal(resp,canonical,allow_bound_identity=allow_bound_identity):saw_malformed_positive=True
    continue
-  top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get('agent_uuid')),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get('agent_uuid')),_strict_str_id(d_b.get('uuid')))if u]
+  top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get(K_AUUID)),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get(K_AUUID)),_strict_str_id(d_b.get('uuid')))if u]
   if len(set(top_uuids+bi_uuids))>1:return(None,True)
   for bi_u in bi_uuids:
    if _UUID_RE.fullmatch(bi_u):extra_uuids.add(bi_u)
-  explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(d_e.get(k_e))for d_e in(bound_id,canon_bound_id)for k_e in('agent_uuid','uuid')))if u]
+  explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(d_e.get(k_e))for d_e in(bound_id,canon_bound_id)for k_e in(K_AUUID,'uuid')))if u]
   if len(set(explicit_uuids))>1:return(None,True)
   uuid_val=explicit_uuids[0]if explicit_uuids else '';has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
   if has_valid_uuid:extra_uuids.add(uuid_val)
-  top_csids=[c for c in(_strict_str_id(resp.get('client_session_id')),_strict_str_id(canonical.get('client_session_id')))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get('client_session_id')),_strict_str_id(obs_cbi.get('client_session_id')))if c]
+  top_csids=[c for c in(_strict_str_id(resp.get(K_CSID)),_strict_str_id(canonical.get(K_CSID)))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get(K_CSID)),_strict_str_id(obs_cbi.get(K_CSID)))if c]
   if len(set(top_csids+bi_csids))>1:return(None,True)
-  extra_csids.update(bi_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get('client_session_id')),_strict_str_id(canon_bound_id.get('client_session_id')))if c]
+  extra_csids.update(bi_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get(K_CSID)),_strict_str_id(canon_bound_id.get(K_CSID)))if c]
   if len(set(explicit_csids))>1:return(None,True)
   raw_csid=explicit_csids[0]if explicit_csids else ''
   if raw_csid:extra_csids.add(raw_csid)
@@ -1781,18 +1756,18 @@ def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_ident
   if raw_csid:csid_val=raw_csid
   elif fb_clean and(resp.get('bound')is True or canonical.get('bound')is True):csid_val=fb_clean;used_fallback_csid=True
   else:csid_val=''
-  summary=resp.get('state_summary')if isinstance(resp.get('state_summary'),dict)else{};canon_summary=canonical.get('state_summary')if isinstance(canonical.get('state_summary'),dict)else{};raw_id_st_r=str(resp.get('identity_status')or '').strip().lower();raw_id_st_c=str(canonical.get('identity_status')or '').strip().lower()
+  summary=resp.get('state_summary')if isinstance(resp.get('state_summary'),dict)else{};canon_summary=canonical.get('state_summary')if isinstance(canonical.get('state_summary'),dict)else{};raw_id_st_r=str(resp.get(K_IDSTAT)or '').strip().lower();raw_id_st_c=str(canonical.get(K_IDSTAT)or '').strip().lower()
   if raw_id_st_r and raw_id_st_c and raw_id_st_r!=raw_id_st_c:return(None,True)
   identity_status=raw_id_st_r or raw_id_st_c
   if(isinstance(resp.get('is_new'),bool)and isinstance(canonical.get('is_new'),bool)and resp.get('is_new')!=canonical.get('is_new'))or(isinstance(resp.get('resumed'),bool)and isinstance(canonical.get('resumed'),bool)and resp.get('resumed')!=canonical.get('resumed')):
    return(None,True)
   claims_created=bool(resp.get('_outer_claims_created')is True or resp.get('is_new')is True or canonical.get('is_new')is True or identity_status=='created');claims_not_new=bool(resp.get('_outer_claims_not_new')is True or resp.get('is_new')is False or canonical.get('is_new')is False or resp.get('resumed')is True or canonical.get('resumed')is True or identity_status=='resumed')
   if claims_created and claims_not_new:return(None,True)
-  id_ctx=resp.get('identity_context')if isinstance(resp.get('identity_context'),dict)else{};canon_id_ctx=canonical.get('identity_context')if isinstance(canonical.get('identity_context'),dict)else{};assurance_dicts=[d for d in(resp.get('identity_assurance'),canonical.get('identity_assurance'),id_ctx.get('identity_assurance'),canon_id_ctx.get('identity_assurance'))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{};assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in assurance_dicts)));res_source=str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or primary_assurance.get('session_source')or '').strip().lower();credentials_withheld=bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld'))
+  id_ctx=resp.get(K_IDCTX)if isinstance(resp.get(K_IDCTX),dict)else{};canon_id_ctx=canonical.get(K_IDCTX)if isinstance(canonical.get(K_IDCTX),dict)else{};assurance_dicts=[d for d in(resp.get(K_IDASSR),canonical.get(K_IDASSR),id_ctx.get(K_IDASSR),canon_id_ctx.get(K_IDASSR))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{};assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get(K_CPRV)is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in assurance_dicts)));res_source=str(resp.get(K_SRSRC)or canonical.get(K_SRSRC)or primary_assurance.get('session_source')or '').strip().lower();credentials_withheld=bool(resp.get(K_CRDWTH)or canonical.get(K_CRDWTH))
   archived_resp=bool(resp.get('archived')or canonical.get('archived')or identity_status=='archived');resumed_false=bool(resp.get('_outer_resumed_false')is True or((resp.get('resumed')is False or canonical.get('resumed')is False)and not claims_created));non_binding_resp=bool(credentials_withheld or archived_resp or resumed_false or requested_csid_mismatch);lineage_state=str(resp.get('lineage_state')or canonical.get('lineage_state')or summary.get('lineage_state')or canon_summary.get('lineage_state')or resp.get('lineage_disposition')or canonical.get('lineage_disposition')or '').strip().lower();lineage_rejected=lineage_state.startswith('rejected')or lineage_state in('denied','invalid','failed','error')or bool(resp.get('lineage_rejected')or canonical.get('lineage_rejected'));has_inline_err=not strict_error_refusal and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip());positive_mint=bool(not non_binding_resp and claims_created);explicitly_unproven=bool(non_binding_resp or(assurance_explicitly_weak and not positive_mint))
-  server_proven_identity=bool(not non_binding_resp and(not assurance_explicitly_weak)and(any((d.get('caller_proven')is True or str(d.get('tier')or '').strip().lower()=='strong' for d in assurance_dicts))or resp.get('rebound')is True or canonical.get('rebound')is True or res_source in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}));bound_ok=bool(not non_binding_resp and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get('rebind_refused')or canonical.get('rebind_refused')));admit_empty_csid=False
+  server_proven_identity=bool(not non_binding_resp and(not assurance_explicitly_weak)and(any((d.get(K_CPRV)is True or str(d.get('tier')or '').strip().lower()=='strong' for d in assurance_dicts))or resp.get('rebound')is True or canonical.get('rebound')is True or res_source in{K_CTOK,'explicit_client_session_id','explicit_client_session_id_scoped'}));bound_ok=bool(not non_binding_resp and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR)));admit_empty_csid=False
   if allow_empty_csid and has_valid_uuid and(not raw_csid)and(not csid_val)and(not has_inline_err):
-   if tool_hint=='bind_session':admit_empty_csid=bool(not non_binding_resp and(not assurance_explicitly_weak)and(bound_ok or resp.get('rebound')is True or canonical.get('rebound')is True))
+   if tool_hint==K_BSESS:admit_empty_csid=bool(not non_binding_resp and(not assurance_explicitly_weak)and(bound_ok or resp.get('rebound')is True or canonical.get('rebound')is True))
    elif tool_hint=='identity':admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity))
    else:admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity or bound_ok or(not assurance_explicitly_weak and bool(bound_id))))
    if admit_empty_csid:csid_val=fb_clean
@@ -1806,44 +1781,39 @@ def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_ident
   if used_fallback_csid and lineage_rejected:
    if not allow_empty_csid:csidless_lineage_rejected=True;continue
    used_fallback_csid=False
-  parsed_candidates.append({'uuid':uuid_val,'agent_id':str(resp.get('agent_id')or canonical.get('agent_id')or '').strip(),'client_session_id':csid_val,'display_name':str(resp.get('display_name')or canonical.get('display_name')or '').strip(),'session_resolution_source':str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or '').strip(),'onboard_origin':str(summary.get('onboard_origin')or canon_summary.get('onboard_origin')or resp.get('onboard_origin')or 'agent').strip(),'onboard_origin_basis':str(summary.get('onboard_origin_basis')or canon_summary.get('onboard_origin_basis')or resp.get('onboard_origin_basis')or '').strip(),'_is_new':is_new_val,'_identity_status':identity_status,'_positive_mint':positive_mint,'_server_proven_identity':server_proven_identity,'_explicitly_unproven':explicitly_unproven,'_non_binding':non_binding_resp,'_bound_ok':bound_ok,'_lineage_state':lineage_state,'_lineage_rejected':lineage_rejected,'_used_fallback_csid':used_fallback_csid})
+  parsed_candidates.append({'uuid':uuid_val,'agent_id':str(resp.get('agent_id')or canonical.get('agent_id')or '').strip(),K_CSID:csid_val,'display_name':str(resp.get('display_name')or canonical.get('display_name')or '').strip(),K_SRSRC:str(resp.get(K_SRSRC)or canonical.get(K_SRSRC)or '').strip(),K_ONBORG:str(summary.get(K_ONBORG)or canon_summary.get(K_ONBORG)or resp.get(K_ONBORG)or 'agent').strip(),K_ONBORB:str(summary.get(K_ONBORB)or canon_summary.get(K_ONBORB)or resp.get(K_ONBORB)or '').strip(),'_is_new':is_new_val,'_identity_status':identity_status,K_PMINT:positive_mint,K_SRVPRV:server_proven_identity,K_EXUNP:explicitly_unproven,K_NBIND:non_binding_resp,'_bound_ok':bound_ok,'_lineage_state':lineage_state,K_LREJ:lineage_rejected,'_used_fallback_csid':used_fallback_csid})
  if not parsed_candidates:return(None,bool(saw_malformed_positive or csidless_positive_mint or len(extra_uuids)>1 or len(extra_csids)>1 or(bool(extra_uuids)and bool(extra_csids))))
- first=dict(parsed_candidates[0]);first_csid=str(first.get('client_session_id')or '').strip()
+ first=dict(parsed_candidates[0]);first_csid=str(first.get(K_CSID)or '').strip()
  if any((u!=first['uuid']for u in extra_uuids))or len(extra_csids)>1 or(first_csid and any((c!=first_csid for c in extra_csids)))or(not first_csid and bool(extra_csids))or saw_malformed_positive or saw_malformed_id_type:return(None,True)
  for other in parsed_candidates[1:]:
-  other_csid=str(other.get('client_session_id')or '').strip()
+  other_csid=str(other.get(K_CSID)or '').strip()
   if other['uuid']!=first['uuid']or(first_csid and other_csid and other_csid!=first_csid):return(None,True)
-  if not first_csid and other_csid:first_csid=other_csid;first['client_session_id']=other_csid
-  first_cr=bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created');other_cr=bool(other.get('_positive_mint')or other.get('_is_new')is True or other.get('_identity_status')=='created');first_nn=bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed');other_nn=bool(other.get('_is_new')is False or other.get('_identity_status')=='resumed')
+  if not first_csid and other_csid:first_csid=other_csid;first[K_CSID]=other_csid
+  first_cr=bool(first.get(K_PMINT)or first.get('_is_new')is True or first.get('_identity_status')=='created');other_cr=bool(other.get(K_PMINT)or other.get('_is_new')is True or other.get('_identity_status')=='created');first_nn=bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed');other_nn=bool(other.get('_is_new')is False or other.get('_identity_status')=='resumed')
   if(first_cr and other_nn)or(other_cr and first_nn):
    return(None,True)
-  for b_k in('_lineage_rejected','_non_binding','_explicitly_unproven','_used_fallback_csid'):first[b_k]=bool(first.get(b_k)or other.get(b_k))
-  first['_positive_mint']=bool(not first['_non_binding']and first.get('_positive_mint')and other.get('_positive_mint'));first['_server_proven_identity']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_server_proven_identity')and other.get('_server_proven_identity'));first['_bound_ok']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_bound_ok')and other.get('_bound_ok'))
+  for b_k in(K_LREJ,K_NBIND,K_EXUNP,'_used_fallback_csid'):first[b_k]=bool(first.get(b_k)or other.get(b_k))
+  first[K_PMINT]=bool(not first[K_NBIND]and first.get(K_PMINT)and other.get(K_PMINT));first[K_SRVPRV]=bool(not first[K_NBIND]and(not first[K_EXUNP])and first.get(K_SRVPRV)and other.get(K_SRVPRV));first['_bound_ok']=bool(not first[K_NBIND]and(not first[K_EXUNP])and first.get('_bound_ok')and other.get('_bound_ok'))
   if first.get('_is_new')!=other.get('_is_new'):first['_is_new']=False if first.get('_is_new')is False or other.get('_is_new')is False else None
   if first.get('_identity_status')!=other.get('_identity_status'):
-   if first['_non_binding']and 'archived' in(first.get('_identity_status'),other.get('_identity_status')):first['_identity_status']='archived'
-   elif not first['_positive_mint']and first.get('_identity_status')=='created':first['_identity_status']=str(other.get('_identity_status')or '')
+   if first[K_NBIND]and 'archived' in(first.get('_identity_status'),other.get('_identity_status')):first['_identity_status']='archived'
+   elif not first[K_PMINT]and first.get('_identity_status')=='created':first['_identity_status']=str(other.get('_identity_status')or '')
  if csidless_lineage_rejected:
-  first['_lineage_rejected']=True
+  first[K_LREJ]=True
   if first.get('_used_fallback_csid'):return(None,False)
  if csidless_non_binding:
   first.update(_non_binding=True,_explicitly_unproven=True,_positive_mint=False,_server_proven_identity=False,_bound_ok=False)
   if csidless_archived:first['_identity_status']='archived'
   elif first.get('_identity_status')=='created':first['_identity_status']=''
- if(csidless_claims_not_new and bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created'))or(csidless_positive_mint and bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed')):
+ if(csidless_claims_not_new and bool(first.get(K_PMINT)or first.get('_is_new')is True or first.get('_identity_status')=='created'))or(csidless_positive_mint and bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed')):
   return(None,True)
- if csidless_resumed_false and first.get('_is_new')is not False:first['_is_new']=False;first['_positive_mint']=False
+ if csidless_resumed_false and first.get('_is_new')is not False:first['_is_new']=False;first[K_PMINT]=False
  if csidless_weak_assurance:
-  if not first.get('_positive_mint'):first['_explicitly_unproven']=True
-  first['_server_proven_identity']=False;first['_bound_ok']=False
+  if not first.get(K_PMINT):first[K_EXUNP]=True
+  first[K_SRVPRV]=False;first['_bound_ok']=False
  return(first,False)
-
-
 def _parse_onboard_json_lines(text:str,*,fallback_csid:str='',allow_bound_identity:bool=False)->dict[str,Any]|None:
-  """Parse a successful start_session/onboard/identity JSON object from text."""
-  return _parse_onboard_json_lines_detailed(text,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)[0]
-
-
+  """Parse a successful start_session/onboard/identity JSON object from text.""";return _parse_onboard_json_lines_detailed(text,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)[0]
 def _extract_agy_step_timestamp_iso(entry):
  for key in('completed_at','created_at','timestamp'):
   raw=entry.get(key)
@@ -1855,8 +1825,6 @@ def _extract_agy_step_timestamp_iso(entry):
    match=re.search(f'^\\s*{re.escape(label)}\\s*(\\S+)',head,re.MULTILINE)
    if match:return match.group(1).strip()
  return ''
-
-
 def _read_agy_full_spilled_text(content,transcript_path):
  if 'file://' not in content:return(False,None)
  stripped_meta=_AGY_SPILL_META_PREFIX_RE.sub('',content,count=1);match=_SPILLED_FILE_RE.match(stripped_meta)
@@ -1885,8 +1853,6 @@ def _read_agy_full_spilled_text(content,transcript_path):
     os.close(fd)
    except OSError:pass
  except OSError:return(True,None)
-
-
 def _extract_onboard_response_from_generic_detailed(entry,transcript_path='',*,fallback_csid='',allow_bound_identity=False):
  if entry.get('status')in('RUNNING','ERROR')or entry.get('error'):return(None,False)
  content=entry.get('content')
@@ -1911,20 +1877,14 @@ def _extract_onboard_response_from_generic(
 ) -> dict[str, Any] | None:
     """Parse a successful start_session/onboard JSON response from an agy GENERIC step."""
     return _extract_onboard_response_from_generic_detailed(entry,transcript_path,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)[0]
-
-
 def _agy_turn_mint_marker_path(slot:str)->Path:
   slot_clean=(slot or '').strip();safe=''.join((c if c.isalnum()or c in('-','_')else '_' for c in slot_clean))[:64]
-  if '_' not in slot_clean and len(slot_clean)<64 and(safe==slot_clean): return Path.home()/'.unitares'/ f'.agy-turn-mint-{slot_clean}.json'
-  digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return Path.home()/'.unitares'/ f'.agy-turn-mint-{safe}-{digest}.json'
+  if '_' not in slot_clean and len(slot_clean)<64 and(safe==slot_clean):return Path.home()/'.unitares'/f'.agy-turn-mint-{slot_clean}.json'
+  digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return Path.home()/'.unitares'/f'.agy-turn-mint-{safe}-{digest}.json'
 _AGY_PRETOOL_INJECT_TTL_S=7*86400.0;_AGY_PRETOOL_INJECT_PINNED_TTL_S=30*86400.0;_AGY_PRETOOL_INJECT_SWEEP_IDLE_S=_AGY_PRETOOL_INJECT_TTL_S;_AGY_PRETOOL_INJECT_MAX=512;_AGY_PRETOOL_INJECT_MAX_BYTES=262144;_AGY_PRETOOL_INJECT_READ_MAX_BYTES=2097152
-
 def _agy_pretool_inject_safe_slot(slot):return "".join(c if c.isalnum()or c in("-","_")else "_" for c in slot)[:64]
-
 def _agy_pretool_inject_dir():return Path.home()/'.unitares'/'agy-pretool-inject'
-
 def _agy_pretool_inject_path(slot):slot_clean=(slot or '').strip();safe=_agy_pretool_inject_safe_slot(slot_clean);digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return _agy_pretool_inject_dir()/f'inj-{safe}-{digest}.json'
-
 def _file_has_live_agy_receipt(path,*,now,pinned_only=False):
  fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
  if fd is None:return False
@@ -1947,7 +1907,6 @@ def _file_has_live_agy_receipt(path,*,now,pinned_only=False):
   raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if is_pin else _AGY_PRETOOL_INJECT_TTL_S
   if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim):return True
  return False
-
 def _close_agy_pretool_lock_fd(lock_fd):
  if lock_fd is None or lock_fd<0:return
  try:
@@ -1956,7 +1915,6 @@ def _close_agy_pretool_lock_fd(lock_fd):
  try:
   os.close(lock_fd)
  except OSError:pass
-
 def _unlink_stale_agy_pretool_inject_locked(path,*,now,timeout_s=0.0):
  lock_fd=_open_agy_pretool_lock_fd(path,timeout_s=timeout_s)
  if lock_fd is None:return
@@ -1968,7 +1926,6 @@ def _unlink_stale_agy_pretool_inject_locked(path,*,now,timeout_s=0.0):
   if not _file_has_live_agy_receipt(path,now=now):os.unlink(path)
  except OSError:pass
  finally:_close_agy_pretool_lock_fd(lock_fd)
-
 def _sweep_stale_agy_pretool_inject_files(inject_dir,*,now):
  uid=os.getuid()
  def _scan_dir(root,match_cap,classify):
@@ -1993,14 +1950,12 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir,*,now):
      except OSError:continue
   except OSError:pass
  _scan_dir(inject_dir,256,lambda n:'locked_inj' if n.startswith('inj-')and n.endswith('.json')else('unlink_tmp' if n.startswith('.tmp-inj-')and n.endswith('.tmp')else ''));_scan_dir(inject_dir.parent,64,lambda n:'unlink_legacy' if n.startswith('.agy-pretool-inject-')and n.endswith('.json')else '')
-
 def _agy_turn_fp_from_boundary(boundary_entry,*,boundary_step,boundary_offset):
  b_txt=json.dumps(boundary_entry,sort_keys=True,separators=(',',':'))if boundary_entry is not None else ''
  if boundary_step is not None:material=f'step:{boundary_step}:{b_txt}'
  elif boundary_offset is not None:material=f'off:{boundary_offset}:{b_txt}'
  else:material=f'tail:{b_txt}'
  return hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]
-
 def _compute_agy_turn_fp_from_lines(lines,*,truncated_at_start,turn_boundary_step=None,found_turn_start=False,transcript_path='',has_partial_eof_write=False):
  """Compute a turn-scoped fingerprint anchored strictly to the latest USER_INPUT.""";_=(turn_boundary_step,found_turn_start);last_user_idx=None;last_user_entry=None
  for idx,raw in enumerate(lines):
@@ -2039,7 +1994,6 @@ def _compute_agy_turn_fp_from_lines(lines,*,truncated_at_start,turn_boundary_ste
      os.close(fd)
     except OSError:pass
  return _agy_turn_fp_from_boundary(last_user_entry,boundary_step=None,boundary_offset=boundary_offset)
-
 def _atomic_write_agy_pretool_payload(path,encoded):
  tmp_fd,tmp_name=tempfile.mkstemp(dir=str(path.parent),prefix='.tmp-inj-',suffix='.tmp')
  try:
@@ -2052,7 +2006,6 @@ def _atomic_write_agy_pretool_payload(path,encoded):
    os.unlink(tmp_name)
   except OSError:pass
   raise
-
 def _open_agy_pretool_lock_fd(path,*,timeout_s=0.25):
  shard_hex=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];lock_path=path.parent/f'.shard-{shard_hex}.lock';flags=os.O_RDWR|os.O_CREAT
  if hasattr(os,'O_NOFOLLOW'):flags|=os.O_NOFOLLOW
@@ -2079,7 +2032,6 @@ def _open_agy_pretool_lock_fd(path,*,timeout_s=0.25):
    os.close(fd)
   except OSError:pass
   return None
-
 def _encode_bounded_agy_pretool_payload(slot_clean,records,*,tfp_clean=''):
  cur=list(records)
  while True:
@@ -2095,7 +2047,6 @@ def _encode_bounded_agy_pretool_payload(slot_clean,records,*,tfp_clean=''):
     if r.get('pinned')is not True:drop_idx=idx;break
   if drop_idx is None:drop_idx=0
   cur.pop(drop_idx)
-
 def _read_agy_pretool_payload(path,slot_clean,safe_slot):
  fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
  if fd is None:return(None,0.0)
@@ -2112,19 +2063,16 @@ def _read_agy_pretool_payload(path,slot_clean,safe_slot):
  except ValueError:return(None,st_mt)
  if not isinstance(parsed,dict)or parsed.get('schema_version')!=1 or parsed.get('slot')not in(slot_clean,safe_slot)or(not isinstance(parsed.get('records'),list)):return(None,st_mt)
  return([r for r in parsed['records']if isinstance(r,dict)],st_mt)
-
 def _filter_live_agy_pretool_records(recs,now):
  out=[]
  for item in recs:
   raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if item.get('pinned')is True else _AGY_PRETOOL_INJECT_TTL_S
   if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim):out.append(item)
  return out
-
 def _trim_unpinned_prefer_positive(pool,cap):
  pos=[r for r in pool if _strict_str_id(r.get('csid'))];neg=[r for r in pool if not _strict_str_id(r.get('csid'))]
  if len(pos)<=cap:return sorted((neg[-(cap-len(pos)):]if cap-len(pos)>0 else[])+pos,key=lambda x:float(x.get('ts')or 0.0))
  return pos[-cap:]
-
 def _resolve_agy_pretool_slot(slot,*,create_dirs=False):
  slot_clean=(slot or '').strip();safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
  if not safe_slot:return None
@@ -2134,7 +2082,6 @@ def _resolve_agy_pretool_slot(slot,*,create_dirs=False):
    parent.parent.mkdir(mode=448,parents=True,exist_ok=True);parent.mkdir(mode=448,parents=True,exist_ok=True)
   except OSError:return None
  return(slot_clean,safe_slot,path)if _dir_is_safe_owned(parent)else None
-
 def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step:int|None=None,turn_fp:str='',csid:str='',pinned:bool=False)->None:
  """Record whether Antigravity PreToolUse injected a cached CSID for a governance call.""";resolved=_resolve_agy_pretool_slot(slot,create_dirs=True)
  if resolved is None:return
@@ -2161,7 +2108,6 @@ def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step
  except OSError:return
  finally:_close_agy_pretool_lock_fd(lock_fd)
  _sweep_stale_agy_pretool_inject_files(path.parent,now=now)
-
 def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
  """Pin a receipt that matched an in-turn dead-binding refusal so ring caps never drop it."""
  if rec.get('pinned')is True:return
@@ -2180,7 +2126,6 @@ def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
   if changed:_atomic_write_agy_pretool_payload(path,_encode_bounded_agy_pretool_payload(slot_clean,recs,tfp_clean=target_tfp))
  except(OSError,ValueError):return
  finally:_close_agy_pretool_lock_fd(lock_fd)
-
 def load_agy_pretool_injections(slot:str)->list[dict[str,Any]]:
  """Load non-expired Antigravity PreToolUse injection receipts for ``slot``.""";resolved=_resolve_agy_pretool_slot(slot)
  if resolved is None:return[]
@@ -2189,7 +2134,6 @@ def load_agy_pretool_injections(slot:str)->list[dict[str,Any]]:
  now=time.time();out=_filter_live_agy_pretool_records(recs,now)
  if not out and st_mtime>0.0 and(now-st_mtime>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S):_unlink_stale_agy_pretool_inject_locked(path,now=now,timeout_s=0.0)
  return out
-
 def _match_agy_pretool_injected_csid(records,*,call_id,tool,prev_logged_step,planner_step,generic_step,consumed_indices,turn_fp='',remaining_idless_for_tool=1,matched_out=None):
  """Return the verified PreToolUse-injected CSID for one governance call, else ``""``."""
  if not records:return ''
@@ -2266,7 +2210,7 @@ class _AgyTurnOnboardInspection(NamedTuple):
     has_partial_eof_write: bool
     truncated_without_start: bool
     last_step: int | None
-    refusal_steps:tuple[dict[str,Any],...]=();turn_fp:str="";unreadable_tail:bool=False;has_contradictory_onboard:bool=False;has_untrusted_onboard:bool=False;subagent_proofs:tuple[tuple[str,str],...]=();is_slot_bound_transcript:bool=False
+    refusal_steps:tuple[dict[str,Any],...]=();turn_fp:str="";unreadable_tail:bool=False;has_contradictory_onboard:bool=False;has_untrusted_onboard:bool=False;subagent_proofs:tuple[tuple[str,str],...]=();is_slot_bound_transcript:bool=False;subagent_proof_kinds:tuple[tuple[str,str],...]=()
 
 
 def _newest_int_step_in_lines(lines: list[bytes]) -> int | None:
@@ -2343,8 +2287,7 @@ def _inspect_current_turn_agy_onboards_internal(
 
     if not turn_entries:
       return _AgyTurnOnboardInspection(candidates=[],failed_attempts=[],turn_boundary_step=turn_boundary_step,corrupt_or_gapped=slice_corrupt_or_gapped or partial_eof_is_generic,has_partial_eof_write=has_partial_eof_write,truncated_without_start=truncated_without_start,last_step=last_step,turn_fp=cur_turn_fp)
-    is_slot_bound_tx=bool(session_id)and _is_trusted_slot_bound_transcript(transcript_path_used,session_id);is_trusted_tx=is_slot_bound_tx or allow_unverified_transcript;candidates:list[tuple[dict[str,Any],dict[str,str]]]=[];failed_attempts:list[dict[str,Any]]=[];refusal_steps:list[dict[str,Any]]=[];pending_meta:dict[int,dict[str,str]]={}
-    pending_gov_calls:dict[int,tuple[str,bool,str,str]]={};last_batch_call_ids:dict[int,str]={};last_batch_tool_suffixes:dict[int,str]={};pretool_records=load_agy_pretool_injections(session_id)if is_slot_bound_tx else[];rem_idless_by_tool:dict[str,int]={}
+    is_slot_bound_tx=bool(session_id)and _is_trusted_slot_bound_transcript(transcript_path_used,session_id);is_trusted_tx=is_slot_bound_tx or allow_unverified_transcript;candidates:list[tuple[dict[str,Any],dict[str,str]]]=[];failed_attempts:list[dict[str,Any]]=[];refusal_steps:list[dict[str,Any]]=[];pending_meta:dict[int,dict[str,str]]={};pending_gov_calls:dict[int,tuple[str,bool,str,str]]={};last_batch_call_ids:dict[int,str]={};last_batch_tool_suffixes:dict[int,str]={};pretool_records=load_agy_pretool_injections(session_id)if is_slot_bound_tx else[];rem_idless_by_tool:dict[str,int]={}
     if pretool_records:
       for pre_ent in turn_entries:
         if pre_ent.get('type')=='PLANNER_RESPONSE':
@@ -2353,188 +2296,182 @@ def _inspect_current_turn_agy_onboards_internal(
             for pre_c in pre_rc:
               if isinstance(pre_c,Mapping)and not _strict_str_id(pre_c.get('id')or pre_c.get('toolUseId')):
                 (p_is_g,p_sent,p_auto)=_agy_governance_call_sent_csid(pre_c)
-                if p_is_g and p_auto and(not p_sent): p_suf=_agy_extract_planner_gov_tool_suffix(pre_c).casefold();rem_idless_by_tool[p_suf]=rem_idless_by_tool.get(p_suf,0)+1
-    consumed_pretool_idxs:set[int]=set();last_logged_step:int|None=turn_boundary_step;batch_prev_logged_step:int|None=turn_boundary_step;batch_planner_step:int|None=None;prev_batch_step:int|None=None;allow_stepless_single=False;generic_idx=0;turn_seq=0;planner_batch_id=0;batch_discontinuity=False;saw_contradictory_onboard=False;saw_untrusted_onboard=False
-    active_csid_cache='';active_csid_dirty=False;has_live_slot_so_far=bool(slot_already_live);turn_subagent_uuids:set[str]=set();turn_subagent_csids:set[str]=set();turn_subagent_pairs:list[tuple[str,str,int,str]]=[];turn_subagent_origin_seq:dict[str,int]={};turn_subagent_parent:dict[str,str]={};persisted_subagent_uuids:set[str]=set();persisted_subagent_csid_shas:set[str]=set();drv_auth_uuid='';drv_auth_csid='';_drv_rec:dict[str,Any]={}
+                if p_is_g and p_auto and(not p_sent):p_suf=_agy_extract_planner_gov_tool_suffix(pre_c).casefold();rem_idless_by_tool[p_suf]=rem_idless_by_tool.get(p_suf,0)+1
+    consumed_pretool_idxs:set[int]=set();last_logged_step:int|None=turn_boundary_step;batch_prev_logged_step:int|None=turn_boundary_step;batch_planner_step:int|None=None;prev_batch_step:int|None=None;allow_stepless_single=False;generic_idx=0;turn_seq=0;planner_batch_id=0;batch_discontinuity=False;saw_contradictory_onboard=False;saw_untrusted_onboard=False;active_csid_cache='';active_csid_dirty=False;has_live_slot_so_far=bool(slot_already_live);turn_subagent_uuids:set[str]=set();turn_subagent_csids:set[str]=set();turn_subagent_pairs:list[tuple[str,str,int,str,str]]=[];turn_subagent_origin_seq:dict[str,int]={};turn_subagent_parent:dict[str,str]={};turn_subagent_kind:dict[str,str]={};persisted_subagent_uuids:set[str]=set();persisted_subagent_csid_shas:set[str]=set();persisted_subagent_kinds:dict[str,str]={};drv_auth_uuid='';drv_auth_csid='';_drv_rec:dict[str,Any]={}
     if is_slot_bound_tx and session_id:
       try:
-        from _session_lookup import load_authoritative_session_for_hook,load_subagent_proof_csid_map;_drv_rec=load_authoritative_session_for_hook(workspace or Path.cwd(),json.dumps({'conversationId':session_id}))or{};drv_auth_uuid=_strict_str_id(_drv_rec.get('uuid'));drv_auth_csid=_strict_str_id(_drv_rec.get('client_session_id'));_drv_csid_sha=hashlib.sha256(drv_auth_csid.encode('utf-8')).hexdigest()[:32]if drv_auth_csid else ''
-        for(_psh,_pu)in load_subagent_proof_csid_map(session_id).items():
+        from _session_lookup import load_all_subagent_proof_entries,load_authoritative_session_for_hook;_drv_rec=load_authoritative_session_for_hook(workspace or Path.cwd(),json.dumps({'conversationId':session_id}))or{};drv_auth_uuid=_strict_str_id(_drv_rec.get('uuid'));drv_auth_csid=_strict_str_id(_drv_rec.get(K_CSID));_drv_csid_sha=hashlib.sha256(drv_auth_csid.encode('utf-8')).hexdigest()[:32]if drv_auth_csid else ''
+        for(_psh,(_pu,_pkd))in load_all_subagent_proof_entries(session_id).items():
           if(not drv_auth_uuid or _pu!=drv_auth_uuid)and(not _drv_csid_sha or _psh!=_drv_csid_sha):
             persisted_subagent_csid_shas.add(_psh)
-            if _pu: persisted_subagent_uuids.add(_pu)
+            if _pu:persisted_subagent_uuids.add(_pu);persisted_subagent_kinds[_pu]=_pkd
       except Exception:
         pass
     def _has_binding_pending(pm:Mapping[int,Mapping[str,str]],*,include_named_lookup:bool=True)->bool:
       for m in pm.values():
-        if m.get('uuid_only_lookup')=='1' or m.get('subagent_mint')=='1': continue
-        if not include_named_lookup and m.get('readonly_lookup')=='1': continue
-        if has_live_slot_so_far and m.get('bare_identity')=='1': continue
+        if m.get(K_UULOOK)=='1' or m.get('subagent_mint')=='1':continue
+        if not include_named_lookup and m.get(K_ROLOOK)=='1':continue
+        if has_live_slot_so_far and m.get('bare_identity')=='1':continue
         return True
       return False
     def _reset_agy_turn_batch()->None:
       nonlocal batch_discontinuity
-      if _has_binding_pending(pending_meta): batch_discontinuity=True
+      if _has_binding_pending(pending_meta):batch_discontinuity=True
       pending_meta.clear();pending_gov_calls.clear();last_batch_call_ids.clear();last_batch_tool_suffixes.clear()
-    def _record_turn_sub_pair(su:str,sc:str,origin_seq:int,sub_parent:str='')->None:
-      known_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get('uuid'))for(cd,_)in candidates))if u};known_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get('client_session_id'))for(cd,_)in candidates))if c}
+    def _record_turn_sub_pair(su:str,sc:str,origin_seq:int,sub_parent:str='',sub_kind:str='child')->None:
+      known_u={u for u in(drv_auth_uuid,*(_strict_str_id(cd.get('uuid'))for(cd,_)in candidates))if u};known_c={c for c in(drv_auth_csid,*(_strict_str_id(cd.get(K_CSID))for(cd,_)in candidates))if c}
       if su and sc and(su not in known_u)and(sc not in known_c):
-        turn_subagent_uuids.add(su);turn_subagent_csids.add(sc);turn_subagent_origin_seq.setdefault(su,origin_seq)
-        if sub_parent and su not in turn_subagent_parent: turn_subagent_parent[su]=sub_parent
-        turn_subagent_pairs.append((sc,su,turn_subagent_origin_seq[su],turn_subagent_parent.get(su,'')))
+        turn_subagent_uuids.add(su);turn_subagent_csids.add(sc);turn_subagent_origin_seq.setdefault(su,origin_seq);eff_sk=turn_subagent_kind.setdefault(su,'co_resident' if sub_kind=='co_resident' else 'child')
+        if sub_parent and su not in turn_subagent_parent:turn_subagent_parent[su]=sub_parent
+        turn_subagent_pairs.append((sc,su,turn_subagent_origin_seq[su],turn_subagent_parent.get(su,''),eff_sk))
     for entry in turn_entries:
       step_type=entry.get('type');entry_step_int=_int_step_or_none(entry);prev_logged_for_entry=last_logged_step
-      if entry_step_int is not None: last_logged_step=entry_step_int
+      if entry_step_int is not None:last_logged_step=entry_step_int
       if step_type=='PLANNER_RESPONSE':
         planner_batch_id+=1;batch_prev_logged_step=prev_logged_for_entry;batch_planner_step=entry_step_int;_reset_agy_turn_batch();pending_meta=_agy_driver_onboard_call_meta(entry,include_subagents=True);raw_calls=entry.get('tool_calls')
         if isinstance(raw_calls,list):
           for(c_i,c_obj)in enumerate(raw_calls):
             if isinstance(c_obj,Mapping):
               cid_v=_strict_str_id(c_obj.get('id')or c_obj.get('toolUseId'))
-              if cid_v: last_batch_call_ids[c_i]=cid_v
+              if cid_v:last_batch_call_ids[c_i]=cid_v
               suf_v=_agy_extract_planner_gov_tool_suffix(c_obj)
-              if suf_v: last_batch_tool_suffixes[c_i]=suf_v
+              if suf_v:last_batch_tool_suffixes[c_i]=suf_v
               (is_gov,sent_csid,auto_inj)=_agy_governance_call_sent_csid(c_obj)
-              if is_gov: pending_gov_calls[c_i]=(sent_csid,auto_inj,cid_v,suf_v)
+              if is_gov:pending_gov_calls[c_i]=(sent_csid,auto_inj,cid_v,suf_v)
         generic_idx=0;allow_stepless_single=False;has_tracked=bool(pending_meta or pending_gov_calls);prev_batch_step=entry_step_int if has_tracked else None
         if has_tracked and prev_batch_step is None:
-          if isinstance(raw_calls,list)and len(raw_calls)==1: allow_stepless_single=True
-          else: _reset_agy_turn_batch()
+          if isinstance(raw_calls,list)and len(raw_calls)==1:allow_stepless_single=True
+          else:_reset_agy_turn_batch()
         continue
       if pending_meta or pending_gov_calls:
         if allow_stepless_single:
           allow_stepless_single=False
-          if step_type!='GENERIC' or entry_step_int is not None: _reset_agy_turn_batch()
-        elif step_type not in('GENERIC','SYSTEM_MESSAGE')or prev_batch_step is None or entry_step_int!=prev_batch_step+1: _reset_agy_turn_batch();prev_batch_step=None
-        else: prev_batch_step=entry_step_int
+          if step_type!='GENERIC' or entry_step_int is not None:_reset_agy_turn_batch()
+        elif step_type not in('GENERIC','SYSTEM_MESSAGE')or prev_batch_step is None or entry_step_int!=prev_batch_step+1:_reset_agy_turn_batch();prev_batch_step=None
+        else:prev_batch_step=entry_step_int
       if step_type=='GENERIC':
-        turn_seq+=1;gov_call_info=pending_gov_calls.pop(generic_idx,None);is_gov_call=gov_call_info is not None
-        (explicit_sent_csid,auto_injects_csid,gov_call_id,gov_tool_suf)=gov_call_info if gov_call_info is not None else('',False,'','')
-        observed_injected_csid=''
-        matched_pretool_list:list[dict[str,Any]]=[]
+        turn_seq+=1;gov_call_info=pending_gov_calls.pop(generic_idx,None);is_gov_call=gov_call_info is not None;(explicit_sent_csid,auto_injects_csid,gov_call_id,gov_tool_suf)=gov_call_info if gov_call_info is not None else('',False,'','');observed_injected_csid='';matched_pretool_list:list[dict[str,Any]]=[]
         if is_gov_call and auto_injects_csid and(not explicit_sent_csid)and pretool_records:
           suf_key=gov_tool_suf.casefold();rem_k=rem_idless_by_tool.get(suf_key,1)if not gov_call_id else 1;observed_injected_csid=_match_agy_pretool_injected_csid(pretool_records,call_id=gov_call_id,tool=gov_tool_suf,prev_logged_step=batch_prev_logged_step,planner_step=batch_planner_step,generic_step=entry_step_int,consumed_indices=consumed_pretool_idxs,turn_fp=cur_turn_fp,remaining_idless_for_tool=rem_k,matched_out=matched_pretool_list)
-          if not gov_call_id and suf_key in rem_idless_by_tool: rem_idless_by_tool[suf_key]=max(0,rem_k-1)
+          if not gov_call_id and suf_key in rem_idless_by_tool:rem_idless_by_tool[suf_key]=max(0,rem_k-1)
         call_meta=pending_meta.pop(generic_idx,None);dead_objs:list[dict[str,Any]]=[]
-        if is_gov_call and entry.get('status')not in('RUNNING','ERROR')and(not entry.get('error')): (dead_objs,_)=_extract_agy_generic_dead_binding_objs(entry,transcript_path_used)
-        if dead_objs and observed_injected_csid and matched_pretool_list and is_slot_bound_tx: pin_agy_pretool_injection(session_id,matched_pretool_list[0])
-        if dead_objs and candidates and any((not p_c.get('_superseded_by_in_turn_eviction')for(p_c,_)in candidates)):
+        if is_gov_call and entry.get('status')not in('RUNNING','ERROR')and(not entry.get('error')):(dead_objs,_)=_extract_agy_generic_dead_binding_objs(entry,transcript_path_used)
+        if dead_objs and observed_injected_csid and matched_pretool_list and is_slot_bound_tx:pin_agy_pretool_injection(session_id,matched_pretool_list[0])
+        if dead_objs and candidates and any((not p_c.get(K_SUBEV)for(p_c,_)in candidates)):
           if active_csid_dirty:
-            (cur_resolved,_)=resolve_agy_turn_candidates(candidates,current={},slot=session_id,_ignore_attached_refusals=True);active_csid_cache='' if cur_resolved is None or cur_resolved.get('prior_process')is True else _strict_str_id(cur_resolved.get('client_session_id'))
-            if not active_csid_cache and(cur_resolved is None or cur_resolved.get('prior_process')is not True):
+            (cur_resolved,_)=resolve_agy_turn_candidates(candidates,current={},slot=session_id,_ignore_attached_refusals=True);active_csid_cache='' if cur_resolved is None or cur_resolved.get(K_PPROC)is True else _strict_str_id(cur_resolved.get(K_CSID))
+            if not active_csid_cache and(cur_resolved is None or cur_resolved.get(K_PPROC)is not True):
               for(p_c,p_m)in reversed(candidates):
-                if not p_c.get('_superseded_by_in_turn_eviction')and p_m.get('readonly_lookup')!='1':
-                  active_csid_cache=_strict_str_id(p_c.get('client_session_id'))
-                  if active_csid_cache: break
+                if not p_c.get(K_SUBEV)and p_m.get(K_ROLOOK)!='1':
+                  active_csid_cache=_strict_str_id(p_c.get(K_CSID))
+                  if active_csid_cache:break
             active_csid_dirty=False
           evicted_csids=_evicted_candidate_csids_from_generic(entry,candidates,explicit_sent_csid=explicit_sent_csid,active_csid=active_csid_cache,auto_injects_csid=auto_injects_csid,observed_injected_csid=observed_injected_csid,current_batch_id=planner_batch_id,preparsed_objs=dead_objs)
           if evicted_csids:
             for(prev_cand,_)in candidates:
-              if _strict_str_id(prev_cand.get('client_session_id'))in evicted_csids: prev_cand['_superseded_by_in_turn_eviction']=True
+              if _strict_str_id(prev_cand.get(K_CSID))in evicted_csids:prev_cand[K_SUBEV]=True
             active_csid_dirty=True
-            if not slot_already_live and all((bool(p_c.get('_superseded_by_in_turn_eviction'))for(p_c,_)in candidates)): has_live_slot_so_far=False
-        if dead_objs and is_slot_bound_tx: refusal_steps.append({'turn_seq':turn_seq,'batch_id':planner_batch_id,'objs':dead_objs,'explicit_sent_csid':explicit_sent_csid,'auto_injects_csid':auto_injects_csid,'observed_injected_csid':observed_injected_csid,'step_at':_extract_agy_step_timestamp_iso(entry)})
+            if not slot_already_live and all((bool(p_c.get(K_SUBEV))for(p_c,_)in candidates)):has_live_slot_so_far=False
+        if dead_objs and is_slot_bound_tx:refusal_steps.append({'turn_seq':turn_seq,'batch_id':planner_batch_id,'objs':dead_objs,'explicit_sent_csid':explicit_sent_csid,'auto_injects_csid':auto_injects_csid,'observed_injected_csid':observed_injected_csid,'step_at':_extract_agy_step_timestamp_iso(entry)})
         if call_meta is not None:
           if call_meta.get('subagent_mint')=='1':
             if is_trusted_tx and entry.get('status')not in('RUNNING','ERROR')and(not entry.get('error')):
               (_sub_c,_)=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid='',allow_bound_identity=False)
-              if _sub_c is not None and(not _sub_c.get('_non_binding'))and(_sub_c.get('_positive_mint')is True)and(_sub_c.get('_is_new')is not False)and(_sub_c.get('_resumed')is not True): _record_turn_sub_pair(_strict_str_id(_sub_c.get('uuid')),_strict_str_id(_sub_c.get('client_session_id')),turn_seq,_strict_str_id(call_meta.get('parent_agent_id')))
+              if _sub_c is not None and(not _sub_c.get(K_NBIND))and(_sub_c.get(K_PMINT)is True)and(_sub_c.get('_is_new')is not False)and(_sub_c.get('_resumed')is not True):_record_turn_sub_pair(_strict_str_id(_sub_c.get('uuid')),_strict_str_id(_sub_c.get(K_CSID)),turn_seq,_strict_str_id(call_meta.get(K_PAID)))
           else:
-            tool_kind=call_meta.get('tool');is_ro_cand=call_meta.get('readonly_lookup')=='1';is_uuid_ro=call_meta.get('uuid_only_lookup')=='1';needs_slot_bound=tool_kind=='bind_session' or(tool_kind=='identity' and call_meta.get('legacy_identity_resume')!='1')
+            tool_kind=call_meta.get('tool');is_ro_cand=call_meta.get(K_ROLOOK)=='1';is_uuid_ro=call_meta.get(K_UULOOK)=='1';needs_slot_bound=tool_kind==K_BSESS or(tool_kind=='identity' and call_meta.get(K_LEGRES)!='1')
             if entry.get('status')=='RUNNING':
-              if not is_uuid_ro: batch_discontinuity=True
+              if not is_uuid_ro:batch_discontinuity=True
             elif not is_trusted_tx or(needs_slot_bound and not is_slot_bound_tx):
               if not is_uuid_ro:
                 if is_ro_cand and entry.get('status')not in('RUNNING','ERROR')and(not entry.get('error')):
                   (_untr_sp,_untr_txt)=_read_agy_full_spilled_text(str(entry.get('content')or ''),transcript_path_used)
-                  if _untr_sp and _untr_txt is None: saw_untrusted_onboard=True
+                  if _untr_sp and _untr_txt is None:saw_untrusted_onboard=True
                   else:
                     (_untr_c,_untr_bad)=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid='',allow_bound_identity=False)
-                    if _untr_bad or(_untr_c is not None and _untr_c.get('_positive_mint')is True): saw_untrusted_onboard=True
+                    if _untr_bad or(_untr_c is not None and _untr_c.get(K_PMINT)is True):saw_untrusted_onboard=True
                 else:
                   saw_untrusted_onboard=True
             else:
               (ob_is_spilled,ob_spilled_text)=_read_agy_full_spilled_text(str(entry.get('content')or ''),transcript_path_used);ob_contradictory=False
               if ob_is_spilled and ob_spilled_text is None:
-                if not is_uuid_ro: batch_discontinuity=True
+                if not is_uuid_ro:batch_discontinuity=True
                 candidate=None
               else:
-                is_trusted_bind=tool_kind=='bind_session' and is_slot_bound_tx;req_csid_ob=_strict_str_id(call_meta.get('requested_csid'))if tool_kind in('bind_session','identity')else ''
-                (candidate,ob_contradictory)=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid=req_csid_ob if is_trusted_bind else '',allow_bound_identity=is_trusted_bind)
+                is_trusted_bind=tool_kind==K_BSESS and is_slot_bound_tx;req_csid_ob=_strict_str_id(call_meta.get(K_REQCS))if tool_kind in(K_BSESS,'identity')else '';(candidate,ob_contradictory)=_extract_onboard_response_from_generic_detailed(entry,transcript_path_used,fallback_csid=req_csid_ob if is_trusted_bind else '',allow_bound_identity=is_trusted_bind)
                 if req_csid_ob and candidate is not None:
-                  cand_c_ob=_strict_str_id(candidate.get('client_session_id'))
-                  if cand_c_ob and cand_c_ob!=req_csid_ob and(not(tool_kind=='identity' and _is_proven_identity_csid_canonicalization(_strict_str_id(candidate.get('uuid')),cand_c_ob,server_proven=bool(candidate.get('_server_proven_identity')),positive_mint=bool(candidate.get('_positive_mint'))))): ob_contradictory=True;candidate=None
-                if ob_contradictory and(not is_uuid_ro): batch_discontinuity=True;saw_contradictory_onboard=True
-              if is_ro_cand and not(candidate is not None and candidate.get('_positive_mint')is True): candidate=None
+                  cand_c_ob=_strict_str_id(candidate.get(K_CSID))
+                  if cand_c_ob and cand_c_ob!=req_csid_ob and(not(tool_kind=='identity' and _is_proven_identity_csid_canonicalization(_strict_str_id(candidate.get('uuid')),cand_c_ob,server_proven=bool(candidate.get(K_SRVPRV)),positive_mint=bool(candidate.get(K_PMINT))))):ob_contradictory=True;candidate=None
+                if ob_contradictory and(not is_uuid_ro):batch_discontinuity=True;saw_contradictory_onboard=True
+              if is_ro_cand and not(candidate is not None and candidate.get(K_PMINT)is True):candidate=None
               if candidate is not None:
-                _cu_chk=_strict_str_id(candidate.get('uuid'));_cc_chk=_strict_str_id(candidate.get('client_session_id'));_rc_chk=_strict_str_id(call_meta.get('requested_csid'));_in_turn_sub=bool((_cu_chk and _cu_chk in turn_subagent_uuids)or(_cc_chk and _cc_chk in turn_subagent_csids)or(_rc_chk and _rc_chk in turn_subagent_csids))
-                _persisted_sub=bool(candidate.get('_positive_mint')is not True and((_cu_chk and _cu_chk in persisted_subagent_uuids)or(_cc_chk and hashlib.sha256(_cc_chk.encode('utf-8')).hexdigest()[:32]in persisted_subagent_csid_shas)or(_rc_chk and hashlib.sha256(_rc_chk.encode('utf-8')).hexdigest()[:32]in persisted_subagent_csid_shas)))
+                _cu_chk=_strict_str_id(candidate.get('uuid'));_cc_chk=_strict_str_id(candidate.get(K_CSID));_rc_chk=_strict_str_id(call_meta.get(K_REQCS));_in_turn_sub=bool((_cu_chk and _cu_chk in turn_subagent_uuids)or(_cc_chk and _cc_chk in turn_subagent_csids)or(_rc_chk and _rc_chk in turn_subagent_csids));_persisted_sub=bool(candidate.get(K_PMINT)is not True and((_cu_chk and _cu_chk in persisted_subagent_uuids)or(_cc_chk and hashlib.sha256(_cc_chk.encode('utf-8')).hexdigest()[:32]in persisted_subagent_csid_shas)or(_rc_chk and hashlib.sha256(_rc_chk.encode('utf-8')).hexdigest()[:32]in persisted_subagent_csid_shas)))
                 if _in_turn_sub or _persisted_sub:
-                  _confirmed_sub_rot=(candidate.get('_bound_ok')is True and bool(_rc_chk)and _cc_chk==_rc_chk)if tool_kind=='bind_session' else(tool_kind=='identity' and candidate.get('_server_proven_identity')is True and(not is_ro_cand)and(not _rc_chk or _cc_chk==_rc_chk or _is_proven_identity_csid_canonicalization(_cu_chk,_cc_chk,server_proven=True,positive_mint=False)))
-                  if _confirmed_sub_rot and _cu_chk and _cc_chk and(_cu_chk in turn_subagent_uuids or _cu_chk in persisted_subagent_uuids)and(not candidate.get('_non_binding'))and(not candidate.get('_explicitly_unproven'))and(candidate.get('_positive_mint')is not True): _record_turn_sub_pair(_cu_chk,_cc_chk,turn_subagent_origin_seq.get(_cu_chk,0))
+                  _confirmed_sub_rot=(candidate.get('_bound_ok')is True and bool(_rc_chk)and _cc_chk==_rc_chk)if tool_kind==K_BSESS else(tool_kind=='identity' and candidate.get(K_SRVPRV)is True and(not is_ro_cand)and(not _rc_chk or _cc_chk==_rc_chk or _is_proven_identity_csid_canonicalization(_cu_chk,_cc_chk,server_proven=True,positive_mint=False)))
+                  if _confirmed_sub_rot and _cu_chk and _cc_chk and(_cu_chk in turn_subagent_uuids or _cu_chk in persisted_subagent_uuids)and(not candidate.get(K_NBIND))and(not candidate.get(K_EXUNP))and(candidate.get(K_PMINT)is not True):_record_turn_sub_pair(_cu_chk,_cc_chk,turn_subagent_origin_seq.get(_cu_chk,0),sub_kind=turn_subagent_kind.get(_cu_chk,persisted_subagent_kinds.get(_cu_chk,'child')))
                   candidate=None
               if candidate is not None:
                 candidate.update(_trusted_transcript=is_trusted_tx,_slot_bound_transcript=is_slot_bound_tx,_turn_seq=turn_seq,_batch_id=planner_batch_id,_turn_refusal_steps=refusal_steps);candidates.append((candidate,call_meta));active_csid_dirty=True
-                if not candidate.get('_non_binding')and(not candidate.get('_explicitly_unproven')): has_live_slot_so_far=True
-              elif not(ob_is_spilled and ob_spilled_text is None)and(not ob_contradictory)and(not is_ro_cand): failed_attempts.append({'call_id':call_meta.get('call_id',''),'tool':call_meta.get('tool',''),'step_index':entry.get('step_index')})
-          if not pending_meta and not pending_gov_calls: prev_batch_step=None
+                if not candidate.get(K_NBIND)and(not candidate.get(K_EXUNP)):has_live_slot_so_far=True
+              elif not(ob_is_spilled and ob_spilled_text is None)and(not ob_contradictory)and(not is_ro_cand):failed_attempts.append({'call_id':call_meta.get('call_id',''),'tool':call_meta.get('tool',''),'step_index':entry.get('step_index')})
+          if not pending_meta and not pending_gov_calls:prev_batch_step=None
         generic_idx+=1
-    if has_partial_eof_write and(partial_eof_is_generic or bool(pending_gov_calls)): batch_discontinuity=True
+    if has_partial_eof_write and(partial_eof_is_generic or bool(pending_gov_calls)):batch_discontinuity=True
     eof_inc_named=bool(generic_idx>0 or has_partial_eof_write)
     if _has_binding_pending(pending_meta,include_named_lookup=eof_inc_named):
       trailing_self_idx:int|None=None;clean_if_id=_strict_str_id(in_flight_call_id);clean_if_suf=_strict_str_id(in_flight_tool_suffix).casefold()
       if not has_partial_eof_write and(clean_if_id or clean_if_suf):
         if clean_if_id:
           for(c_idx,cid_val)in last_batch_call_ids.items():
-            if c_idx>=generic_idx and cid_val==clean_if_id: trailing_self_idx=c_idx;break
+            if c_idx>=generic_idx and cid_val==clean_if_id:trailing_self_idx=c_idx;break
         if trailing_self_idx is None and clean_if_suf:
           matching_indices=[c_idx for(c_idx,suf_v)in last_batch_tool_suffixes.items()if c_idx>=generic_idx and suf_v==clean_if_suf and(not clean_if_id or c_idx not in last_batch_call_ids)]
-          if matching_indices: trailing_self_idx=max(matching_indices)
+          if matching_indices:trailing_self_idx=max(matching_indices)
       if trailing_self_idx is not None:
-        if _has_binding_pending({k:v for(k,v)in pending_meta.items()if k!=trailing_self_idx},include_named_lookup=eof_inc_named): batch_discontinuity=True
-      else: batch_discontinuity=True
+        if _has_binding_pending({k:v for(k,v)in pending_meta.items()if k!=trailing_self_idx},include_named_lookup=eof_inc_named):batch_discontinuity=True
+      else:batch_discontinuity=True
     in_turn_sub_out:list[tuple[str,str]]=[]
     if is_slot_bound_tx and session_id and not(slice_corrupt_or_gapped or batch_discontinuity):
-      _accepted_drv_pairs:set[tuple[str,str]]=set();_resolved_drv:dict[str,Any]|None=None;_drv_inherited=bool(_drv_rec.get('prior_process')is True)
+      _accepted_drv_pairs:set[tuple[str,str]]=set();_resolved_drv:dict[str,Any]|None=None;_drv_inherited=bool(_drv_rec.get(K_PPROC)is True)
       if not _drv_inherited and drv_auth_uuid and drv_auth_csid:
         try:
           from _session_lookup import resolve_proof_session_file;from binding_activity import is_idle as _agy_drv_is_idle;_dp=resolve_proof_session_file(session_id)
-          if _dp is not None and _agy_drv_is_idle(_dp,session_id,drv_auth_uuid,drv_auth_csid): _drv_inherited=True
+          if _dp is not None and _agy_drv_is_idle(_dp,session_id,drv_auth_uuid,drv_auth_csid):_drv_inherited=True
         except Exception:
           pass
       try:
         (_resolved_drv,_)=resolve_agy_turn_candidates(candidates,current=_drv_rec,inherited=_drv_inherited,slot=session_id,truncated_without_start=truncated_without_start,refusal_steps=refusal_steps,accepted_driver_pairs_out=_accepted_drv_pairs)
       except Exception:
         pass
-      _drv_evicted_unreplaced=bool(_resolved_drv is not None and _resolved_drv.get('prior_process')is True);_final_drv_u={u for u in(drv_auth_uuid,*(du for(_,du)in _accepted_drv_pairs))if u};_final_drv_c={c for c in(drv_auth_csid,*(dc for(dc,_)in _accepted_drv_pairs))if c}
+      _drv_evicted_unreplaced=bool(_resolved_drv is not None and _resolved_drv.get(K_PPROC)is True);_final_drv_u={u for u in(drv_auth_uuid,*(du for(_,du)in _accepted_drv_pairs))if u};_final_drv_c={c for c in(drv_auth_csid,*(dc for(dc,_)in _accepted_drv_pairs))if c}
       for(cd_anc,cm_anc)in reversed(candidates):
-        if cd_anc.get('_non_binding')or cd_anc.get('_explicitly_unproven')or cd_anc.get('_lineage_rejected'): continue
-        _anc_u=_strict_str_id(cd_anc.get('uuid'));_anc_c=_strict_str_id(cd_anc.get('client_session_id'))
+        if cd_anc.get(K_NBIND)or cd_anc.get(K_EXUNP)or cd_anc.get(K_LREJ):continue
+        _anc_u=_strict_str_id(cd_anc.get('uuid'));_anc_c=_strict_str_id(cd_anc.get(K_CSID))
         if _anc_u and _anc_u in _final_drv_u:
-          if _anc_c: _final_drv_c.add(_anc_c);_accepted_drv_pairs.add((_anc_c,_anc_u))
-          _anc_p=_strict_str_id(cm_anc.get('parent_agent_id'))
-          if _anc_p and cm_anc.get('spawn_reason')in _AGY_DELIBERATE_SWITCH_REASONS: _final_drv_u.add(_anc_p)
+          if _anc_c:_final_drv_c.add(_anc_c);_accepted_drv_pairs.add((_anc_c,_anc_u))
+          _anc_p=_strict_str_id(cm_anc.get(K_PAID))
+          if _anc_p and cm_anc.get(K_SPWNR)in _AGY_DELIBERATE_SWITCH_REASONS:_final_drv_u.add(_anc_p)
       _ref_seqs=[int(r.get('turn_seq')or 0)for r in refusal_steps if isinstance(r.get('turn_seq'),int)and not isinstance(r.get('turn_seq'),bool)];_tenure_u='' if _drv_inherited else drv_auth_uuid;_tenure_min_seq=0;_first_final_seq=0
       for(cd_t,_cm_t)in candidates:
-        _tu=_strict_str_id(cd_t.get('uuid'));_tc=_strict_str_id(cd_t.get('client_session_id'))
+        _tu=_strict_str_id(cd_t.get('uuid'));_tc=_strict_str_id(cd_t.get(K_CSID))
         if _tu and((_tc,_tu)in _accepted_drv_pairs):
-          _tseq=int(cd_t.get('_turn_seq')or 0);_tp=_strict_str_id(_cm_t.get('parent_agent_id'));_is_fresh_t=bool(cd_t.get('_positive_mint')is True or cd_t.get('_identity_status')=='created' or(_cm_t.get('tool')in('onboard','start_session')and cd_t.get('_is_new')is not False))
-          _had_earlier_other=any((_strict_str_id(cd_e.get('uuid'))not in('',_tu)and int(cd_e.get('_turn_seq')or 0)<_tseq and(not cd_e.get('_non_binding'))and(not cd_e.get('_explicitly_unproven'))and(not cd_e.get('_lineage_rejected'))and cm_e.get('readonly_lookup')!='1' for(cd_e,cm_e)in candidates))
-          if(_tenure_u and _tu!=_tenure_u)or(_is_fresh_t and((_tp and _tp!=_tu)or _had_earlier_other or any((0<rs<_tseq for rs in _ref_seqs)))): _tenure_min_seq=max(_tenure_min_seq,_tseq)
-          if not _first_final_seq or _tu!=_tenure_u: _first_final_seq=_tseq
+          _tseq=int(cd_t.get('_turn_seq')or 0);_tp=_strict_str_id(_cm_t.get(K_PAID));_is_fresh_t=bool(cd_t.get(K_PMINT)is True or cd_t.get('_identity_status')=='created' or(_cm_t.get('tool')in('onboard',K_STSESS)and cd_t.get('_is_new')is not False));_had_earlier_other=any((_strict_str_id(cd_e.get('uuid'))not in('',_tu)and int(cd_e.get('_turn_seq')or 0)<_tseq and(not cd_e.get(K_NBIND))and(not cd_e.get(K_EXUNP))and(not cd_e.get(K_LREJ))and cm_e.get(K_ROLOOK)!='1' for(cd_e,cm_e)in candidates))
+          if(_tenure_u and _tu!=_tenure_u)or(_is_fresh_t and((_tp and _tp!=_tu)or _had_earlier_other or any((0<rs<_tseq for rs in _ref_seqs)))):_tenure_min_seq=max(_tenure_min_seq,_tseq)
+          if not _first_final_seq or _tu!=_tenure_u:_first_final_seq=_tseq
           _tenure_u=_tu
-      _raw_sub_pairs=list(turn_subagent_pairs)
+      in_turn_sub_kinds_out:list[tuple[str,str]]=[];_raw_sub_pairs=list(turn_subagent_pairs)
       for(cd_s,cm_s)in candidates:
-        _sr_s=cm_s.get('spawn_reason');_tl_s=cm_s.get('tool')
-        if cd_s.get('_positive_mint')is True and(not cd_s.get('_non_binding'))and(not cd_s.get('_lineage_rejected'))and(_sr_s in('dispatch','dialectic_reviewer','explicit','compaction')or bool(cm_s.get('parent_agent_id'))or(_tl_s=='identity' and cm_s.get('bare_identity')!='1' and cm_s.get('uuid_only_lookup')!='1')):
-          _sc_cand=_strict_str_id(cd_s.get('client_session_id'));_su_cand=_strict_str_id(cd_s.get('uuid'))
+        _sr_s=cm_s.get(K_SPWNR);_tl_s=cm_s.get('tool')
+        if cd_s.get(K_PMINT)is True and(not cd_s.get(K_NBIND))and(not cd_s.get(K_LREJ))and(_sr_s in('dispatch','dialectic_reviewer','explicit','compaction')or bool(cm_s.get(K_PAID))or(_tl_s=='identity' and cm_s.get('bare_identity')!='1' and cm_s.get(K_UULOOK)!='1')):
+          _sc_cand=_strict_str_id(cd_s.get(K_CSID));_su_cand=_strict_str_id(cd_s.get('uuid'))
           if(_sc_cand,_su_cand)not in _accepted_drv_pairs:
-            _raw_sub_pairs.append((_sc_cand,_su_cand,int(cd_s.get('_turn_seq')or 0),_strict_str_id(cm_s.get('parent_agent_id'))))
+            _sk_cand='child' if _sr_s in('subagent','dispatch','dialectic_reviewer')else 'co_resident';_raw_sub_pairs.append((_sc_cand,_su_cand,int(cd_s.get('_turn_seq')or 0),_strict_str_id(cm_s.get(K_PAID)),_sk_cand))
       if not _drv_evicted_unreplaced:
-        for(_psc,_psu,_pseq,_psub_p)in _raw_sub_pairs:
-          if _psc and _psu and(_pseq>=_tenure_min_seq)and(not(_psub_p and _tenure_u and _first_final_seq>0 and _pseq<_first_final_seq and _psub_p!=_tenure_u))and(_psu not in _final_drv_u)and(_psc not in _final_drv_c): in_turn_sub_out.append((_psc,_psu))
-      if persist_subagent_proofs and in_turn_sub_out and(not _tenure_u or _tenure_u==drv_auth_uuid): _persist_agy_subagent_proofs_guarded(_pre_sub_guard,session_id,in_turn_sub_out)
-    return _AgyTurnOnboardInspection(candidates=candidates,failed_attempts=failed_attempts,turn_boundary_step=turn_boundary_step,corrupt_or_gapped=slice_corrupt_or_gapped or batch_discontinuity,has_partial_eof_write=has_partial_eof_write,truncated_without_start=truncated_without_start,last_step=last_step,refusal_steps=tuple(refusal_steps),turn_fp=cur_turn_fp,has_contradictory_onboard=saw_contradictory_onboard,has_untrusted_onboard=saw_untrusted_onboard,subagent_proofs=tuple(in_turn_sub_out),is_slot_bound_transcript=is_slot_bound_tx)
+        for(_psc,_psu,_pseq,_psub_p,_psub_k)in _raw_sub_pairs:
+          if _psc and _psu and(_pseq>=_tenure_min_seq)and(not(_psub_p and _tenure_u and _first_final_seq>0 and _pseq<_first_final_seq and _psub_p!=_tenure_u))and(_psu not in _final_drv_u)and(_psc not in _final_drv_c):in_turn_sub_out.append((_psc,_psu));in_turn_sub_kinds_out.append((_psc,_psub_k))
+      if persist_subagent_proofs and in_turn_sub_out and(not _tenure_u or _tenure_u==drv_auth_uuid):_persist_agy_subagent_proofs_guarded(_pre_sub_guard,session_id,in_turn_sub_out,kinds=dict(in_turn_sub_kinds_out))
+    else:in_turn_sub_kinds_out=[]
+    return _AgyTurnOnboardInspection(candidates=candidates,failed_attempts=failed_attempts,turn_boundary_step=turn_boundary_step,corrupt_or_gapped=slice_corrupt_or_gapped or batch_discontinuity,has_partial_eof_write=has_partial_eof_write,truncated_without_start=truncated_without_start,last_step=last_step,refusal_steps=tuple(refusal_steps),turn_fp=cur_turn_fp,has_contradictory_onboard=saw_contradictory_onboard,has_untrusted_onboard=saw_untrusted_onboard,subagent_proofs=tuple(in_turn_sub_out),is_slot_bound_transcript=is_slot_bound_tx,subagent_proof_kinds=tuple(in_turn_sub_kinds_out))
 
 
 def inspect_current_turn_agy_onboards(
@@ -2587,40 +2524,40 @@ def resolve_agy_turn_candidates(
     Returns ``(chosen_state_or_None, matched_existing)``.
     """
     state = dict(current or {})
-    state_uuid=_strict_str_id(state.get("uuid"));state_csid=_strict_str_id(state.get("client_session_id"));initial_uuid=state_uuid;initial_csid=state_csid
+    state_uuid=_strict_str_id(state.get("uuid"));state_csid=_strict_str_id(state.get(K_CSID));initial_uuid=state_uuid;initial_csid=state_csid
     state_inherited = bool(inherited)
-    initial_cache_was_usable=bool(state_uuid and state_csid and state.get("prior_process")is not True);initial_was_live=bool(initial_cache_was_usable and not state_inherited);initial_bound_ts=_parse_iso_timestamp_s(state.get('bound_at')or state.get('cache_bound_at'))if initial_cache_was_usable else None;initial_is_auto_origin=bool(initial_cache_was_usable and _strict_str_id(state.get("onboard_origin"))in("harness_backstop","orchestrated_resume"));effective_refusals:Sequence[Mapping[str,Any]]=refusal_steps
+    initial_cache_was_usable=bool(state_uuid and state_csid and state.get(K_PPROC)is not True);initial_was_live=bool(initial_cache_was_usable and not state_inherited);initial_bound_ts=_parse_iso_timestamp_s(state.get('bound_at')or state.get('cache_bound_at'))if initial_cache_was_usable else None;initial_is_auto_origin=bool(initial_cache_was_usable and _strict_str_id(state.get(K_ONBORG))in("harness_backstop","orchestrated_resume"));effective_refusals:Sequence[Mapping[str,Any]]=refusal_steps
     if not effective_refusals and(not _ignore_attached_refusals):
       for cand_item,_ in candidates:
         attached_refs=cand_item.get('_turn_refusal_steps')
-        if isinstance(attached_refs,(list,tuple))and attached_refs: effective_refusals=attached_refs;break
+        if isinstance(attached_refs,(list,tuple))and attached_refs:effective_refusals=attached_refs;break
     initial_state_seq=0;initial_state_batch_id=0;cached_bound_at_str=_strict_str_id(state.get("bound_at"))
     if initial_cache_was_usable:
       for init_cand,init_meta in candidates:
-        if init_cand.get('_trusted_transcript',True)is not True or init_cand.get('_superseded_by_in_turn_eviction')or init_cand.get('_non_binding')or init_cand.get('_explicitly_unproven')or init_cand.get('_lineage_rejected'): continue
+        if init_cand.get('_trusted_transcript',True)is not True or init_cand.get(K_SUBEV)or init_cand.get(K_NBIND)or init_cand.get(K_EXUNP)or init_cand.get(K_LREJ):continue
         init_tool=_strict_str_id(init_meta.get('tool'));raw_ib_at=_strict_str_id(init_cand.get('_step_bound_at'))
-        if init_tool=='bind_session':
-          if init_cand.get('_slot_bound_transcript',True)is not True or init_cand.get('_bound_ok')is not True or(not cached_bound_at_str)or(raw_ib_at!=cached_bound_at_str): continue
+        if init_tool==K_BSESS:
+          if init_cand.get(K_SLBNDT,True)is not True or init_cand.get('_bound_ok')is not True or(not cached_bound_at_str)or(raw_ib_at!=cached_bound_at_str):continue
         else:
-          if init_tool=='identity' and init_meta.get('legacy_identity_resume')!='1' and(init_cand.get('_slot_bound_transcript',True)is not True): continue
-          init_parent=_strict_str_id(init_meta.get('parent_agent_id'));is_fresh_creation=bool(init_cand.get('_positive_mint')is True or init_cand.get('_identity_status')=='created' or(init_tool in('onboard','start_session')and init_cand.get('_is_new')is not False and bool(init_parent)and(init_parent!=state_uuid)and(init_meta.get('spawn_reason')in _AGY_DELIBERATE_SWITCH_REASONS)));is_committed_proven_resume=bool(init_cand.get('_server_proven_identity')is True and bool(cached_bound_at_str)and(raw_ib_at==cached_bound_at_str))
-          if not(is_fresh_creation or is_committed_proven_resume): continue
+          if init_tool=='identity' and init_meta.get(K_LEGRES)!='1' and(init_cand.get(K_SLBNDT,True)is not True):continue
+          init_parent=_strict_str_id(init_meta.get(K_PAID));is_fresh_creation=bool(init_cand.get(K_PMINT)is True or init_cand.get('_identity_status')=='created' or(init_tool in('onboard',K_STSESS)and init_cand.get('_is_new')is not False and bool(init_parent)and(init_parent!=state_uuid)and(init_meta.get(K_SPWNR)in _AGY_DELIBERATE_SWITCH_REASONS)));is_committed_proven_resume=bool(init_cand.get(K_SRVPRV)is True and bool(cached_bound_at_str)and(raw_ib_at==cached_bound_at_str))
+          if not(is_fresh_creation or is_committed_proven_resume):continue
         if initial_bound_ts is not None and raw_ib_at:
           ib_ts=_parse_iso_timestamp_s(raw_ib_at)
           if ib_ts is not None:
             eff_ib_cut=initial_bound_ts if '.' in raw_ib_at or ',' in raw_ib_at else float(math.floor(initial_bound_ts))
-            if ib_ts<eff_ib_cut: continue
-        if _strict_str_id(init_cand.get('uuid'))==state_uuid and _strict_str_id(init_cand.get('client_session_id'))==state_csid:
+            if ib_ts<eff_ib_cut:continue
+        if _strict_str_id(init_cand.get('uuid'))==state_uuid and _strict_str_id(init_cand.get(K_CSID))==state_csid:
           raw_iseq=init_cand.get('_turn_seq')
           if isinstance(raw_iseq,int)and(not isinstance(raw_iseq,bool)):
-            if raw_iseq>=initial_state_seq: initial_state_seq=raw_iseq;raw_ib=init_cand.get('_batch_id');initial_state_batch_id=raw_ib if isinstance(raw_ib,int)and(not isinstance(raw_ib,bool))else 0
+            if raw_iseq>=initial_state_seq:initial_state_seq=raw_iseq;raw_ib=init_cand.get('_batch_id');initial_state_batch_id=raw_ib if isinstance(raw_ib,int)and(not isinstance(raw_ib,bool))else 0
 
     mutated = False
     matched_existing = False
     in_turn_evicted_seq=0;state_batch_id=initial_state_batch_id;cached_host_anchor:str|None=None
     def _current_host_anchor()->str:
       nonlocal cached_host_anchor
-      if cached_host_anchor is not None: return cached_host_anchor
+      if cached_host_anchor is not None:return cached_host_anchor
       try:
         try:
           from stale_binding import current_host_process_anchor as _agy_host_anchor
@@ -2632,14 +2569,14 @@ def resolve_agy_turn_candidates(
       return cached_host_anchor
     def _abort_on_truncation()->tuple[dict[str,Any]|None,bool]:
       owner_changed=bool(initial_uuid and initial_csid and(state_uuid!=initial_uuid or state_csid!=initial_csid))
-      if(initial_was_live or initial_cache_was_usable or owner_changed or return_in_turn_eviction)and mutated and(state.get('prior_process')is True)and bool(state_uuid)and bool(state_csid):
-        if state.get('prior_process_reason')=='server_rejected' and _parse_iso_timestamp_s(state.get('rejected_at'))is None: state['rejected_at']=datetime.now(timezone.utc).isoformat()
+      if(initial_was_live or initial_cache_was_usable or owner_changed or return_in_turn_eviction)and mutated and(state.get(K_PPROC)is True)and bool(state_uuid)and bool(state_csid):
+        if state.get(K_PPRSN)==K_SEREJ and _parse_iso_timestamp_s(state.get('rejected_at'))is None:state['rejected_at']=datetime.now(timezone.utc).isoformat()
         return(state,False)
       return(None,False)
     sorted_refusals=sorted(effective_refusals,key=lambda r:int(r['turn_seq'])if isinstance(r.get('turn_seq'),int)and(not isinstance(r.get('turn_seq'),bool))else 0)if effective_refusals else[];ref_idx=0
     def _advance_refusals_until(cutoff_seq:int|None)->None:
       nonlocal ref_idx,state,state_inherited,in_turn_evicted_seq,state_batch_id,matched_existing,mutated
-      if not sorted_refusals: return
+      if not sorted_refusals:return
       try:
         try:
           from stale_binding import classify_dead_binding_response
@@ -2649,50 +2586,49 @@ def resolve_agy_turn_candidates(
         return
       while ref_idx<len(sorted_refusals):
         ref_step=sorted_refusals[ref_idx];raw_rseq=ref_step.get('turn_seq');rseq=raw_rseq if isinstance(raw_rseq,int)and(not isinstance(raw_rseq,bool))else 0
-        if cutoff_seq is not None and rseq>=cutoff_seq: break
+        if cutoff_seq is not None and rseq>=cutoff_seq:break
         ref_idx+=1
-        if not state_uuid or not state_csid or state.get('prior_process')is True or(state_inherited and(not initial_cache_was_usable)): continue
+        if not state_uuid or not state_csid or state.get(K_PPROC)is True or(state_inherited and(not initial_cache_was_usable)):continue
         exp_sent=_strict_str_id(ref_step.get('explicit_sent_csid'));ref_iso=_strict_str_id(ref_step.get('step_at'));ref_ts=_parse_iso_timestamp_s(ref_iso)
         if not mutated:
-          if initial_state_seq>0 and rseq<=initial_state_seq: continue
+          if initial_state_seq>0 and rseq<=initial_state_seq:continue
           if initial_state_seq==0 and initial_bound_ts is not None:
             eff_bound_ts=initial_bound_ts if '.' in ref_iso or ',' in ref_iso else float(math.floor(initial_bound_ts))
-            if ref_ts is not None and ref_ts<eff_bound_ts: continue
-        if exp_sent: input_matches=exp_sent==state_csid
+            if ref_ts is not None and ref_ts<eff_bound_ts:continue
+        if exp_sent:input_matches=exp_sent==state_csid
         else:
           raw_rb=ref_step.get('batch_id');ref_batch=raw_rb if isinstance(raw_rb,int)and(not isinstance(raw_rb,bool))else 0;same_batch=bool(state_batch_id>0 and ref_batch==state_batch_id);unverifiable_auto_origin=bool(not mutated and initial_is_auto_origin and(initial_state_seq==0)and(initial_bound_ts is None or ref_ts is None));obs_inj=_strict_str_id(ref_step.get('observed_injected_csid'));input_matches=bool(ref_step.get('auto_injects_csid')and obs_inj and(obs_inj==state_csid)and(not state_inherited)and(not same_batch)and(not unverifiable_auto_origin))
         objs=ref_step.get('objs')
-        if not isinstance(objs,list): continue
+        if not isinstance(objs,list):continue
         for obj in objs:
-          if not isinstance(obj,dict): continue
+          if not isinstance(obj,dict):continue
           if classify_dead_binding_response(obj,cached_csid=state_csid,input_matches_cached_csid=input_matches)is not None:
-            raw_ev_seq=state.get('eviction_seq');next_ev_seq=raw_ev_seq+1 if isinstance(raw_ev_seq,int)and(not isinstance(raw_ev_seq,bool))else 1;evict_iso=_strict_str_id(ref_step.get('step_at'));state={**state,'continuity_token':'','eviction_seq':next_ev_seq,'prior_process':True,'prior_process_reason':'server_rejected','rejected_binding': f'{state_uuid}:{state_csid}','rejected_host_proc':_current_host_anchor(),'rejected_at':evict_iso if _parse_iso_timestamp_s(evict_iso)is not None else ''};state_inherited=True
-            in_turn_evicted_seq=max(rseq,1);state_batch_id=0;matched_existing=False;mutated=True;break
+            raw_ev_seq=state.get('eviction_seq');next_ev_seq=raw_ev_seq+1 if isinstance(raw_ev_seq,int)and(not isinstance(raw_ev_seq,bool))else 1;evict_iso=_strict_str_id(ref_step.get('step_at'));state={**state,K_CTOK:'','eviction_seq':next_ev_seq,K_PPROC:True,K_PPRSN:K_SEREJ,K_REJBND:f'{state_uuid}:{state_csid}',K_REJHPR:_current_host_anchor(),'rejected_at':evict_iso if _parse_iso_timestamp_s(evict_iso)is not None else ''};state_inherited=True;in_turn_evicted_seq=max(rseq,1);state_batch_id=0;matched_existing=False;mutated=True;break
     # Evaluate candidates in chronological order so that on an unbound/idle
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        if meta.get('readonly_lookup')=='1' and candidate.get('_positive_mint')is not True: continue
+        if meta.get(K_ROLOOK)=='1' and candidate.get(K_PMINT)is not True:continue
         raw_cseq=candidate.get("_turn_seq");cand_seq_int=raw_cseq if isinstance(raw_cseq,int)and(not isinstance(raw_cseq,bool))else None;raw_cbatch=candidate.get("_batch_id");cand_batch_int=raw_cbatch if isinstance(raw_cbatch,int)and(not isinstance(raw_cbatch,bool))else 0
-        if cand_seq_int is not None: _advance_refusals_until(cand_seq_int)
-        if candidate.get('_trusted_transcript',True)is not True or(not effective_refusals and candidate.get('_superseded_by_in_turn_eviction')): continue
-        raw_cu=candidate.get("uuid");raw_cc=candidate.get("client_session_id")
-        if not isinstance(raw_cu,str)or not isinstance(raw_cc,str): continue
+        if cand_seq_int is not None:_advance_refusals_until(cand_seq_int)
+        if candidate.get('_trusted_transcript',True)is not True or(not effective_refusals and candidate.get(K_SUBEV)):continue
+        raw_cu=candidate.get("uuid");raw_cc=candidate.get(K_CSID)
+        if not isinstance(raw_cu,str)or not isinstance(raw_cc,str):continue
         cand_uuid=raw_cu.strip();cand_csid=raw_cc.strip()
-        if not _UUID_RE.fullmatch(cand_uuid) or not cand_csid:
+        if not _UUID_RE.fullmatch(cand_uuid)or not cand_csid:
             continue
         is_new = candidate.get("_is_new")
         lineage_rejected = bool(candidate.get("_lineage_rejected"))
         used_fallback_csid=bool(candidate.get("_used_fallback_csid"));raw_step_bound_at=_strict_str_id(candidate.get("_step_bound_at"));cand_step_ts=_parse_iso_timestamp_s(raw_step_bound_at);step_bound_at=raw_step_bound_at if cand_step_ts is not None else ""
         if not mutated and initial_cache_was_usable:
-          if initial_state_seq>0 and cand_seq_int is not None and(cand_seq_int<initial_state_seq): continue
+          if initial_state_seq>0 and cand_seq_int is not None and(cand_seq_int<initial_state_seq):continue
           if initial_state_seq>0 and cand_seq_int is not None and(cand_seq_int==initial_state_seq):
-            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid: accepted_driver_pairs_out.add((cand_csid,cand_uuid))
+            if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:accepted_driver_pairs_out.add((cand_csid,cand_uuid))
             state_inherited=False;matched_existing=True;continue
           if initial_bound_ts is not None and cand_step_ts is not None:
             eff_cand_init_cut=initial_bound_ts if '.' in raw_step_bound_at or ',' in raw_step_bound_at else float(math.floor(initial_bound_ts))
-            if cand_step_ts<eff_cand_init_cut: continue
-        is_slot_bound_cand=candidate.get("_slot_bound_transcript",True)is True
+            if cand_step_ts<eff_cand_init_cut:continue
+        is_slot_bound_cand=candidate.get(K_SLBNDT,True)is True
         public_fields = {k: v for k, v in candidate.items() if not k.startswith("_")}
         entry_cache = {
             **public_fields,
@@ -2701,81 +2637,78 @@ def resolve_agy_turn_candidates(
             "schema_version": 2,
             "slot": slot,
         }
-        if step_bound_at: entry_cache['bound_at']=step_bound_at
-        prior_reason=_strict_str_id(state.get("prior_process_reason"));host_anchor=_current_host_anchor()if prior_reason=="server_rejected" else "";has_server_rejected_reason=state.get('prior_process')is True and prior_reason=='server_rejected'
-        slot_is_server_rejected=has_server_rejected_reason and bool(state_uuid)and bool(state_csid)and(_strict_str_id(state.get('rejected_binding'))== f'{state_uuid}:{state_csid}')and(in_turn_evicted_seq>0 and cand_seq_int is not None and(cand_seq_int>in_turn_evicted_seq)or(bool(host_anchor)and _strict_str_id(state.get('rejected_host_proc'))==host_anchor))
-        raw_rejected_at=state.get("rejected_at");has_rejected_at_field=raw_rejected_at is not None and not(isinstance(raw_rejected_at,str)and not raw_rejected_at.strip());rejected_cutoff_ts=_parse_iso_timestamp_s(raw_rejected_at);cand_has_subsecond='.' in step_bound_at or ',' in step_bound_at;in_turn_post_eviction=bool(in_turn_evicted_seq>0 and cand_seq_int is not None and cand_seq_int>in_turn_evicted_seq)
-        if in_turn_post_eviction: in_turn_rejected_cutoff_ts=(rejected_cutoff_ts if cand_has_subsecond else float(math.floor(rejected_cutoff_ts)))if rejected_cutoff_ts is not None else None;proven_rebind_after_eviction=in_turn_rejected_cutoff_ts is None or cand_step_ts is None or cand_step_ts>=in_turn_rejected_cutoff_ts;proven_mint_after_eviction=proven_rebind_after_eviction
+        if step_bound_at:entry_cache['bound_at']=step_bound_at
+        prior_reason=_strict_str_id(state.get(K_PPRSN));host_anchor=_current_host_anchor()if prior_reason==K_SEREJ else "";has_server_rejected_reason=state.get(K_PPROC)is True and prior_reason==K_SEREJ;slot_is_server_rejected=has_server_rejected_reason and bool(state_uuid)and bool(state_csid)and(_strict_str_id(state.get(K_REJBND))==f'{state_uuid}:{state_csid}')and(in_turn_evicted_seq>0 and cand_seq_int is not None and(cand_seq_int>in_turn_evicted_seq)or(bool(host_anchor)and _strict_str_id(state.get(K_REJHPR))==host_anchor));raw_rejected_at=state.get("rejected_at");has_rejected_at_field=raw_rejected_at is not None and not(isinstance(raw_rejected_at,str)and not raw_rejected_at.strip());rejected_cutoff_ts=_parse_iso_timestamp_s(raw_rejected_at);cand_has_subsecond='.' in step_bound_at or ',' in step_bound_at;in_turn_post_eviction=bool(in_turn_evicted_seq>0 and cand_seq_int is not None and cand_seq_int>in_turn_evicted_seq)
+        if in_turn_post_eviction:in_turn_rejected_cutoff_ts=(rejected_cutoff_ts if cand_has_subsecond else float(math.floor(rejected_cutoff_ts)))if rejected_cutoff_ts is not None else None;proven_rebind_after_eviction=in_turn_rejected_cutoff_ts is None or cand_step_ts is None or cand_step_ts>=in_turn_rejected_cutoff_ts;proven_mint_after_eviction=proven_rebind_after_eviction
         else:
           proven_rebind_after_eviction=rejected_cutoff_ts is not None and cand_step_ts is not None and(cand_step_ts>=rejected_cutoff_ts)
-          if has_rejected_at_field: proven_mint_after_eviction=proven_rebind_after_eviction
+          if has_rejected_at_field:proven_mint_after_eviction=proven_rebind_after_eviction
           else:
             legacy_bound_cutoff=_parse_iso_timestamp_s(state.get('bound_at'))
-            if legacy_bound_cutoff is not None: proven_mint_after_eviction=cand_step_ts is not None and cand_step_ts>=legacy_bound_cutoff
-            else: proven_mint_after_eviction=True
-        tool_name=_strict_str_id(meta.get("tool"));req_meta_csid=_strict_str_id(meta.get('requested_csid'))if tool_name in('bind_session','identity')else ''
-        if req_meta_csid and cand_csid!=req_meta_csid and(not(tool_name=='identity' and _is_proven_identity_csid_canonicalization(cand_uuid,cand_csid,server_proven=bool(candidate.get('_server_proven_identity')),positive_mint=bool(candidate.get('_positive_mint'))))): continue
-        if tool_name=='bind_session' and(not is_slot_bound_cand): continue
-        if tool_name=='identity' and meta.get('legacy_identity_resume')!='1' and(not is_slot_bound_cand): continue
+            if legacy_bound_cutoff is not None:proven_mint_after_eviction=cand_step_ts is not None and cand_step_ts>=legacy_bound_cutoff
+            else:proven_mint_after_eviction=True
+        tool_name=_strict_str_id(meta.get("tool"));req_meta_csid=_strict_str_id(meta.get(K_REQCS))if tool_name in(K_BSESS,'identity')else ''
+        if req_meta_csid and cand_csid!=req_meta_csid and(not(tool_name=='identity' and _is_proven_identity_csid_canonicalization(cand_uuid,cand_csid,server_proven=bool(candidate.get(K_SRVPRV)),positive_mint=bool(candidate.get(K_PMINT))))):continue
+        if tool_name==K_BSESS and(not is_slot_bound_cand):continue
+        if tool_name=='identity' and meta.get(K_LEGRES)!='1' and(not is_slot_bound_cand):continue
         def _commit_agy_cand(*,keep_origin:bool=False,pop_stale:bool=True,record_pair:bool=True,clear_evicted:bool=True,set_uuid:bool=True)->None:
           nonlocal state,state_uuid,state_csid,state_inherited,in_turn_evicted_seq,state_batch_id,mutated
           if keep_origin:
-            for ok_k in('onboard_origin','onboard_origin_basis'):
-              if state.get(ok_k): entry_cache[ok_k]=state[ok_k]
+            for ok_k in(K_ONBORG,K_ONBORB):
+              if state.get(ok_k):entry_cache[ok_k]=state[ok_k]
           state={**state,**entry_cache}
           if pop_stale:
-            for stale_key in('prior_process_reason','rejected_binding','rejected_host_proc','rejected_at','cache_bound_at'):
+            for stale_key in(K_PPRSN,K_REJBND,K_REJHPR,'rejected_at','cache_bound_at'):
               state.pop(stale_key,None)
-          if not step_bound_at: state.pop('bound_at',None)
-          if set_uuid: state_uuid=cand_uuid
+          if not step_bound_at:state.pop('bound_at',None)
+          if set_uuid:state_uuid=cand_uuid
           state_csid=cand_csid
-          if record_pair and accepted_driver_pairs_out is not None and cand_csid and cand_uuid: accepted_driver_pairs_out.add((cand_csid,cand_uuid))
+          if record_pair and accepted_driver_pairs_out is not None and cand_csid and cand_uuid:accepted_driver_pairs_out.add((cand_csid,cand_uuid))
           state_inherited=False
-          if clear_evicted: in_turn_evicted_seq=0
+          if clear_evicted:in_turn_evicted_seq=0
           state_batch_id=cand_batch_int;mutated=True
         if used_fallback_csid:
           proven_live_rotation=bool(req_meta_csid and cand_csid==req_meta_csid and(not state_inherited or initial_cache_was_usable))
-          if not(is_slot_bound_cand and(not candidate.get('_non_binding'))and(not candidate.get('_explicitly_unproven'))and(tool_name=='bind_session')and(candidate.get('_bound_ok')is True)and bool(state_uuid)and(cand_uuid==state_uuid)and(not lineage_rejected)and(slot_is_server_rejected and proven_rebind_after_eviction or(not has_server_rejected_reason and(not state_inherited and(not state_csid)or(initial_cache_was_usable and cand_csid==state_csid)or proven_live_rotation)))): continue
+          if not(is_slot_bound_cand and(not candidate.get(K_NBIND))and(not candidate.get(K_EXUNP))and(tool_name==K_BSESS)and(candidate.get('_bound_ok')is True)and bool(state_uuid)and(cand_uuid==state_uuid)and(not lineage_rejected)and(slot_is_server_rejected and proven_rebind_after_eviction or(not has_server_rejected_reason and(not state_inherited and(not state_csid)or(initial_cache_was_usable and cand_csid==state_csid)or proven_live_rotation)))):continue
           if not has_server_rejected_reason and initial_cache_was_usable and(cand_csid==state_csid):
             if initial_bound_ts is not None and cand_step_ts is not None:
               eff_init_bts=initial_bound_ts if cand_has_subsecond else float(math.floor(initial_bound_ts))
-              if cand_step_ts<eff_init_bts: continue
+              if cand_step_ts<eff_init_bts:continue
             state_inherited=False;matched_existing=True;continue
           if(slot_is_server_rejected or state_inherited)and truncated_without_start:
             return _abort_on_truncation()
           _commit_agy_cand(keep_origin=True,record_pair=False,set_uuid=False);continue
         if has_server_rejected_reason:
-          if not is_slot_bound_cand or candidate.get('_non_binding')or candidate.get('_explicitly_unproven'): continue
-          rejected_pair=_strict_str_id(state.get('rejected_binding'));cand_pair= f'{cand_uuid}:{cand_csid}';keep_rej_origin=False
+          if not is_slot_bound_cand or candidate.get(K_NBIND)or candidate.get(K_EXUNP):continue
+          rejected_pair=_strict_str_id(state.get(K_REJBND));cand_pair=f'{cand_uuid}:{cand_csid}';keep_rej_origin=False
           if cand_uuid==state_uuid:
-            creates_new_identity=slot_is_server_rejected and proven_mint_after_eviction and(not lineage_rejected)and(cand_pair!=rejected_pair)and(tool_name in('onboard','start_session','identity'))and(candidate.get('_positive_mint')is True);proven_rebind=slot_is_server_rejected and proven_rebind_after_eviction and(not lineage_rejected)and(tool_name=='bind_session' and candidate.get('_bound_ok')is True or(tool_name in('identity','onboard','start_session')and candidate.get('_server_proven_identity')is True))
-            if not(creates_new_identity or proven_rebind): continue
-            if truncated_without_start: return _abort_on_truncation()
+            creates_new_identity=slot_is_server_rejected and proven_mint_after_eviction and(not lineage_rejected)and(cand_pair!=rejected_pair)and(tool_name in('onboard',K_STSESS,'identity'))and(candidate.get(K_PMINT)is True);proven_rebind=slot_is_server_rejected and proven_rebind_after_eviction and(not lineage_rejected)and(tool_name==K_BSESS and candidate.get('_bound_ok')is True or(tool_name in('identity','onboard',K_STSESS)and candidate.get(K_SRVPRV)is True))
+            if not(creates_new_identity or proven_rebind):continue
+            if truncated_without_start:return _abort_on_truncation()
             keep_rej_origin=not creates_new_identity
           else:
-            if not proven_mint_after_eviction: continue
-            inherited_id_created=slot_is_server_rejected and tool_name=='identity' and(candidate.get('_positive_mint')is True)and(not lineage_rejected)and(cand_pair!=rejected_pair);declared_successor=bool(state_uuid)and tool_name in('onboard','start_session')and(is_new is not False)and(not lineage_rejected)and(cand_pair!=rejected_pair)and(meta.get('parent_agent_id')==state_uuid)and(meta.get('spawn_reason')in _AGY_DELIBERATE_SWITCH_REASONS)
-            evicted_owner_fresh_mint=slot_is_server_rejected and tool_name in('onboard','start_session')and(candidate.get('_positive_mint')is True)and(not lineage_rejected)and(cand_pair!=rejected_pair)and(not meta.get('parent_agent_id'))and(meta.get('spawn_reason','')in('','new_session'))
-            if not(inherited_id_created or declared_successor or evicted_owner_fresh_mint): continue
-            if truncated_without_start: return _abort_on_truncation()
+            if not proven_mint_after_eviction:continue
+            inherited_id_created=slot_is_server_rejected and tool_name=='identity' and(candidate.get(K_PMINT)is True)and(not lineage_rejected)and(cand_pair!=rejected_pair);declared_successor=bool(state_uuid)and tool_name in('onboard',K_STSESS)and(is_new is not False)and(not lineage_rejected)and(cand_pair!=rejected_pair)and(meta.get(K_PAID)==state_uuid)and(meta.get(K_SPWNR)in _AGY_DELIBERATE_SWITCH_REASONS);evicted_owner_fresh_mint=slot_is_server_rejected and tool_name in('onboard',K_STSESS)and(candidate.get(K_PMINT)is True)and(not lineage_rejected)and(cand_pair!=rejected_pair)and(not meta.get(K_PAID))and(meta.get(K_SPWNR,'')in('','new_session'))
+            if not(inherited_id_created or declared_successor or evicted_owner_fresh_mint):continue
+            if truncated_without_start:return _abort_on_truncation()
           _commit_agy_cand(keep_origin=keep_rej_origin);continue
         if not state_uuid or not state_csid or state_inherited:
-            if candidate.get('_explicitly_unproven'): continue
-            if tool_name=='identity' and(not(candidate.get('_positive_mint')is True or candidate.get('_server_proven_identity')is True or meta.get('legacy_identity_resume')=='1')): continue
+            if candidate.get(K_EXUNP):continue
+            if tool_name=='identity' and(not(candidate.get(K_PMINT)is True or candidate.get(K_SRVPRV)is True or meta.get(K_LEGRES)=='1')):continue
             if truncated_without_start:
                 return _abort_on_truncation()
             _commit_agy_cand()
             continue
         if cand_uuid == state_uuid:
-            if lineage_rejected or candidate.get('_explicitly_unproven'): continue
+            if lineage_rejected or candidate.get(K_EXUNP):continue
             if cand_csid == state_csid:
-                if tool_name=='identity' and(not(candidate.get('_positive_mint')is True or candidate.get('_server_proven_identity')is True or meta.get('legacy_identity_resume')=='1')): continue
+                if tool_name=='identity' and(not(candidate.get(K_PMINT)is True or candidate.get(K_SRVPRV)is True or meta.get(K_LEGRES)=='1')):continue
                 matched_existing = True
-                if accepted_driver_pairs_out is not None and cand_csid and cand_uuid: accepted_driver_pairs_out.add((cand_csid,cand_uuid))
+                if accepted_driver_pairs_out is not None and cand_csid and cand_uuid:accepted_driver_pairs_out.add((cand_csid,cand_uuid))
                 continue
-            if tool_name=='identity' and(not(candidate.get('_positive_mint')is True or candidate.get('_server_proven_identity')is True or meta.get('legacy_identity_resume')=='1')): continue
-            if tool_name in('onboard','start_session')and is_new is False and(candidate.get('_server_proven_identity')is not True): continue
-            _commit_agy_cand(keep_origin=bool(meta.get('tool')in('identity','bind_session')or is_new is False),pop_stale=False,clear_evicted=False,set_uuid=False)
+            if tool_name=='identity' and(not(candidate.get(K_PMINT)is True or candidate.get(K_SRVPRV)is True or meta.get(K_LEGRES)=='1')):continue
+            if tool_name in('onboard',K_STSESS)and is_new is False and(candidate.get(K_SRVPRV)is not True):continue
+            _commit_agy_cand(keep_origin=bool(meta.get('tool')in('identity',K_BSESS)or is_new is False),pop_stale=False,clear_evicted=False,set_uuid=False)
             continue
         declared_switch = (
             meta.get("tool") in ("onboard", "start_session")
@@ -2783,15 +2716,15 @@ def resolve_agy_turn_candidates(
             and meta.get("spawn_reason") in _AGY_DELIBERATE_SWITCH_REASONS
             and is_new is not False
             and not lineage_rejected
-            and not candidate.get("_non_binding") and not candidate.get("_explicitly_unproven")
+            and not candidate.get(K_NBIND) and not candidate.get(K_EXUNP)
         )
         if declared_switch:
             _commit_agy_cand(pop_stale=False)
     _advance_refusals_until(None)
-    if mutated and state.get('prior_process')is True:
+    if mutated and state.get(K_PPROC)is True:
       owner_changed=bool(initial_uuid and initial_csid and(state_uuid!=initial_uuid or state_csid!=initial_csid))
-      if not initial_was_live and(not initial_cache_was_usable)and(not owner_changed)and(not return_in_turn_eviction)or not state_uuid or(not state_csid): return(None,False)
-      if state.get('prior_process_reason')=='server_rejected' and _parse_iso_timestamp_s(state.get('rejected_at'))is None: state['rejected_at']=datetime.now(timezone.utc).isoformat()
+      if not initial_was_live and(not initial_cache_was_usable)and(not owner_changed)and(not return_in_turn_eviction)or not state_uuid or(not state_csid):return(None,False)
+      if state.get(K_PPRSN)==K_SEREJ and _parse_iso_timestamp_s(state.get('rejected_at'))is None:state['rejected_at']=datetime.now(timezone.utc).isoformat()
     return (state if mutated else None), matched_existing
 
 
@@ -2804,12 +2737,10 @@ def _snapshot_agy_clear_guard(workspace,raw_slot):
   except ModuleNotFoundError:from scripts._session_cache_io import peek_session_cache_snapshot;from scripts.session_cache import _cache_path,_slot_suffix
   safe_s=_slot_suffix(clean_slot)
   if not safe_s:return None
-  ws_p=Path(workspace or Path.cwd()).expanduser().resolve();p_ws=_cache_path('session',ws_p,safe_s);p_hm=_cache_path('session',Path.home(),safe_s);cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm);act_u=_strict_str_id(cur.get('uuid'))if cur.get('prior_process')is not True else '';return(p_ws,p_hm,cg1,cg2,act_u)
+  ws_p=Path(workspace or Path.cwd()).expanduser().resolve();p_ws=_cache_path('session',ws_p,safe_s);p_hm=_cache_path('session',Path.home(),safe_s);cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm);act_u=_strict_str_id(cur.get('uuid'))if cur.get(K_PPROC)is not True else '';return(p_ws,p_hm,cg1,cg2,act_u)
  except Exception:return None
-
-
-def _persist_agy_subagent_proofs_guarded(guard_snap,raw_slot,pairs,*,expected_owner_uuid=None):
- clean_slot=(raw_slot or '').strip()
+def _persist_agy_subagent_proofs_guarded(guard_snap,raw_slot,pairs,*,expected_owner_uuid=None,kinds=None):
+ clean_slot=(raw_slot or '').strip();kind_map=dict(kinds or{})
  if guard_snap is None or not clean_slot or(not pairs):return False
  p_ws,p_hm,cg1,cg2,snap_u=guard_snap;exp_u=snap_u if expected_owner_uuid is None else expected_owner_uuid
  try:
@@ -2817,20 +2748,18 @@ def _persist_agy_subagent_proofs_guarded(guard_snap,raw_slot,pairs,*,expected_ow
    from _session_cache_io import run_under_owner_clear_guard;from _session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
   except ModuleNotFoundError:from scripts._session_cache_io import run_under_owner_clear_guard;from scripts._session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
   def _commit_sub(current):
-   cur_u=_strict_str_id(current.get('uuid'));cur_act_u=cur_u if current.get('prior_process')is not True else '';cur_c=_strict_str_id(current.get('client_session_id'))
+   cur_u=_strict_str_id(current.get('uuid'));cur_act_u=cur_u if current.get(K_PPROC)is not True else '';cur_c=_strict_str_id(current.get(K_CSID))
    if cur_act_u!=exp_u:return False
-   cur_hsid=_strict_str_id(current.get('host_session_id'));cur_s=_strict_str_id(current.get('slot'));canon_clean_slot=canonical_vendor_owner_id(clean_slot)
+   cur_hsid=_strict_str_id(current.get(K_HSID));cur_s=_strict_str_id(current.get('slot'));canon_clean_slot=canonical_vendor_owner_id(clean_slot)
    if cur_hsid and(not canon_clean_slot or cur_hsid!=canon_clean_slot):return False
    if not cur_hsid and cur_s and(cur_s!=clean_slot or '_' in cur_s or len(cur_s)>=64)and(not(cur_u and _has_matching_agy_pending_notice(clean_slot,cur_s,cur_u)))and(_slot_filename(cur_s)==_slot_filename(clean_slot)):return False
-   if current.get('prior_process')is True:return False
+   if current.get(K_PPROC)is True:return False
    wrote=False
    for psc,psu in pairs:
-    if psc and psu and(psc!=cur_c)and(psu!=cur_u):wrote=bool(record_subagent_session_proof(clean_slot,psc,psu,owner_uuid=cur_act_u))or wrote
+    if psc and psu and(psc!=cur_c)and(psu!=cur_u):wrote=bool(record_subagent_session_proof(clean_slot,psc,psu,kind='co_resident' if kind_map.get(psc)=='co_resident' else 'child',owner_uuid=cur_act_u))or wrote
    return wrote
   return bool(run_under_owner_clear_guard(p_ws,home_path=p_hm,expected_clear_generation=cg1,expected_mirror_clear_generation=cg2,expected_owner_uuid=exp_u,action=_commit_sub))
  except Exception:return False
-
-
 def _recover_agy_identity_with_status(
     raw: str | Mapping[str, Any],
     *,
@@ -2848,10 +2777,10 @@ def _recover_agy_identity_with_status(
         from _session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from binding_activity import is_idle as _probe_binding_idle
       except ModuleNotFoundError:
         from scripts._session_lookup import load_authoritative_session_for_hook,resolve_proof_session_file;from scripts.binding_activity import is_idle as _probe_binding_idle
-      prior_rec=load_authoritative_session_for_hook(Path(workspace).expanduser().resolve(),raw if isinstance(raw,str)else json.dumps(payload));prior_hsid=_strict_str_id(prior_rec.get('host_session_id'))if isinstance(prior_rec,dict)else '';canon_raw_cid=canonical_vendor_owner_id(raw_conv_id)if raw_conv_id else ''
-      if isinstance(prior_rec,dict)and prior_rec.get('prior_process')is not True and(not prior_hsid or not canon_raw_cid or prior_hsid==canon_raw_cid)and _strict_str_id(prior_rec.get('uuid'))and _strict_str_id(prior_rec.get('client_session_id')):
+      prior_rec=load_authoritative_session_for_hook(Path(workspace).expanduser().resolve(),raw if isinstance(raw,str)else json.dumps(payload));prior_hsid=_strict_str_id(prior_rec.get(K_HSID))if isinstance(prior_rec,dict)else '';canon_raw_cid=canonical_vendor_owner_id(raw_conv_id)if raw_conv_id else ''
+      if isinstance(prior_rec,dict)and prior_rec.get(K_PPROC)is not True and(not prior_hsid or not canon_raw_cid or prior_hsid==canon_raw_cid)and _strict_str_id(prior_rec.get('uuid'))and _strict_str_id(prior_rec.get(K_CSID)):
         proof_p=resolve_proof_session_file(slot_clean)
-        if proof_p is None or not _probe_binding_idle(proof_p,slot_clean,_strict_str_id(prior_rec.get('uuid')),_strict_str_id(prior_rec.get('client_session_id'))): slot_live_before_turn=True
+        if proof_p is None or not _probe_binding_idle(proof_p,slot_clean,_strict_str_id(prior_rec.get('uuid')),_strict_str_id(prior_rec.get(K_CSID))):slot_live_before_turn=True
     except Exception:
       slot_live_before_turn=False
     info=_inspect_current_turn_agy_onboards_internal(payload,workspace=workspace,slot_already_live=slot_live_before_turn,persist_subagent_proofs=False)
@@ -2861,15 +2790,15 @@ def _recover_agy_identity_with_status(
     corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write
     marker_key=raw_conv_id or slot_clean
     if corrupt_or_gapped:
-        if info.unreadable_tail: clear_agy_turn_mint_marker(marker_key)
+        if info.unreadable_tail:clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
         if truncated_without_start or info.has_untrusted_onboard:
             return _RECOVER_INCONCLUSIVE
-        if info.subagent_proofs: _persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs)
+        if info.subagent_proofs:_persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs,kinds=dict(info.subagent_proof_kinds))
         clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_NONE
-    if rec_clear_guard is None: return _RECOVER_INCONCLUSIVE
+    if rec_clear_guard is None:return _RECOVER_INCONCLUSIVE
 
     try:
         from onboard_helper import _update_cache_transaction
@@ -2908,13 +2837,13 @@ def _recover_agy_identity_with_status(
             from _session_cache_io import read_session_clear_counters
           except ModuleNotFoundError:
             from scripts._session_cache_io import read_session_clear_counters
-          if read_session_clear_counters(rec_clear_guard[0],home_path=rec_clear_guard[1])!=(rec_clear_guard[2],rec_clear_guard[3]): blocked_by_clear_guard=True;return None
+          if read_session_clear_counters(rec_clear_guard[0],home_path=rec_clear_guard[1])!=(rec_clear_guard[2],rec_clear_guard[3]):blocked_by_clear_guard=True;return None
         except Exception:
           blocked_by_clear_guard=True;return None
         state_uuid = str(current.get("uuid") or "").strip()
         state_csid = str(current.get("client_session_id") or "").strip()
         state_inherited = bool(current.get("prior_process"))
-        cur_hsid=_strict_str_id(current.get("host_session_id"));cur_slot=_strict_str_id(current.get("slot"))
+        cur_hsid=_strict_str_id(current.get(K_HSID));cur_slot=_strict_str_id(current.get("slot"))
         try:
           try:
             from _session_lookup import _has_matching_agy_pending_notice as _agy_has_notice,_slot_filename as _agy_slot_fn
@@ -2926,7 +2855,7 @@ def _recover_agy_identity_with_status(
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid,state_csid,cur_slot or slot_clean):
                 state_inherited = True
-        if has_owner_mismatch and state_uuid and state_csid and(not state_inherited): return None
+        if has_owner_mismatch and state_uuid and state_csid and(not state_inherited):return None
         eff_current={}if has_owner_mismatch else current
         resolved, matched = resolve_agy_turn_candidates(
             candidates,
@@ -2948,7 +2877,7 @@ def _recover_agy_identity_with_status(
             matched_existing = True
         if resolved is not None:
             canon_cid_out=canonical_vendor_owner_id(raw_conv_id)if raw_conv_id else ''
-            if canon_cid_out and info.is_slot_bound_transcript: resolved={**resolved,'host_session_id':canon_cid_out}
+            if canon_cid_out and info.is_slot_bound_transcript:resolved={**resolved,K_HSID:canon_cid_out}
             chosen = resolved
             return resolved
         return None
@@ -2964,22 +2893,22 @@ def _recover_agy_identity_with_status(
     if blocked_by_truncation or blocked_by_clear_guard:
         return _RECOVER_INCONCLUSIVE
     if committed and chosen is not None and rec_clear_guard is not None:
-      if rec_clear_guard[4]and(_strict_str_id(chosen.get('uuid'))!=rec_clear_guard[4]or chosen.get('prior_process')is True):
+      if rec_clear_guard[4]and(_strict_str_id(chosen.get('uuid'))!=rec_clear_guard[4]or chosen.get(K_PPROC)is True):
         try:
           from _session_lookup import clear_subagent_session_proofs;clear_subagent_session_proofs(guard_slot_key)
         except Exception:
           pass
-      elif not rec_clear_guard[4]and chosen.get('prior_process')is not True and _strict_str_id(chosen.get('uuid')):
+      elif not rec_clear_guard[4]and chosen.get(K_PPROC)is not True and _strict_str_id(chosen.get('uuid')):
         try:
           from _session_lookup import adopt_unbound_subagent_proofs;adopt_unbound_subagent_proofs(guard_slot_key,_strict_str_id(chosen.get('uuid')))
         except Exception:
           pass
-    if info.subagent_proofs: _post_owner_u=(_strict_str_id(chosen.get('uuid'))if chosen.get('prior_process')is not True else '')if committed and chosen is not None else rec_clear_guard[4]if rec_clear_guard is not None else '';_persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs,expected_owner_uuid=_post_owner_u)
+    if info.subagent_proofs:_post_owner_u=(_strict_str_id(chosen.get('uuid'))if chosen.get(K_PPROC)is not True else '')if committed and chosen is not None else rec_clear_guard[4]if rec_clear_guard is not None else '';_persist_agy_subagent_proofs_guarded(rec_clear_guard,guard_slot_key,info.subagent_proofs,expected_owner_uuid=_post_owner_u,kinds=dict(info.subagent_proof_kinds))
     touch_rec:Mapping[str,Any]|None=None
-    if committed and chosen is not None and(chosen.get('prior_process')is not True): touch_rec=chosen
-    elif matched_existing and isinstance(_auth,Mapping)and(_auth.get('prior_process')is not True): touch_rec=_auth
+    if committed and chosen is not None and(chosen.get(K_PPROC)is not True):touch_rec=chosen
+    elif matched_existing and isinstance(_auth,Mapping)and(_auth.get(K_PPROC)is not True):touch_rec=_auth
     if touch_rec is not None:
-        touch_u=_strict_str_id(touch_rec.get("uuid"));touch_c=_strict_str_id(touch_rec.get("client_session_id"))
+        touch_u=_strict_str_id(touch_rec.get("uuid"));touch_c=_strict_str_id(touch_rec.get(K_CSID))
         if touch_u and touch_c:
             try:
                 try:
@@ -2989,7 +2918,7 @@ def _recover_agy_identity_with_status(
                 _touch_binding_activity(slot_clean,touch_u,touch_c)
             except Exception:
                 pass
-    if committed and chosen is not None and(chosen.get('prior_process')is True)and truncated_without_start and bool(candidates): return _RECOVER_INCONCLUSIVE
+    if committed and chosen is not None and(chosen.get(K_PPROC)is True)and truncated_without_start and bool(candidates):return _RECOVER_INCONCLUSIVE
     if committed or matched_existing:
         clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_COMMITTED

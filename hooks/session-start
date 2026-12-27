@@ -278,6 +278,9 @@ print(f"{sys.argv[3]} reported context compaction for this session. Compaction a
       "establish a new driver process. Do not mint a new identity or declare lineage "
       "just because this hook ran.")
 if usable:
+    try:
+        from binding_activity import touch as _tca;(_cs:=_extract_slot(sys.argv[1]))and _tca(_cs,uuid,binding.strip())
+    except Exception:pass
     print(f"The exact session cache holds your existing governance identity `{uuid}`. "
           "Continue using its client_session_id. Supported governance tool hooks inject "
           "that binding; for calls requiring explicit proof, read only this cache: "

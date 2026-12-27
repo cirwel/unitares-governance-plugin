@@ -86,6 +86,7 @@ from onboard_helper import (  # noqa: E402
 )
 from _session_cache_io import session_cache_lock  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
+K_AUUID='agent_uuid';K_BID='bound_identity';K_CPRV='caller_proven';K_CSID='client_session_id';K_CTOK='continuity_token';K_HSID='host_session_id';K_IDSTAT='identity_status';K_RFAIL='refused_failed_response';K_RGOV='raw_governance';K_RMALF='refused_malformed_identity';K_SCT='structuredContent';K_SRSRC='session_resolution_source'
 from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id  # noqa: E402
 
 
@@ -792,23 +793,22 @@ class IdentitySidecar:
             hashlib.sha256,
         ).hexdigest()
 
-    def _cache_slot_and_owner(self, slot: str) -> tuple[str, str]:
-        return (slot_key_for_vendor_id(slot, sanitize=False) or slot, canonical_vendor_owner_id(slot) or slot)
-
+    def _cache_slot_and_owner(self,slot:str)->tuple[str,str]:
+        return(slot_key_for_vendor_id(slot,sanitize=False)or slot,canonical_vendor_owner_id(slot)or slot)
     def read_session(self, slot: str) -> dict[str, Any]:
         payload_str=json.dumps({'session_id':slot});return load_authoritative_session_for_hook(self.workspace,payload_str)
 
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
-        slot, hsid = self._cache_slot_and_owner(slot)
+        slot,hsid=self._cache_slot_and_owner(slot)
         clean = {k: v for k, v in payload.items() if k != "continuity_token"}
         clean.setdefault("schema_version", 2)
         clean["slot"] = slot
-        clean.setdefault('host_session_id',hsid)
+        clean.setdefault(K_HSID,hsid)
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
     def stamp_session(self, slot: str) -> None:
-        slot, _ = self._cache_slot_and_owner(slot)
+        slot,_=self._cache_slot_and_owner(slot)
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
             if not session:
                 return None
@@ -821,7 +821,7 @@ class IdentitySidecar:
         _update_cache(self.workspace, stamp, slot)
 
     def ensure_session(self, slot: str) -> dict[str, Any]:
-        raw_slot, (slot, hsid) = slot, self._cache_slot_and_owner(slot)
+        raw_slot,(slot,hsid)=slot,self._cache_slot_and_owner(slot)
         # The HTTP server is threaded. A distinct stable lock prevents two
         # processes or threads from both minting an upstream identity for the
         # same empty slot while leaving ordinary cache/clear transactions free.
@@ -836,7 +836,7 @@ class IdentitySidecar:
                     "status": "onboard_in_progress",
                     "error": "another sidecar request is onboarding this slot",
                 }
-            session = self.read_session(raw_slot)
+            session=self.read_session(raw_slot)
             if session.get("prior_process") is True:
                 # The binding belongs to an earlier process (a resume marked
                 # it inherited). It is no proof for this process's calls.
@@ -900,7 +900,7 @@ class IdentitySidecar:
                     return None
                 session.setdefault("schema_version", 2)
                 session["slot"] = slot
-                session.setdefault('host_session_id',hsid)
+                session.setdefault(K_HSID,hsid)
                 session["updated_at"] = _now_iso()
                 return session
 
@@ -938,103 +938,98 @@ class IdentitySidecar:
         """
         if not isinstance(parsed, dict):
             return "no_identity"
-        slot, hsid = self._cache_slot_and_owner(slot)
-        if 'Err' in parsed or parsed.get('isError')is True or parsed.get('is_error')is True or parsed.get('success')is False or(parsed.get('error')not in(None,False,'')): return 'refused_failed_response'
+        slot,hsid=self._cache_slot_and_owner(slot)
+        if 'Err' in parsed or parsed.get('isError')is True or parsed.get('is_error')is True or parsed.get('success')is False or(parsed.get('error')not in(None,False,'')):return K_RFAIL
         if 'result' in parsed:
             res_d=parsed.get('result')
-            if not isinstance(res_d,dict): return 'refused_malformed_identity'
-        elif 'Ok' in parsed and isinstance(parsed.get('Ok'),dict): res_d=parsed['Ok']
-        else: res_d=parsed
-        if 'Err' in res_d or res_d.get('isError')is True or res_d.get('is_error')is True or res_d.get('success')is False or(res_d.get('error')not in(None,False,'')): return 'refused_failed_response'
-        has_sc='structuredContent' in res_d and res_d.get('structuredContent')is not None;has_cnt='content' in res_d and res_d.get('content')is not None;has_direct=any((k in res_d for k in('uuid','agent_uuid','client_session_id','bound_identity','raw_governance')))
+            if not isinstance(res_d,dict):return K_RMALF
+        elif 'Ok' in parsed and isinstance(parsed.get('Ok'),dict):res_d=parsed['Ok']
+        else:res_d=parsed
+        if 'Err' in res_d or res_d.get('isError')is True or res_d.get('is_error')is True or res_d.get('success')is False or(res_d.get('error')not in(None,False,'')):return K_RFAIL
+        has_sc=K_SCT in res_d and res_d.get(K_SCT)is not None;has_cnt='content' in res_d and res_d.get('content')is not None;has_direct=any((k in res_d for k in('uuid',K_AUUID,K_CSID,K_BID,K_RGOV)))
         if has_sc or has_cnt:
             cands=[]
             if has_sc:
-                if not isinstance(res_d['structuredContent'],dict): return 'refused_malformed_identity'
-                cands.append(res_d['structuredContent'])
+                if not isinstance(res_d[K_SCT],dict):return K_RMALF
+                cands.append(res_d[K_SCT])
             if has_cnt:
                 cnt_v=res_d['content']
                 if not isinstance(cnt_v,list):
-                    if not(has_direct and isinstance(cnt_v,str)): return 'refused_malformed_identity'
+                    if not(has_direct and isinstance(cnt_v,str)):return K_RMALF
                 else:
                     for it_c in cnt_v:
-                        if not isinstance(it_c,dict): return 'refused_malformed_identity'
-                        if it_c.get('isError')is True or it_c.get('is_error')is True: return 'refused_failed_response'
+                        if not isinstance(it_c,dict):return K_RMALF
+                        if it_c.get('isError')is True or it_c.get('is_error')is True:return K_RFAIL
                         tx_c=it_c.get('text')
                         if isinstance(tx_c,str)and tx_c.strip():
                             st_c=tx_c.strip()
                             if not(st_c.startswith('{')and st_c.endswith('}')):
-                                if '{' in st_c or(not cands and not has_direct): return 'refused_malformed_identity' if('{' in st_c or cands)else 'refused_failed_response'
+                                if '{' in st_c or(not cands and not has_direct):return K_RMALF if('{' in st_c or cands)else K_RFAIL
                                 continue
                             try:
                                 dc_c=json.loads(st_c)
                             except(json.JSONDecodeError,TypeError):
-                                return 'refused_malformed_identity'
-                            if not isinstance(dc_c,dict): return 'refused_malformed_identity'
+                                return K_RMALF
+                            if not isinstance(dc_c,dict):return K_RMALF
                             cands.append(dc_c)
             if not cands:
-                if has_direct: cands=[{k:v for k,v in res_d.items()if k not in('content','structuredContent')}]
-                else: return 'no_identity'
-        else: cands=[res_d]
+                if has_direct:cands=[{k:v for k,v in res_d.items()if k not in('content',K_SCT)}]
+                else:return 'no_identity'
+        else:cands=[res_d]
         flat_c=[];top_c=[];layers_c=[];cand_full_c=[];cand_groups=[];env_top_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
         for ed in env_c:
             if ed not in cands:
-                erg=ed.get('raw_governance')
-                if erg is not None and(not isinstance(erg,dict)): return 'refused_malformed_identity'
-                ecn=erg if isinstance(erg,dict)else{};eb1,eb2=(ed.get('bound_identity'),ecn.get('bound_identity'))
+                erg=ed.get(K_RGOV)
+                if erg is not None and(not isinstance(erg,dict)):return K_RMALF
+                ecn=erg if isinstance(erg,dict)else{};eb1,eb2=(ed.get(K_BID),ecn.get(K_BID))
                 if(eb1 is not None and(not isinstance(eb1,dict)))or(eb2 is not None and(not isinstance(eb2,dict))):
-                    return 'refused_malformed_identity'
+                    return K_RMALF
                 flat_c.extend((ed,ecn));env_top_c.extend((ed,ecn));layers_c.extend((ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{}))
         for cd in cands:
-            rg_c=cd.get('raw_governance')
-            if rg_c is not None and(not isinstance(rg_c,dict)): return 'refused_malformed_identity'
-            cn_c=rg_c if isinstance(rg_c,dict)else{};b1,b2=(cd.get('bound_identity'),cn_c.get('bound_identity'))
+            rg_c=cd.get(K_RGOV)
+            if rg_c is not None and(not isinstance(rg_c,dict)):return K_RMALF
+            cn_c=rg_c if isinstance(rg_c,dict)else{};b1,b2=(cd.get(K_BID),cn_c.get(K_BID))
             if(b1 is not None and(not isinstance(b1,dict)))or(b2 is not None and(not isinstance(b2,dict))):
-                return 'refused_malformed_identity'
+                return K_RMALF
             b1d,b2d=(b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{});flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));cand_full_c.extend((cd,cn_c,b1d,b2d));layers_c.extend((cd,cn_c,b1d,b2d));cand_groups.append(((cd,cn_c),(cd,cn_c,b1d,b2d)))
         for resp_d in flat_c:
             surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
-            if 'Err' in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get('identity_status')or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
-                return 'refused_failed_response'
+            if 'Err' in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get(K_IDSTAT)or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
+                return K_RFAIL
         for src_d in layers_c:
-            for id_k in('uuid','agent_uuid','client_session_id'):
-                if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)): return 'refused_malformed_identity'
-        all_u=[v.strip()for d_l in layers_c for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
-        if len(set(all_u))>1: return 'refused_malformed_identity'
-        all_c=[v.strip()for d_l in layers_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
-        if len(set(all_c))>1: return 'refused_malformed_identity'
-        assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)];weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get('identity_status')or '').strip().lower()=='created' for d in flat_c))
-        any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c));explicit_res=any((d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c));resumed_false=any((d.get('resumed')is False for d in flat_c))
-        if(any_new and any_res)or(explicit_res and resumed_false): return 'refused_malformed_identity'
-        creates_new=bool(any_new and(not any_res));any_bound_true=any((d.get('bound')is True for d in flat_c));is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'));eff_layers=cand_full_c if is_bound_ok else top_c;rep_u_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
-        rep_c_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
-        if len(rep_u_sets)>1 or len(rep_c_sets)>1: return 'refused_malformed_identity'
+            for id_k in('uuid',K_AUUID,K_CSID):
+                if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):return K_RMALF
+        all_u=[v.strip()for d_l in layers_c for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()]
+        if len(set(all_u))>1:return K_RMALF
+        all_c=[v.strip()for d_l in layers_c for v in(d_l.get(K_CSID),)if isinstance(v,str)and v.strip()]
+        if len(set(all_c))>1:return K_RMALF
+        assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)];weak_assur=any((d_a.get(K_CPRV)is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get(K_IDSTAT)or '').strip().lower()=='created' for d in flat_c));any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get(K_IDSTAT)or '').strip().lower()=='resumed' for d in flat_c));explicit_res=any((d.get('resumed')is True or str(d.get(K_IDSTAT)or '').strip().lower()=='resumed' for d in flat_c));resumed_false=any((d.get('resumed')is False for d in flat_c))
+        if(any_new and any_res)or(explicit_res and resumed_false):return K_RMALF
+        creates_new=bool(any_new and(not any_res));any_bound_true=any((d.get('bound')is True for d in flat_c));is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'));eff_layers=cand_full_c if is_bound_ok else top_c;rep_u_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups};rep_c_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get(K_CSID),)if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
+        if len(rep_u_sets)>1 or len(rep_c_sets)>1:return K_RMALF
         parsed={}
         for cd in reversed(cands):
             parsed.update(cd)
-        canonical=parsed.get('raw_governance')if isinstance(parsed.get('raw_governance'),dict)else{};u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()];c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()];uuid=u_cands[0]if u_cands else '';sid=c_cands[0]if c_cands else ''
-        env_u=[v.strip()for d_l in env_top_c for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()];env_cs=[v.strip()for d_l in env_top_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
-        if(env_u and not uuid)or(env_cs and not sid): return 'refused_malformed_identity'
+        canonical=parsed.get(K_RGOV)if isinstance(parsed.get(K_RGOV),dict)else{};u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()];c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get(K_CSID),)if isinstance(v,str)and v.strip()];uuid=u_cands[0]if u_cands else '';sid=c_cands[0]if c_cands else '';env_u=[v.strip()for d_l in env_top_c for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()];env_cs=[v.strip()for d_l in env_top_c for v in(d_l.get(K_CSID),)if isinstance(v,str)and v.strip()]
+        if(env_u and not uuid)or(env_cs and not sid):return K_RMALF
         if not uuid and not sid:
             return 'refused_weak_assurance' if(weak_assur and(all_u or all_c))else 'no_identity'
         if not uuid:
             return "refused_no_uuid"
-        raw_req_csid=(arguments or{}).get('client_session_id')if isinstance(arguments,dict)else None
-        if raw_req_csid not in('',None)and(not isinstance(raw_req_csid,str)): return 'refused_malformed_identity'
+        raw_req_csid=(arguments or{}).get(K_CSID)if isinstance(arguments,dict)else None
+        if raw_req_csid not in('',None)and(not isinstance(raw_req_csid,str)):return K_RMALF
         req_csid=str(raw_req_csid or '').strip()
         if tool_name=='identity' and isinstance(arguments,dict):
             def _id_truthy(v_fl:Any)->bool:
                 return v_fl if isinstance(v_fl,bool)else(v_fl!=0 if isinstance(v_fl,(int,float))else(v_fl.strip().lower()in{'1','true','yes','on'}if isinstance(v_fl,str)else False))
-            id_fn=_id_truthy(arguments.get('force_new'));id_res=_id_truthy(arguments.get('resume'))or bool(str(arguments.get('continuity_token')or '').strip())or bool(req_csid)
-            id_nm=bool(str(arguments.get('name')or '').strip());id_uu=bool(str(arguments.get('agent_uuid')or '').strip())or bool(str(arguments.get('uuid')or '').strip())
+            id_fn=_id_truthy(arguments.get('force_new'));id_res=_id_truthy(arguments.get('resume'))or bool(str(arguments.get(K_CTOK)or '').strip())or bool(req_csid);id_nm=bool(str(arguments.get('name')or '').strip());id_uu=bool(str(arguments.get(K_AUUID)or '').strip())or bool(str(arguments.get('uuid')or '').strip())
             if not id_fn and(not id_res):
                 if id_nm and(not id_uu):
-                    if not creates_new: return 'refused_readonly_lookup'
+                    if not creates_new:return 'refused_readonly_lookup'
                 elif id_uu:
-                    pa_ro=assur_list[0]if assur_list else{};rs_ro=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or pa_ro.get('session_source')or '').strip().lower()
-                    sp_ro=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or rs_ro in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
-                    if resumed_false or not(creates_new or explicit_res or sp_ro): return 'refused_readonly_lookup'
-        if resumed_false and(not creates_new): return 'refused_failed_response'
+                    pa_ro=assur_list[0]if assur_list else{};rs_ro=str(parsed.get(K_SRSRC)or canonical.get(K_SRSRC)or pa_ro.get('session_source')or '').strip().lower();sp_ro=bool(not weak_assur and(any((d_a.get(K_CPRV)is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or rs_ro in{K_CTOK,'explicit_client_session_id','explicit_client_session_id_scoped'}))
+                    if resumed_false or not(creates_new or explicit_res or sp_ro):return 'refused_readonly_lookup'
+        if resumed_false and(not creates_new):return K_RFAIL
         spawn_reason = str((arguments or {}).get("spawn_reason") or "").strip().lower()
         if spawn_reason == "subagent":
             return "refused_subagent"
@@ -1047,21 +1042,20 @@ class IdentitySidecar:
                 decision = "refused_owner_mismatch"
                 return None
             if req_csid and sid and(sid!=req_csid):
-                if tool_name=='bind_session' or(not tool_name and(parsed.get('bound')is True or canonical.get('bound')is True)and(not creates_new)): decision='refused_failed_response';return None
+                if tool_name=='bind_session' or(not tool_name and(parsed.get('bound')is True or canonical.get('bound')is True)and(not creates_new)):decision=K_RFAIL;return None
                 if not creates_new:
-                    prim_a=assur_list[0]if assur_list else{};res_src=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or prim_a.get('session_source')or '').strip().lower();srv_proven=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
-                    u_low,c_low=(uuid.lower(),sid.lower());p12=f'agent-{u_low[:12]}' if len(u_low)>=12 else ''
-                    if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))): decision='refused_failed_response';return None
-            prev_csid=str(existing.get('client_session_id')or '').strip()
+                    prim_a=assur_list[0]if assur_list else{};res_src=str(parsed.get(K_SRSRC)or canonical.get(K_SRSRC)or prim_a.get('session_source')or '').strip().lower();srv_proven=bool(not weak_assur and(any((d_a.get(K_CPRV)is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{K_CTOK,'explicit_client_session_id','explicit_client_session_id_scoped'}));u_low,c_low=(uuid.lower(),sid.lower());p12=f'agent-{u_low[:12]}' if len(u_low)>=12 else ''
+                    if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))):decision=K_RFAIL;return None
+            prev_csid=str(existing.get(K_CSID)or '').strip()
             if weak_assur and(not creates_new):
-                if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True): decision='refused_weak_assurance';return None
+                if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):decision='refused_weak_assurance';return None
             eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else '')
             if not eff_sid and not prev_csid:
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"
                 return None
-            if req_csid and(not eff_sid)and(prev_csid!=req_csid): decision='refused_failed_response';return None
+            if req_csid and(not eff_sid)and(prev_csid!=req_csid):decision=K_RFAIL;return None
             decision = "updated"
             new_csid=eff_sid or prev_csid;now_ts=_now_iso()
             payload: dict[str, Any] = {
@@ -1074,7 +1068,7 @@ class IdentitySidecar:
                 or canonical.get("agent_id")
                 or canonical.get("resolved_agent_id")
                 or existing.get("agent_id", ""),
-                "client_session_id": new_csid,
+                K_CSID: new_csid,
                 "session_resolution_source": parsed.get("session_resolution_source")
                 or canonical.get("session_resolution_source")
                 or existing.get("session_resolution_source", ""),
@@ -1086,15 +1080,15 @@ class IdentitySidecar:
             }
             # Same identity, so who minted it, which host session owns it, and
             # its bind timestamps stay (rotating client_session_id stamps bound_at).
-            for key in ("onboard_origin", "onboard_origin_basis", "prior_process", "host_session_id"):
+            for key in("onboard_origin","onboard_origin_basis","prior_process",K_HSID):
                 if key in existing:
                     payload[key] = existing[key]
-            payload.setdefault('host_session_id',hsid)
-            if new_csid and prev_csid and(new_csid!=prev_csid): payload['bound_at']=now_ts;payload['cache_bound_at']=now_ts
+            payload.setdefault(K_HSID,hsid)
+            if new_csid and prev_csid and(new_csid!=prev_csid):payload['bound_at']=now_ts;payload['cache_bound_at']=now_ts
             else:
                 for key in('bound_at','cache_bound_at'):
-                    if key in existing: payload[key]=existing[key]
-                if new_csid and(not prev_csid)and('bound_at' not in payload): payload['bound_at']=now_ts;payload.setdefault('cache_bound_at',now_ts)
+                    if key in existing:payload[key]=existing[key]
+                if new_csid and(not prev_csid)and('bound_at' not in payload):payload['bound_at']=now_ts;payload.setdefault('cache_bound_at',now_ts)
             return payload
 
         _authoritative, committed = _update_cache_transaction(
@@ -1144,10 +1138,10 @@ class IdentitySidecar:
                 "subagent identity, so the new session would be unusable. Run the "
                 "subagent through its own sidecar slot."
             )
-        c_slot, _ = self._cache_slot_and_owner(slot)
+        c_slot,_=self._cache_slot_and_owner(slot)
         binding = self.read_session(slot)
         if not binding:
-            protected_path = _cache_path(Path.home(), c_slot)
+            protected_path=_cache_path(Path.home(),c_slot)
             if protected_path.exists() or protected_path.is_symlink():
                 raise ForeignSlotProofError(
                     "sidecar slot's protected HOME session binding is invalid; "
@@ -1237,10 +1231,10 @@ class IdentitySidecar:
         authority boundary: any holder of the sidecar capability may send
         the flag.
         """
-        c_slot, _ = self._cache_slot_and_owner(slot)
+        c_slot,_=self._cache_slot_and_owner(slot)
         binding = self.read_session(slot)
         if not binding:
-            protected_path = _cache_path(Path.home(), c_slot)
+            protected_path=_cache_path(Path.home(),c_slot)
             try:
                 present = protected_path.exists() or protected_path.is_symlink()
             except OSError:
@@ -1302,7 +1296,7 @@ class IdentitySidecar:
                 return key, arguments, lifecycle
             ensured = self.ensure_session(slot)
             lifecycle["ensure_session"] = {k: v for k, v in ensured.items() if k != "session"}
-            if ensured.get("status") == "invalid_protected_binding":
+            if ensured.get("status")=="invalid_protected_binding":
                 raise ForeignSlotProofError(
                     "sidecar slot's protected HOME session binding is invalid; "
                     "clear it explicitly (session_cache.py clear) or send "
@@ -1365,7 +1359,7 @@ class IdentitySidecar:
                 tool_name=name,
             )
         if name in CHECKIN_TOOL_NAMES:
-            unwrapped = unwrap_tool_response(raw)
+            unwrapped=unwrap_tool_response(raw)
             if unwrapped and unwrapped.get("success") is not False and (
                 unwrapped.get("success") is True
                 or any(k in unwrapped for k in ("verdict", "metrics", "coherence", "guidance"))
@@ -1394,7 +1388,7 @@ class IdentitySidecar:
             return 409, {"success": False, "error": str(exc)}
         identity_generation = None
         if name in IDENTITY_TOOL_NAMES:
-            _session, identity_generation = _read_cache_snapshot(self.workspace, self._cache_slot_and_owner(slot)[0])
+            _session,identity_generation=_read_cache_snapshot(self.workspace,self._cache_slot_and_owner(slot)[0])
 
         upstream_payload = {"name": name, "arguments": arguments}
         raw, latency_ms, error = _post_json(
@@ -1882,8 +1876,8 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
                             self, 409, {"success": False, "slot": slot, "error": refusal}
                         )
                         return
-                else: sidecar.read_session(slot)
-                c_slot, _ = sidecar._cache_slot_and_owner(slot)
+                else:sidecar.read_session(slot)
+                c_slot,_=sidecar._cache_slot_and_owner(slot)
                 result = run_onboard(
                     server_url=sidecar.server_url,
                     agent_name=str(body.get("agent_name") or sidecar.agent_name),

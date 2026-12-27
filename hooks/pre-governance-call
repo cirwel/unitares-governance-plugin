@@ -538,40 +538,45 @@ def _will_auto_inject():
             return False
     return True
 
-_auto_inj = _will_auto_inject()
-if _auto_inj and _gci_ho is not None and isinstance(raw_dict, dict):
-    if existing_usable:
-        if isinstance(_inj_out, dict) and isinstance((_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict):
-            _inj_out["hookSpecificOutput"]["updatedInput"]["client_session_id"] = cached_csid
-        elif _inj_out is None:
-            _inj_out = _gci_ho({**raw_dict, "client_session_id": cached_csid}, host)
-        if _gci_ins is not None and (_i_msg2 := _gci_ins(host, payload, _inj_out)): _emit_deny(_i_msg2)
-    elif isinstance(_inj_out, dict) and isinstance((_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict):
-        _u_d = dict(_inj_out["hookSpecificOutput"]["updatedInput"])
-        if "client_session_id" in _u_d and not _non_empty(raw_dict, "client_session_id")[0]:
-            if "client_session_id" in raw_dict: _u_d["client_session_id"] = raw_dict["client_session_id"]
-            else: _u_d.pop("client_session_id", None)
-            _inj_out = _gci_ho(_u_d, host) if _u_d != raw_dict else None
-
-used_cached_csid = False
-matched_cached_token=False
-matched_cached_uuid=False
-if existing_usable and isinstance(effective_args, dict):
-    outer_ok = True
-    if suffix == "use_tool":
-        outer_ok, _ = _args_match_slot(flat_input)
-    eff_ok, eff_has_csid = _args_match_slot(effective_args)
-    if outer_ok and eff_ok:
-        used_cached_csid = eff_has_csid or _auto_inj
-        ht_ck,tv_ck=_non_empty(effective_args,'continuity_token')
-        matched_cached_token=bool(not is_subagent and cached_token and ht_ck and isinstance(tv_ck,str)and(tv_ck.strip()==cached_token))
-        hu_ck,uv_ck=_non_empty(effective_args,'agent_uuid')
-        ha_ck,av_ck=_non_empty(effective_args,'agent_id')
-        matched_cached_uuid=bool(not is_subagent and cached_uuid and(hu_ck and isinstance(uv_ck,str)and(uv_ck.strip()==cached_uuid)or(ha_ck and isinstance(av_ck,str)and(av_ck.strip()in{v for v in(cached_uuid,cached_aid)if v}))))
-
-if kind=='checkin' and existing_usable:
-  if not(used_cached_csid or matched_cached_token or matched_cached_uuid):
-    kind=''
+_auto_inj=_will_auto_inject();_active_for_inject=existing_usable and not slot_idle
+def _apply_injected_csid(target_csid):
+ global _inj_out
+ if _gci_ho is None or not isinstance(raw_dict,dict):return
+ if target_csid:
+  if isinstance(_inj_out,dict)and isinstance((_inj_out.get('hookSpecificOutput')or{}).get('updatedInput'),dict):_inj_out['hookSpecificOutput']['updatedInput']['client_session_id']=target_csid
+  elif _inj_out is None:_inj_out=_gci_ho({**raw_dict,'client_session_id':target_csid},host)
+  if _gci_ins is not None and(_i_msg2:=_gci_ins(host,payload,_inj_out)):_emit_deny(_i_msg2)
+ elif isinstance(_inj_out,dict)and isinstance((_inj_out.get('hookSpecificOutput')or{}).get('updatedInput'),dict):
+  _u_d=dict(_inj_out['hookSpecificOutput']['updatedInput'])
+  if 'client_session_id' in _u_d and not _non_empty(raw_dict,'client_session_id')[0]:
+   if 'client_session_id' in raw_dict:_u_d['client_session_id']=raw_dict['client_session_id']
+   else:_u_d.pop('client_session_id',None)
+   _inj_out=_gci_ho(_u_d,host)if _u_d!=raw_dict else None
+if _auto_inj:_apply_injected_csid(cached_csid if _active_for_inject else '')
+used_cached_csid=False;matched_cached_token=False;matched_cached_uuid=False
+if existing_usable and isinstance(effective_args,dict):
+ outer_ok=_args_match_slot(flat_input)[0]if suffix=='use_tool' else True;eff_ok,eff_has_csid=_args_match_slot(effective_args)
+ if outer_ok and eff_ok:
+  used_cached_csid=eff_has_csid or(_auto_inj and _active_for_inject);ht_ck,tv_ck=_non_empty(effective_args,'continuity_token');matched_cached_token=bool(not is_subagent and cached_token and ht_ck and isinstance(tv_ck,str)and tv_ck.strip()==cached_token);hu_ck,uv_ck=_non_empty(effective_args,'agent_uuid');ha_ck,av_ck=_non_empty(effective_args,'agent_id');matched_cached_uuid=bool(not is_subagent and cached_uuid and(hu_ck and isinstance(uv_ck,str)and uv_ck.strip()==cached_uuid or(ha_ck and isinstance(av_ck,str)and av_ck.strip()in{v for v in(cached_uuid,cached_aid)if v})))
+if kind=='checkin' and existing_usable and not(used_cached_csid or matched_cached_token or matched_cached_uuid):kind=''
+if kind=='checkin' and tool_use_id and slot:
+ try:
+  import argparse as _ap;from datetime import datetime as _dt,timezone as _tz;from pathlib import Path as _Path;from _session_cache_io import reserve_session_cache_snapshot;from _session_lookup import _has_host_session_id_mismatch,_legacy_owner_ambiguous,_raw_vendor_session_id,_slot_filename;from session_cache import _cache_path,_prune_session_snapshots,_session_snapshot_path,_slot_suffix,_workspace_path,_write_json,cmd_snapshot_milestone
+  _safe_ck=_slot_suffix(slot);_ws_ck=_workspace_path(os.getcwd());_lk_cur,_lk_gen,_lk_agen,_lk_cg,_lk_mcg=reserve_session_cache_snapshot(_cache_path('session',_ws_ck,_safe_ck),home_path=_cache_path('session',_Path.home(),_safe_ck),include_clear_counters=True);_lk_u=str(_lk_cur.get('uuid')or '').strip();_lk_c=str(_lk_cur.get('client_session_id')or '').strip();_lk_s=str(_lk_cur.get('slot')or '').strip();_lk_h=str(_lk_cur.get('host_session_id')or '').strip();_lk_s_ok=_lk_s==slot or(bool(_lk_s)and _slot_filename(_lk_s)==_slot_filename(slot)and bool(_lk_h)and _lk_h==_raw_vendor_session_id(raw_stdin))
+  _lk_ok=bool(_lk_cur.get('schema_version')==2 and _lk_cur.get('prior_process')is not True and _lk_u and _lk_c and _lk_s_ok and not _has_host_session_id_mismatch(_lk_cur,raw_stdin)and not _legacy_owner_ambiguous(_lk_cur,raw_stdin));_lk_idle=slot_idle if(_lk_u==cached_uuid and _lk_c==cached_csid)else False
+  if _lk_ok and not(_lk_u==cached_uuid and _lk_c==cached_csid)and proof_path is not None:
+   try:
+    from binding_activity import is_idle as _ck_is_idle;_lk_idle=bool(_ck_is_idle(proof_path,slot,_lk_u,_lk_c))
+   except Exception:_lk_idle=False
+  _lk_emp=not _lk_u and not _lk_c and _lk_cur.get('prior_process')is not True
+  if _auto_inj:
+   if _lk_ok and not _lk_idle:existing=_lk_cur;cached_uuid=_lk_u;cached_csid=_lk_c;existing_usable=True;used_cached_csid=True;_apply_injected_csid(_lk_c)
+   else:
+    _apply_injected_csid('');existing_usable=False;used_cached_csid=False
+    if not _lk_emp:kind=''
+  elif not _lk_emp and not(_lk_ok and _lk_u==cached_uuid and _lk_c==cached_csid):used_cached_csid=False;kind=''
+  if kind=='checkin':_prune_session_snapshots(_ws_ck);_write_json(_session_snapshot_path(_ws_ck,tool_use_id),{'schema_version':1,'event_id':tool_use_id,'slot':_safe_ck,'read_only':False,'generation':_lk_gen,'authority_generation':_lk_agen,'clear_generation':_lk_cg,'mirror_clear_generation':_lk_mcg,'owner_uuid':_lk_u,'created_at':_dt.now(_tz.utc).isoformat()});cmd_snapshot_milestone(_ap.Namespace(workspace=os.getcwd(),event_id=tool_use_id,slot=slot,echo=False));kind='checkin_reserved'
+ except Exception:pass
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
