@@ -440,6 +440,11 @@ if (
                 'spawn_reason="new_session"), or declare lineage with '
                 f'start_session(force_new=true, parent_agent_id="{cached_uuid}", spawn_reason="explicit").'
             )
+elif effective_suffix=="identity"and isinstance(effective_args,dict)and not is_subagent:
+ try:
+  from governance_call_inject import _agy_rejected_slot_identity_mint_reason as _rj_id_fn
+  if(_rj_m:=_rj_id_fn(effective_args,raw_stdin)):_emit_deny(_rj_m)
+ except Exception:pass
 
 def _args_match_slot(mapping):
     if not isinstance(mapping, dict):

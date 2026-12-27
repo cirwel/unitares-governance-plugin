@@ -201,10 +201,10 @@ def _has_host_session_id_mismatch(data,stdin_payload):
  return cached_hsid!=raw_in_sid
 def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
  if not raw_cid or not data_slot or(not uuid_str):return False
- safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in raw_cid))[:48];slot_safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in data_slot))[:48];digest=hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:12];unitares_dir=Path.home()/'.unitares';notice_path=unitares_dir/f'.agy-pending-notice-{safe_prefix}-{digest}.json';uid=os.getuid()
+ safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in raw_cid))[:48];slot_safe_prefix=''.join((ch if 'a'<=ch<='z' or 'A'<=ch<='Z' or '0'<=ch<='9' or(ch in('-','_'))else '_' for ch in data_slot))[:48];digest=hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:12];unitares_dir=Path.home()/'.unitares';notice_path=unitares_dir/f'.agy-pending-notice-{safe_prefix}-{digest}.json';getuid=getattr(os,'getuid',None);uid=getuid()if callable(getuid)else None
  try:
   st=os.lstat(notice_path)
-  if not stat.S_ISREG(st.st_mode)or st.st_mode&63 or st.st_uid!=uid:return False
+  if not stat.S_ISREG(st.st_mode)or(os.name!='nt'and st.st_mode&63)or(uid is not None and st.st_uid!=uid):return False
   if st.st_size<=0 or st.st_size>16384:return False
   rec=json.loads(notice_path.read_text(encoding='utf-8'))
  except Exception:return False
@@ -223,7 +223,7 @@ def _has_matching_agy_pending_notice(raw_cid,data_slot,uuid_str):
     same_slot_prefix=name.startswith(sibling_prefix)
     try:
      ost=os.lstat(dent.path)
-     if not stat.S_ISREG(ost.st_mode)or ost.st_mode&63 or ost.st_uid!=uid or(ost.st_size<=0)or(ost.st_size>16384):
+     if not stat.S_ISREG(ost.st_mode)or(os.name!='nt'and ost.st_mode&63)or(uid is not None and ost.st_uid!=uid)or(ost.st_size<=0)or(ost.st_size>16384):
       if same_slot_prefix:return False
       continue
      other=json.loads(Path(dent.path).read_text(encoding='utf-8'))

@@ -469,6 +469,7 @@ if _existing.get('prior_process')is not True and bool(_cached_uuid)and bool(_cac
   if _idle_proof_p is not None:_slot_idle_post=bool(_post_is_idle(_idle_proof_p,_idle_slot,_cached_uuid,_cached_csid))
  except Exception:_slot_idle_post=False
 _prior_reason = str(_existing.get("prior_process_reason") or "").strip()
+_has_server_rejected_reason=(_existing.get("prior_process")is True and _prior_reason=="server_rejected")
 _current_host_proc = _host_anchor_fn() if _prior_reason == "server_rejected" else ""
 _slot_is_server_rejected = (
     _existing.get("prior_process") is True
@@ -532,7 +533,7 @@ if suffix in ("identity", "bind_session"):
         and not _host_subagent_event
         and suffix=="identity"
         and(_identity_status=="created"or _positive_mint)
-        and(_existing.get("prior_process")is True or _slot_idle_post)
+        and((_slot_is_server_rejected and not str((_effective_input or{}).get("parent_agent_id")or"").strip())if _has_server_rejected_reason else(_existing.get("prior_process")is True or _slot_idle_post))
     )
     if (
         _cached_uuid
@@ -553,6 +554,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     )
     _idle_unmarked_replacement=(
         not _pre_readonly_subagent
+        and not _has_server_rejected_reason
         and _slot_idle_post
         and _positive_mint
         and _spawn_reason!="subagent"

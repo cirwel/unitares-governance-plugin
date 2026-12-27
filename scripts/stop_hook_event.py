@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:import fcntl
+except ImportError:
+ class fcntl:LOCK_EX=LOCK_NB=LOCK_UN=0;flock=staticmethod(lambda*_a:None)
 import hashlib
 import json
 K_IDESTA='_identity_status';K_STASUM='state_summary';K_LINSTA='lineage_state';K_HASSUR='_has_surrounding_prose';K_LINREJ='lineage_rejected';K_OUTRES='_outer_resumed_false';K_USEFAL='_used_fallback_csid';K_LINDIS='lineage_disposition';K_AUUID='agent_uuid';K_BID='bound_identity';K_CPRV='caller_proven';K_CSID='client_session_id';K_CTOK='continuity_token';K_EXUNP='_explicitly_unproven';K_HSID='host_session_id';K_IDASSR='identity_assurance';K_IDCTX='identity_context';K_IDSTAT='identity_status';K_LEGRES='legacy_identity_resume';K_LREJ='_lineage_rejected';K_NBIND='_non_binding';K_PAID='parent_agent_id';K_PMINT='_positive_mint';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_REQCS='requested_csid';K_RGOV='raw_governance';K_ROLOOK='readonly_lookup';K_SCT='structuredContent';K_SCTX='surface_context';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SRSRC='session_resolution_source';K_SRVPRV='_server_proven_identity';K_SUBEV='_superseded_by_in_turn_eviction';K_UULOOK='uuid_only_lookup';K_BSESS='bind_session';K_CRDWTH='credentials_withheld';K_ONBORB='onboard_origin_basis';K_ONBORG='onboard_origin';K_OUTERF='_outer_envelope_failed';K_RBREFR='rebind_refused';K_REJBND='rejected_binding';K_REJHPR='rejected_host_proc';K_RSMFLD='resume_failed';K_SLBNDT='_slot_bound_transcript';K_STSESS='start_session';K_UNBRSN='unbound_reason';import math;K_ARCH='archived';K_BDOK='_bound_ok';K_CREA='created';K_ID='identity';K_INEW='_is_new';K_NEW='is_new';K_RJAT='rejected_at';K_RSMD='resumed';K_URSM='_resumed'
@@ -32,6 +34,7 @@ except ModuleNotFoundError:  # Imported as ``scripts.stop_hook_event`` in tests.
 
 
 SUPPORTED_HOSTS = ("claude", "codex", "agy")
+def _cur_uid_she():fn=getattr(os,'geteuid',None)or getattr(os,'getuid',None);return fn()if callable(fn)else None
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+@-]*$")
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -529,7 +532,7 @@ def _open_regular_transcript_fd(
     path: str, *, check_write_bits: bool = False
 ) -> int | None:
     """Open ``path`` non-blocking without following a terminal symlink, verifying regular file and owner."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    flags=os.O_RDONLY|getattr(os,"O_NONBLOCK",0)|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)
     try:
         fd = os.open(path, flags)
     except (OSError, ValueError):
@@ -1906,7 +1909,7 @@ def _file_has_live_agy_receipt(path,*,now,pinned_only=False):
 def _close_agy_pretool_lock_fd(lock_fd):
  if lock_fd is None or lock_fd<0:return
  try:
-  fcntl.flock(lock_fd,fcntl.LOCK_UN)
+  if fcntl is not None:fcntl.flock(lock_fd,fcntl.LOCK_UN)
  except OSError:pass
  try:
   os.close(lock_fd)
@@ -1915,15 +1918,15 @@ def _unlink_stale_agy_pretool_inject_locked(path,*,now,timeout_s=0.0):
  lock_fd=_open_agy_pretool_lock_fd(path,timeout_s=timeout_s)
  if lock_fd is None:return
  try:
-  st2=os.lstat(path)
-  if not stat.S_ISREG(st2.st_mode)or st2.st_uid!=os.getuid():return
+  st2=os.lstat(path);uid2=_cur_uid_she()
+  if not stat.S_ISREG(st2.st_mode)or(uid2 is not None and st2.st_uid!=uid2):return
   age2=now-float(st2.st_mtime)
   if age2<=_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:return
   if not _file_has_live_agy_receipt(path,now=now):os.unlink(path)
  except OSError:pass
  finally:_close_agy_pretool_lock_fd(lock_fd)
 def _sweep_stale_agy_pretool_inject_files(inject_dir,*,now):
- uid=os.getuid()
+ uid=_cur_uid_she()
  def _scan_dir(root,match_cap,classify):
   if not _dir_is_safe_owned(root):return
   matched=0;total=0
@@ -1938,7 +1941,7 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir,*,now):
      try:
       if dent.is_symlink()or not dent.is_file(follow_symlinks=False):continue
       st=dent.stat(follow_symlinks=False)
-      if st.st_uid!=uid:continue
+      if uid is not None and st.st_uid!=uid:continue
       age_s=now-float(st.st_mtime)
       if action=='unlink_tmp'and age_s>3600.0:os.unlink(dent.path)
       elif action=='unlink_legacy'and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:os.unlink(dent.path)
@@ -1994,7 +1997,8 @@ def _atomic_write_agy_pretool_payload(path,encoded):
  tmp_fd,tmp_name=tempfile.mkstemp(dir=str(path.parent),prefix='.tmp-inj-',suffix='.tmp')
  try:
   try:
-   os.write(tmp_fd,encoded);os.fchmod(tmp_fd,384)
+   os.write(tmp_fd,encoded)
+   if hasattr(os,'fchmod'):os.fchmod(tmp_fd,384)
   finally:os.close(tmp_fd)
   os.replace(tmp_name,str(path))
  except BaseException:
@@ -2009,16 +2013,17 @@ def _open_agy_pretool_lock_fd(path,*,timeout_s=0.25):
   fd=os.open(str(lock_path),flags,384)
  except OSError:return None
  try:
-  st=os.fstat(fd)
-  if not stat.S_ISREG(st.st_mode)or st.st_uid!=os.getuid():os.close(fd);return None
-  if st.st_mode&63!=0:os.fchmod(fd,384)
-  deadline=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
-  while True:
-   try:
-    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
-   except BlockingIOError:
-    if time.monotonic()>=deadline:os.close(fd);return None
-    time.sleep(0.002)
+  st=os.fstat(fd);uid_l=_cur_uid_she()
+  if not stat.S_ISREG(st.st_mode)or(uid_l is not None and st.st_uid!=uid_l):os.close(fd);return None
+  if hasattr(os,'fchmod')and os.name!='nt'and st.st_mode&63!=0:os.fchmod(fd,384)
+  if fcntl is not None:
+   deadline=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
+   while True:
+    try:
+     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+    except BlockingIOError:
+     if time.monotonic()>=deadline:os.close(fd);return None
+     time.sleep(0.002)
   try:
    os.utime(fd,None)
   except OSError:pass
@@ -2590,7 +2595,7 @@ def resolve_agy_turn_candidates(
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
     for candidate, meta in candidates:
-        if meta.get(K_ROLOOK)=='1'and candidate.get(K_PMINT)is not True:continue
+        if meta.get(K_ROLOOK)=='1'and not(not candidate.get(K_NBIND)and(candidate.get(K_PMINT)is True or(meta.get(K_UULOOK)=='1'and(candidate.get(K_URSM)is True or candidate.get(K_SRVPRV)is True)))):continue
         raw_cseq=candidate.get("_turn_seq");cand_seq_int=raw_cseq if isinstance(raw_cseq,int)and(not isinstance(raw_cseq,bool))else None;raw_cbatch=candidate.get("_batch_id");cand_batch_int=raw_cbatch if isinstance(raw_cbatch,int)and(not isinstance(raw_cbatch,bool))else 0
         if cand_seq_int is not None:_advance_refusals_until(cand_seq_int)
         if candidate.get('_trusted_transcript',True)is not True or(not effective_refusals and candidate.get(K_SUBEV)):continue

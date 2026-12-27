@@ -118,7 +118,9 @@ agent-asserted proof — the agent never typed the token.
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:import fcntl
+except ImportError:
+ class fcntl:LOCK_EX=LOCK_NB=LOCK_UN=0;flock=staticmethod(lambda*_a:None)
 K_INTURS='_in_turn_subagent_proofs';K_CONVID='conversationId';K_CSID='client_session_id';K_PAID='parent_agent_id';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SUBEV='_superseded_by_in_turn_eviction';import hashlib;K_TNAM='tool_name'
 import json
 import os
@@ -478,11 +480,14 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
-UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','search_shared_memory'})
+UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','search_shared_memory','search_knowledge_graph','check_working_state','get_governance_metrics','get_dialectic_session','list_dialectic_sessions','list_agents','detect_stuck_agents','dashboard','get_workspace_health','get_telemetry_metrics','get_server_info'})
+_UNBOUND_READ_ACTIONS={'knowledge':{'search','get','list','details','stats','audit','notices'},'dialectic':{'get','list'},'agent':{'get','list','detect_stuck'},'observe':{'agent','compare','similar','anomalies','aggregate'},'calibration':{'check','get','status'}}
 def _is_unbound_safe_read(target,args):
  if target in UNBOUND_READ_SUFFIXES:return True
- if target=='knowledge'and isinstance(args,dict):fl=_flatten_proof_input(args);act=(fl if isinstance(fl,dict)else args).get('action');return isinstance(act,str)and act.strip().casefold()in{'search','get','list','details','stats','audit','notices'}
- return False
+ fl=_flatten_proof_input(args)if isinstance(args,dict)else None;m=fl if isinstance(fl,dict)else(args if isinstance(args,dict)else{});act=m.get('action');act_s=act.strip().casefold()if isinstance(act,str)else''
+ if target=='config':return(not act_s or act_s=='get')and not m.get('thresholds')and m.get('auto_persist')is None
+ if target=='observe'and not act_s:return True
+ return target in _UNBOUND_READ_ACTIONS and act_s in _UNBOUND_READ_ACTIONS[target]
 def _idle_proofless_deny_msg(target,uuid):return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
 def _idle_unmarked_slot_uuid(raw):
  try:
@@ -1962,6 +1967,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         gw_merged_c=(_merge_agy_gateway_inner_args(tool_input,gw_inner_c)if isinstance(gw_inner_c,dict)
             else None
         )
+        gw_fwd_c=_merge_agy_gateway_inner_args(tool_input,gw_inner_c,server_forwarded_only=True)if isinstance(gw_inner_c,dict)else None
         if gw_inner_c is None or gw_merged_c is None:
          try:
           from _session_lookup import load_usable_session_for_hook;gw_bound_sess=load_usable_session_for_hook(Path.cwd(),raw)
@@ -1973,7 +1979,8 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         else:
          gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex'or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get(K_PAID)or'').strip());gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
          if gw_mismatch:return _deny_output(gw_mismatch)
-        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_merged_c))and not(isinstance(gw_merged_c,dict)and _flatten_proof_input(gw_merged_c)is not None and _has_flattened_proof_field(gw_merged_c)):
+         if not is_sub_evt and gw_target_c in IDENTITY_ASSERT_SUFFIXES and isinstance(gw_fwd_c,dict)and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(_gw_rej_id:=_agy_rejected_slot_identity_mint_reason(gw_fwd_c,raw)):return _deny_output(_gw_rej_id)
+        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_fwd_c))and not(isinstance(gw_fwd_c,dict)and _flatten_proof_input(gw_fwd_c)is not None and _has_flattened_proof_field(gw_fwd_c)):
          if(_idl_u:=_idle_unmarked_slot_uuid(raw)):return _deny_output(_idle_proofless_deny_msg(gw_target_c,_idl_u))
         if not _gateway_target_injectable(tool_input):
          if host=="claude":
@@ -1982,6 +1989,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
          return None
 
     if suffix in IDENTITY_ASSERT_SUFFIXES:
+        if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(_rej_id:=_agy_rejected_slot_identity_mint_reason(tool_input,raw)):return _deny_output(_rej_id)
         duplicate = _proofless_identity_reason(tool_input, raw)
         if duplicate:
             return _deny_output(duplicate)

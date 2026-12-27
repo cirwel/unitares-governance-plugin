@@ -32,7 +32,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-K_IDESTA='identity_status';K_IDEASS='identity_assurance';K_AUUID='agent_uuid';K_BID='bound_identity';K_CSID='client_session_id';K_HSID='host_session_id';K_RGOV='raw_governance';K_SCT='structuredContent';K_ONBORG='onboard_origin';K_ONBSUP='onboard_superseded';from datetime import datetime,timezone
+K_IDESTA='identity_status';K_IDEASS='identity_assurance';K_AUUID='agent_uuid';K_BID='bound_identity';K_CSID='client_session_id';K_HSID='host_session_id';K_RGOV='raw_governance';K_SCT='structuredContent';K_ONBORG='onboard_origin';K_ONBSUP='onboard_superseded';from datetime import datetime,timezone;K_IDCO='identity_context'
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -393,7 +393,7 @@ def unwrap_tool_response(raw: dict) -> dict:
      if merged_d.get(pk)in(None,"")and pk in rg_m and rg_m.get(pk)not in(None,""):merged_d[pk]=rg_m[pk]
     any_new=any(d.get("is_new")is True or str(d.get(K_IDESTA)or"").strip().lower()=="created"for d in all_d);any_res=any(d.get("is_new")is False or d.get("resumed")is True or str(d.get(K_IDESTA)or"").strip().lower()=="resumed"for d in all_d);exp_res=any(d.get("resumed")is True or str(d.get(K_IDESTA)or"").strip().lower()=="resumed"for d in all_d);res_false=any(d.get("resumed")is False for d in all_d)
     if(any_new and any_res)or(exp_res and res_false)or(res_false and not any_new):return{}
-    assur_l=[da for dl in all_d for da in(dl.get(K_IDEASS),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get(K_IDEASS))if isinstance(da,dict)];weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in assur_l);creates_new=bool(any_new and not any_res);norm_layers=all_d if weak_a else id_layers;norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()];norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
+    assur_l=[da for dl in all_d for da in(dl.get(K_IDEASS),(dl.get(K_IDCO)if isinstance(dl.get(K_IDCO),dict)else{}).get(K_IDEASS))if isinstance(da,dict)];weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in assur_l);creates_new=bool(any_new and not any_res);norm_layers=all_d if weak_a else id_layers;norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()];norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
     if norm_u and not(isinstance(merged_d.get("uuid"),str)and merged_d["uuid"].strip()):merged_d["uuid"]=norm_u[0]
     if norm_c and not(isinstance(merged_d.get(K_CSID),str)and merged_d[K_CSID].strip()):merged_d[K_CSID]=norm_c[0]
     if weak_a and not creates_new:merged_d["_weak_non_mint"]=True
@@ -414,7 +414,7 @@ def is_successful_onboard(parsed: dict) -> bool:
         return False
  layers=(parsed,rg)if isinstance(rg,dict)else(parsed,);p_new=any(d.get("is_new")is True or str(d.get(K_IDESTA)or"").strip().lower()=="created"for d in layers);p_res=any(d.get("is_new")is False or d.get("resumed")is True or str(d.get(K_IDESTA)or"").strip().lower()=="resumed"for d in layers);p_rf=any(d.get("resumed")is False for d in layers)
  if(p_new and p_res)or(p_rf and not p_new):return False
- p_assur=[da for dl in layers for da in(dl.get(K_IDEASS),(dl.get("identity_context")if isinstance(dl.get("identity_context"),dict)else{}).get(K_IDEASS))if isinstance(da,dict)]
+ p_assur=[da for dl in layers for da in(dl.get(K_IDEASS),(dl.get(K_IDCO)if isinstance(dl.get(K_IDCO),dict)else{}).get(K_IDEASS))if isinstance(da,dict)]
  if not(p_new and not p_res)and any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in p_assur):return False
  if _tool_layer_failed(parsed)or(isinstance(rg,dict)and _tool_layer_failed(rg)):return False
  u_val=parsed.get("uuid");c_val=parsed.get(K_CSID);return isinstance(u_val,str)and bool(u_val.strip())and isinstance(c_val,str)and bool(c_val.strip())
