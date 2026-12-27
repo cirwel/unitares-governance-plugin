@@ -1312,7 +1312,7 @@ fi
 # ---------------------------------------------------------------------------
 FILE_CLAIM_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
 if [ -f "${FILE_CLAIM_HELPER}" ]; then
-  FILE_CLAIM_HINT="$(printf '%s' "${HEALTH_STATUS}" | python3 "${FILE_CLAIM_HELPER}" hint 2>/dev/null || true)"
+  FILE_CLAIM_HINT="$(printf '%s' "${HEALTH_STATUS}" | python3 "${FILE_CLAIM_HELPER}" hint --host "${HOOK_HOST}" 2>/dev/null || true)"
   if [ -n "${FILE_CLAIM_HINT}" ]; then
     CONTEXT="${CONTEXT}
 

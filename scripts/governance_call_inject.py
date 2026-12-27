@@ -340,6 +340,32 @@ def _resolve_claim_paths(suffix: str, updated: dict) -> bool:
     return True
 
 
+def _subagent_release_reason(data: dict, suffix: str, tool_input: dict) -> str | None:
+    """Refuse a Claude subagent's proofless ``release(all=true)``.
+
+    It would carry the driver's session, and so end every claim the driver made.
+    """
+    if not data.get("agent_id"):  # Sent for agents inside the driver's process.
+        return None
+    arguments = tool_input
+    if suffix in GATEWAY_SUFFIXES:
+        target = tool_input.get("tool_name")
+        arguments = tool_input.get("arguments")
+        if not isinstance(target, str) or target.strip().casefold() != "file_claim":
+            return None
+    elif suffix != "file_claim":
+        return None
+    if not isinstance(arguments, dict) or _has_proof_field(arguments) or _has_proof_field(tool_input):
+        return None
+    action = arguments.get("action")
+    if not isinstance(action, str) or action.strip().casefold() != "release" or not _truthy(arguments.get("all")):
+        return None
+    return (
+        "all=true would release every file claim of the session that started you. "
+        "Release the files you claimed by name: file_claim(action='release', paths=[...])."
+    )
+
+
 def _truthy(value: object) -> bool:
     if isinstance(value, bool):
         return value
@@ -1739,6 +1765,11 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         if duplicate:
             return _deny_output(duplicate)
         return None
+
+    if host == "claude":
+        everything = _subagent_release_reason(data, suffix, tool_input)
+        if everything:
+            return _deny_output(everything)
 
     updated = dict(tool_input)
     changed = False

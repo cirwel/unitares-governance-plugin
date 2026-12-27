@@ -51,6 +51,8 @@ HINT = (
     "call file_claim(action='claim', paths=[absolute paths], reason='...') and release them "
     "when done. Claims inform other agents; they block no edit."
 )
+# The Codex hook cannot add the session without also approving the call.
+HINT_CODEX = HINT.replace("reason='...')", "reason='...', client_session_id='<yours>')")
 
 
 def enabled() -> bool:
@@ -209,6 +211,20 @@ def within(budget: float, work: Callable[[], Any]) -> Any:
     return outcome["value"]
 
 
+def session_id(payload: str, host: str, workspace: str) -> str:
+    """The session this edit is proven to belong to, or nothing."""
+    if host == "agy":
+        # Its slot file alone can be idle, replaced this turn, or another conversation's.
+        from governance_call_inject import _agy_effective_binding
+
+        session, state = _agy_effective_binding(json.loads(payload), payload)
+        if state not in ("live", "turn_transcript"):
+            return ""
+    else:
+        session = load_usable_session_for_hook(workspace, payload)
+    return str(session.get("client_session_id") or "").strip()
+
+
 def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
     """The text to show, and the keys to remember once it has been shown."""
     try:
@@ -225,8 +241,7 @@ def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
             absolute = os.path.join(workspace, os.path.expanduser(path))
             # A claim made without the plugin keeps the spelling its agent used.
             names += [os.path.normpath(absolute), on_disk_path(absolute)]
-        session = load_usable_session_for_hook(workspace, payload)
-        return read_claims(list(dict.fromkeys(names)), str(session.get("client_session_id") or ""), budget)
+        return read_claims(list(dict.fromkeys(names)), session_id(payload, host, workspace), budget)
 
     try:
         # Everything that touches a disk or the network shares the one deadline.
@@ -236,7 +251,8 @@ def notice(payload: str, host: str, workspace: str) -> tuple[str, list[str]]:
             return "", []
         return UNCHECKED, ["unchecked"]
     news = [claim for claim in claims if not claim.get("yours") and _key(claim) not in known[0].keys]
-    return (notice_text(news), [_key(claim) for claim in news]) if news else ("", [])
+    # Only what is shown counts as told; the rest comes up with a later edit.
+    return (notice_text(news), [_key(claim) for claim in news[:MAX_SHOWN]]) if news else ("", [])
 
 
 def hook_output(text: str, host: str) -> str:
@@ -247,19 +263,18 @@ def hook_output(text: str, host: str) -> str:
 
 
 def release(payload: str, workspace: str, budget: float) -> None:
-    session = load_usable_session_for_hook(workspace, payload)
-    client_session_id = str(session.get("client_session_id") or "").strip()
-    if not client_session_id:
-        return
-    within(budget, lambda: _post("/v1/tools/call", {
-        "name": "file_claim",
-        "arguments": {"action": "release", "all": True, "client_session_id": client_session_id},
-    }, budget))
+    client_session_id = session_id(payload, "claude", workspace)
+    if client_session_id:
+        _post("/v1/tools/call", {
+            "name": "file_claim",
+            "arguments": {"action": "release", "all": True, "client_session_id": client_session_id},
+        }, budget)
 
 
-def hint(health: str) -> str:
+def hint(health: str, host: str) -> str:
     """The line, if the server's /health answer lists the claims route."""
-    return HINT if json.loads(health)["endpoints"].get("check_file_claims") else ""
+    line = HINT_CODEX if host == "codex" else HINT
+    return line if json.loads(health)["endpoints"].get("check_file_claims") else ""
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -274,12 +289,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if args.command == "release":
             # Claims outlive the switch that silences notices, so release anyway.
-            release(sys.stdin.read(), args.workspace, args.budget)
+            payload = sys.stdin.read()
+            within(args.budget, lambda: release(payload, args.workspace, args.budget))
         elif args.command == "hint":
-            output = hint(sys.stdin.read()) if enabled() else ""
+            output = hint(sys.stdin.read(), args.host) if enabled() else ""
         elif args.command == "said":
             # Read again here: another edit may have been told something meanwhile.
-            Said(sys.stdin.read()).add([key for key in args.keys.split(",") if key])
+            payload = sys.stdin.read()
+            within(args.budget, lambda: Said(payload).add([key for key in args.keys.split(",") if key]))
         elif enabled():
             text, keys = notice(sys.stdin.read(), args.host, args.workspace)
             if text:

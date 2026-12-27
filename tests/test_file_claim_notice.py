@@ -196,19 +196,21 @@ def test_a_patch_with_many_files_is_asked_in_parts(server, monkeypatch):
     assert [len(body["paths"]) for _, body in server.calls] == [50, 50, 20]
 
 
+@pytest.mark.parametrize("host", ["claude", "codex"])
 @pytest.mark.parametrize("health, said", [
     ({"endpoints": {"check_file_claims": "POST /v1/file-claims/check"}}, True),
     ({"endpoints": {"health": "GET /health"}}, False),
     ({}, False),
     ("", False),
 ])
-def test_the_session_start_line_needs_a_server_with_claims(health, said):
+def test_the_session_start_line_needs_a_server_with_claims(health, said, host):
     done = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/file_claim_notice.py"), "hint"],
+        [sys.executable, str(ROOT / "scripts/file_claim_notice.py"), "hint", "--host", host],
         env={**os.environ, "UNITARES_FILE_CLAIM_NOTICES": "on"},
         input=json.dumps(health) if health != "" else "", text=True, capture_output=True, timeout=10,
     )
     assert done.returncode == 0 and ("file_claim" in done.stdout) is said
+    assert ("client_session_id=" in done.stdout) is (said and host == "codex"), "only Codex must add it"
 
 
 def test_the_end_of_a_session_releases_only_its_claims(server, monkeypatch):
@@ -291,3 +293,65 @@ def test_a_disk_that_hangs_shares_the_deadline(monkeypatch, project, server):
 def test_the_hook_works_with_the_system_shell_and_python(server, project, edit):
     server.claim(project / "client.py")
     assert BO["uuid"] in edit("CLIENT.py", PATH="/usr/bin:/bin")[0]
+
+
+# --- found in review ----------------------------------------------------------
+
+
+def _release(gateway, agent_id="sub-1", **arguments):
+    arguments = {"action": "release", **arguments}
+    tool, given = ("use_tool", {"tool_name": "file_claim", "arguments": arguments}) if gateway else ("file_claim", arguments)
+    payload = {"tool_name": f"mcp__unitares__{tool}", "tool_input": given}
+    if agent_id:
+        payload["agent_id"] = agent_id
+    out = inject._decide("claude", payload, "{}") or {}
+    return out.get("hookSpecificOutput", {})
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_a_subagent_cannot_release_everything_its_driver_claimed(project, monkeypatch, gateway):
+    monkeypatch.setattr("_session_lookup.load_usable_session_for_hook", lambda *a: {"client_session_id": "agent-1"})
+    for everything in (True, "true"):
+        refused = _release(gateway, all=everything)
+        assert refused["permissionDecision"] == "deny" and "by name" in refused["permissionDecisionReason"]
+    named = _release(gateway, paths=[str(project / "client.py")])
+    assert "permissionDecision" not in named and named["updatedInput"]["client_session_id"] == "agent-1"
+    driver = _release(gateway, agent_id=None, all=True)
+    assert driver["updatedInput"]["client_session_id"] == "agent-1"
+
+
+@pytest.mark.parametrize("state, sent", [
+    ("live", True), ("turn_transcript", True), ("idle", False), ("truncated", False),
+    ("truncated_idle", False), ("conflicting_slot", False), ("none", False),
+])
+def test_antigravity_sends_a_session_only_when_it_is_sure(server, project, monkeypatch, state, sent):
+    monkeypatch.setenv("UNITARES_SERVER_URL", server.url)
+    monkeypatch.setattr(inject, "_agy_effective_binding", lambda *a: ({"client_session_id": "agent-1"}, state))
+    payload = json.dumps({"conversationId": "c1", "stepIdx": 1, "workspacePaths": [str(project)],
+                          "toolCall": {"name": "edit_file", "args": {"Path": str(project / "client.py")}}})
+    notice.notice(payload, "agy", str(project))
+    ((_, body),) = server.calls
+    assert ("client_session_id" in body) is sent
+
+
+def test_a_claim_that_was_only_counted_is_shown_later(server, project, monkeypatch):
+    names = [f"f{n}.py" for n in range(notice.MAX_SHOWN + 1)]
+    for name in names:
+        server.claim(project / name, reason=f"about {name}")
+    patch = "*** Begin Patch\n" + "".join(f"*** Update File: {n}\n@@\n-x\n+y\n" for n in names) + "*** End Patch"
+    payload = {"session_id": "s1", "tool_name": "apply_patch", "tool_use_id": "t1", "tool_input": {"command": patch}}
+    monkeypatch.setenv("UNITARES_SERVER_URL", server.url)
+    text, keys = notice.notice(json.dumps(payload), "codex", str(project))
+    assert "and 1 more" in text and len(keys) == notice.MAX_SHOWN
+
+
+@pytest.mark.parametrize("command", ["said", "release"])
+def test_every_command_keeps_its_deadline_on_a_slow_disk(monkeypatch, command):
+    import io
+
+    monkeypatch.setattr(notice, "Said", lambda payload: time.sleep(5))
+    monkeypatch.setattr(notice, "load_usable_session_for_hook", lambda *a: time.sleep(5))
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"session_id": "s1"}'))
+    started = time.monotonic()
+    assert notice.main([command, "--budget", "0.1", "--keys", "k"]) == 0
+    assert time.monotonic() - started < 2
