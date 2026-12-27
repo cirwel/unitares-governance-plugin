@@ -977,7 +977,7 @@ def run_under_owner_clear_guard(path:Path,*,home_path:Path|None=None,expected_cl
 
 
 def read_session_clear_counters(path:Path,*,home_path:Path|None=None)->tuple[int,int]:
-  """Return ``(primary_clear_gen, mirror_clear_gen)``."""
+  """Return ``(primary_clear_gen, mirror_clear_gen)`` for callers already holding cache locks."""
   p_tx,h_tx,_auth,_hip=_transaction_paths(path,home_path)
   c1=read_clear_generation_unlocked(p_tx)
   c2=read_clear_generation_unlocked(h_tx)if h_tx is not None else c1
@@ -988,7 +988,8 @@ def reserve_session_cache_snapshot(
     path: Path,
     *,
     home_path: Path | None = None,
-) -> tuple[dict[str, Any], int, int | None]:
+    include_clear_counters: bool = False,
+) -> Any:
     """Reserve invocation order and return the cache plus generation token."""
     path, home_path, authority_path, home_is_primary = _transaction_paths(
         path,
@@ -1013,6 +1014,10 @@ def reserve_session_cache_snapshot(
                 home_cache_path,
             )
         generation = advance_cache_generation_unlocked(path)
+        if include_clear_counters:
+            c1 = read_clear_generation_unlocked(path)
+            c2 = read_clear_generation_unlocked(home_path) if home_path is not None else c1
+            return current, generation, authority_generation, c1, c2
         return current, generation, authority_generation
 
 

@@ -1302,181 +1302,123 @@ def _agy_effective_binding_with_eviction(data:dict,raw:str,*,in_flight_tool_suff
 
 
 def _agy_effective_binding_with_meta(data:dict,raw:str,*,in_flight_tool_suffix:str="")->tuple[dict,str,dict|None,str,str,int|None,str]:
-    'Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``.'
+  'Resolve ``(binding, state, evicted_binding, slot, in_flight_call_id, last_step, turn_fp)``.'
+  try:
+    from stop_hook_event import _has_conflicting_agy_slot_ids
+  except ModuleNotFoundError:
+    from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
+  if _has_conflicting_agy_slot_ids(data):
+    return({},'conflicting_slot',None,'','',None,'')
+  raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{}
+  raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or ''
+  in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else ''
+  last_step:int|None=None
+  turn_fp=''
+  slot_str=''
+  def _ret_ag(b_d:dict,st_s:str,ev_d:dict|None=None)->tuple[dict,str,dict|None,str,str,int|None,str]:
+    return(b_d,st_s,ev_d,slot_str,in_flight_call_id,last_step,turn_fp)
+  cached:dict={}
+  prior_cached:dict={}
+  is_live_cache=False
+  is_idle_cache=False
+  slot:str|None=None
+  try:
+    from _session_lookup import _extract_slot,colliding_slot_owner_for_hook,load_authoritative_session_for_hook,resolve_proof_session_file
+    slot=_extract_slot(raw)
+    colliding_owner=colliding_slot_owner_for_hook(raw)
+    if colliding_owner:
+      return({},f'colliding_slot:{colliding_owner}',None,'','',None,'')
+    auth_cached=load_authoritative_session_for_hook(Path.cwd(),raw)or{}
+    raw_uuid=auth_cached.get('uuid')
+    raw_csid=auth_cached.get('client_session_id')
+    uuid=raw_uuid.strip()if isinstance(raw_uuid,str)else ''
+    csid=raw_csid.strip()if isinstance(raw_csid,str)else ''
+    if auth_cached.get('prior_process')is True:
+      prior_cached=auth_cached if uuid and csid else{}
+    elif uuid and csid:
+      cached=auth_cached
+      try:
+        from binding_activity import is_idle
+        proof_path=resolve_proof_session_file(slot)if slot else None
+        if proof_path is not None and is_idle(proof_path,slot,uuid,csid):
+          is_idle_cache=True
+      except Exception:
+        pass
+      is_live_cache=not is_idle_cache
+  except Exception:
+    cached={}
+    prior_cached={}
+    is_live_cache=False
+    is_idle_cache=False
+    slot=None
+  slot_str=str(data.get('conversationId')or data.get('session_id')or(slot or '')).strip()
+  if slot:
     try:
-        from stop_hook_event import _has_conflicting_agy_slot_ids
-    except ModuleNotFoundError:
-        from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
-    if _has_conflicting_agy_slot_ids(data):
-        return {},"conflicting_slot",None,"","",None,""
-
-    raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{}
-    raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or ''
-    in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else ''
-    last_step:int|None=None
-    turn_fp=""
-
-    cached: dict = {}
-    prior_cached:dict={}
-    is_live_cache = False
-    is_idle_cache = False
-    slot: str | None = None
-    try:
-        from _session_lookup import (
-            _extract_slot,
-            colliding_slot_owner_for_hook,load_authoritative_session_for_hook,
-            resolve_proof_session_file,
-        )
-
-        slot = _extract_slot(raw)
-        colliding_owner=colliding_slot_owner_for_hook(raw)
-        if colliding_owner:
-            return {},f"colliding_slot:{colliding_owner}",None,"","",None,""
-        auth_cached=load_authoritative_session_for_hook(Path.cwd(),raw)or{}
-        raw_uuid=auth_cached.get("uuid")
-        raw_csid=auth_cached.get("client_session_id")
-        uuid=raw_uuid.strip()if isinstance(raw_uuid,str)else ''
-        csid=raw_csid.strip()if isinstance(raw_csid,str)else ''
-        if auth_cached.get("prior_process") is True:
-            prior_cached=auth_cached if uuid and csid else{}
-            cached={}
-        elif uuid and csid:
-            cached=auth_cached
-            try:
-                from binding_activity import is_idle
-
-                proof_path = resolve_proof_session_file(slot) if slot else None
-                if proof_path is not None and is_idle(proof_path, slot, uuid, csid):
-                    is_idle_cache = True
-            except Exception:
-                pass
-            if not is_idle_cache:
-                is_live_cache = True
-        else:
-            cached = {}
+      try:
+        from stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
+      except ModuleNotFoundError:
+        from scripts.stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
+      inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False)
+      last_step=inspection.last_step
+      turn_fp=inspection.turn_fp
+      in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
+      def _attach_sub(b_rec:dict)->dict:
+        if not b_rec or not in_turn_sub_pairs:
+          return b_rec
+        bu=str(b_rec.get('uuid')or '').strip()
+        bc=str(b_rec.get('client_session_id')or '').strip()
+        smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)}
+        return{**b_rec,'_in_turn_subagent_proofs':smap}if smap else b_rec
+      prior_is_rejected=bool(prior_cached.get('prior_process')is True and str(prior_cached.get('prior_process_reason')or '').strip()=='server_rejected')
+      if inspection.corrupt_or_gapped:
+        if is_live_cache and cached:
+          return _ret_ag(cached,'truncated')
+        if is_idle_cache and cached:
+          return _ret_ag(cached,'truncated_idle')
+        return _ret_ag({},'truncated',prior_cached if prior_is_rejected else None)
+      candidates=inspection.candidates
+      refusal_steps=inspection.refusal_steps
+      if inspection.truncated_without_start:
+        if(is_live_cache or is_idle_cache)and cached and(candidates or refusal_steps):
+          (chosen,matched)=resolve_agy_turn_candidates(candidates,current=cached,inherited=not is_live_cache,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=not is_live_cache)
+          if chosen and chosen.get('prior_process')is True:
+            return _ret_ag({},'truncated',chosen)
+          if chosen and str(chosen.get('uuid')or '').strip()and str(chosen.get('client_session_id')or '').strip():
+            return _ret_ag(_attach_sub(chosen),'turn_transcript')
+          if matched:
+            return _ret_ag(_attach_sub(cached),'live' if is_live_cache else 'turn_transcript')
+        elif not is_live_cache and(not is_idle_cache)and(candidates or refusal_steps):
+          (chosen_tr,_)=resolve_agy_turn_candidates(candidates,current=prior_cached or None,inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True)
+          if chosen_tr and chosen_tr.get('prior_process')is True:
+            return _ret_ag({},'truncated',chosen_tr)
+        if is_live_cache and cached:
+          return _ret_ag(_attach_sub(cached),'truncated')
+        if is_idle_cache and cached:
+          return _ret_ag(_attach_sub(cached),'truncated_idle')
+        return _ret_ag({},'truncated',prior_cached if prior_is_rejected else None)
+      if candidates or((is_live_cache or is_idle_cache)and refusal_steps):
+        (chosen,matched)=resolve_agy_turn_candidates(candidates,current=cached if is_live_cache or is_idle_cache else prior_cached or None,inherited=not is_live_cache,slot=slot,refusal_steps=refusal_steps,return_in_turn_eviction=True)
+        if chosen and chosen.get('prior_process')is True:
+          return _ret_ag({},'none',chosen)
+        if chosen and str(chosen.get('uuid')or '').strip()and str(chosen.get('client_session_id')or '').strip():
+          return _ret_ag(_attach_sub(chosen),'turn_transcript')
+        if matched and(is_live_cache or is_idle_cache)and cached:
+          return _ret_ag(_attach_sub(cached),'live' if is_live_cache else 'turn_transcript')
+      if is_live_cache and cached:
+        return _ret_ag(_attach_sub(cached),'live')
+      if is_idle_cache and cached:
+        return _ret_ag(_attach_sub(cached),'idle')
     except Exception:
-        cached = {}
-        prior_cached={}
-        is_live_cache = False
-        is_idle_cache = False
-        slot = None
-
-    slot_str=str(data.get('conversationId')or data.get('session_id')or(slot or '')).strip()
-    if slot:
-        try:
-            try:
-                from stop_hook_event import (
-                    _inspect_current_turn_agy_onboards_internal,
-                    resolve_agy_turn_candidates,
-                )
-            except ModuleNotFoundError:
-                from scripts.stop_hook_event import (
-                    _inspect_current_turn_agy_onboards_internal,
-                    resolve_agy_turn_candidates,
-                )
-
-            inspection = _inspect_current_turn_agy_onboards_internal(
-                data,
-                require_slot_bound=True,
-                slot_already_live=is_live_cache,
-                in_flight_call_id=in_flight_call_id,
-                in_flight_tool_suffix=in_flight_tool_suffix,
-                include_turn_mint_marker=False,
-            )
-            last_step=inspection.last_step
-            turn_fp=inspection.turn_fp
-            in_turn_sub_pairs=tuple(getattr(inspection,"subagent_proofs",())or())
-            def _attach_in_turn_sub_proofs(b_rec:dict)->dict:
-                if not b_rec or not in_turn_sub_pairs:
-                    return b_rec
-                bu=str(b_rec.get('uuid')or '').strip()
-                bc=str(b_rec.get('client_session_id')or '').strip()
-                smap={sc:su for sc,su in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)}
-                return{**b_rec,'_in_turn_subagent_proofs':smap}if smap else b_rec
-            prior_is_rejected = bool(isinstance(prior_cached, dict) and prior_cached.get("prior_process") is True and str(prior_cached.get("prior_process_reason") or "").strip() == "server_rejected"
-            )
-            if inspection.corrupt_or_gapped:
-                if is_live_cache and cached:
-                    return cached,"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
-                if is_idle_cache and cached:
-                    return cached,"truncated_idle",None,slot_str,in_flight_call_id,last_step,turn_fp
-                return({},'truncated',prior_cached if prior_is_rejected else None,slot_str,in_flight_call_id,last_step,turn_fp)
-            candidates = inspection.candidates
-            refusal_steps=inspection.refusal_steps
-            if inspection.truncated_without_start:
-                # On a live slot, a declared lineage switch, same-UUID CSID
-                # rotation, or in-turn dead-binding eviction visible in the tail
-                # still updates effective turn ownership.
-                if is_live_cache and cached and (candidates or refusal_steps):
-                    chosen, matched = resolve_agy_turn_candidates(
-                        candidates,
-                        current=cached,
-                        inherited=False,
-                        slot=slot,
-                        truncated_without_start=True,
-                        refusal_steps=refusal_steps,
-                    )
-                    if chosen and chosen.get("prior_process")is True:
-                        return{},"truncated",chosen,slot_str,in_flight_call_id,last_step,turn_fp
-                    if (
-                        chosen
-                        and str(chosen.get("uuid") or "").strip()
-                        and str(chosen.get("client_session_id") or "").strip()
-                    ):
-                        return _attach_in_turn_sub_proofs(chosen),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
-                    if matched:
-                        return _attach_in_turn_sub_proofs(cached),"live",None,slot_str,in_flight_call_id,last_step,turn_fp
-                elif is_idle_cache and cached and (candidates or refusal_steps):
-                    chosen_idle,matched_idle=resolve_agy_turn_candidates(candidates,current=cached,inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True,)
-                    if chosen_idle and chosen_idle.get("prior_process") is True:
-                        return {},"truncated",chosen_idle,slot_str,in_flight_call_id,last_step,turn_fp
-                    if (chosen_idle and str(chosen_idle.get("uuid") or "").strip() and str(chosen_idle.get("client_session_id") or "").strip()):
-                        return _attach_in_turn_sub_proofs(chosen_idle),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
-                    if matched_idle:
-                        return _attach_in_turn_sub_proofs(cached),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
-                elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
-                    chosen_tr,_=resolve_agy_turn_candidates(candidates,current=(prior_cached or None),inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True,)
-                    if chosen_tr and chosen_tr.get("prior_process") is True:
-                        return {},"truncated",chosen_tr,slot_str,in_flight_call_id,last_step,turn_fp
-                if is_live_cache and cached:
-                    return _attach_in_turn_sub_proofs(cached),"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
-                if is_idle_cache and cached:
-                    return _attach_in_turn_sub_proofs(cached),"truncated_idle",None,slot_str,in_flight_call_id,last_step,turn_fp
-                return({},'truncated',prior_cached if prior_is_rejected else None,slot_str,in_flight_call_id,last_step,turn_fp)
-            if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
-                chosen, matched = resolve_agy_turn_candidates(
-                    candidates,
-                    current=(cached if (is_live_cache or is_idle_cache) else (prior_cached or None)),
-                    inherited=not is_live_cache,
-                    slot=slot,
-                    refusal_steps=refusal_steps,return_in_turn_eviction=True,
-                )
-                if chosen and chosen.get("prior_process")is True:
-                    return{},"none",chosen,slot_str,in_flight_call_id,last_step,turn_fp
-                if (
-                    chosen
-                    and str(chosen.get("uuid") or "").strip()
-                    and str(chosen.get("client_session_id") or "").strip()
-                ):
-                    return _attach_in_turn_sub_proofs(chosen),"turn_transcript",None,slot_str,in_flight_call_id,last_step,turn_fp
-                if matched and(is_live_cache or is_idle_cache)and cached:
-                    return(_attach_in_turn_sub_proofs(cached),'live' if is_live_cache else 'turn_transcript',None,slot_str,in_flight_call_id,last_step,turn_fp)
-            if is_live_cache and cached:
-                return _attach_in_turn_sub_proofs(cached),"live",None,slot_str,in_flight_call_id,last_step,turn_fp
-            if is_idle_cache and cached:
-                return _attach_in_turn_sub_proofs(cached),"idle",None,slot_str,in_flight_call_id,last_step,turn_fp
-        except Exception:
-            if is_live_cache and cached:
-                return cached,"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
-            if is_idle_cache and cached:
-                return cached,"truncated_idle",None,slot_str,in_flight_call_id,last_step,turn_fp
-            return {},"truncated",None,slot_str,in_flight_call_id,last_step,turn_fp
-
-    if is_live_cache and cached:
-        return cached,"live",None,slot_str,in_flight_call_id,last_step,turn_fp
-    if is_idle_cache and cached:
-        return cached,"idle",None,slot_str,in_flight_call_id,last_step,turn_fp
-    return {},"none",None,slot_str,in_flight_call_id,last_step,turn_fp
+      if is_live_cache and cached:
+        return _ret_ag(cached,'truncated')
+      if is_idle_cache and cached:
+        return _ret_ag(cached,'truncated_idle')
+      return _ret_ag({},'truncated')
+  if is_live_cache and cached:
+    return _ret_ag(cached,'live')
+  if is_idle_cache and cached:
+    return _ret_ag(cached,'idle')
+  return _ret_ag({},'none')
 
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:

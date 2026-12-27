@@ -639,6 +639,29 @@ def run_onboard(
         post_tx_collision=_is_active_slot_collision(new_cache)
         if post_tx_collision:
             return{'status':'slot_collision','error': f'sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}'}
+        if new_cache.get('prior_process')is True:
+            return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+        sup_hsid=str(new_cache.get('host_session_id')or '').strip()
+        sup_slot=str(new_cache.get('slot')or '').strip()
+        req_slot_s=(slot or '').strip()
+        if clean_req_hsid:
+            lossless_req='_' not in clean_req_hsid and len(clean_req_hsid)<64 and(not req_slot_s or req_slot_s==clean_req_hsid)
+            same_owner=sup_hsid==clean_req_hsid if sup_hsid else(lossless_req and(not sup_slot or sup_slot==clean_req_hsid))
+        else:
+            lossless_slot=not req_slot_s or('_' not in req_slot_s and len(req_slot_s)<64)
+            same_owner=(not sup_hsid or(sup_hsid==req_slot_s and(not has_hook_harness or lossless_slot)))and(not sup_slot or not req_slot_s or sup_slot==req_slot_s)and(not has_hook_harness or req_is_codex_fallback or(lossless_slot and(not sup_slot or('_' not in sup_slot and len(sup_slot)<64))))
+        if not same_owner:
+            return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+        sup_chk_slot=sup_slot or req_slot_s
+        if has_hook_harness and sup_chk_slot:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle
+                sup_p=resolve_proof_session_file(sup_chk_slot)
+                if sup_p is not None and is_idle(sup_p,sup_chk_slot,str(new_cache.get('uuid')or '').strip(),str(new_cache.get('client_session_id')or '').strip()):
+                    return{'status':'onboard_superseded','error':'session cache changed while onboarding; newer local state preserved'}
+            except Exception:
+                pass
 
     result = {
         "status": "ok",

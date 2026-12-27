@@ -455,7 +455,7 @@ def _envelope_dict_failed(d:dict[str,Any])->bool:
     return True
   if str(d.get('identity_status')or '').strip().lower()in('unbound','archived'):
     return True
-  if str(d.get('status')or '').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error'):
+  if str(d.get('status')or '').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'):
     return True
   return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or '').strip())
 
@@ -464,51 +464,51 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
   resp=tool_response
   env_uuids:set[str]=set()
   env_csids:set[str]=set()
-
+  def _inspect_mint_obj(d_obj:dict[str,Any])->Optional[tuple[set[str],set[str],str,dict[str,Any]]]:
+    c_obj=d_obj.get('raw_governance')if isinstance(d_obj.get('raw_governance'),dict)else{}
+    if _envelope_dict_failed(d_obj)or _envelope_dict_failed(c_obj):
+      return None
+    for b_s in(d_obj,c_obj):
+      if 'bound_identity' in b_s and b_s['bound_identity']is not None and(not isinstance(b_s['bound_identity'],dict)):
+        return None
+    bi_o=d_obj.get('bound_identity')if isinstance(d_obj.get('bound_identity'),dict)else{}
+    cbi_o=c_obj.get('bound_identity')if isinstance(c_obj.get('bound_identity'),dict)else{}
+    layers=(d_obj,c_obj,bi_o,cbi_o)
+    for src_o in layers:
+      for k_o in('agent_uuid','uuid','client_session_id'):
+        if k_o in src_o and src_o[k_o]is not None and(not isinstance(src_o[k_o],str)):
+          return None
+    st_o=str(d_obj.get('identity_status')or '').strip().lower()
+    st_c=str(c_obj.get('identity_status')or '').strip().lower()
+    if st_o and st_c and(st_o!=st_c):
+      return None
+    id_st=st_o or st_c
+    if d_obj.get('is_new')is False or c_obj.get('is_new')is False or d_obj.get('resumed')is True or(c_obj.get('resumed')is True)or(id_st=='resumed'):
+      return None
+    us={v.strip()for lr in layers for v in(lr.get('agent_uuid'),lr.get('uuid'))if isinstance(v,str)and v.strip()}
+    cs={v.strip()for lr in layers for v in(lr.get('client_session_id'),)if isinstance(v,str)and v.strip()}
+    return(us,cs,id_st,c_obj)
   def _collect_env_ids(d_env:dict[str,Any])->bool:
-    c_env=d_env.get('raw_governance')if isinstance(d_env.get('raw_governance'),dict)else{}
-    if _envelope_dict_failed(d_env)or _envelope_dict_failed(c_env):
+    insp=_inspect_mint_obj(d_env)
+    if insp is None:
       return False
-    for b_src in(d_env,c_env):
-      if 'bound_identity' in b_src and b_src['bound_identity']is not None and(not isinstance(b_src['bound_identity'],dict)):
-        return False
-    bi_e=d_env.get('bound_identity')if isinstance(d_env.get('bound_identity'),dict)else{}
-    cbi_e=c_env.get('bound_identity')if isinstance(c_env.get('bound_identity'),dict)else{}
-    for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(bi_e,'agent_uuid'),(bi_e,'uuid'),(cbi_e,'agent_uuid'),(cbi_e,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id'),(bi_e,'client_session_id'),(cbi_e,'client_session_id')):
-      if k_e in s_e and s_e[k_e]is not None and(not isinstance(s_e[k_e],str)):
-        return False
-    st_eo=str(d_env.get('identity_status')or '').strip().lower()
-    st_ec=str(c_env.get('identity_status')or '').strip().lower()
-    if st_eo and st_ec and(st_eo!=st_ec):
-      return False
-    if d_env.get('is_new')is False or c_env.get('is_new')is False or d_env.get('resumed')is True or(c_env.get('resumed')is True)or((st_eo or st_ec)=='resumed'):
-      return False
-    for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid'),bi_e.get('agent_uuid'),bi_e.get('uuid'),cbi_e.get('agent_uuid'),cbi_e.get('uuid')):
-      if isinstance(u_e,str)and u_e.strip():
-        env_uuids.add(u_e.strip())
-    for cs_e in(d_env.get('client_session_id'),c_env.get('client_session_id'),bi_e.get('client_session_id'),cbi_e.get('client_session_id')):
-      if isinstance(cs_e,str)and cs_e.strip():
-        env_csids.add(cs_e.strip())
+    env_uuids.update(insp[0])
+    env_csids.update(insp[1])
     return True
   for _ in range(3):
     if not isinstance(resp,dict):
       break
     if not _collect_env_ids(resp):
       return None
-    if 'result' in resp and 'success' not in resp and isinstance(resp.get('result'),(dict,list)):
-      resp=resp['result']
-      continue
-    if 'Ok' in resp and 'success' not in resp and isinstance(resp.get('Ok'),(dict,list)):
-      resp=resp['Ok']
-      continue
-    break
-  if isinstance(resp,dict)and(not _collect_env_ids(resp)):
+    for wk in('result','Ok'):
+      if wk in resp and 'success' not in resp and isinstance(resp.get(wk),(dict,list)):
+        resp=resp[wk]
+        break
+    else:
+      break
+  if isinstance(resp,dict)and(not _collect_env_ids(resp)or('structuredContent' in resp and resp['structuredContent']is not None and(not isinstance(resp['structuredContent'],dict)))):
     return None
-  if isinstance(resp,dict)and 'structuredContent' in resp and(resp['structuredContent']is not None)and(not isinstance(resp['structuredContent'],dict)):
-    return None
-  candidates:list[dict[str,Any]]=[]
-  if isinstance(resp,dict)and isinstance(resp.get('structuredContent'),dict):
-    candidates.append(resp['structuredContent'])
+  candidates:list[dict[str,Any]]=[resp['structuredContent']]if isinstance(resp,dict)and isinstance(resp.get('structuredContent'),dict)else[]
   parts=resp if isinstance(resp,list)else resp.get('content')if isinstance(resp,dict)and isinstance(resp.get('content'),list)else None
   if isinstance(parts,list):
     for part in parts:
@@ -536,42 +536,20 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
     return None
   pair:Optional[tuple[str,str]]=None
   for obj in candidates:
-    canon=obj.get('raw_governance')if isinstance(obj.get('raw_governance'),dict)else{}
-    if _envelope_dict_failed(obj)or _envelope_dict_failed(canon):
+    insp_c=_inspect_mint_obj(obj)
+    if insp_c is None:
       return None
-    for b_m in(obj,canon):
-      if 'bound_identity' in b_m and b_m['bound_identity']is not None and(not isinstance(b_m['bound_identity'],dict)):
-        return None
-    bi_m=obj.get('bound_identity')if isinstance(obj.get('bound_identity'),dict)else{}
-    cbi_m=canon.get('bound_identity')if isinstance(canon.get('bound_identity'),dict)else{}
-    for src_m,k_m in((obj,'agent_uuid'),(obj,'uuid'),(canon,'agent_uuid'),(canon,'uuid'),(bi_m,'agent_uuid'),(bi_m,'uuid'),(cbi_m,'agent_uuid'),(cbi_m,'uuid'),(obj,'client_session_id'),(canon,'client_session_id'),(bi_m,'client_session_id'),(cbi_m,'client_session_id')):
-      if k_m in src_m and src_m[k_m]is not None and(not isinstance(src_m[k_m],str)):
-        return None
+    (u_vals,c_vals,id_st,canon)=insp_c
     ok=obj.get('success')
-    if ok is None:
-      ok=canon.get('success',True)
-    if ok is not True:
+    if(canon.get('success',True)if ok is None else ok)is not True:
       return None
-    raw_st_o=str(obj.get('identity_status')or '').strip().lower()
-    raw_st_c=str(canon.get('identity_status')or '').strip().lower()
-    if raw_st_o and raw_st_c and(raw_st_o!=raw_st_c):
-      return None
-    id_st=raw_st_o or raw_st_c
-    raw_created=bool((obj.get('is_new')is True or canon.get('is_new')is True or id_st=='created')and obj.get('is_new')is not False and(canon.get('is_new')is not False)and(id_st!='resumed'))
-    created=bool(raw_created and obj.get('resumed')is not True and(canon.get('resumed')is not True))
-    if not created:
-      return None
-    u_vals={v.strip()for v in(obj.get('agent_uuid'),obj.get('uuid'),canon.get('agent_uuid'),canon.get('uuid'),bi_m.get('agent_uuid'),bi_m.get('uuid'),cbi_m.get('agent_uuid'),cbi_m.get('uuid'))if isinstance(v,str)and v.strip()}
-    c_vals={v.strip()for v in(obj.get('client_session_id'),canon.get('client_session_id'),bi_m.get('client_session_id'),cbi_m.get('client_session_id'))if isinstance(v,str)and v.strip()}
-    if len(u_vals)!=1 or len(c_vals)!=1:
+    if not(obj.get('is_new')is True or canon.get('is_new')is True or id_st=='created')or len(u_vals)!=1 or len(c_vals)!=1:
       return None
     cur_pair=(next(iter(c_vals)),next(iter(u_vals)))
     if pair is not None and cur_pair!=pair:
       return None
     pair=cur_pair
-  if pair is None or any((c!=pair[0]for c in env_csids))or any((u!=pair[1]for u in env_uuids)):
-    return None
-  return pair
+  return None if(pair is None or any((c!=pair[0]for c in env_csids))or any((u!=pair[1]for u in env_uuids)))else pair
 
 def _load_subagent_proof_entries(path:Path,now:float)->dict[str,dict[str,Any]]:
   try:

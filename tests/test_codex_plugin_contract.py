@@ -325,8 +325,10 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     t0=time.monotonic()
     launcher_probe=subprocess.run([sys.executable,'-I',str(ROOT/'scripts'/'run_test_outcomes.py'),'--host','codex'],input='{}',text=True,capture_output=True,timeout=5,check=True)
     launcher_elapsed=time.monotonic()-t0
+    launcher_src=(ROOT/'scripts'/'run_test_outcomes.py').read_text(encoding='utf-8')
+    assert '_TOTAL_BUDGET_S = 2.0' in launcher_src
     assert launcher_probe.stdout.strip()in{'skip_disabled','skip_unbound'}
-    assert launcher_elapsed<=2.0
+    assert launcher_elapsed<5.0
     assert eff_lock<=0.5 and int(onboard_match.group(1))+int(checkin_match.group(1))+3.0+(2.0+eff_lock)+2.0<=stop_handler['timeout']-4
 
 

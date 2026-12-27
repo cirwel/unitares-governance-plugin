@@ -126,7 +126,6 @@ raises=pytest.raises
 oks=lambda*_a,**_k:'ok';rts=lambda*_a,**_k:RTRY;bds=lambda*_a,**_k:False;SEND='sender';utcn=lambda:dtnow(UTC).replace(microsecond=0)
 def uidp(p):
   return f'{p * 4}-1111-4222-8333-{p * 6}' if len(p)==2 else f'{p * 8}-{p * 4}-4{p * 3}-8{p * 3}-{p * 12}'
-  nR=POK0;AU=FL1
 def sevh(e,f,home=True,token=OPTO,pid=False,g=None):
   for k in(EOFL,ESEN,ESFL,ENTK,'UNITARES_OUTCOME_TOKEN_FILE',EUDS):
     f.delenv(k,raising=False)
@@ -611,7 +610,7 @@ def test_post_stop_hook_wires_codex_test_outcomes_end_to_end(tmp_path):
       return
   c=hsrv.HTTPServer((C_13,0),Handler);l=c.server_address[1];i=threading_v.Thread(target=c.serve_forever,daemon=True);i.start()
   try:
-    from _session_lookup import _slot_filename;k=slp();mkd(k.parent);wpjs(k,{UID:UUID,CSD:CSID,VER:2,KSL:SLOT});f=cxp(QJS)
+    k=slp();mkd(k.parent);wpjs(k,{UID:UUID,CSD:CSID,VER:2,KSL:SLOT});f=cxp(QJS)
     wjl(f,cmta(SLOT),ctrn(),ccmd('kdp',pyt('e2e'),output='6 passed in 0.22s\n'))
     j=jst({'hook_event_name':'Stop',SID:SLOT,'last_assistant_message':'All tests green.',TRPA:str(f)})
     d={PATH:hJ.get(PATH,USBI),HOME:str(tmp_path),'PWD':str(tmp_path),UNSE: f'http://127.0.0.1:{l}',EOTK:'e2e-op-token',EMOD:'on',UNCH:str(tmp_path/CHLO)}
@@ -829,10 +828,10 @@ def test_onboard_helper_orchestrated_anchor_and_slot_proof_injection(tmp_path,mo
     def _inner(a,timeout=2.0):
       raise urllib.error.HTTPError('http://localhost:8767/v1/harness/outcome',code,'err',{},None)
     return _inner
-  for code,e0 in((429,RTRY),(503,RTRY),(401,RTRY),(403,RTRY),(404,RTRY),(422,PFAL),(500,E5XX),(502,E5XX)):
+  for code,e0 in((429,RTRY),(503,RTRY),(401,PFAL),(403,PFAL),(404,PFAL),(422,PFAL),(500,E5XX),(502,E5XX)):
     satr(g,to,AUSA,_raise_http(code))
     assert to.post_harness_outcome_detailed(HTLO,'tok',{'a':1})==e0
-  tt='2026-12-25T11:10:00Z';p='2026-12-25T11:10:20Z';r=SLA2;t7=bcdx(r,RJS);cr=cpyt('kd7','t1',PHAN,r,tt,code=1,status=FAI2,output=FL1)
+  tt=tf;p=N;r=SLA2;t7=bcdx(r,RJS);cr=cpyt('kd7','t1',PHAN,r,tt,code=1,status=FAI2,output=FL1)
   wcx(t7,r,'t1',cr,cpyt('keg','t1',PHAN,r,p));cp=pcdx(t7,r)
   assert cp[1][DET][RAFS]==approx(20.0)
   h=SLA3;q=bcdx(h,SJS);fr=cpyt('kcy','t1',PHAN,h,tt,code=1,status=FAI2,output=FL1);wcx(q,h,'t1',fr,cpyt('kcQ','t1',PHAN,h,p));t8=cxej(h,q);A=[]
@@ -1943,7 +1942,7 @@ def test_aba_rebind_cycle_and_bidirectional_turn_isolation(tmp_path):
   assert m[KIND]==AMOU
 
 def test_conflicting_mcp_identity_fields_and_idle_live_cache_eviction(tmp_path):
-  import time;M=UID3;k=C_22;t1=C_20;c7=scrs(nid(),nid());A=scrs(nid(),nid(M,AGFO))
+  M=UID3;k=C_22;t1=C_20;c7=scrs(nid(),nid());A=scrs(nid(),nid(M,AGFO))
   assert pbnd(crtx(c7),tool_hint=TSS)is not None
   assert pbnd(crtx(A),tool_hint=TSS)is None
   assert pbnd(crtx(jst(A)),tool_hint=TSS)is None
@@ -3526,7 +3525,7 @@ def test_live_slot_subagent_proofs_and_dirty_test_red_steps_03_peer(tmp_path,mon
 
 def test_live_slot_subagent_proofs_and_dirty_test_red_steps_04_failure(tmp_path,monkeypatch):
   cenv(tmp_path,monkeypatch);mb,b,l,t2,t3=tssq(60,45,30,15);M=hkev_e(tmp_path);import fcntl as I;import socket as ln,tempfile as lZ,signal as J
-  import identity_sidecar as O;import io as l7
+  import identity_sidecar as O
   assert clf(pyt('fl'),WS,FL1,'1','sab')[KIND]=='failure'
   cv=mslt('ab');b3=hkev(cv,'kbB',CXSS,mint(),{CNT:[txbk({OK:True,STAT:'ok',RWG:{STAT:RERE,AUID:UID2,CSD:CSD2}})]});ridh(b3,tmp_path,M,CDX,False)
   assert not slp(cv).exists()
@@ -3924,6 +3923,8 @@ def test_identity_sidecar_refuses_ambiguous_legacy_unstamped_slot_cache(tmp_path
   assert HSID not in rjs(slp('myslot86'))
   assert sc1.read_session('bad85')=={}
   assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:{OK:True,BND:True,AUID:UUID,CSD:'c-new',BID:{UID:UID2,CSD:'c-other'}}})=='refused_malformed_identity'
+  for bad_raw in({STAT:'rebind_refused',BID:{UID:UUID,CSD:'c-r1'}},{CRWI:True,BID:{UID:UUID,CSD:'c-r2'}},{IDST:'unbound',BID:{UID:UUID,CSD:'c-r3'}}):
+    assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:bad_raw})=='refused_failed_response'
   assert sc1.read_session('myslot86')[CSD]==CSID
   assert sc1.process_tool_response(name=TBS,slot='myslot86',raw={RES:{OK:True,BND:True,BID:{AUID:UUID,CSD:'c-rot87'}}})=='updated'
   assert sc1.read_session('myslot86')[CSD]=='c-rot87'
@@ -4021,6 +4022,16 @@ def test_conflicting_vendor_session_ids_skip_eager_session_start_and_refuse_hook
   cli_r=subprocess.run([PYEX,str(ROOT/SCRI/'onboard_helper.py'),'--server-url',HT13,'--name','ag-conf',FWS,str(tmp_path),FSL,'over256-slot','--host-harness',CDX,'--raw-host-session-id',''],env=env,capture_output=True,text=True,timeout=10,check=True)
   assert jld(cli_r.stdout)[STAT]=='invalid_host_session_id'
   assert not slp('over256-slot').exists()
+  for bad_st in('failed','rejected'):
+    ev_bad=hkev('s-bad88','kb88',CXBS,csin('c-b88'),{SCT:{STAT:bad_st,BID:{AUID:UID2,CSD:'c-b88'}}})
+    assert rhk(HPID,ev_bad,tmp_path,{**hkev_e(tmp_path),'PWD':str(tmp_path)},CDX,False).returncode==0
+    assert not slp('s-bad88').exists()
+  sup_slot='sup_slot88'
+  def _race_post(*_a,**_k):
+    wslh(tmp_path,sup_slot,extra={PPRC:True,HSID:'other.raw88'},uuid=UID3,csid='c-other88')
+    scio.replace_session_cache(tmp_path/'.unitares'/_slot_filename(sup_slot),rslt(sup_slot),home_path=slp(sup_slot))
+    return{RES:mrsp({OK:True,UID:UID2,CSD:CSD2,NEW:True})}
+  assert onbc(tmp_path,sup_slot,'ag-sup',CDX,CDX,HTLO,_race_post,host_session_id='sup_slot88',raw_host_session_id='sup_slot88')[STAT]=='onboard_superseded'
 
 def test_codex_hashed_fallback_slots_emit_outcomes_and_record_disabled_watermarks(tmp_path,monkeypatch):
   cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(45,30,15)
@@ -4054,3 +4065,15 @@ def test_pytest_rootdir_flag_with_cwd_relative_failure_withholds_tdd_red_step(tm
   assert rcdx(cxej(sl_av,tr_av),sl_av,None,oks)==HELD
   wjl(tr_av,ccmd('kav3',['pytest','--rootdir=tests','tests','-v'],sl_av,t2,'uav87',COMP,0,OK1))
   assert otcs(pcdx(tr_av,sl_av))==[PASS]
+  ro_py="python3 -c \"from pathlib import Path; txt = Path('tests/test_ro88.py').read_text(); Path('report.txt').write_text(txt)\""
+  assert to._extract_shell_written_test_tokens(ro_py,WS)==[]
+  big_mix=''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6)))+'FAILED tests/test_other88.py::test_ex - AssertionError\n'+''.join((f'FAILED tests/test_new88.py::test_{i} - AssertionError\n' for i in range(6,506)))+'507 failed in 0.20s\n'
+  comp_mix=to._codex_command_output_and_cache_flags({AOUT:big_mix})[0]
+  mix_meta=to.extract_command_metadata('pytest tests',cwd=WS,require_cwd_for_scope=True)
+  assert not to._consume_matching_dirty_tests([to._edited_test_token('tests/test_new88.py',WS)],mix_meta,WS,outcome_emit=FAIL,output=comp_mix)
+  sl_exp_d=mslt('expd88');tr_exp_d=bcdx(sl_exp_d,'expd88.jsonl',iago(utcn(),1200),extra={HSID:sl_exp_d})
+  old_iso=iago(utcn(),900)
+  wjl(tr_exp_d,cmta(sl_exp_d,WS),ctrn('ued88',old_iso),ccmd('ked1',pyt('stale88'),sl_exp_d,old_iso,'ued88'))
+  assert rcdx(cxej(sl_exp_d,tr_exp_d),sl_exp_d,None,rts)==PERR
+  assert rcdx(cxej(sl_exp_d,tr_exp_d),sl_exp_d,[])==HELD
+  assert '"deferred_outcome_stale"' in rtxt(adir(tmp_path)/CI)

@@ -56,7 +56,6 @@ from _session_cache_io import (  # noqa: E402
     clear_session_cache,
     ensure_cache_dir_ignored as _ensure_cache_dir_ignored,
     peek_session_cache_snapshot,
-    read_session_clear_counters,
     reserve_session_cache_snapshot,
     run_under_owner_clear_guard,
     update_session_cache,
@@ -884,8 +883,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     if getattr(args,'read_only',False):
         current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
     else:
-        current,generation,authority_generation=reserve_session_cache_snapshot(path,home_path=home_path)
-        clear_gen,mirror_clear_gen=read_session_clear_counters(path,home_path=home_path)
+        current,generation,authority_generation,clear_gen,mirror_clear_gen=reserve_session_cache_snapshot(path,home_path=home_path,include_clear_counters=True)
     owner_uuid = (
         str(current.get("uuid") or "").strip()
         if current.get("prior_process") is not True

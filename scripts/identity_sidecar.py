@@ -942,7 +942,8 @@ class IdentitySidecar:
         p_bi_d=p_bi if isinstance(p_bi,dict)else{}
         c_bi_d=c_bi if isinstance(c_bi,dict)else{}
         for resp_d in(parsed,canonical):
-            if resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or(resp_d.get('error')not in(None,False,''))or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','rejected'}):
+            surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
+            if resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or isinstance(resp_d.get('unbound_reason'),dict)or bool(str(surf_d.get('resume_rejected_reason')or '').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or '').strip())or(str(resp_d.get('identity_status')or '').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or '').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'}):
                 return 'refused_failed_response'
         id_layers=(parsed,canonical,p_bi_d,c_bi_d)
         for src_d in id_layers:
