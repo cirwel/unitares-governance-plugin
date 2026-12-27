@@ -6,7 +6,19 @@ from __future__ import annotations
 import argparse
 try:import fcntl
 except ImportError:
- class fcntl:LOCK_EX=LOCK_NB=LOCK_UN=0;flock=staticmethod(lambda*_a:None)
+ try:import msvcrt as _ms_fc
+ except ImportError:_ms_fc=None
+ class fcntl:
+  LOCK_EX,LOCK_NB,LOCK_UN=2,4,8
+  @staticmethod
+  def flock(fd,op):
+   if _ms_fc is None:
+    if op&4:raise BlockingIOError('no file lock backend')
+    return
+   if not(op&8)and os.fstat(fd).st_size==0:os.write(fd,b'\0')
+   os.lseek(fd,0,0)
+   try:_ms_fc.locking(fd,_ms_fc.LK_UNLCK if op&8 else(_ms_fc.LK_NBLCK if op&4 else _ms_fc.LK_LOCK),1)
+   except OSError as e:raise(BlockingIOError(str(e))if op&4 else e)from e
 import hashlib
 import json
 K_IDESTA='_identity_status';K_STASUM='state_summary';K_LINSTA='lineage_state';K_HASSUR='_has_surrounding_prose';K_LINREJ='lineage_rejected';K_OUTRES='_outer_resumed_false';K_USEFAL='_used_fallback_csid';K_LINDIS='lineage_disposition';K_AUUID='agent_uuid';K_BID='bound_identity';K_CPRV='caller_proven';K_CSID='client_session_id';K_CTOK='continuity_token';K_EXUNP='_explicitly_unproven';K_HSID='host_session_id';K_IDASSR='identity_assurance';K_IDCTX='identity_context';K_IDSTAT='identity_status';K_LEGRES='legacy_identity_resume';K_LREJ='_lineage_rejected';K_NBIND='_non_binding';K_PAID='parent_agent_id';K_PMINT='_positive_mint';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_REQCS='requested_csid';K_RGOV='raw_governance';K_ROLOOK='readonly_lookup';K_SCT='structuredContent';K_SCTX='surface_context';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SRSRC='session_resolution_source';K_SRVPRV='_server_proven_identity';K_SUBEV='_superseded_by_in_turn_eviction';K_UULOOK='uuid_only_lookup';K_BSESS='bind_session';K_CRDWTH='credentials_withheld';K_ONBORB='onboard_origin_basis';K_ONBORG='onboard_origin';K_OUTERF='_outer_envelope_failed';K_RBREFR='rebind_refused';K_REJBND='rejected_binding';K_REJHPR='rejected_host_proc';K_RSMFLD='resume_failed';K_SLBNDT='_slot_bound_transcript';K_STSESS='start_session';K_UNBRSN='unbound_reason';import math;K_ARCH='archived';K_BDOK='_bound_ok';K_CREA='created';K_ID='identity';K_INEW='_is_new';K_NEW='is_new';K_RJAT='rejected_at';K_RSMD='resumed';K_URSM='_resumed'

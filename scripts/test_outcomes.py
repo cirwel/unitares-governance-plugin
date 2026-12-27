@@ -446,16 +446,18 @@ def _strip_heredocs(command):
  joined_kept='\n'.join(kept)
  if len(joined_kept)>MAX_COMMAND_SCAN_CHARS:oversized=True
  return(joined_kept[:MAX_COMMAND_SCAN_CHARS],bodies,oversized)
-def _split_shell_clauses_with_redirects(text,*,clause_io_out=None):
- clauses=[];operators=set();pending_seq_ops=set();output_redirects=[];current_redirects=[];current_hdocs=[];heredoc_ord=0;has_cmd_subst=False;has_var_expansion=False;current_clause=[];buf=[];token_started=False;token_had_quote=False;clause_had_redirect=False;in_single=False;in_double=False;idx=0;length=min(len(text),MAX_COMMAND_SCAN_CHARS)
+def _split_shell_clauses_with_redirects(text,*,clause_io_out=None,clause_ops_out=None):
+ clauses=[];operators=set();pending_seq_ops=set();last_sep_op='';output_redirects=[];current_redirects=[];current_hdocs=[];heredoc_ord=0;has_cmd_subst=False;has_var_expansion=False;current_clause=[];buf=[];token_started=False;token_had_quote=False;clause_had_redirect=False;in_single=False;in_double=False;idx=0;length=min(len(text),MAX_COMMAND_SCAN_CHARS)
  def flush_token():
   nonlocal buf,token_started,token_had_quote
   if token_started:current_clause.append(''.join(buf));buf=[];token_started=False;token_had_quote=False
  def flush_clause():
-  nonlocal current_clause,clause_had_redirect,current_redirects,current_hdocs;flush_token()
+  nonlocal current_clause,clause_had_redirect,current_redirects,current_hdocs,last_sep_op;flush_token()
   if current_clause or clause_had_redirect:
-   if clauses and pending_seq_ops:operators.update(pending_seq_ops)
-   pending_seq_ops.clear();clauses.append(current_clause if current_clause else['__redir_only__'])
+   if clauses:
+    if pending_seq_ops:operators.update(pending_seq_ops)
+    if clause_ops_out is not None:clause_ops_out.append(last_sep_op or';')
+   pending_seq_ops.clear();last_sep_op='';clauses.append(current_clause if current_clause else['__redir_only__'])
    if clause_io_out is not None:clause_io_out.append((list(current_redirects),list(current_hdocs)))
    current_clause=[];current_redirects=[];current_hdocs=[];clause_had_redirect=False
  def _note_expansion(pos,in_dbl):
@@ -502,14 +504,14 @@ def _split_shell_clauses_with_redirects(text,*,clause_io_out=None):
    nl=text.find('\n',idx)
    if nl<0:break
    flush_clause()
-   if clauses:pending_seq_ops.add('\n')
+   if clauses:pending_seq_ops.add('\n');last_sep_op='\n'
    idx=nl+1;continue
   _note_expansion(idx,False)
   if ch in' \t\r':flush_token();idx+=1;continue
   if ch in'\n;()':
    flush_clause()
    if ch in';\n':
-    if clauses:pending_seq_ops.add(ch)
+    if clauses:pending_seq_ops.add(ch);last_sep_op=ch
    else:operators.add('(')
    idx+=1;continue
   if ch in'<>':
@@ -528,8 +530,9 @@ def _split_shell_clauses_with_redirects(text,*,clause_io_out=None):
    next_ch=text[idx+1]if idx+1<length else''
    if ch=='&'and next_ch=='>'and(not token_started):buf.append(ch);token_started=True;idx+=1;continue
    flush_clause()
-   if idx+1<length and text[idx+1]==ch:operators.add(ch*2);idx+=2
-   else:operators.add(ch);idx+=1
+   if idx+1<length and text[idx+1]==ch:op_s=ch*2;operators.add(op_s);idx+=2
+   else:op_s=ch;operators.add(op_s);idx+=1
+   if clauses:last_sep_op=op_s
    continue
   buf.append(ch);token_started=True;idx+=1
  if in_single or in_double:has_cmd_subst=True
@@ -1144,14 +1147,14 @@ def _extract_heredoc_written_paths(body,*,allow_patch=False,allow_py=False):
  if allow_py and _WRITE_CALL.search(body):out_hp.extend(_extract_py_written_paths(body))
  if allow_patch and'*** 'in body:out_hp.extend((m_ap.group(1).strip()for m_ap in _APPLY_PATCH_FILE_RE.finditer(body[:MAX_HEREDOC_INPUT_CHARS])))
  return out_hp
-def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False):
+def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False,exit_ok=None,test_failed_ev=None):
  empty=([],[])if partition else[]
  if isinstance(raw_command,list):
   if not raw_command:return empty
   parts_s=[str(x)for x in raw_command]
   if sum((len(x)for x in parts_s))>MAX_COMMAND_SCAN_CHARS or not any(('test'in x.lower()or'conftest'in x.lower()for x in parts_s)):return empty
   if len(parts_s)>=2 and parts_s[0].rsplit('/',1)[-1]==K_APAT:toks_ap=_extract_apply_patch_test_tokens(parts_s[1],base_cwd);return([],toks_ap)if partition else toks_ap
-  if len(parts_s)>=3 and parts_s[1]in{'-c','-lc'}and(parts_s[0].rsplit('/',1)[-1]in{'sh','bash','zsh','dash','ksh'}):return _extract_shell_written_test_tokens(parts_s[2],base_cwd,partition=partition)
+  if len(parts_s)>=3 and parts_s[1]in{'-c','-lc'}and(parts_s[0].rsplit('/',1)[-1]in{'sh','bash','zsh','dash','ksh'}):return _extract_shell_written_test_tokens(parts_s[2],base_cwd,partition=partition,exit_ok=exit_ok,test_failed_ev=test_failed_ev)
   (_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,_wc,_cu,_ad,_aa)=_inspect_clause(parts_s,is_argv=True,working_cwd=base_cwd,cwd_unknown=base_cwd is None);out_av=[]
   for p_w in sorted(cw):
    if _is_real_tree_write_target(p_w)and(not any((ch in p_w for ch in'$`*?['))):
@@ -1163,7 +1166,7 @@ def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False):
  if'test'not in probe_low and'conftest'not in probe_low:return empty
  (stripped,heredocs,oversized)=_strip_heredocs(raw_command)
  if oversized:return empty
- clause_io=[];(clauses,operators,_lexed_redirects,_hcs,_hve)=_split_shell_clauses_with_redirects(stripped,clause_io_out=clause_io);cur_cwd=base_cwd;cur_unk=base_cwd is None;top_unc=bool(operators&{';','\n'});cand_pairs=[];p_env={};e_amb=False;seen_hdocs=set();last_test_idx=-1
+ clause_io=[];clause_ops=[];(clauses,operators,_lexed_redirects,_hcs,_hve)=_split_shell_clauses_with_redirects(stripped,clause_io_out=clause_io,clause_ops_out=clause_ops);cur_cwd=base_cwd;cur_unk=base_cwd is None;top_unc=bool(operators&{';','\n'});cand_pairs=[];p_env={};e_amb=False;seen_hdocs=set();last_test_idx=-1
  for(c_idx,clause)in enumerate(clauses):
   clause_cwd=None if cur_unk else cur_cwd;(_ck,_cr,_ctc,_ct,_csc,_cne,_cia,cw,cur_cwd,cur_unk,p_env,e_amb)=_inspect_clause(clause,working_cwd=cur_cwd,cwd_unknown=cur_unk,persisted_env=p_env,env_ambiguous=e_amb,unconditional_seq=top_unc)
   if'test'in _ck or _ctc>0:last_test_idx=c_idx
@@ -1185,7 +1188,13 @@ def _extract_shell_written_test_tokens(raw_command,base_cwd,*,partition=False):
   if _is_real_tree_write_target(raw_p)and(not any((ch in raw_p for ch in'$`*?['))):
    tok_s=_edited_test_token(raw_p,p_cwd)
    if tok_s:
-    if partition:_append_bounded_unique(pre_sh if w_idx<last_test_idx else post_sh,tok_s,64)
+    if partition:
+     if w_idx<last_test_idx:
+      if'||'not in clause_ops[w_idx:last_test_idx]:_append_bounded_unique(pre_sh,tok_s,64)
+     elif w_idx==last_test_idx:_append_bounded_unique(post_sh,tok_s,64)
+     else:
+      ops_af=clause_ops[max(0,last_test_idx):min(w_idx,len(clause_ops))]
+      if exit_ok is not False and('||'not in ops_af or test_failed_ev is not False):_append_bounded_unique(post_sh,tok_s,64)
     else:_append_bounded_unique(out_all,tok_s,64)
  return(pre_sh,post_sh)if partition else out_all
 def _coerce_command_metadata(raw,*,cwd=None):
@@ -2374,7 +2383,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
    if known_turn_ids and item_tid not in known_turn_ids and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
   elif item_tid and item_tid in excluded_set and(not is_disabled_turn_item):processed_end=max(processed_end,entry_end);continue
   if isinstance(item,dict)and item.get('type')=='FileChange'and(not skip_watermark_only)and(entry_start>=disabled_skip_until)and(not is_disabled_turn_item)and(not foreign_tainted)and(isinstance(item.get(K_STAT),str)and item[K_STAT].strip().lower()in(K_COMP,'applied','succeeded','ok','done')):
-   fc_ts=_parse_entry_timestamp(p.get(K_SATMS)or p.get(K_CATMS)or entry.get(K_TS));fc_cut_ok=not any((c_ts is not None and fc_ts is not None and fc_ts<c_ts for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts));fc_cwd,_=_normalize_host_cwd(item.get('cwd')or p.get('cwd')or raw_meta_cwd);fc_paths=[]
+   fc_ts=_parse_entry_timestamp(p.get(K_SATMS)or p.get(K_CATMS)or entry.get(K_TS));fc_cut_ok=not any((c_ts is not None and(fc_ts is None or fc_ts<c_ts)for c_ts in(bind_ts,last_target_bind_ts,auto_origin_cmd_cutoff_ts)))and(not(disabled_skip_until_ts is not None and fc_ts is not None and fc_ts<=disabled_skip_until_ts));fc_cwd,_=_normalize_host_cwd(item.get('cwd')or p.get('cwd')or raw_meta_cwd);fc_paths=[]
    if fc_cut_ok and isinstance(item.get('path'),str):fc_paths.append(item['path'])
    raw_chgs=item.get('changes')if fc_cut_ok else None
    if isinstance(raw_chgs,list):
@@ -2400,7 +2409,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   was_incomplete_start=call_id in incomplete_call_ids
   if was_incomplete_start:incomplete_call_ids.remove(call_id)
   item_started_ts=_parse_entry_timestamp(p.get(K_SATMS)or item.get(K_SATMS)or item.get('started_at')or item.get(K_CRAT));item_completed_ts=_parse_entry_timestamp(p.get(K_CATMS)or item.get(K_CATMS)or item.get('completed_at')or entry.get(K_TS));eff_codex_ts=item_started_ts if item_started_ts is not None else item_completed_ts
-  if bind_ts is not None and item_started_ts is not None and(item_started_ts<bind_ts):was_tainted_start=True
+  if bind_ts is not None and(eff_codex_ts is None or eff_codex_ts<bind_ts or(item_completed_ts is not None and item_completed_ts<bind_ts)):was_tainted_start=True
   if last_target_bind_ts is not None and(eff_codex_ts is None or eff_codex_ts<last_target_bind_ts):was_tainted_start=True
   if auto_origin_cmd_cutoff_ts is not None and(eff_codex_ts is None or eff_codex_ts<auto_origin_cmd_cutoff_ts):was_tainted_start=True
   if disabled_skip_until_ts is not None and eff_codex_ts is not None and(eff_codex_ts<=disabled_skip_until_ts):was_tainted_start=True
@@ -2432,7 +2441,7 @@ def collect_codex_commands(transcript_path:Any,state:Mapping[str,Any]|None,*,slo
   if bind_ts is not None and eff_codex_ts is not None and(eff_codex_ts>=bind_ts):ever_active_under_target=True
   cdx_cmd_meta=extract_command_metadata(raw_cmd,cwd=item_cwd,cwd_unknown=item_cwd_bad,require_cwd_for_scope=True)
   if(not cdx_cmd_meta[K_HASTST]and raw_code==0)or(cdx_cmd_meta[K_HASTST]and cdx_cmd_meta[K_WTST]and(raw_code==0 or bool(_SUMMARY.search(output)or _PYTEST_FAILURE_EVIDENCE.search(output)))):
-   (pre_sh_c,post_sh_c)=_extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd,partition=True)
+   (pre_sh_c,post_sh_c)=_extract_shell_written_test_tokens(raw_cmd,item_cwd if not item_cwd_bad else norm_meta_cwd,partition=True,exit_ok=raw_code==0,test_failed_ev=bool(raw_code!=0 or _PYTEST_FAILURE_EVIDENCE.search(output)))
    if cdx_cmd_meta[K_HASTST]and pre_sh_c:_consume_matching_dirty_tests(pre_sh_c,{**cdx_cmd_meta,K_AMBSH:False},item_cwd,outcome_emit=K_TESPAS if raw_code==0 else K_TESFAI,output=output)
    for sh_tok2 in(*pre_sh_c,*post_sh_c):_append_bounded_unique(dirty_test_shas,sh_tok2,64)
   if cdx_cmd_meta[K_HASTST]and dirty_test_shas:
@@ -2699,12 +2708,12 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
      if is_g:dst_gov[str(g_i)]=(sent_c,auto_c,str(g_c.get('id')or g_c.get('toolUseId')or'').strip(),_agy_extract_planner_gov_tool_suffix(g_c))
  def _record_agy_generic_edit(g_ent,ed_v,*,fallback_ts=None):
   if g_ent.get(K_STAT)in(K_RUNN,'ERROR')or g_ent.get('error'):return
-  (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get(K_CNT)or''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet)
-  if any((c_ag is not None and eff_ets is not None and eff_ets<c_ag for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts))):return
+  (g_est,g_eet)=_extract_agy_step_start_and_end_ts(g_ent,str(g_ent.get(K_CNT)or''));eff_ets=g_est if g_est is not None else(fallback_ts if fallback_ts is not None else g_eet);disp_post_bind=bool((target_bind_batch_id>0 and planner_batch_id>target_bind_batch_id)or(target_bind_batch_id==0 and prior_in_tx_bind and not foreign_tainted))
+  if any((c_ag is not None and((eff_ets is None and not disp_post_bind)or(eff_ets is not None and eff_ets<c_ag))for c_ag in(bind_ts,last_target_bind_ts,agy_auto_origin_cmd_cutoff_ts))):return
   if isinstance(ed_v,tuple)and ed_v[0]=='shell_cmp':
-   (_,pre_ed,post_ed,cmp_m,cmp_c)=ed_v;ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get(K_CNT)or''),transcript_path)
+   (_,raw_cm_s,cmp_m,cmp_c)=ed_v;ed_p=_parse_agy_output_and_exit_code(g_ent,str(g_ent.get(K_CNT)or''),transcript_path)
    if ed_p is None or not(ed_p[1]=='0'or bool(_SUMMARY.search(ed_p[0])or _PYTEST_FAILURE_EVIDENCE.search(ed_p[0]))):return
-   pre_ed=list(pre_ed);_consume_matching_dirty_tests(pre_ed,{**cmp_m,K_AMBSH:False},cmp_c,outcome_emit=K_TESPAS if ed_p[1]=='0'else K_TESFAI,output=ed_p[0]);ed_toks=[*pre_ed,*post_ed]
+   (pre_ed,post_ed)=_extract_shell_written_test_tokens(raw_cm_s,cmp_c,partition=True,exit_ok=ed_p[1]=='0',test_failed_ev=bool(ed_p[1]!='0'or _PYTEST_FAILURE_EVIDENCE.search(ed_p[0])));pre_ed=list(pre_ed);_consume_matching_dirty_tests(pre_ed,{**cmp_m,K_AMBSH:False},cmp_c,outcome_emit=K_TESPAS if ed_p[1]=='0'else K_TESFAI,output=ed_p[0]);ed_toks=[*pre_ed,*post_ed]
   else:
    (ed_kind,ed_toks)=ed_v if isinstance(ed_v,tuple)else('tool',[ed_v])
    if ed_kind=='shell':
@@ -2730,7 +2739,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
     if _TEST_PREFILTER.search(cm_v[:MAX_HEREDOC_INPUT_CHARS]):
      em_c=extract_command_metadata(cm_v,cwd=rc_c,cwd_unknown=rc_b,require_cwd_for_scope=True)
      if em_c[K_HASTST]and not em_c[K_WTST]:return None
-     if em_c[K_HASTST]:(pr_s,po_s)=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None,partition=True);return('shell_cmp',pr_s,po_s,em_c,rc_c if not rc_b else None)if(pr_s or po_s)else None
+     if em_c[K_HASTST]:(pr_s,po_s)=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None,partition=True);return('shell_cmp',cm_v,em_c,rc_c if not rc_b else None)if(pr_s or po_s)else None
      st=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None);return('shell',st)if st else None
     st=_extract_shell_written_test_tokens(cm_v,rc_c if not rc_b else None);return('shell',st)if st else None
   return None
@@ -2964,7 +2973,7 @@ def collect_agy_commands(payload:Mapping[str,Any],state:Mapping[str,Any]|None,*,
        extracted_meta=extract_command_metadata(cmd_val,cwd=cmd_cwd,cwd_unknown=cmd_cwd_bad,require_cwd_for_scope=True)
        if not extracted_meta[K_HASTST]or extracted_meta[K_WTST]:
         (pr_m,po_m)=_extract_shell_written_test_tokens(cmd_val,cmd_cwd if not cmd_cwd_bad else None,partition=True)
-        if pr_m or po_m:pending_edit_batch[str(idx)]=('shell_cmp',pr_m,po_m,extracted_meta,cmd_cwd if not cmd_cwd_bad else None)if extracted_meta[K_HASTST]else('shell',[*pr_m,*po_m])
+        if pr_m or po_m:pending_edit_batch[str(idx)]=('shell_cmp',cmd_val,extracted_meta,cmd_cwd if not cmd_cwd_bad else None)if extracted_meta[K_HASTST]else('shell',[*pr_m,*po_m])
        extracted_meta['_eff_cwd']=cmd_cwd or'';extracted_meta['_raw_cmd_sig']=_sha_hex(cmd_val,16);cmd_call_id=str(call.get('id')or call.get('toolUseId')or'').strip()
        if cmd_call_id:extracted_meta['_call_id']=cmd_call_id
        pending_batch[str(idx)]=extracted_meta

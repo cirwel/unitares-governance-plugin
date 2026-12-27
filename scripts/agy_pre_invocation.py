@@ -78,6 +78,12 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+if _fcntl is None:
+    try:
+        from stop_hook_event import fcntl as _fcntl  # type: ignore[no-redef]
+    except Exception:
+        _fcntl = None  # type: ignore[assignment]
+
 from _session_lookup import (  # noqa: E402
     _extract_slot,
     resolve_proof_session_file,
@@ -112,6 +118,8 @@ def _safe_dir_ok(directory: Path) -> bool:
         return False
     if not _is_owned_by_current_uid(info):
         return False
+    if os.name == "nt":
+        return True
     if info.st_mode & stat.S_IWOTH:
         return False
     try:
@@ -129,11 +137,12 @@ def _pending_notice_lock(parent: Path, *, timeout_s: float = 2.0) -> Iterator[bo
         yield False
         return
     if _fcntl is None:
-        yield True
+        yield False
         return
     lock_path = parent / PENDING_LOCK_NAME
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = -1
+    locked = False
     try:
         fd = os.open(str(lock_path), flags, 0o600)
         info = os.fstat(fd)
@@ -141,10 +150,9 @@ def _pending_notice_lock(parent: Path, *, timeout_s: float = 2.0) -> Iterator[bo
             yield False
             return
         fchmod = getattr(os, "fchmod", None)
-        if callable(fchmod) and (info.st_mode & 0o077):
+        if os.name != "nt" and callable(fchmod) and (info.st_mode & 0o077):
             fchmod(fd, 0o600)
         deadline = time.monotonic() + max(timeout_s, 0.05)
-        locked = False
         while True:
             try:
                 _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
@@ -161,6 +169,11 @@ def _pending_notice_lock(parent: Path, *, timeout_s: float = 2.0) -> Iterator[bo
         yield False
     finally:
         if fd >= 0:
+            if locked:
+                try:
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+                except OSError:
+                    pass
             try:
                 os.close(fd)
             except OSError:
@@ -203,7 +216,7 @@ def _open_read_regular_json(path: Path, *, max_bytes: int) -> dict[str, Any] | N
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             return None
-        if info.st_mode & 0o077:
+        if os.name != "nt" and (info.st_mode & 0o077):
             return None
         if not _is_owned_by_current_uid(info):
             return None

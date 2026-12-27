@@ -120,7 +120,19 @@ from __future__ import annotations
 import argparse
 try:import fcntl
 except ImportError:
- class fcntl:LOCK_EX=LOCK_NB=LOCK_UN=0;flock=staticmethod(lambda*_a:None)
+ try:import msvcrt as _ms_fc
+ except ImportError:_ms_fc=None
+ class fcntl:
+  LOCK_EX,LOCK_NB,LOCK_UN=2,4,8
+  @staticmethod
+  def flock(fd,op):
+   if _ms_fc is None:
+    if op&4:raise BlockingIOError('no file lock backend')
+    return
+   if not(op&8)and os.fstat(fd).st_size==0:os.write(fd,b'\0')
+   os.lseek(fd,0,0)
+   try:_ms_fc.locking(fd,_ms_fc.LK_UNLCK if op&8 else(_ms_fc.LK_NBLCK if op&4 else _ms_fc.LK_LOCK),1)
+   except OSError as e:raise(BlockingIOError(str(e))if op&4 else e)from e
 K_INTURS='_in_turn_subagent_proofs';K_CONVID='conversationId';K_CSID='client_session_id';K_PAID='parent_agent_id';K_PPROC='prior_process';K_PPRSN='prior_process_reason';K_SEREJ='server_rejected';K_SPWNR='spawn_reason';K_SUBEV='_superseded_by_in_turn_eviction';import hashlib;K_TNAM='tool_name'
 import json
 import os

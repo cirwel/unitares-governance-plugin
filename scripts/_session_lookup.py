@@ -148,7 +148,7 @@ def resolve_proof_session_file(slot: Optional[str]) -> Optional[Path]:
         info = os.lstat(path)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+    if not stat.S_ISREG(info.st_mode)or(os.name!="nt"and(info.st_mode&0o077)):
         return None
     getuid = getattr(os, "getuid", None)
     if callable(getuid) and info.st_uid != getuid():
@@ -359,10 +359,10 @@ def _raw_nonconflicting_hook_slot(stdin_payload):
  if sid_s or cid_s:chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else''
  return str(_extract_slot(stdin_payload)or'').strip()
 def _envelope_dict_failed(d):
- surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{}
- if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err'in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or isinstance(d.get('unbound_reason'),dict)or bool(str(surf.get('resume_rejected_reason')or'').strip()):return True
+ surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{};st_l=str(d.get('status')or'').strip().lower();sm_l=str(d['state_summary'].get('status')or'').strip().lower()if isinstance(d.get('state_summary'),dict)else''
+ if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err'in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or bool(d.get('unbound_reason'))or bool(str(surf.get('resume_rejected_reason')or'').strip()):return True
  if str(d.get('identity_status')or'').strip().lower()in('unbound','archived'):return True
- if str(d.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'):return True
+ if st_l in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected')or st_l.endswith('unbound')or sm_l.endswith('unbound'):return True
  return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or'').strip())
 def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
  resp=tool_response;env_uuids:set[str]=set();env_csids:set[str]=set()
@@ -446,7 +446,7 @@ def _active_slot_driver_uuid(raw_slot,*,home=None):
  except FileNotFoundError:return''
  except OSError:return K_INACTI
  getuid_c=getattr(os,'getuid',None)
- if cand.is_symlink()or(not home_session_mirror_is_valid(cand))or(not stat.S_ISREG(st_c.st_mode))or(st_c.st_mode&63!=0)or(callable(getuid_c)and st_c.st_uid!=getuid_c()):return K_INACTI
+ if cand.is_symlink()or(not home_session_mirror_is_valid(cand))or(not stat.S_ISREG(st_c.st_mode))or(os.name!='nt'and st_c.st_mode&63!=0)or(callable(getuid_c)and st_c.st_uid!=getuid_c()):return K_INACTI
  try:
   data=json.loads(cand.read_text(encoding='utf-8'))
  except(OSError,ValueError):return K_INACTI

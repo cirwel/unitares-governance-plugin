@@ -63,7 +63,7 @@ _discard_snapshots() {
     --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
-    --workspace "${PWD}" --event-id "${event_id}" \
+    --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
 }
 
@@ -162,7 +162,8 @@ def explicit_success(value, depth=0):
         return True if True in verdicts else None
     if not isinstance(value, dict):
         return None
-    if value.get("isError")is True or value.get("is_error")is True or"Err"in value or value.get("refused")is True or value.get("archived")is True or value.get("resume_failed")is True or value.get("rebind_refused")is True or bool(value.get("unbound_reason"))or value.get("error")not in(None,False,"")or bool(str(value.get("error_code")or"").strip())or str(value.get("identity_status")or"").strip().lower()in("unbound","archived")or str(value.get("status")or"").strip().lower()in("error","failed","refused","rejected")or str(value.get("status")or"").strip().lower().endswith("unbound")or(isinstance(value.get("state_summary"),dict)and str(value["state_summary"].get("status")or"").strip().lower().endswith("unbound")):
+    surf=value.get("surface_context")if isinstance(value.get("surface_context"),dict)else{};st_low=str(value.get("status")or"").strip().lower();sm_low=str(value["state_summary"].get("status")or"").strip().lower()if isinstance(value.get("state_summary"),dict)else""
+    if value.get("isError")is True or value.get("is_error")is True or"Err"in value or value.get("refused")is True or value.get("archived")is True or value.get("resume_failed")is True or value.get("bound")is False or value.get("rebound")is False or bool(value.get("rebind_refused"))or bool(value.get("credentials_withheld"))or bool(value.get("unbound_reason"))or bool(str(surf.get("resume_rejected_reason")or"").strip())or value.get("error")not in(None,False,"")or bool(str(value.get("error_code")or"").strip())or str(value.get("identity_status")or"").strip().lower()in("unbound","archived")or st_low in("error","failed","refused","rejected","rebind_refused","duplicate_mint_refused")or st_low.endswith("unbound")or sm_low.endswith("unbound"):
         return False
     current = value.get("success")
     if current is False:

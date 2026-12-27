@@ -1063,12 +1063,26 @@ class IdentitySidecar:
               prim_a=assur_list[0]if assur_list else{};res_src=str(parsed.get(K_SRSRC)or canonical.get(K_SRSRC)or prim_a.get('session_source')or '').strip().lower();srv_proven=bool(not weak_assur and(any((d_a.get(K_CPRV)is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{K_CTOK,'explicit_client_session_id','explicit_client_session_id_scoped'}));u_low,c_low=(uuid.lower(),sid.lower());p12=f'agent-{u_low[:12]}' if len(u_low)>=12 else ''
               if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))):decision=K_RFAIL;return None
             prev_csid=str(existing.get(K_CSID)or'').strip()
-            if weak_assur and(not creates_new):
-             _sc_idle=False
-             try:
-              from binding_activity import is_idle as _ba_idle_sc;_sc_idle=bool(bound_uuid and prev_csid and _ba_idle_sc(self._home_cache_path(slot),slot,bound_uuid,prev_csid))
-             except Exception:_sc_idle=False
-             if _sc_idle or not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):decision='refused_weak_assurance';return None
+            if weak_assur and not creates_new:
+                _sc_idle = False
+                try:
+                    from binding_activity import is_idle as _ba_idle_sc
+                    _sc_idle = bool(
+                        bound_uuid
+                        and prev_csid
+                        and _ba_idle_sc(_home_cache_path(slot), slot, bound_uuid, prev_csid)
+                    )
+                except Exception:
+                    _sc_idle = False
+                if _sc_idle or not (
+                    bound_uuid
+                    and prev_csid
+                    and sid
+                    and sid == prev_csid
+                    and existing.get("prior_process") is not True
+                ):
+                    decision = "refused_weak_assurance"
+                    return None
             eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else'')
             if not eff_sid and(not prev_csid or creates_new):
                 # A bind_session reply names the agent but not the session;
