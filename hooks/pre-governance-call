@@ -197,11 +197,14 @@ def _emit_deny(msg):
     }))
     sys.exit(0)
 
-raw_stdin = sys.stdin.read()
-_parse_ok=True
+raw_stdin = ""
+_parse_ok = True
 try:
- payload=json.loads(raw_stdin or"{}")
-except Exception:_parse_ok=False;payload={}
+ raw_stdin = sys.stdin.buffer.read().decode("utf-8")
+ payload = json.loads(raw_stdin or "{}")
+except Exception:
+ _parse_ok = False
+ payload = {}
 _gci_d=_gci_ho=_gci_ins=_gci_unr=None
 try:
  from governance_call_inject import _decide as _gci_d,_hook_output as _gci_ho,_insecure_bundled_transport_reason as _gci_ins,_unreadable_call_reason as _gci_unr
@@ -625,7 +628,8 @@ if existing_usable and suffix is not None and tool_use_id and slot and _record_f
     except Exception:
         pass
 
-print(kind if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(tool_use_id if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(slot if("\n"not in slot and"\r"not in slot)else"");print(json.dumps(_inj_out)if isinstance(_inj_out,dict)else"")
+_out_raw_slot = (raw_slot or slot) if suffix is not None else ""
+print(kind if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(tool_use_id if("\n"not in tool_use_id and"\r"not in tool_use_id)else"");print(slot if("\n"not in slot and"\r"not in slot)else"");print(_out_raw_slot if("\n"not in _out_raw_slot and"\r"not in _out_raw_slot)else"");print(json.dumps(_inj_out)if isinstance(_inj_out,dict)else"")
 PY
 )" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 
@@ -636,7 +640,8 @@ if [[ "${PRE_KIND}" == "deny" ]]; then
 fi
 PRE_EVENT_ID=$(printf '%s\n' "${PRE_META}" | sed -n '2p')
 HOOK_SLOT=$(printf '%s\n' "${PRE_META}" | sed -n '3p')
-INJECT_OUT=$(printf '%s\n' "${PRE_META}" | sed -n '4p')
+HOOK_RAW_SLOT=$(printf '%s\n' "${PRE_META}" | sed -n '4p')
+INJECT_OUT=$(printf '%s\n' "${PRE_META}" | sed -n '5p')
 
 SESSION_CACHE_HELPER="${PLUGIN_ROOT}/scripts/session_cache.py"
 
@@ -647,7 +652,7 @@ if [[ "${PRE_KIND}" == "checkin" \
   if python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
-      --slot "${HOOK_SLOT}" >/dev/null 2>&1; then
+      --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1; then
     python3 -I "${SESSION_CACHE_HELPER}" snapshot-milestone \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
@@ -660,7 +665,7 @@ elif [[ "${PRE_KIND}" == "identity" \
   python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 elif [[ "${PRE_KIND}" == "subagent_identity" \
         && -n "${PRE_EVENT_ID}" \
         && -n "${HOOK_SLOT}" \
@@ -669,7 +674,7 @@ elif [[ "${PRE_KIND}" == "subagent_identity" \
     --read-only \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 elif [[ "${PRE_KIND}" == "peek_identity" \
         && -n "${PRE_EVENT_ID}" \
         && -n "${HOOK_SLOT}" \
@@ -678,7 +683,7 @@ elif [[ "${PRE_KIND}" == "peek_identity" \
     --peek \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 fi
 
 if [[ -n "${INJECT_OUT}" ]]; then

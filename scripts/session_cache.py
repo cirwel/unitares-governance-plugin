@@ -812,6 +812,7 @@ def _discard_session_snapshot_file(path:Path,*,event_id:str,generation:int|None=
    del by_slot[hit]
    if by_slot:rem_top=max(by_slot.values(),key=lambda v:_snapshot_created_epoch(path,v));_write_json(path,{**rem_top,'by_slot':by_slot});return True
    path.unlink(missing_ok=True);return True
+  if isinstance(doc.get('by_slot'),dict)and doc.get('by_slot'):return False
   if generation is not None and doc.get('generation')!=generation:return False
   path.unlink(missing_ok=True);return True
 

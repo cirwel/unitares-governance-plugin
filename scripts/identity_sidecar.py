@@ -801,27 +801,59 @@ class IdentitySidecar:
     def read_session(self, slot: str) -> dict[str, Any]:
      payload_str=json.dumps({'session_id':slot});return load_authoritative_session_for_hook(self.workspace,payload_str)
 
+    def _slot_record_collides(self, raw_slot: str, cache_slot: str, host_sid: str, record: dict[str, Any]) -> bool:
+        if not record:
+            return False
+        ex_hsid, ex_slot = str(record.get(K_HSID) or "").strip(), str(record.get("slot") or "").strip()
+        safe_slot = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in cache_slot)[:64]
+        return bool((ex_hsid and host_sid and ex_hsid != host_sid) or (ex_slot and ex_slot not in {raw_slot, cache_slot, safe_slot}))
+
+    @staticmethod
+    def _response_conflicts_binding(val: Any, exp_uuid: str, exp_csid: str, depth: int = 0) -> bool:
+        if depth > 12:
+            return True
+        if isinstance(val, list):
+            return any(IdentitySidecar._response_conflicts_binding(it, exp_uuid, exp_csid, depth + 1) for it in val)
+        if isinstance(val, str):
+            stripped = val.strip()
+            if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
+                try:
+                    return IdentitySidecar._response_conflicts_binding(json.loads(stripped), exp_uuid, exp_csid, depth + 1)
+                except Exception:
+                    return False
+            return False
+        if not isinstance(val, dict):
+            return False
+        if val.get("isError") is True or val.get("is_error") is True or "Err" in val or val.get("refused") is True or val.get("bound") is False or val.get("rebound") is False or bool(val.get("unbound_reason")) or bool(val.get("credentials_withheld")):
+            return True
+        bound_id = val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
+        surf = val.get("surface_context") if isinstance(val.get("surface_context"), dict) else {}
+        if exp_uuid and any(isinstance(u, str) and u.strip() and u.strip() != exp_uuid for u in (val.get("agent_uuid"), val.get("uuid"), bound_id.get("agent_uuid"), bound_id.get("uuid"), surf.get("agent_uuid"), surf.get("uuid"))):
+            return True
+        if exp_csid and any(isinstance(c, str) and c.strip() and c.strip() != exp_csid for c in (val.get(K_CSID), val.get("session_key"), bound_id.get(K_CSID), bound_id.get("session_key"), surf.get(K_CSID), surf.get("session_key"))):
+            return True
+        return any(k in val and IdentitySidecar._response_conflicts_binding(val[k], exp_uuid, exp_csid, depth + 1) for k in ("structuredContent", "result", "content", "text", "raw_governance", "Ok"))
+
     def _verified_active_binding(self, slot: str, sent_csid: str = "") -> tuple[str, str, CacheGenerationToken]:
         cache_slot, host_sid = self._cache_slot_and_owner(slot)
         snap_session, generation = _peek_cache_snapshot(self.workspace, cache_slot)
         auth_session = self.read_session(slot)
-        cached_hsid = str(snap_session.get("host_session_id") or "").strip()
-        auth_csid = str(auth_session.get(K_CSID) or "").strip()
-        auth_uuid = str(auth_session.get("uuid") or "").strip()
-        if (
-            not auth_session or (cached_hsid and host_sid and cached_hsid != host_sid)
-            or snap_session.get("prior_process") is True or not auth_csid or not auth_uuid
-            or str(snap_session.get(K_CSID) or "").strip() != auth_csid
-            or str(snap_session.get("uuid") or "").strip() != auth_uuid
-            or (sent_csid and sent_csid != auth_csid)
-        ):
+        auth_csid, auth_uuid = str(auth_session.get(K_CSID) or "").strip(), str(auth_session.get("uuid") or "").strip()
+        if not auth_session or self._slot_record_collides(slot, cache_slot, host_sid, snap_session) or snap_session.get("prior_process") is True or not auth_csid or not auth_uuid or str(snap_session.get(K_CSID) or "").strip() != auth_csid or str(snap_session.get("uuid") or "").strip() != auth_uuid or (sent_csid and sent_csid != auth_csid):
             raise ForeignSlotProofError("sidecar session binding invalidated before forwarding")
         return auth_csid, auth_uuid, generation
 
     def _verify_post_prepare_binding(self, slot: str, name: str, arguments: dict[str, Any], lifecycle: dict[str, Any]) -> CacheGenerationToken | None:
-        cache_slot, _ = self._cache_slot_and_owner(slot)
+        cache_slot, host_sid = self._cache_slot_and_owner(slot)
         if name in IDENTITY_TOOL_NAMES:
-            return _read_cache_snapshot(self.workspace, cache_slot)[1]
+            snap_id, gen_id = _read_cache_snapshot(self.workspace, cache_slot)
+            if snap_id:
+                auth_id = self.read_session(slot)
+                if not auth_id or self._slot_record_collides(slot, cache_slot, host_sid, snap_id) or snap_id.get("prior_process") is True or str(snap_id.get("uuid") or "").strip() != str(auth_id.get("uuid") or "").strip() or str(snap_id.get(K_CSID) or "").strip() != str(auth_id.get(K_CSID) or "").strip():
+                    raise ForeignSlotProofError("sidecar slot collision or invalid binding before forwarding")
+            elif _cache_path(Path.home(), cache_slot).exists() or _cache_path(Path.home(), cache_slot).is_symlink():
+                raise ForeignSlotProofError("sidecar slot's protected HOME session binding is invalid")
+            return gen_id
         if name not in INJECT_SUFFIXES:
             return None
         nested = arguments.get("arguments") if name in GATEWAY_SUFFIXES and isinstance(arguments.get("arguments"), dict) else {}
@@ -841,12 +873,13 @@ class IdentitySidecar:
         clean["updated_at"] = _now_iso()
         _write_cache(self.workspace, clean, slot)
 
-    def stamp_session(self,slot:str,*,expected_generation:CacheGenerationToken|None=None,arguments:dict[str,Any]|None=None,response:dict[str,Any]|None=None)->None:
-        slot,_=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(rsp_d.get('uuid')or rsp_d.get(K_AUUID)or arg_d.get(K_AUUID)or arg_d.get('uuid')or'').strip();exp_c=str(rsp_d.get(K_CSID)or arg_d.get(K_CSID)or'').strip()
+    def stamp_session(self,slot:str,*,expected_generation:CacheGenerationToken|None=None,arguments:dict[str,Any]|None=None,response:Any=None)->None:
+        raw_slot=slot;slot,hsid=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(arg_d.get(K_AUUID)or arg_d.get('uuid')or rsp_d.get('uuid')or rsp_d.get(K_AUUID)or'').strip();exp_c=str(arg_d.get(K_CSID)or rsp_d.get(K_CSID)or'').strip()
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
-            if not session or session.get('prior_process')is True:return None
+            if not session or session.get('prior_process')is True or self._slot_record_collides(raw_slot,slot,hsid,session):return None
             cur_u=str(session.get('uuid')or'').strip();cur_c=str(session.get(K_CSID)or'').strip()
             if not(cur_u or cur_c)or(exp_u and cur_u and exp_u!=cur_u)or(exp_c and cur_c and exp_c!=cur_c):return None
+            if response is not None and self._response_conflicts_binding(response,cur_u,cur_c):return None
             session.pop("continuity_token", None)
             session.setdefault("schema_version", 2)
             session["last_checkin_ts"] = int(time.time())
@@ -857,7 +890,9 @@ class IdentitySidecar:
          eg,eag=expected_generation if isinstance(expected_generation,tuple)else(expected_generation,None);p_s,h_s,auth_p,hip=_transaction_paths(_cache_path(self.workspace,slot),_home_cache_path(slot));hc_p=p_s if hip else h_s
          with _session_cache_locks(p_s,h_s,authority_path=auth_p)as(l_hm,_):
           cur_s=_read_transaction_current_unlocked(p_s,authority_path=auth_p,home_is_primary=hip);ag_c=int(_read_authority_unlocked(auth_p,hc_p).get('generation')or 0)if(auth_p and hc_p)else None
-          if read_cache_generation_unlocked(p_s)==eg and(eag is None or(auth_p is not None and ag_c==eag))and(rep:=stamp(dict(cur_s)))is not None:
+          gen_ok=read_cache_generation_unlocked(p_s)==eg and(eag is None or(auth_p is not None and ag_c==eag))
+          same_bind=bool(exp_c and str(cur_s.get(K_CSID)or'').strip()==exp_c and(not exp_u or str(cur_s.get('uuid')or'').strip()==exp_u))
+          if(gen_ok or same_bind)and(rep:=stamp(dict(cur_s)))is not None:
            if auth_p and hc_p and ag_c is not None:_write_authority_unlocked(auth_p,generation=ag_c,mirror_valid=False)
            write_json_dict_unlocked(p_s,rep);mw=hip
            if l_hm is not None:
@@ -984,6 +1019,7 @@ class IdentitySidecar:
         """
         if not isinstance(parsed, dict):
             return "no_identity"
+        raw_slot = slot
         slot,hsid=self._cache_slot_and_owner(slot)
         if'Err'in parsed or parsed.get('isError')is True or parsed.get('is_error')is True or parsed.get('success')is False or(parsed.get('error')not in(None,False,'')):return K_RFAIL
         if'result'in parsed:
@@ -1084,6 +1120,9 @@ class IdentitySidecar:
 
         def merge_identity(existing: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal decision
+            if self._slot_record_collides(raw_slot, slot, hsid, existing):
+                decision = "refused_slot_collision"
+                return None
             bound_uuid = str(existing.get("uuid") or "").strip()
             if bound_uuid and bound_uuid != uuid:
                 decision = "refused_owner_mismatch"
@@ -1148,6 +1187,8 @@ class IdentitySidecar:
             for key in("onboard_origin","onboard_origin_basis","prior_process",K_HSID):
                 if key in existing:
                     payload[key] = existing[key]
+            if not creates_new and "last_checkin_ts" in existing:
+                payload["last_checkin_ts"] = existing["last_checkin_ts"]
             payload.setdefault(K_HSID,hsid)
             if new_csid and prev_csid and(new_csid!=prev_csid):payload['bound_at']=now_ts;payload['cache_bound_at']=now_ts
             else:
@@ -1430,7 +1471,7 @@ class IdentitySidecar:
                 or any(k in unwrapped for k in("verdict","metrics","coherence","guidance"))
                 or str(unwrapped.get("status")or"").strip().lower()in{"ok","proceed","guide","pause","recorded"}
             ):
-             self.stamp_session(slot,expected_generation=identity_generation,arguments=arguments,response=unwrapped)
+             self.stamp_session(slot,expected_generation=identity_generation,arguments=arguments,response=raw)
         return decision
 
     def tool_call(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
@@ -1451,8 +1492,12 @@ class IdentitySidecar:
             )
         except ForeignSlotProofError as exc:
             return 409, {"success": False, "error": str(exc)}
-        try:identity_generation=self._verify_post_prepare_binding(slot,name,arguments,lifecycle)
-        except ForeignSlotProofError as exc:return 409,{"success":False,"error":str(exc)}
+        try:
+            identity_generation = self._verify_post_prepare_binding(slot, name, arguments, lifecycle)
+        except ForeignSlotProofError as exc:
+            return 409, {"success": False, "error": str(exc)}
+        except TimeoutError:
+            return 503, {"success": False, "error": "cache_lock_timeout"}
 
         upstream_payload = {"name": name, "arguments": arguments}
         raw, latency_ms, error = _post_json(
@@ -1551,8 +1596,12 @@ class IdentitySidecar:
                 if not onboard:
                     continue
                 prepared_calls[id(item)] = (name, prepared, lifecycle)
-                try:identity_generation=self._verify_post_prepare_binding(slot,name,prepared,lifecycle)
-                except ForeignSlotProofError as exc:return 409,{"jsonrpc":"2.0","id":item.get("id"),"error":{"code":-32001,"message":str(exc)}}
+                try:
+                    identity_generation = self._verify_post_prepare_binding(slot, name, prepared, lifecycle)
+                except ForeignSlotProofError as exc:
+                    return 409, {"jsonrpc": "2.0", "id": item.get("id"), "error": {"code": -32001, "message": str(exc)}}
+                except TimeoutError:
+                    return 503, {"jsonrpc": "2.0", "id": item.get("id"), "error": {"code": -32000, "message": "cache_lock_timeout"}}
                 metadata_by_id[item.get("id")] = (
                     name,
                     lifecycle,
@@ -1618,6 +1667,12 @@ class IdentitySidecar:
             return 409, sanitize_model_visible_payload({
                 "success": False,
                 "error": "sidecar session binding invalidated before check-in",
+                "slot": slot,
+            })
+        except TimeoutError:
+            return 503, sanitize_model_visible_payload({
+                "success": False,
+                "error": "cache_lock_timeout",
                 "slot": slot,
             })
         session = {"uuid": uuid_s}
@@ -1945,17 +2000,21 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
                         )
                         return
                 c_slot,_=sidecar._cache_slot_and_owner(slot)
-                result = run_onboard(
-                    server_url=sidecar.server_url,
-                    agent_name=str(body.get("agent_name") or sidecar.agent_name),
-                    model_type=str(body.get("model_type") or sidecar.model_type),
-                    workspace=sidecar.workspace,
-                    slot=c_slot,
-                    raw_host_session_id=slot,
-                    force_new=bool(body.get("ignore_lineage", False)),
-                    auth_token=sidecar.auth_token,
-                    timeout=sidecar.timeout,
-                )
+                try:
+                    result = run_onboard(
+                        server_url=sidecar.server_url,
+                        agent_name=str(body.get("agent_name") or sidecar.agent_name),
+                        model_type=str(body.get("model_type") or sidecar.model_type),
+                        workspace=sidecar.workspace,
+                        slot=c_slot,
+                        raw_host_session_id=slot,
+                        force_new=bool(body.get("ignore_lineage", False)),
+                        auth_token=sidecar.auth_token,
+                        timeout=sidecar.timeout,
+                    )
+                except TimeoutError:
+                    _json_response(self, 503, {"success": False, "slot": slot, "error": "cache_lock_timeout"})
+                    return
                 status = 200 if result.get("status") == "ok" else 502
                 _json_response(self, status, {"success": status == 200, "slot": slot, "result": result})
                 return

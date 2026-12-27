@@ -90,9 +90,10 @@ _discard_generation_snapshot() {
   [[ -n "${TOOL_USE_ID}" ]] || return 0
   [[ -d "${PWD}/.unitares/session-snapshots" || -d "${HOME}/.unitares/session-snapshots" ]] || return 0
   local _ds_slot="${SNAP_SLOT:-${SLOT:-}}"
+  [[ -n "${_ds_slot}" ]] || return 0
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
-    ${_ds_slot:+--slot="${_ds_slot}"} \
+    --slot="${_ds_slot}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 }
 if [[ -n "${TOOL_USE_ID}" ]]; then
@@ -877,6 +878,11 @@ fi
 SLOT=$(printf '%s\n' "${EXTRACTED}" | sed -n '1p')
 REFRESH_BINDING=$(printf '%s\n' "${EXTRACTED}" | sed -n '2p')
 PAYLOAD=$(printf '%s\n' "${EXTRACTED}" | tail -n +3)
+
+if [[ -z "${SLOT}" ]]; then
+  _breadcrumb slotless_skip
+  exit 0
+fi
 
 if [[ -z "${PAYLOAD}" || "${PAYLOAD}" == "{}" ]]; then
   _breadcrumb empty_payload
