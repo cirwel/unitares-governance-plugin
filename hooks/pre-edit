@@ -98,6 +98,7 @@ CLAIM_NOTICE_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
 exec 3< <(
   exec 2>/dev/null
   [[ -f "${CLAIM_NOTICE_HELPER}" ]] || exit 0
+  [[ "${UNITARES_FILE_CLAIM_NOTICES:-on}" =~ ^(0|false|off|no)$ ]] && exit 0
   printf '%s' "${HOOK_INPUT}" | python3 "${CLAIM_NOTICE_HELPER}" notice \
     --workspace "${PWD}" --host "${HOOK_HOST}"
 )

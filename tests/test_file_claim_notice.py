@@ -389,7 +389,11 @@ def test_the_end_of_a_session_removes_its_record(monkeypatch, tmp_path):
     for said in (ended, live, old):
         said.add(["a"])
     os.utime(old.path, (0, 0))
+    helper = notice.Said('{"session_id": "ended", "agent_id": "sub-1"}')
+    assert helper.keys == [], "a subagent has not read what its driver was told"
+    helper.add(["b"])
     ended.forget()
+    assert not helper.path.exists()
     assert [said.path.exists() for said in (ended, live, old)] == [False, True, False]
 
 
@@ -447,3 +451,27 @@ def test_a_slow_disk_does_not_cost_a_claim_its_session(project, monkeypatch):
     out = inject._decide("claude", {"tool_name": "mcp__unitares__file_claim", "tool_input": given}, "{}")
     assert out["hookSpecificOutput"]["updatedInput"] == {**given, "client_session_id": "agent-1"}
     assert time.monotonic() - started < 2
+
+
+def test_the_end_of_a_subagent_releases_nothing(server, monkeypatch, capsys):
+    import io
+
+    monkeypatch.setenv("UNITARES_SERVER_URL", server.url)
+    monkeypatch.setattr(notice, "load_usable_session_for_hook", lambda *a: {"client_session_id": "agent-1"})
+    for payload, calls in (({"session_id": "s", "agent_id": "sub-1"}, 0), ({"session_id": "s"}, 1)):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        notice.main(["release", "--budget", "2"])
+        assert len(server.calls) == calls
+
+
+@pytest.mark.parametrize("tool, given", [
+    ("file_claim", {"action": "release", "all": True}),
+    ("use_tool", {"tool_name": "file_claim", "arguments": {"action": "release", "all": True}}),
+])
+def test_the_real_codex_hook_refuses_too(tmp_path, tool, given):
+    done = subprocess.run(
+        ["bash", str(ROOT / "hooks/pre-governance-call"), "--host", "codex"], text=True, capture_output=True, timeout=30,
+        input=json.dumps({"session_id": "s", "tool_name": f"mcp__unitares_governance__{tool}", "tool_input": given}),
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "UNITARES_ORCHESTRATED_SUBAGENT": "1"},
+    )
+    assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"

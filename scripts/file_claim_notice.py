@@ -164,8 +164,18 @@ def _key(claim: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()[:16]
 
 
+def _agent_id(payload: str) -> str:
+    """The subagent this call came from, if it came from one."""
+    try:
+        return str(json.loads(payload).get("agent_id") or "").strip()
+    except (ValueError, AttributeError):
+        return ""
+
+
 class Said:
-    """What this session was already told, so one claim is one notice.
+    """What this agent was already told, so one claim is one notice.
+
+    A subagent shares the session but not what its driver has read.
 
     One key per line, only ever appended: two edits at once lose nothing.
     """
@@ -177,7 +187,10 @@ class Said:
         if not slot:
             return
         digest = hashlib.sha256(slot.encode("utf-8")).hexdigest()[:24]
-        self.path = Path.home() / ".unitares" / f"file-claim-notices-{digest}.txt"
+        agent = _agent_id(payload)
+        agent = "-" + hashlib.sha256(agent.encode("utf-8")).hexdigest()[:12] if agent else ""
+        self.session_files = f"file-claim-notices-{digest}*.txt"
+        self.path = Path.home() / ".unitares" / f"file-claim-notices-{digest}{agent}.txt"
         try:
             self.keys = self.path.read_text(encoding="utf-8").split()
         except (OSError, ValueError):
@@ -187,6 +200,8 @@ class Said:
         if self.path is None:
             return
         self.path.parent.mkdir(mode=0o700, exist_ok=True)
+        if not self.path.exists():
+            self._sweep()
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             os.write(fd, "".join(f"{key}\n" for key in keys).encode("utf-8"))
@@ -194,16 +209,19 @@ class Said:
             os.close(fd)
 
     def forget(self) -> None:
-        """Remove this session's file, and any left by a session that never ended."""
-        if self.path is None:
-            return
-        self.path.unlink(missing_ok=True)
+        """Remove this session's files."""
+        if self.path is not None:
+            for path in self.path.parent.glob(self.session_files):
+                path.unlink(missing_ok=True)
+
+    def _sweep(self) -> None:
+        """Remove files left by sessions that never said they ended."""
         for path in self.path.parent.glob("file-claim-notices-*.txt"):
             try:
                 if time.time() - path.stat().st_mtime > KEEP_SECONDS:
                     path.unlink()
             except OSError:
-                pass  # another session ended at the same time
+                pass  # another session removed it
 
 
 def within(budget: float, work: Callable[[], Any]) -> Any:
@@ -306,6 +324,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "release":
             # Claims outlive the switch that silences notices, so release anyway.
             payload = sys.stdin.read()
+            if _agent_id(payload):
+                return 0  # the claims belong to the session, which goes on
             try:
                 within(args.budget, lambda: release(payload, args.host, args.workspace, args.budget))
             finally:
