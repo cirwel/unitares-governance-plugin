@@ -553,10 +553,10 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
     _sm_lin=resp.get("state_summary")if isinstance(resp.get("state_summary"),dict)else{};_csm_lin=canonical.get("state_summary")if isinstance(canonical.get("state_summary"),dict)else{};_lin_st=str(resp.get("lineage_state")or canonical.get("lineage_state")or _sm_lin.get("lineage_state")or _csm_lin.get("lineage_state")or resp.get("lineage_disposition")or canonical.get("lineage_disposition")or"").strip().lower();_exp_lin_rej=bool(resp.get("lineage_rejected")or canonical.get("lineage_rejected")or str(resp.get("lineage_error")or canonical.get("lineage_error")or"").strip());_st_lin_rej=_lin_st.startswith("rejected")or _lin_st in{"denied","invalid","failed","error"}
     _declared_successor = (
         not _pre_readonly_subagent
-        and((_existing.get("prior_process")is True and not _has_server_rejected_reason and not _slot_marked_idle)or((_slot_idle_post or _slot_marked_idle or _slot_is_server_rejected)and _positive_mint))
+        and((_existing.get("prior_process")is True and not _has_server_rejected_reason and not _slot_marked_idle)or((_slot_idle_post or _slot_marked_idle or _has_server_rejected_reason)and _positive_mint))
         and not _resumed
         and not _exp_lin_rej
-        and(_slot_is_server_rejected or not _st_lin_rej)
+        and(_has_server_rejected_reason or not _st_lin_rej)
         and _parent == _cached_uuid
         and _spawn_reason in {"explicit", "compaction"}
         and not _host_subagent_event
@@ -805,7 +805,7 @@ if _resolved_csid or not (
 # while preserving `origin/master`'s `not _resumed` behavior elsewhere.
 _treat_as_mint = (
     _positive_mint
-    if (_has_server_rejected_reason or _slot_idle_post or _slot_marked_idle)
+    if(_has_server_rejected_reason or _slot_idle_post or _slot_marked_idle)
     else not _resumed
 )
 

@@ -1591,14 +1591,19 @@ class IdentitySidecar:
         c_slot, hsid = self._cache_slot_and_owner(slot)
         session, tc_gen = _peek_cache_snapshot(self.workspace, c_slot)
         cached_hsid = str(session.get("host_session_id") or "").strip()
-        if (cached_hsid and hsid and cached_hsid != hsid) or session.get("prior_process") is True:
-            session = {}
         sid_s = str(session.get(K_CSID) or "").strip()
         uuid_s = str(session.get("uuid") or "").strip()
-        if not sid_s or not uuid_s:
-            sid_s = sid.strip()
-            uuid_s = str(ensured.get("uuid") or "").strip()
-            tc_gen = None
+        if (
+            (cached_hsid and hsid and cached_hsid != hsid)
+            or session.get("prior_process") is True
+            or not sid_s
+            or not uuid_s
+        ):
+            return 409, sanitize_model_visible_payload({
+                "success": False,
+                "error": "sidecar session binding invalidated before check-in",
+                "slot": slot,
+            })
         sid = sid_s
         session = {"uuid": uuid_s}
         event = str(body.get("event") or "turn_stop")
