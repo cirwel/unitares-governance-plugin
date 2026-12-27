@@ -331,6 +331,9 @@ if colliding_owner:
   has_slot_proof=any((_non_empty(d,f)[0]for d in(raw_dict,flat_input,effective_args)if isinstance(d,dict)for f in('client_session_id','continuity_token')))
   if not(is_subagent or(spawn_reason_pre=='subagent' and(not has_slot_proof))):
     if effective_suffix in('onboard','start_session','identity','bind_session')or has_slot_proof or(suffix=='use_tool' and effective_args is None):
+      _caller_raw_sid=raw_sid_pre.strip()if isinstance(raw_sid_pre,str)and raw_sid_pre.strip()else(raw_cid_pre.strip()if isinstance(raw_cid_pre,str)and raw_cid_pre.strip()else '')
+      if colliding_owner==_caller_raw_sid:
+        _emit_deny(f"Refusing driver slot identity or proof call because sanitized slot cache for '{colliding_owner}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{colliding_owner}').")
       _emit_deny(f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner}'.")
 
 cached_uuid = str(existing.get("uuid") or "").strip() if isinstance(existing.get("uuid"), str) else ""
@@ -371,13 +374,16 @@ if kind=='identity' and effective_suffix=='identity' and isinstance(effective_ar
 if kind=='identity' and effective_suffix in('identity','bind_session')and isinstance(effective_args,dict)and(not is_subagent):
   _req_sub_c=str(effective_args.get('client_session_id')or(flat_input.get('client_session_id')if isinstance(flat_input,dict)else '')or '').strip()
   _req_sub_u=str(effective_args.get('agent_uuid')or effective_args.get('uuid')or(flat_input.get('agent_uuid')if isinstance(flat_input,dict)else '')or '').strip()
-  if(_req_sub_c and _req_sub_c!=cached_csid)or(_req_sub_u and _req_sub_u!=cached_uuid):
+  _req_sub_t=str(effective_args.get('continuity_token')or(flat_input.get('continuity_token')if isinstance(flat_input,dict)else '')or '').strip()
+  if(_req_sub_c and _req_sub_c!=cached_csid)or(_req_sub_u and _req_sub_u!=cached_uuid)or(_req_sub_t and _req_sub_t!=cached_token and not _req_sub_c and not _req_sub_u):
     try:
-      from _session_lookup import check_subagent_session_proof_entry
+      from _session_lookup import check_subagent_session_proof_entry,has_any_subagent_session_proofs
       _chk_u=_req_sub_u if(_req_sub_u and _req_sub_u!=cached_uuid)else ''
       _chk_c=_req_sub_c if(_req_sub_c and _req_sub_c!=cached_csid)else ''
-      if check_subagent_session_proof_entry(raw_stdin,_chk_c,agent_uuid=_chk_u)[0]=='present':
+      if(_chk_c or _chk_u)and check_subagent_session_proof_entry(raw_stdin,_chk_c,agent_uuid=_chk_u)[0]=='present':
         kind='subagent_identity'
+      elif existing_usable and(not slot_idle)and(not _req_sub_u)and(_chk_c or(_req_sub_t and _req_sub_t!=cached_token and not _req_sub_c))and has_any_subagent_session_proofs(raw_stdin,expected_owner_uuid=cached_uuid):
+        kind='peek_identity'
     except Exception:
       pass
 
@@ -624,6 +630,15 @@ elif [[ "${PRE_KIND}" == "subagent_identity" \
         && -f "${SESSION_CACHE_HELPER}" ]]; then
   python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
     --read-only \
+    --workspace "${PWD}" \
+    --event-id "${PRE_EVENT_ID}" \
+    --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+elif [[ "${PRE_KIND}" == "peek_identity" \
+        && -n "${PRE_EVENT_ID}" \
+        && -n "${HOOK_SLOT}" \
+        && -f "${SESSION_CACHE_HELPER}" ]]; then
+  python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
+    --peek \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
     --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true

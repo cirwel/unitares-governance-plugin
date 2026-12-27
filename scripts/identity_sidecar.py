@@ -946,28 +946,35 @@ class IdentitySidecar:
         elif 'Ok' in parsed and isinstance(parsed.get('Ok'),dict): res_d=parsed['Ok']
         else: res_d=parsed
         if 'Err' in res_d or res_d.get('isError')is True or res_d.get('is_error')is True or res_d.get('success')is False or(res_d.get('error')not in(None,False,'')): return 'refused_failed_response'
-        has_sc='structuredContent' in res_d and res_d.get('structuredContent')is not None;has_cnt='content' in res_d and res_d.get('content')is not None
+        has_sc='structuredContent' in res_d and res_d.get('structuredContent')is not None;has_cnt='content' in res_d and res_d.get('content')is not None;has_direct=any((k in res_d for k in('uuid','agent_uuid','client_session_id','bound_identity','raw_governance')))
         if has_sc or has_cnt:
             cands=[]
             if has_sc:
                 if not isinstance(res_d['structuredContent'],dict): return 'refused_malformed_identity'
                 cands.append(res_d['structuredContent'])
             if has_cnt:
-                if not isinstance(res_d['content'],list): return 'refused_malformed_identity'
-                for it_c in res_d['content']:
-                    if not isinstance(it_c,dict): return 'refused_malformed_identity'
-                    if it_c.get('isError')is True or it_c.get('is_error')is True: return 'refused_failed_response'
-                    tx_c=it_c.get('text')
-                    if isinstance(tx_c,str)and tx_c.strip():
-                        st_c=tx_c.strip()
-                        if not(st_c.startswith('{')and st_c.endswith('}')): return 'refused_malformed_identity' if('{' in st_c or cands)else 'refused_failed_response'
-                        try:
-                            dc_c=json.loads(st_c)
-                        except(json.JSONDecodeError,TypeError):
-                            return 'refused_malformed_identity'
-                        if not isinstance(dc_c,dict): return 'refused_malformed_identity'
-                        cands.append(dc_c)
-            if not cands: return 'no_identity'
+                cnt_v=res_d['content']
+                if not isinstance(cnt_v,list):
+                    if not(has_direct and isinstance(cnt_v,str)): return 'refused_malformed_identity'
+                else:
+                    for it_c in cnt_v:
+                        if not isinstance(it_c,dict): return 'refused_malformed_identity'
+                        if it_c.get('isError')is True or it_c.get('is_error')is True: return 'refused_failed_response'
+                        tx_c=it_c.get('text')
+                        if isinstance(tx_c,str)and tx_c.strip():
+                            st_c=tx_c.strip()
+                            if not(st_c.startswith('{')and st_c.endswith('}')):
+                                if '{' in st_c or(not cands and not has_direct): return 'refused_malformed_identity' if('{' in st_c or cands)else 'refused_failed_response'
+                                continue
+                            try:
+                                dc_c=json.loads(st_c)
+                            except(json.JSONDecodeError,TypeError):
+                                return 'refused_malformed_identity'
+                            if not isinstance(dc_c,dict): return 'refused_malformed_identity'
+                            cands.append(dc_c)
+            if not cands:
+                if has_direct: cands=[{k:v for k,v in res_d.items()if k not in('content','structuredContent')}]
+                else: return 'no_identity'
         else: cands=[res_d]
         flat_c=[];top_c=[];layers_c=[];cand_full_c=[];cand_groups=[];env_top_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
         for ed in env_c:
@@ -997,8 +1004,8 @@ class IdentitySidecar:
         all_c=[v.strip()for d_l in layers_c for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         if len(set(all_c))>1: return 'refused_malformed_identity'
         assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)];weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get('identity_status')or '').strip().lower()=='created' for d in flat_c))
-        any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c))
-        if any_new and any_res: return 'refused_malformed_identity'
+        any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c));explicit_res=any((d.get('resumed')is True or str(d.get('identity_status')or '').strip().lower()=='resumed' for d in flat_c));resumed_false=any((d.get('resumed')is False for d in flat_c))
+        if(any_new and any_res)or(explicit_res and resumed_false): return 'refused_malformed_identity'
         creates_new=bool(any_new and(not any_res));any_bound_true=any((d.get('bound')is True for d in flat_c));is_bound_ok=bool(not weak_assur and any_bound_true and(not tool_name or tool_name=='bind_session'));eff_layers=cand_full_c if is_bound_ok else top_c;rep_u_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
         rep_c_sets={tuple(sorted({v.strip()for d_l in(g_full if is_bound_ok else g_top)for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()}))for(g_top,g_full)in cand_groups}
         if len(rep_u_sets)>1 or len(rep_c_sets)>1: return 'refused_malformed_identity'
@@ -1026,7 +1033,8 @@ class IdentitySidecar:
                 elif id_uu:
                     pa_ro=assur_list[0]if assur_list else{};rs_ro=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or pa_ro.get('session_source')or '').strip().lower()
                     sp_ro=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or rs_ro in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
-                    if not(creates_new or any_res or sp_ro): return 'refused_readonly_lookup'
+                    if resumed_false or not(creates_new or explicit_res or sp_ro): return 'refused_readonly_lookup'
+        if resumed_false and(not creates_new): return 'refused_failed_response'
         spawn_reason = str((arguments or {}).get("spawn_reason") or "").strip().lower()
         if spawn_reason == "subagent":
             return "refused_subagent"

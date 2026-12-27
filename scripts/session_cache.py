@@ -97,10 +97,10 @@ def _slot_suffix(slot: str | None) -> str:
     return slot_key_for_vendor_id(slot, sanitize=True)
 
 
-def _slot_matches_owner_hsid(slot_str: str, hsid_str: str) -> bool:
-    if not slot_str or not hsid_str: return False
-    if slot_str == _slot_suffix(hsid_str): return True
-    return len(hsid_str) == 71 and hsid_str.startswith("sha256:") and slot_str == f"sid-{hsid_str[7:23]}"
+def _slot_matches_owner_hsid(slot_str:str,hsid_str:str)->bool:
+ if not slot_str or not hsid_str:return False
+ if slot_str==_slot_suffix(hsid_str):return True
+ return len(hsid_str)==71 and hsid_str.startswith("sha256:")and slot_str==f"sid-{hsid_str[7:23]}"
 
 
 def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
@@ -545,26 +545,27 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 (home_dir/CACHE_DIR/ f'.agy-turn-mint-{safe_slot}.json').unlink(missing_ok=True)
             except OSError:
                 pass
-        inj_digest=hashlib.sha256(raw_slot.encode('utf-8')).hexdigest()[:16]
-        try:
-            (home_dir/CACHE_DIR/ f'.agy-turn-mint-{safe_slot}-{inj_digest}.json').unlink(missing_ok=True)
-        except OSError:
-            pass
-        inj_path=home_dir/CACHE_DIR/'agy-pretool-inject'/ f'inj-{safe_slot}-{inj_digest}.json'
-        if os.path.lexists(inj_path):
+        inj_digest=hashlib.sha256(raw_slot.encode('utf-8')).hexdigest()[:16];raw_safe64=''.join((c if c.isalnum()or c in('-','_')else '_' for c in raw_slot))[:64]
+        for agy_pfx in dict.fromkeys((p for p in(safe_slot,raw_safe64)if p)):
             try:
-                from stop_hook_event import _close_agy_pretool_lock_fd,_open_agy_pretool_lock_fd;inj_lfd=_open_agy_pretool_lock_fd(inj_path,timeout_s=0.5)
-                if inj_lfd is not None:
+                (home_dir/CACHE_DIR/ f'.agy-turn-mint-{agy_pfx}-{inj_digest}.json').unlink(missing_ok=True)
+            except OSError:
+                pass
+            inj_path=home_dir/CACHE_DIR/'agy-pretool-inject'/ f'inj-{agy_pfx}-{inj_digest}.json'
+            if os.path.lexists(inj_path):
+                try:
+                    from stop_hook_event import _close_agy_pretool_lock_fd,_open_agy_pretool_lock_fd;inj_lfd=_open_agy_pretool_lock_fd(inj_path,timeout_s=0.5)
+                    if inj_lfd is not None:
+                        try:
+                            inj_path.unlink(missing_ok=True)
+                        finally:
+                            _close_agy_pretool_lock_fd(inj_lfd)
+                    else: outcomes_cleared=False
+                except Exception:
                     try:
                         inj_path.unlink(missing_ok=True)
-                    finally:
-                        _close_agy_pretool_lock_fd(inj_lfd)
-                else: outcomes_cleared=False
-            except Exception:
-                try:
-                    inj_path.unlink(missing_ok=True)
-                except OSError:
-                    outcomes_cleared=False
+                    except OSError:
+                        outcomes_cleared=False
         if os.path.lexists(outcomes_root):
             if os.path.islink(outcomes_root)or not os.path.isdir(outcomes_root): outcomes_cleared=False
             else:
@@ -796,22 +797,19 @@ def _discard_session_snapshot_file(
 
 
 def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:str|None,snapshot_id:str|None,client_session_id:str,agent_uuid:str,*,kind:str='child')->bool:
-  """Atomically validate clear/owner snapshot under cache locks and persist subagent proof."""
-  snap_id=str(snapshot_id or '').strip();clean_raw_slot=str(raw_slot or '').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or '').strip();uuid_clean=str(agent_uuid or '').strip()
-  if not snap_id or not clean_raw_slot or(not safe_slot): return False
-  ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
-  try:
-    if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or ''))!=safe_slot or(not isinstance(snapshot.get('clear_generation'),int))or isinstance(snapshot.get('clear_generation'),bool)or(not isinstance(snapshot.get('mirror_clear_generation'),int))or isinstance(snapshot.get('mirror_clear_generation'),bool)or(not csid_clean)or(not uuid_clean): return False
-    exp_owner=str(snapshot.get('owner_uuid')or '').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
-
-    def _commit_proof(current:dict[str,Any])->bool:
-      is_inact=bool(current.get('prior_process')is True);drv_c='' if is_inact else str(current.get('client_session_id')or '').strip();drv_u='' if is_inact else str(current.get('uuid')or '').strip()
-      if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u): return False
-      from _session_lookup import record_subagent_session_proof
-      return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
-    return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot['clear_generation'],expected_mirror_clear_generation=snapshot['mirror_clear_generation'],expected_owner_uuid=exp_owner,action=_commit_proof)
-  finally:
-    snapshot_path.unlink(missing_ok=True)
+ """Atomically validate clear/owner snapshot under cache locks and persist subagent proof.""";snap_id=str(snapshot_id or '').strip();clean_raw_slot=str(raw_slot or '').strip();safe_slot=_slot_suffix(clean_raw_slot);csid_clean=str(client_session_id or '').strip();uuid_clean=str(agent_uuid or '').strip()
+ if not snap_id or not clean_raw_slot or(not safe_slot):return False
+ ws_path=_workspace_path(os.fspath(workspace)if workspace is not None else None);snapshot_path=_session_snapshot_path(ws_path,snap_id);snapshot=_read_json(snapshot_path)
+ try:
+  if snapshot.get('schema_version')!=1 or snapshot.get('event_id')!=snap_id or _slot_suffix(str(snapshot.get('slot')or ''))!=safe_slot or(not isinstance(snapshot.get('clear_generation'),int))or isinstance(snapshot.get('clear_generation'),bool)or(not isinstance(snapshot.get('mirror_clear_generation'),int))or isinstance(snapshot.get('mirror_clear_generation'),bool)or(not csid_clean)or(not uuid_clean):return False
+  exp_owner=str(snapshot.get('owner_uuid')or '').strip();path=_cache_path('session',ws_path,safe_slot);home_path=_cache_path('session',Path.home(),safe_slot)
+  def _commit_proof(current:dict[str,Any])->bool:
+   is_inact=bool(current.get('prior_process')is True);drv_c='' if is_inact else str(current.get('client_session_id')or '').strip();drv_u='' if is_inact else str(current.get('uuid')or '').strip()
+   if(drv_c and csid_clean==drv_c)or(drv_u and uuid_clean==drv_u):return False
+   from _session_lookup import record_subagent_session_proof;return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=drv_u))
+  return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot['clear_generation'],expected_mirror_clear_generation=snapshot['mirror_clear_generation'],expected_owner_uuid=exp_owner,action=_commit_proof)
+ finally:
+  snapshot_path.unlink(missing_ok=True)
 
 
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
@@ -822,7 +820,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     workspace = _workspace_path(args.workspace)
     path = _cache_path("session", workspace, slot)
     home_path = _cache_path("session", Path.home(), slot)
-    if getattr(args,'read_only',False): current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
+    if getattr(args,'read_only',False)or getattr(args,'peek',False): current,generation,authority_generation,clear_gen,mirror_clear_gen=peek_session_cache_snapshot(path,home_path=home_path)
     else: current,generation,authority_generation,clear_gen,mirror_clear_gen=reserve_session_cache_snapshot(path,home_path=home_path,include_clear_counters=True)
     owner_uuid = (
         str(current.get("uuid") or "").strip()
@@ -1161,6 +1159,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_snapshot_session.add_argument("--event-id", required=True)
     p_snapshot_session.add_argument("--slot", required=True)
     p_snapshot_session.add_argument('--read-only',action='store_true')
+    p_snapshot_session.add_argument('--peek',action='store_true')
     p_snapshot_session.add_argument("--echo", action="store_true")
     p_snapshot_session.set_defaults(func=cmd_snapshot_session)
 

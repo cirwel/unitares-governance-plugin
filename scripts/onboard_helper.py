@@ -313,27 +313,9 @@ def _update_cache(
 
 # --- Response unwrap -------------------------------------------------------
 
-def _tool_layer_failed(d: dict[str, Any]) -> bool:
-    surf = d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
-    return bool(
-        d.get("success") is False
-        or d.get("isError") is True
-        or d.get("is_error") is True
-        or "Err" in d
-        or d.get("refused") is True
-        or d.get("resume_failed") is True
-        or d.get("rebound") is False
-        or d.get("bound") is False
-        or d.get("rebind_refused")
-        or d.get("credentials_withheld")
-        or d.get("archived")
-        or isinstance(d.get("unbound_reason"), dict)
-        or str(surf.get("resume_rejected_reason") or "").strip()
-        or d.get("error") not in (None, False, "")
-        or str(d.get("error_code") or "").strip()
-        or str(d.get("identity_status") or "").strip().lower() in {"unbound", "archived"}
-        or str(d.get("status") or "").strip().lower() in {"error", "failed", "refused", "rebind_refused", "duplicate_mint_refused", "rejected"}
-    )
+def _tool_layer_failed(d:dict[str,Any])->bool:
+ surf=d.get("surface_context")if isinstance(d.get("surface_context"),dict)else{}
+ return bool( d.get("success") is False or d.get("isError") is True or d.get("is_error") is True or "Err" in d or d.get("refused") is True or d.get("resume_failed") is True or d.get("rebound") is False or d.get("bound") is False or d.get("rebind_refused") or d.get("credentials_withheld") or d.get("archived") or isinstance(d.get("unbound_reason"), dict) or str(surf.get("resume_rejected_reason") or "").strip() or d.get("error") not in (None, False, "") or str(d.get("error_code") or "").strip() or str(d.get("identity_status") or "").strip().lower() in {"unbound", "archived"} or str(d.get("status") or "").strip().lower() in {"error", "failed", "refused", "rebind_refused", "duplicate_mint_refused", "rejected"} )
 
 
 def unwrap_tool_response(raw: dict) -> dict:
@@ -346,11 +328,12 @@ def unwrap_tool_response(raw: dict) -> dict:
 
     Returns the inner dict, or ``{}`` if unrecognizable or contradictory.
     """
-    if not isinstance(raw, dict) or raw.get("isError") is True or raw.get("is_error") is True or "Err" in raw:
+    if not isinstance(raw, dict):
         return {}
-    result = raw.get("result", raw)
-    if not isinstance(result, dict) or result.get("isError") is True or result.get("is_error") is True or "Err" in result:
+    result = raw.get("Err") if "result" not in raw and isinstance(raw.get("Err"), dict) else raw.get("result", raw)
+    if not isinstance(result, dict):
         return {}
+    env_failed = bool(raw.get("isError") is True or raw.get("is_error") is True or "Err" in raw or result.get("isError") is True or result.get("is_error") is True or "Err" in result)
     has_sc = "structuredContent" in result and result.get("structuredContent") is not None;has_cnt = "content" in result and result.get("content") is not None;cands: list[dict[str, Any]] = []
     has_direct = any(k in result for k in ("uuid", "agent_uuid", "client_session_id", "bound_identity", "raw_governance", "verdict", "metrics", "recovery", "error")) or ("success" in result and (not has_cnt or not isinstance(result.get("content"), list) or not result.get("content")))
     if has_sc or has_cnt:
@@ -367,7 +350,7 @@ def unwrap_tool_response(raw: dict) -> dict:
                     if not isinstance(item, dict):
                         if not has_direct: return {}
                         continue
-                    if item.get("isError") is True or item.get("is_error") is True: return {}
+                    if item.get("isError") is True or item.get("is_error") is True: env_failed = True
                     txt = item.get("text")
                     if isinstance(txt, str) and txt.strip():
                         s = txt.strip()
@@ -403,8 +386,12 @@ def unwrap_tool_response(raw: dict) -> dict:
         if len(rep_u) > 1 or len(rep_c) > 1: return {}
         env_u = {v.strip() for g_d in env_id_layers for v in (g_d.get("uuid"), g_d.get("agent_uuid")) if isinstance(v, str) and v.strip()};env_c = {v.strip() for g_d in env_id_layers for v in (g_d.get("client_session_id"),) if isinstance(v, str) and v.strip()}
         if (env_u and not any(rep_u)) or (env_c and not any(rep_c)): return {}
-    for d in all_d:
-        if _tool_layer_failed(d): return {**base_d, **d, "success": False}
+    if env_failed or any(_tool_layer_failed(d) for d in all_d):
+        merged_err: dict[str, Any] = {}
+        for d in (*all_d, base_d):
+            for ek in ("error", "error_code", "recovery", "status"):
+                if d.get(ek) not in (None, False, ""): merged_err[ek] = d[ek]
+        return {**base_d, **merged_err, "success": False}
     return base_d
 
 

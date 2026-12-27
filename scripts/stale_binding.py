@@ -293,9 +293,9 @@ _KNOWLEDGE_BROWSE_ACTIONS=frozenset({'search','list','stats','details','get'})
 
 
 def _target_treats_agent_id_as_filter_or_target(target:str,inner_flat:dict[str,Any])->bool:
-  if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS: return True
-  if target=='knowledge': return str(inner_flat.get('action')or '').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS
-  return False
+ if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS: return True
+ if target=='knowledge': return str(inner_flat.get('action')or '').strip().casefold()in _KNOWLEDGE_BROWSE_ACTIONS
+ return False
 
 
 def unwrap_use_tool_arguments(

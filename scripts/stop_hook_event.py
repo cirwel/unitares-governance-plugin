@@ -638,32 +638,29 @@ def _read_agy_transcript_tail(
 _AGY_TURN_MINT_MARKER_TTL_S=1800.0
 
 def _has_fresh_agy_turn_mint_marker(session_id):
-  slot_clean=(session_id or '').strip()
-  if not slot_clean: return False
-  marker_path=_agy_turn_mint_marker_path(slot_clean)
+ slot_clean=(session_id or '').strip()
+ if not slot_clean:return False
+ marker_path=_agy_turn_mint_marker_path(slot_clean)
+ try:
+  st=os.lstat(marker_path)
+ except OSError:return False
+ if not stat.S_ISREG(st.st_mode):return False
+ now=time.time();ts_val=None
+ try:
+  raw_txt=marker_path.read_text(encoding='utf-8').strip()
+  if raw_txt:
+   parsed=json.loads(raw_txt)
+   if isinstance(parsed,dict):
+    raw_ts=parsed.get('ts')
+    if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool)):ts_val=float(raw_ts)
+ except(OSError,ValueError):ts_val=None
+ ref_ts=ts_val if ts_val is not None else float(st.st_mtime)
+ if now-ref_ts>=_AGY_TURN_MINT_MARKER_TTL_S:
   try:
-    st=os.lstat(marker_path)
-  except OSError:
-    return False
-  if not stat.S_ISREG(st.st_mode): return False
-  now=time.time();ts_val=None
-  try:
-    raw_txt=marker_path.read_text(encoding='utf-8').strip()
-    if raw_txt:
-      parsed=json.loads(raw_txt)
-      if isinstance(parsed,dict):
-        raw_ts=parsed.get('ts')
-        if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool)): ts_val=float(raw_ts)
-  except(OSError,ValueError):
-    ts_val=None
-  ref_ts=ts_val if ts_val is not None else float(st.st_mtime)
-  if now-ref_ts>=_AGY_TURN_MINT_MARKER_TTL_S:
-    try:
-      marker_path.unlink(missing_ok=True)
-    except OSError:
-      pass
-    return False
-  return True
+   marker_path.unlink(missing_ok=True)
+  except OSError:pass
+  return False
+ return True
 
 
 def _tail_missing_is_inconclusive(
@@ -1375,313 +1372,300 @@ def _flatten_onboard_tool_args(raw_args: Mapping[str, Any]) -> dict[str, Any] | 
     return None if "kwargs" in layer else flat
 
 
-def _strict_str_id(val):
-  return val.strip()if isinstance(val,str)else ''
+def _strict_str_id(val):return val.strip()if isinstance(val,str)else ''
 
 def _parse_iso_timestamp_s(raw):
-  if not isinstance(raw,str)or not raw.strip(): return None
-  text=raw.strip()
-  if text.endswith('Z'): text=text[:-1]+'+00:00'
-  try:
-    dt=datetime.fromisoformat(text)
-  except ValueError:
-    return None
-  if dt.tzinfo is None: return None
-  return dt.timestamp()
+ if not isinstance(raw,str)or not raw.strip():return None
+ text=raw.strip()
+ if text.endswith('Z'):text=text[:-1]+'+00:00'
+ try:
+  dt=datetime.fromisoformat(text)
+ except ValueError:return None
+ if dt.tzinfo is None:return None
+ return dt.timestamp()
 
 def _mapping_has_agy_proof_field(args_map):
-  for field in _AGY_PROOF_FIELDS:
-    val=args_map.get(field)
-    if val is None: continue
-    if isinstance(val,str)and(not val.strip()): continue
-    return True
-  return False
+ for field in _AGY_PROOF_FIELDS:
+  val=args_map.get(field)
+  if val is None:continue
+  if isinstance(val,str)and(not val.strip()):continue
+  return True
+ return False
 
 
 def _nested_agy_kwargs_has_proof_key(args_map):
-  layer=args_map
-  for _ in range(10):
-    if not isinstance(layer,Mapping)or 'kwargs' not in layer: return False
-    nested=_unwrap_agy_arg_string(layer.get('kwargs'))
-    if nested is None or(isinstance(nested,str)and(not nested.strip())): return False
-    if not isinstance(nested,dict): return True
-    if any((field in nested for field in _AGY_PROOF_FIELDS)): return True
-    layer=nested
-  return True
+ layer=args_map
+ for _ in range(10):
+  if not isinstance(layer,Mapping)or 'kwargs' not in layer:return False
+  nested=_unwrap_agy_arg_string(layer.get('kwargs'))
+  if nested is None or(isinstance(nested,str)and(not nested.strip())):return False
+  if not isinstance(nested,dict):return True
+  if any((field in nested for field in _AGY_PROOF_FIELDS)):return True
+  layer=nested
+ return True
 
 def _strip_agy_mcp_server_prefix(lowered):
-  for prefix in('mcp__','mcp_'):
-    if lowered.startswith(prefix):
-      rest=lowered[len(prefix):]
-      for server in sorted(_AGY_GOVERNANCE_SERVERS,key=len,reverse=True):
-        for sep in('__','_'):
-          tag=f'{server}{sep}'
-          if rest.startswith(tag): return rest[len(tag):]
-  return None
+ for prefix in('mcp__','mcp_'):
+  if lowered.startswith(prefix):
+   rest=lowered[len(prefix):]
+   for server in sorted(_AGY_GOVERNANCE_SERVERS,key=len,reverse=True):
+    for sep in('__','_'):
+     tag=f'{server}{sep}'
+     if rest.startswith(tag):return rest[len(tag):]
+ return None
 
 def _normalize_agy_gateway_tool_name(raw_name):
-  s=str(_unwrap_agy_arg_string(raw_name)or '').strip().casefold()
-  if not s: return ''
-  cand=_strip_agy_mcp_server_prefix(s);return cand if cand else s
+ s=str(_unwrap_agy_arg_string(raw_name)or '').strip().casefold()
+ if not s:return ''
+ cand=_strip_agy_mcp_server_prefix(s);return cand if cand else s
 
 def _coerce_bool_arg(val):
-  if isinstance(val,bool): return val
-  if isinstance(val,int): return val==1
-  if isinstance(val,str): return val.strip().lower()in{'1','true','yes','on'}
-  return False
+ if isinstance(val,bool):return val
+ if isinstance(val,int):return val==1
+ if isinstance(val,str):return val.strip().lower()in{'1','true','yes','on'}
+ return False
 
 def _parse_agy_gov_tool_and_args(call):
-  name=_strict_str_id(call.get('name'))
-  if not name: return('',None)
-  raw_args=call.get('args')if isinstance(call.get('args'),Mapping)else{}
-  if name=='call_mcp_tool':
-    server=str(_unwrap_agy_arg_string(raw_args.get('ServerName'))or '').strip().casefold();tool=str(_unwrap_agy_arg_string(raw_args.get('ToolName'))or '').strip().casefold()
-    if server not in _AGY_GOVERNANCE_SERVERS or not tool: return('',None)
-    raw_inner=raw_args.get('Arguments')
-    if raw_inner is None or(isinstance(raw_inner,str)and(not raw_inner.strip())): return(tool,{})
-    unwrapped=_unwrap_agy_arg_string(raw_inner);return(tool,{}if unwrapped is None else unwrapped)
-  stripped_tool=_strip_agy_mcp_server_prefix(name.casefold());return(stripped_tool,dict(raw_args))if stripped_tool is not None else('',None)
+ name=_strict_str_id(call.get('name'))
+ if not name:return('',None)
+ raw_args=call.get('args')if isinstance(call.get('args'),Mapping)else{}
+ if name=='call_mcp_tool':
+  server=str(_unwrap_agy_arg_string(raw_args.get('ServerName'))or '').strip().casefold();tool=str(_unwrap_agy_arg_string(raw_args.get('ToolName'))or '').strip().casefold()
+  if server not in _AGY_GOVERNANCE_SERVERS or not tool:return('',None)
+  raw_inner=raw_args.get('Arguments')
+  if raw_inner is None or(isinstance(raw_inner,str)and(not raw_inner.strip())):return(tool,{})
+  unwrapped=_unwrap_agy_arg_string(raw_inner);return(tool,{}if unwrapped is None else unwrapped)
+ stripped_tool=_strip_agy_mcp_server_prefix(name.casefold());return(stripped_tool,dict(raw_args))if stripped_tool is not None else('',None)
 
 def _agy_governance_call_sent_csid(call):
-  (tool,unwrapped_args)=_parse_agy_gov_tool_and_args(call)
-  if not tool: return(False,'',False)
-  if not isinstance(unwrapped_args,dict): return(True,'',False)
-  flat=_flatten_onboard_tool_args(unwrapped_args)
-  if flat is None: return(True,'',False)
-  outer_csid=_strict_str_id(flat.get('client_session_id'))
-  if tool=='use_tool':
-    inner_raw=_unwrap_agy_arg_string(flat.get('arguments')if 'arguments' in flat else flat.get('args'));inner_flat=_flatten_onboard_tool_args(inner_raw)if isinstance(inner_raw,dict)else{}if inner_raw is None else None
-    if inner_flat is None: return(True,'',False)
-    inner_csid=_strict_str_id(inner_flat.get('client_session_id'))
-    if outer_csid and inner_csid and(outer_csid!=inner_csid): return(True,'',False)
-    inner_has_csid_key=isinstance(inner_raw,dict)and 'client_session_id' in inner_raw or 'client_session_id' in inner_flat;eff_sent_csid=inner_csid if inner_has_csid_key else outer_csid;target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get('tool_name'));raw_nested=unwrapped_args.get('arguments')
-    auto_injects=bool('kwargs' not in unwrapped_args and 'args' not in unwrapped_args and(not inner_has_csid_key)and(target_tool in _AGY_AUTO_INJECT_TOOLS)and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and(not _nested_agy_kwargs_has_proof_key(raw_nested))and(not _mapping_has_agy_proof_field(raw_nested))and(not _mapping_has_agy_proof_field(inner_flat)))));return(True,eff_sent_csid,auto_injects)
-  auto_injects=bool(tool in _AGY_AUTO_INJECT_TOOLS and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(not _nested_agy_kwargs_has_proof_key(unwrapped_args)));return(True,outer_csid,auto_injects)
+ (tool,unwrapped_args)=_parse_agy_gov_tool_and_args(call)
+ if not tool:return(False,'',False)
+ if not isinstance(unwrapped_args,dict):return(True,'',False)
+ flat=_flatten_onboard_tool_args(unwrapped_args)
+ if flat is None:return(True,'',False)
+ outer_csid=_strict_str_id(flat.get('client_session_id'))
+ if tool=='use_tool':
+  inner_raw=_unwrap_agy_arg_string(flat.get('arguments')if 'arguments' in flat else flat.get('args'));inner_flat=_flatten_onboard_tool_args(inner_raw)if isinstance(inner_raw,dict)else{}if inner_raw is None else None
+  if inner_flat is None:return(True,'',False)
+  inner_csid=_strict_str_id(inner_flat.get('client_session_id'))
+  if outer_csid and inner_csid and(outer_csid!=inner_csid):return(True,'',False)
+  inner_has_csid_key=isinstance(inner_raw,dict)and 'client_session_id' in inner_raw or 'client_session_id' in inner_flat;eff_sent_csid=inner_csid if inner_has_csid_key else outer_csid;target_tool=_normalize_agy_gateway_tool_name(unwrapped_args.get('tool_name'));raw_nested=unwrapped_args.get('arguments');auto_injects=bool('kwargs' not in unwrapped_args and 'args' not in unwrapped_args and(not inner_has_csid_key)and(target_tool in _AGY_AUTO_INJECT_TOOLS)and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(raw_nested is None or(isinstance(raw_nested,dict)and inner_flat is not None and(not _nested_agy_kwargs_has_proof_key(raw_nested))and(not _mapping_has_agy_proof_field(raw_nested))and(not _mapping_has_agy_proof_field(inner_flat)))));return(True,eff_sent_csid,auto_injects)
+ auto_injects=bool(tool in _AGY_AUTO_INJECT_TOOLS and(not _mapping_has_agy_proof_field(unwrapped_args))and(not _mapping_has_agy_proof_field(flat))and(not _nested_agy_kwargs_has_proof_key(unwrapped_args)));return(True,outer_csid,auto_injects)
 
 def _unwrap_json_text_blocks(val,_depth=0):
-  if _depth>12: return[]
-  if isinstance(val,dict):
-    val_canon=val.get('raw_governance')if isinstance(val.get('raw_governance'),Mapping)else{};outer_failed=bool(val.get('_outer_envelope_failed')is True or _onboard_json_is_refused(val,val_canon)or 'Err' in val);outer_id_status=str(val.get('identity_status')or val_canon.get('identity_status')or '').strip().lower();outer_summary=val.get('state_summary')if isinstance(val.get('state_summary'),Mapping)else{};outer_canon_summary=val_canon.get('state_summary')if isinstance(val_canon.get('state_summary'),Mapping)else{}
-    outer_lin=str(val.get('lineage_state')or val_canon.get('lineage_state')or outer_summary.get('lineage_state')or outer_canon_summary.get('lineage_state')or val.get('lineage_disposition')or val_canon.get('lineage_disposition')or '').strip().lower();outer_id_ctx=val.get('identity_context')if isinstance(val.get('identity_context'),Mapping)else{}
-    outer_canon_id_ctx=val_canon.get('identity_context')if isinstance(val_canon.get('identity_context'),Mapping)else{};outer_assur=[d for d in(val.get('identity_assurance'),val_canon.get('identity_assurance'),outer_id_ctx.get('identity_assurance'),outer_canon_id_ctx.get('identity_assurance'))if isinstance(d,Mapping)];inherited_outer={}
-    if outer_failed: inherited_outer['_outer_envelope_failed']=True
-    if bool(val.get('credentials_withheld')or val_canon.get('credentials_withheld')): inherited_outer['credentials_withheld']=True
-    if bool(val.get('archived')or val_canon.get('archived')or outer_id_status=='archived'): inherited_outer['archived']=True
-    if bool(val.get('rebind_refused')or val_canon.get('rebind_refused')): inherited_outer['rebind_refused']=True
-    if outer_lin.startswith('rejected')or outer_lin in('denied','invalid','failed','error')or bool(val.get('lineage_rejected')or val_canon.get('lineage_rejected')): inherited_outer['lineage_rejected']=True
-    if(val.get('resumed')is False or val_canon.get('resumed')is False)and val.get('is_new')is not True and(val_canon.get('is_new')is not True)and(outer_id_status!='created'):
-      inherited_outer['_outer_resumed_false']=True
-    if val.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in outer_assur)): inherited_outer['_outer_weak_assurance']=True
-    if val.get('_outer_resumed_false')is True: inherited_outer['_outer_resumed_false']=True
-    if bool(val.get('_outer_claims_created')is True or val.get('is_new')is True or val_canon.get('is_new')is True or(outer_id_status=='created')): inherited_outer['_outer_claims_created']=True
-    if bool(val.get('_outer_claims_not_new')is True or val.get('is_new')is False or val_canon.get('is_new')is False or(val.get('resumed')is True)or(val_canon.get('resumed')is True)or(outer_id_status=='resumed')): inherited_outer['_outer_claims_not_new']=True
-
-    def _mark_failed(items):
-      if not inherited_outer: return items
-      return[{**d,**inherited_outer}for d in items]
-    has_wrapper_children=any((k in val for k in('structuredContent','content','result','output','text','Ok','Err')));is_direct_app=any((k in val for k in('agent_uuid','uuid','client_session_id','is_new','resumed','identity_status','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context')))or('error_code' in val and(not has_wrapper_children));combined_sub=[val]if is_direct_app else[]
-    if isinstance(val.get('structuredContent'),(dict,list,str)): combined_sub.extend(_unwrap_json_text_blocks(val['structuredContent'],_depth+1))
-    if isinstance(val.get('content'),list):
-      acc=[]
-      for item in val['content']:
-        if isinstance(item,dict):
-          item_err=bool(item.get('isError')is True or item.get('is_error')is True)
-          if item_err: inherited_outer['_outer_envelope_failed']=True
-          if isinstance(item.get('text'),str):
-            sub_d=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
-            if item_err: sub_d=[{**d,'_outer_envelope_failed':True}for d in sub_d]
-            acc.extend(reversed(sub_d))
-      if acc: acc.reverse();combined_sub.extend(acc)
-    wrapper_keys=('result','output','Ok','Err')if is_direct_app else('result','output','text','Ok','Err')
-    for key in wrapper_keys:
-      if key in val and isinstance(val[key],(dict,list,str)): combined_sub.extend(_unwrap_json_text_blocks(val[key],_depth+1))
-    if combined_sub: return _mark_failed(combined_sub)
-    return _mark_failed([val])
-  if isinstance(val,list):
-    acc_l=[];list_err=any((isinstance(it,dict)and(it.get('isError')is True or it.get('is_error')is True)for it in val))
-    for item in val:
-      if isinstance(item,dict)and isinstance(item.get('text'),str):
-        sub_l=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
-        if list_err or item.get('isError')is True or item.get('is_error')is True: sub_l=[{**d,'_outer_envelope_failed':True}for d in sub_l]
-        acc_l.extend(reversed(sub_l))
-      elif isinstance(item,(dict,list)):
-        sub_u=_unwrap_json_text_blocks(item,_depth+1)
-        if list_err: sub_u=[{**d,'_outer_envelope_failed':True}for d in sub_u]
-        acc_l.extend(reversed(sub_u))
-    acc_l.reverse();return acc_l
-  if isinstance(val,str): return _extract_top_level_json_dicts(val,_depth=_depth+1)
-  return[]
+ if _depth>12:return[]
+ if isinstance(val,dict):
+  val_canon=val.get('raw_governance')if isinstance(val.get('raw_governance'),Mapping)else{};outer_failed=bool(val.get('_outer_envelope_failed')is True or _onboard_json_is_refused(val,val_canon)or 'Err' in val);outer_id_status=str(val.get('identity_status')or val_canon.get('identity_status')or '').strip().lower();outer_summary=val.get('state_summary')if isinstance(val.get('state_summary'),Mapping)else{};outer_canon_summary=val_canon.get('state_summary')if isinstance(val_canon.get('state_summary'),Mapping)else{};outer_lin=str(val.get('lineage_state')or val_canon.get('lineage_state')or outer_summary.get('lineage_state')or outer_canon_summary.get('lineage_state')or val.get('lineage_disposition')or val_canon.get('lineage_disposition')or '').strip().lower();outer_id_ctx=val.get('identity_context')if isinstance(val.get('identity_context'),Mapping)else{};outer_canon_id_ctx=val_canon.get('identity_context')if isinstance(val_canon.get('identity_context'),Mapping)else{};outer_assur=[d for d in(val.get('identity_assurance'),val_canon.get('identity_assurance'),outer_id_ctx.get('identity_assurance'),outer_canon_id_ctx.get('identity_assurance'))if isinstance(d,Mapping)];inherited_outer={}
+  if outer_failed:inherited_outer['_outer_envelope_failed']=True
+  if bool(val.get('credentials_withheld')or val_canon.get('credentials_withheld')):inherited_outer['credentials_withheld']=True
+  if bool(val.get('archived')or val_canon.get('archived')or outer_id_status=='archived'):inherited_outer['archived']=True
+  if bool(val.get('rebind_refused')or val_canon.get('rebind_refused')):inherited_outer['rebind_refused']=True
+  if outer_lin.startswith('rejected')or outer_lin in('denied','invalid','failed','error')or bool(val.get('lineage_rejected')or val_canon.get('lineage_rejected')):inherited_outer['lineage_rejected']=True
+  if(val.get('resumed')is False or val_canon.get('resumed')is False)and val.get('is_new')is not True and(val_canon.get('is_new')is not True)and(outer_id_status!='created'):
+   inherited_outer['_outer_resumed_false']=True
+  if val.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in outer_assur)):inherited_outer['_outer_weak_assurance']=True
+  if val.get('_outer_resumed_false')is True:inherited_outer['_outer_resumed_false']=True
+  if bool(val.get('_outer_claims_created')is True or val.get('is_new')is True or val_canon.get('is_new')is True or(outer_id_status=='created')):inherited_outer['_outer_claims_created']=True
+  if bool(val.get('_outer_claims_not_new')is True or val.get('is_new')is False or val_canon.get('is_new')is False or(val.get('resumed')is True)or(val_canon.get('resumed')is True)or(outer_id_status=='resumed')):inherited_outer['_outer_claims_not_new']=True
+  def _mark_failed(items):
+   if not inherited_outer:return items
+   return[{**d,**inherited_outer}for d in items]
+  has_wrapper_children=any((k in val for k in('structuredContent','content','result','output','text','Ok','Err')));is_direct_app=any((k in val for k in('agent_uuid','uuid','client_session_id','is_new','resumed','identity_status','bound_identity','raw_governance','refused','resume_failed','unbound_reason','surface_context')))or('error_code' in val and(not has_wrapper_children));combined_sub=[val]if is_direct_app else[]
+  if isinstance(val.get('structuredContent'),(dict,list,str)):combined_sub.extend(_unwrap_json_text_blocks(val['structuredContent'],_depth+1))
+  if isinstance(val.get('content'),list):
+   acc=[]
+   for item in val['content']:
+    if isinstance(item,dict):
+     item_err=bool(item.get('isError')is True or item.get('is_error')is True)
+     if item_err:inherited_outer['_outer_envelope_failed']=True
+     if isinstance(item.get('text'),str):
+      sub_d=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
+      if item_err:sub_d=[{**d,'_outer_envelope_failed':True}for d in sub_d]
+      acc.extend(reversed(sub_d))
+   if acc:acc.reverse();combined_sub.extend(acc)
+  wrapper_keys=('result','output','Ok','Err')if is_direct_app else('result','output','text','Ok','Err')
+  for key in wrapper_keys:
+   if key in val and isinstance(val[key],(dict,list,str)):combined_sub.extend(_unwrap_json_text_blocks(val[key],_depth+1))
+  if combined_sub:return _mark_failed(combined_sub)
+  return _mark_failed([val])
+ if isinstance(val,list):
+  acc_l=[];list_err=any((isinstance(it,dict)and(it.get('isError')is True or it.get('is_error')is True)for it in val))
+  for item in val:
+   if isinstance(item,dict)and isinstance(item.get('text'),str):
+    sub_l=_extract_top_level_json_dicts(item['text'],_depth=_depth+1)
+    if list_err or item.get('isError')is True or item.get('is_error')is True:sub_l=[{**d,'_outer_envelope_failed':True}for d in sub_l]
+    acc_l.extend(reversed(sub_l))
+   elif isinstance(item,(dict,list)):
+    sub_u=_unwrap_json_text_blocks(item,_depth+1)
+    if list_err:sub_u=[{**d,'_outer_envelope_failed':True}for d in sub_u]
+    acc_l.extend(reversed(sub_u))
+  acc_l.reverse();return acc_l
+ if isinstance(val,str):return _extract_top_level_json_dicts(val,_depth=_depth+1)
+ return[]
 _MAX_JSON_EXTRACT_CHARS=8*1024*1024;_JSON_OBJ_START_RE=re.compile(r'^\{\s*(?:"|\})');_JSON_ARR_START_RE=re.compile(r'^\[\s*(?:[\{"\[]|$)')
 
 def _extract_top_level_json_dicts(content,*,_depth=0):
-  """Extract top-level JSON object dicts (compact, multiline, or MCP blocks) in reverse order."""
-  if _depth>12: return[]
-  if not isinstance(content,str)or('{' not in content and '[' not in content): return[]
-  front_truncated=len(content)>_MAX_JSON_EXTRACT_CHARS;saw_truncated_json=front_truncated;text=content[-_MAX_JSON_EXTRACT_CHARS:]if front_truncated else content;text=_AGY_SPILL_META_PREFIX_RE.sub('',text,count=1);stripped_all=text.strip()
-  if stripped_all.startswith('['):
-    if stripped_all.endswith(']'):
+ """Extract top-level JSON object dicts (compact, multiline, or MCP blocks) in reverse order."""
+ if _depth>12:return[]
+ if not isinstance(content,str)or('{' not in content and '[' not in content):return[]
+ front_truncated=len(content)>_MAX_JSON_EXTRACT_CHARS;saw_truncated_json=front_truncated;text=content[-_MAX_JSON_EXTRACT_CHARS:]if front_truncated else content;text=_AGY_SPILL_META_PREFIX_RE.sub('',text,count=1);stripped_all=text.strip()
+ if stripped_all.startswith('['):
+  if stripped_all.endswith(']'):
+   try:
+    arr=json.loads(stripped_all)
+   except(ValueError,RecursionError):arr=None
+   if isinstance(arr,list):
+    unwrapped_arr=_unwrap_json_text_blocks(arr,_depth+1)
+    if unwrapped_arr:
+     if saw_truncated_json:return[{**d,'_outer_envelope_failed':True}for d in unwrapped_arr]
+     return unwrapped_arr
+   elif _JSON_ARR_START_RE.match(stripped_all):saw_truncated_json=True
+  elif _JSON_ARR_START_RE.match(stripped_all):saw_truncated_json=True
+ if '{' not in text:return[]
+ decoder=json.JSONDecoder();objs=[];pos=0;n=len(text);decode_failures=0;saw_surrounding_prose=False
+ while pos<n:
+  brace=text.find('{',pos)
+  if brace<0:
+   if text[pos:].strip():saw_surrounding_prose=True
+   break
+  if text[pos:brace].strip():saw_surrounding_prose=True
+  line_s=text.rfind('\n',0,brace)+1;inline_pre=text[line_s:brace].strip()
+  try:
+   parsed,end_pos=decoder.raw_decode(text,brace)
+  except(ValueError,RecursionError):
+   if not inline_pre and _JSON_OBJ_START_RE.match(text[brace:]):saw_truncated_json=True
+   else:saw_surrounding_prose=True
+   decode_failures+=1
+   if decode_failures>64:
+    for line in text[brace:].splitlines():
+     stripped=line.strip()
+     if stripped.startswith('{')and stripped.endswith('}'):
       try:
-        arr=json.loads(stripped_all)
-      except(ValueError,RecursionError):
-        arr=None
-      if isinstance(arr,list):
-        unwrapped_arr=_unwrap_json_text_blocks(arr,_depth+1)
-        if unwrapped_arr:
-          if saw_truncated_json: return[{**d,'_outer_envelope_failed':True}for d in unwrapped_arr]
-          return unwrapped_arr
-      elif _JSON_ARR_START_RE.match(stripped_all): saw_truncated_json=True
-    elif _JSON_ARR_START_RE.match(stripped_all): saw_truncated_json=True
-  if '{' not in text: return[]
-  decoder=json.JSONDecoder();objs=[];pos=0;n=len(text);decode_failures=0;saw_surrounding_prose=False
-  while pos<n:
-    brace=text.find('{',pos)
-    if brace<0:
-      if text[pos:].strip(): saw_surrounding_prose=True
-      break
-    if text[pos:brace].strip(): saw_surrounding_prose=True
-    line_s=text.rfind('\n',0,brace)+1;inline_pre=text[line_s:brace].strip()
-    try:
-      parsed,end_pos=decoder.raw_decode(text,brace)
-    except(ValueError,RecursionError):
-      if not inline_pre and _JSON_OBJ_START_RE.match(text[brace:]): saw_truncated_json=True
-      else: saw_surrounding_prose=True
-      decode_failures+=1
-      if decode_failures>64:
-        for line in text[brace:].splitlines():
-          stripped=line.strip()
-          if stripped.startswith('{')and stripped.endswith('}'):
-            try:
-              l_obj=json.loads(stripped)
-            except(ValueError,RecursionError):
-              saw_surrounding_prose=True;continue
-            if isinstance(l_obj,dict): objs.extend(reversed(_unwrap_json_text_blocks(l_obj,_depth+1)))
-          elif stripped: saw_surrounding_prose=True
-        pos=n;break
-      pos=brace+1;continue
-    line_e=text.find('\n',end_pos)
-    if line_e<0: line_e=n
-    inline_post=text[end_pos:line_e].strip()
-    if inline_pre or inline_post: saw_surrounding_prose=True
-    if isinstance(parsed,dict):
-      unw=_unwrap_json_text_blocks(parsed,_depth+1)
-      if inline_pre or inline_post: unw=[{**d,'_has_surrounding_prose':True}for d in unw]
-      objs.extend(reversed(unw));pos=max(end_pos,brace+1)
-    else: saw_surrounding_prose=True;pos=brace+1
-  objs.reverse()
-  if saw_truncated_json or saw_surrounding_prose:
-    extra_flags={}
-    if saw_truncated_json: extra_flags['_outer_envelope_failed']=True
-    if saw_surrounding_prose: extra_flags['_has_surrounding_prose']=True
-    return[{**d,**extra_flags}for d in objs]
-  return objs
+       l_obj=json.loads(stripped)
+      except(ValueError,RecursionError):saw_surrounding_prose=True;continue
+      if isinstance(l_obj,dict):objs.extend(reversed(_unwrap_json_text_blocks(l_obj,_depth+1)))
+     elif stripped:saw_surrounding_prose=True
+    pos=n;break
+   pos=brace+1;continue
+  line_e=text.find('\n',end_pos)
+  if line_e<0:line_e=n
+  inline_post=text[end_pos:line_e].strip()
+  if inline_pre or inline_post:saw_surrounding_prose=True
+  if isinstance(parsed,dict):
+   unw=_unwrap_json_text_blocks(parsed,_depth+1)
+   if inline_pre or inline_post:unw=[{**d,'_has_surrounding_prose':True}for d in unw]
+   objs.extend(reversed(unw));pos=max(end_pos,brace+1)
+  else:saw_surrounding_prose=True;pos=brace+1
+ objs.reverse()
+ if saw_truncated_json or saw_surrounding_prose:
+  extra_flags={}
+  if saw_truncated_json:extra_flags['_outer_envelope_failed']=True
+  if saw_surrounding_prose:extra_flags['_has_surrounding_prose']=True
+  return[{**d,**extra_flags}for d in objs]
+ return objs
 
 def _filter_dead_binding_candidate_objs(objs):
-  if not objs: return[]
+ if not objs:return[]
+ try:
   try:
-    try:
-      from stale_binding import _unwrap_mcp_envelope,classify_dead_binding_response
-    except ModuleNotFoundError:
-      from scripts.stale_binding import _unwrap_mcp_envelope,classify_dead_binding_response
-  except Exception:
-    return list(objs)
-  kept=[]
-  for obj in objs:
-    unwrapped=_unwrap_mcp_envelope(obj)
-    if not isinstance(unwrapped,dict): continue
-    surf=unwrapped.get('surface_context')if isinstance(unwrapped.get('surface_context'),dict)else{};unb=unwrapped.get('unbound_reason')if isinstance(unwrapped.get('unbound_reason'),dict)else{};probe_csid='__dead_binding_probe__'
-    for raw_ec in(unwrapped.get('session_key'),unwrapped.get('client_session_id'),surf.get('session_key'),surf.get('client_session_id'),unb.get('session_key'),unb.get('client_session_id')):
-      if isinstance(raw_ec,str)and raw_ec.strip(): probe_csid=raw_ec.strip();break
-    if classify_dead_binding_response(unwrapped,cached_csid=probe_csid,input_matches_cached_csid=True)is not None: kept.append(obj)
-  return kept
+   from stale_binding import _unwrap_mcp_envelope,classify_dead_binding_response
+  except ModuleNotFoundError:from scripts.stale_binding import _unwrap_mcp_envelope,classify_dead_binding_response
+ except Exception:return list(objs)
+ kept=[]
+ for obj in objs:
+  unwrapped=_unwrap_mcp_envelope(obj)
+  if not isinstance(unwrapped,dict):continue
+  surf=unwrapped.get('surface_context')if isinstance(unwrapped.get('surface_context'),dict)else{};unb=unwrapped.get('unbound_reason')if isinstance(unwrapped.get('unbound_reason'),dict)else{};probe_csid='__dead_binding_probe__'
+  for raw_ec in(unwrapped.get('session_key'),unwrapped.get('client_session_id'),surf.get('session_key'),surf.get('client_session_id'),unb.get('session_key'),unb.get('client_session_id')):
+   if isinstance(raw_ec,str)and raw_ec.strip():probe_csid=raw_ec.strip();break
+  if classify_dead_binding_response(unwrapped,cached_csid=probe_csid,input_matches_cached_csid=True)is not None:kept.append(obj)
+ return kept
 _DEAD_BIND_APP_MARKERS=frozenset({'success','resume_failed','error_code','identity_status','refused','unbound_reason','surface_context','state_summary','agent_uuid','uuid','bound_identity','raw_governance'})
 
 def _extract_dead_binding_transport_objs(raw_val,*,_depth=0):
-  if raw_val is None or _depth>8: return[]
-  if isinstance(raw_val,str):
-    stripped=_AGY_SPILL_META_PREFIX_RE.sub('',raw_val,count=1).strip()if _depth==0 else raw_val.strip()
-    if not stripped or len(stripped)>_MAX_JSON_EXTRACT_CHARS: return[]
-    if stripped[0]not in('{','['): return[]
+ if raw_val is None or _depth>8:return[]
+ if isinstance(raw_val,str):
+  stripped=_AGY_SPILL_META_PREFIX_RE.sub('',raw_val,count=1).strip()if _depth==0 else raw_val.strip()
+  if not stripped or len(stripped)>_MAX_JSON_EXTRACT_CHARS:return[]
+  if stripped[0]not in('{','['):return[]
+  try:
+   parsed=json.loads(stripped)
+  except(ValueError,RecursionError):
+   if _depth>6 or not stripped.startswith('{'):return[]
+   nd_objs=[]
+   for ln in stripped.splitlines():
+    ln_s=ln.strip()
+    if not ln_s:continue
+    if not(ln_s.startswith('{')and ln_s.endswith('}')):return[]
     try:
-      parsed=json.loads(stripped)
-    except(ValueError,RecursionError):
-      if _depth>6 or not stripped.startswith('{'): return[]
-      nd_objs=[]
-      for ln in stripped.splitlines():
-        ln_s=ln.strip()
-        if not ln_s: continue
-        if not(ln_s.startswith('{')and ln_s.endswith('}')): return[]
-        try:
-          ln_obj=json.loads(ln_s)
-        except(ValueError,RecursionError):
-          return[]
-        if not isinstance(ln_obj,dict): return[]
-        nd_objs.extend(_extract_dead_binding_transport_objs(ln_obj,_depth=_depth+1))
-      return nd_objs
-    return _extract_dead_binding_transport_objs(parsed,_depth=_depth+1)
-  if isinstance(raw_val,list):
-    out_l=[]
-    for item in raw_val:
-      if isinstance(item,dict)and isinstance(item.get('text'),str)and(not any((m in item for m in _DEAD_BIND_APP_MARKERS))): out_l.extend(_extract_dead_binding_transport_objs(item['text'],_depth=_depth+1))
-      elif isinstance(item,(dict,list)): out_l.extend(_extract_dead_binding_transport_objs(item,_depth=_depth+1))
-    return out_l
-  if isinstance(raw_val,dict):
-    if any((m in raw_val for m in _DEAD_BIND_APP_MARKERS)):
-      app_out=[raw_val];canon=raw_val.get('raw_governance')
-      if isinstance(canon,dict)and raw_val.get('success')is not True: app_out.append(canon)
-      return app_out
-    trans_out=[];saw_wrapper=False
-    if isinstance(raw_val.get('structuredContent'),(dict,list,str)): saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['structuredContent'],_depth=_depth+1))
-    if isinstance(raw_val.get('content'),list): saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['content'],_depth=_depth+1))
-    for w_key in('result','output','Ok','Err'):
-      if w_key in raw_val and isinstance(raw_val[w_key],(dict,list,str)): saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val[w_key],_depth=_depth+1))
-    return trans_out if saw_wrapper else trans_out or[raw_val]
-  return[]
+     ln_obj=json.loads(ln_s)
+    except(ValueError,RecursionError):return[]
+    if not isinstance(ln_obj,dict):return[]
+    nd_objs.extend(_extract_dead_binding_transport_objs(ln_obj,_depth=_depth+1))
+   return nd_objs
+  return _extract_dead_binding_transport_objs(parsed,_depth=_depth+1)
+ if isinstance(raw_val,list):
+  out_l=[]
+  for item in raw_val:
+   if isinstance(item,dict)and isinstance(item.get('text'),str)and(not any((m in item for m in _DEAD_BIND_APP_MARKERS))):out_l.extend(_extract_dead_binding_transport_objs(item['text'],_depth=_depth+1))
+   elif isinstance(item,(dict,list)):out_l.extend(_extract_dead_binding_transport_objs(item,_depth=_depth+1))
+  return out_l
+ if isinstance(raw_val,dict):
+  if any((m in raw_val for m in _DEAD_BIND_APP_MARKERS)):
+   app_out=[raw_val];canon=raw_val.get('raw_governance')
+   if isinstance(canon,dict)and raw_val.get('success')is not True:app_out.append(canon)
+   return app_out
+  trans_out=[];saw_wrapper=False
+  if isinstance(raw_val.get('structuredContent'),(dict,list,str)):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['structuredContent'],_depth=_depth+1))
+  if isinstance(raw_val.get('content'),list):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val['content'],_depth=_depth+1))
+  for w_key in('result','output','Ok','Err'):
+   if w_key in raw_val and isinstance(raw_val[w_key],(dict,list,str)):saw_wrapper=True;trans_out.extend(_extract_dead_binding_transport_objs(raw_val[w_key],_depth=_depth+1))
+  return trans_out if saw_wrapper else trans_out or[raw_val]
+ return[]
 
 def _extract_agy_generic_dead_binding_objs(entry,transcript_path=''):
-  raw_c=entry.get('content')
-  if not isinstance(raw_c,str)or not raw_c.strip(): return([],False)
-  is_spilled,spilled_text=_read_agy_full_spilled_text(raw_c,transcript_path)
-  if is_spilled:
-    if spilled_text is not None: return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(spilled_text)),False)
-    return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),True)
-  return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),False)
+ raw_c=entry.get('content')
+ if not isinstance(raw_c,str)or not raw_c.strip():return([],False)
+ is_spilled,spilled_text=_read_agy_full_spilled_text(raw_c,transcript_path)
+ if is_spilled:
+  if spilled_text is not None:return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(spilled_text)),False)
+  return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),True)
+ return(_filter_dead_binding_candidate_objs(_extract_dead_binding_transport_objs(raw_c)),False)
 
 def _evicted_candidate_csids_from_generic(entry,candidates,*,explicit_sent_csid,active_csid,auto_injects_csid=False,observed_injected_csid='',current_batch_id=0,preparsed_objs=None,transcript_path=''):
-  objs=list(preparsed_objs)if preparsed_objs is not None else _extract_agy_generic_dead_binding_objs(entry,transcript_path)[0]
-  if not objs: return set()
+ objs=list(preparsed_objs)if preparsed_objs is not None else _extract_agy_generic_dead_binding_objs(entry,transcript_path)[0]
+ if not objs:return set()
+ try:
   try:
-    try:
-      from stale_binding import classify_dead_binding_response
-    except ModuleNotFoundError:
-      from scripts.stale_binding import classify_dead_binding_response
-  except Exception:
-    return set()
-  obs_inj_clean=_strict_str_id(observed_injected_csid);evicted=set()
-  for obj in objs:
-    for prev_cand,_prev_meta in candidates:
-      if prev_cand.get('_superseded_by_in_turn_eviction'): continue
-      cand_csid=_strict_str_id(prev_cand.get('client_session_id'))
-      if not cand_csid: continue
-      if explicit_sent_csid: input_matches=explicit_sent_csid==cand_csid
-      else: same_batch=bool(current_batch_id>0 and prev_cand.get('_batch_id')==current_batch_id);input_matches=bool(auto_injects_csid and obs_inj_clean and(obs_inj_clean==cand_csid)and(not same_batch)and active_csid and(cand_csid==active_csid))
-      if classify_dead_binding_response(obj,cached_csid=cand_csid,input_matches_cached_csid=input_matches)is not None: evicted.add(cand_csid)
-  return evicted
+   from stale_binding import classify_dead_binding_response
+  except ModuleNotFoundError:from scripts.stale_binding import classify_dead_binding_response
+ except Exception:return set()
+ obs_inj_clean=_strict_str_id(observed_injected_csid);evicted=set()
+ for obj in objs:
+  for prev_cand,_prev_meta in candidates:
+   if prev_cand.get('_superseded_by_in_turn_eviction'):continue
+   cand_csid=_strict_str_id(prev_cand.get('client_session_id'))
+   if not cand_csid:continue
+   if explicit_sent_csid:input_matches=explicit_sent_csid==cand_csid
+   else:same_batch=bool(current_batch_id>0 and prev_cand.get('_batch_id')==current_batch_id);input_matches=bool(auto_injects_csid and obs_inj_clean and(obs_inj_clean==cand_csid)and(not same_batch)and active_csid and(cand_csid==active_csid))
+   if classify_dead_binding_response(obj,cached_csid=cand_csid,input_matches_cached_csid=input_matches)is not None:evicted.add(cand_csid)
+ return evicted
 
 def _agy_extract_planner_gov_tool_suffix(call):
-  (matched_tool,tool_args)=_parse_agy_gov_tool_and_args(call)
-  if matched_tool=='use_tool' and isinstance(tool_args,Mapping):
-    flat=_flatten_onboard_tool_args(dict(tool_args))
-    if isinstance(flat,Mapping):
-      inner=_normalize_agy_gateway_tool_name(flat.get('tool_name')or flat.get('name'))
-      if inner and inner!='use_tool': return inner
-  return matched_tool
+ (matched_tool,tool_args)=_parse_agy_gov_tool_and_args(call)
+ if matched_tool=='use_tool' and isinstance(tool_args,Mapping):
+  flat=_flatten_onboard_tool_args(dict(tool_args))
+  if isinstance(flat,Mapping):
+   inner=_normalize_agy_gateway_tool_name(flat.get('tool_name')or flat.get('name'))
+   if inner and inner!='use_tool':return inner
+ return matched_tool
 
 def _is_proven_identity_csid_canonicalization(cand_uuid,cand_csid,*,server_proven,positive_mint=False):
-  if positive_mint: return True
-  if not server_proven or not cand_uuid or(not cand_csid): return False
-  u_low=cand_uuid.strip().lower();c_low=cand_csid.strip().lower()
-  if len(u_low)>=12: p12= f'agent-{u_low[:12]}';return c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1)
-  return True
+ if positive_mint:return True
+ if not server_proven or not cand_uuid or(not cand_csid):return False
+ u_low=cand_uuid.strip().lower();c_low=cand_csid.strip().lower()
+ if len(u_low)>=12:p12=f'agent-{u_low[:12]}';return c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1)
+ return True
 
 def _agy_driver_onboard_call_meta(entry: Mapping[str, Any], *, include_subagents: bool = False) -> dict[int, dict[str, str]]:
     """Return 0-based tool_calls offsets mapped to call metadata for driver onboarding."""
@@ -1738,130 +1722,121 @@ def _agy_driver_onboard_call_meta(entry: Mapping[str, Any], *, include_subagents
 
 
 def _onboard_json_is_refused(resp,canonical,*,check_error_fields=True):
-  resp_surface=resp.get('surface_context')if isinstance(resp.get('surface_context'),Mapping)else{};canon_surface=canonical.get('surface_context')if isinstance(canonical.get('surface_context'),Mapping)else{}
-  if resp.get('_outer_envelope_failed')is True or canonical.get('_outer_envelope_failed')is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get('resume_failed')is True)or(canonical.get('resume_failed')is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get('rebind_refused')or canonical.get('rebind_refused'))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get('unbound_reason'),Mapping)or isinstance(canonical.get('unbound_reason'),Mapping)or(_strict_str_id(resp.get('identity_status')).lower()=='unbound')or(_strict_str_id(canonical.get('identity_status')).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip())):
-    return True
-  refused_statuses={'rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'}
-  for raw_st in(resp.get('status'),canonical.get('status')):
-    if str(raw_st or '').strip().lower()in refused_statuses: return True
-  return False
+ resp_surface=resp.get('surface_context')if isinstance(resp.get('surface_context'),Mapping)else{};canon_surface=canonical.get('surface_context')if isinstance(canonical.get('surface_context'),Mapping)else{}
+ if resp.get('_outer_envelope_failed')is True or canonical.get('_outer_envelope_failed')is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get('resume_failed')is True)or(canonical.get('resume_failed')is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get('rebind_refused')or canonical.get('rebind_refused'))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get('unbound_reason'),Mapping)or isinstance(canonical.get('unbound_reason'),Mapping)or(_strict_str_id(resp.get('identity_status')).lower()=='unbound')or(_strict_str_id(canonical.get('identity_status')).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip())):
+  return True
+ refused_statuses={'rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'}
+ for raw_st in(resp.get('status'),canonical.get('status')):
+  if str(raw_st or '').strip().lower()in refused_statuses:return True
+ return False
 
 
 def _dict_carries_positive_onboard_signal(resp,canonical,*,allow_bound_identity=False):
-  success=resp.get('success')
-  if success is None: success=canonical.get('success',True)
-  if success is False: return False
-  if bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld')or resp.get('archived')or canonical.get('archived')): return False
-  bound_id=resp.get('bound_identity')if allow_bound_identity and isinstance(resp.get('bound_identity'),Mapping)else{};canon_bound_id=canonical.get('bound_identity')if allow_bound_identity and isinstance(canonical.get('bound_identity'),Mapping)else{};has_uuid=any((_UUID_RE.fullmatch(_strict_str_id(src.get(k)))for src in(resp,canonical,bound_id,canon_bound_id)for k in('agent_uuid','uuid')));has_csid=any((bool(_strict_str_id(src.get('client_session_id')))for src in(resp,canonical,bound_id,canon_bound_id)))
-  is_created_or_bound=bool(resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or(resp.get('bound')is True)or(canonical.get('bound')is True));return bool(has_uuid and(has_csid or is_created_or_bound))
+ success=resp.get('success')
+ if success is None:success=canonical.get('success',True)
+ if success is False:return False
+ if bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld')or resp.get('archived')or canonical.get('archived')):return False
+ bound_id=resp.get('bound_identity')if allow_bound_identity and isinstance(resp.get('bound_identity'),Mapping)else{};canon_bound_id=canonical.get('bound_identity')if allow_bound_identity and isinstance(canonical.get('bound_identity'),Mapping)else{};has_uuid=any((_UUID_RE.fullmatch(_strict_str_id(src.get(k)))for src in(resp,canonical,bound_id,canon_bound_id)for k in('agent_uuid','uuid')));has_csid=any((bool(_strict_str_id(src.get('client_session_id')))for src in(resp,canonical,bound_id,canon_bound_id)));is_created_or_bound=bool(resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or(resp.get('bound')is True)or(canonical.get('bound')is True));return bool(has_uuid and(has_csid or is_created_or_bound))
 
 
 def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_identity=False,allow_empty_csid=False,tool_hint='',strict_error_refusal=True):
-  'Return ``(parsed_candidate_or_None, has_contradictory_identity)``.';raw_extracted=_extract_top_level_json_dicts(text);decoded_objs=[];saw_prose_wrapped=False
-  for resp in raw_extracted:
-    canonical=resp.get('raw_governance')if isinstance(resp.get('raw_governance'),dict)else{}
-    if _onboard_json_is_refused(resp,canonical,check_error_fields=strict_error_refusal): return(None,False)
-    if not strict_error_refusal:
-      if('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict)):
-        return(None,False)
-      chk_bi=resp.get('bound_identity')if isinstance(resp.get('bound_identity'),dict)else{};chk_cbi=canonical.get('bound_identity')if isinstance(canonical.get('bound_identity'),dict)else{}
-      if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('agent_uuid'),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1: return(None,False)
-      if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('client_session_id'),)if isinstance(v,str)and v.strip()})>1: return(None,False)
-    if resp.get('_has_surrounding_prose')is True or canonical.get('_has_surrounding_prose')is True: saw_prose_wrapped=True;continue
-    decoded_objs.append((resp,canonical))
-  if saw_prose_wrapped: return(None,any((_dict_carries_positive_onboard_signal(r,r.get('raw_governance')if isinstance(r.get('raw_governance'),dict)else{},allow_bound_identity=allow_bound_identity)for r in raw_extracted)))
-  parsed_candidates=[];extra_uuids=set();extra_csids=set();saw_malformed_positive=False;saw_malformed_id_type=False;csidless_positive_mint=False;csidless_claims_not_new=False;csidless_non_binding=False;csidless_weak_assurance=False;csidless_lineage_rejected=False;csidless_archived=False;csidless_resumed_false=False
-  for(resp,canonical)in decoded_objs:
-    success=resp.get('success')
-    if(canonical.get('success',True)if success is None else success)is not True:
-      continue
-    obs_bi=resp['bound_identity']if isinstance(resp.get('bound_identity'),dict)else{};obs_cbi=canonical['bound_identity']if isinstance(canonical.get('bound_identity'),dict)else{};bound_id=obs_bi if allow_bound_identity else{};canon_bound_id=obs_cbi if allow_bound_identity else{}
-    malformed_id_type=bool(('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi)for id_k in('agent_uuid','uuid','client_session_id'))))
-    if malformed_id_type:
-      saw_malformed_id_type=True
-      if resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or _dict_carries_positive_onboard_signal(resp,canonical,allow_bound_identity=allow_bound_identity): saw_malformed_positive=True
-      continue
-    top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get('agent_uuid')),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get('agent_uuid')),_strict_str_id(d_b.get('uuid')))if u]
-    if len(set(top_uuids+bi_uuids))>1: return(None,True)
-    for bi_u in bi_uuids:
-      if _UUID_RE.fullmatch(bi_u): extra_uuids.add(bi_u)
-    explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(d_e.get(k_e))for d_e in(bound_id,canon_bound_id)for k_e in('agent_uuid','uuid')))if u]
-    if len(set(explicit_uuids))>1: return(None,True)
-    uuid_val=explicit_uuids[0]if explicit_uuids else '';has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
-    if has_valid_uuid: extra_uuids.add(uuid_val)
-    top_csids=[c for c in(_strict_str_id(resp.get('client_session_id')),_strict_str_id(canonical.get('client_session_id')))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get('client_session_id')),_strict_str_id(obs_cbi.get('client_session_id')))if c]
-    if len(set(top_csids+bi_csids))>1: return(None,True)
-    extra_csids.update(bi_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get('client_session_id')),_strict_str_id(canon_bound_id.get('client_session_id')))if c]
-    if len(set(explicit_csids))>1: return(None,True)
-    raw_csid=explicit_csids[0]if explicit_csids else ''
-    if raw_csid: extra_csids.add(raw_csid)
-    used_fallback_csid=False;fb_clean=_strict_str_id(fallback_csid);requested_csid_mismatch=bool(fb_clean and raw_csid and raw_csid!=fb_clean)
-    if raw_csid: csid_val=raw_csid
-    elif fb_clean and(resp.get('bound')is True or canonical.get('bound')is True): csid_val=fb_clean;used_fallback_csid=True
-    else: csid_val=''
-    summary=resp.get('state_summary')if isinstance(resp.get('state_summary'),dict)else{};canon_summary=canonical.get('state_summary')if isinstance(canonical.get('state_summary'),dict)else{};raw_id_st_r=str(resp.get('identity_status')or '').strip().lower();raw_id_st_c=str(canonical.get('identity_status')or '').strip().lower()
-    if raw_id_st_r and raw_id_st_c and raw_id_st_r!=raw_id_st_c: return(None,True)
-    identity_status=raw_id_st_r or raw_id_st_c
-    if(isinstance(resp.get('is_new'),bool)and isinstance(canonical.get('is_new'),bool)and resp.get('is_new')!=canonical.get('is_new'))or(isinstance(resp.get('resumed'),bool)and isinstance(canonical.get('resumed'),bool)and resp.get('resumed')!=canonical.get('resumed')):
-      return(None,True)
-    claims_created=bool(resp.get('_outer_claims_created')is True or resp.get('is_new')is True or canonical.get('is_new')is True or identity_status=='created');claims_not_new=bool(resp.get('_outer_claims_not_new')is True or resp.get('is_new')is False or canonical.get('is_new')is False or resp.get('resumed')is True or canonical.get('resumed')is True or identity_status=='resumed')
-    if claims_created and claims_not_new: return(None,True)
-    id_ctx=resp.get('identity_context')if isinstance(resp.get('identity_context'),dict)else{};canon_id_ctx=canonical.get('identity_context')if isinstance(canonical.get('identity_context'),dict)else{};assurance_dicts=[d for d in(resp.get('identity_assurance'),canonical.get('identity_assurance'),id_ctx.get('identity_assurance'),canon_id_ctx.get('identity_assurance'))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{}
-    assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in assurance_dicts)));res_source=str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or primary_assurance.get('session_source')or '').strip().lower();credentials_withheld=bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld'))
-    archived_resp=bool(resp.get('archived')or canonical.get('archived')or identity_status=='archived');resumed_false=bool(resp.get('_outer_resumed_false')is True or((resp.get('resumed')is False or canonical.get('resumed')is False)and not claims_created));non_binding_resp=bool(credentials_withheld or archived_resp or resumed_false or requested_csid_mismatch)
-    lineage_state=str(resp.get('lineage_state')or canonical.get('lineage_state')or summary.get('lineage_state')or canon_summary.get('lineage_state')or resp.get('lineage_disposition')or canonical.get('lineage_disposition')or '').strip().lower()
-    lineage_rejected=lineage_state.startswith('rejected')or lineage_state in('denied','invalid','failed','error')or bool(resp.get('lineage_rejected')or canonical.get('lineage_rejected'));has_inline_err=not strict_error_refusal and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip());positive_mint=bool(not non_binding_resp and claims_created);explicitly_unproven=bool(non_binding_resp or(assurance_explicitly_weak and not positive_mint))
-    server_proven_identity=bool(not non_binding_resp and(not assurance_explicitly_weak)and(any((d.get('caller_proven')is True or str(d.get('tier')or '').strip().lower()=='strong' for d in assurance_dicts))or resp.get('rebound')is True or canonical.get('rebound')is True or res_source in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
-    bound_ok=bool(not non_binding_resp and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get('rebind_refused')or canonical.get('rebind_refused')));admit_empty_csid=False
-    if allow_empty_csid and has_valid_uuid and(not raw_csid)and(not csid_val)and(not has_inline_err):
-      if tool_hint=='bind_session': admit_empty_csid=bool(not non_binding_resp and(not assurance_explicitly_weak)and(bound_ok or resp.get('rebound')is True or canonical.get('rebound')is True))
-      elif tool_hint=='identity': admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity))
-      else: admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity or bound_ok or(not assurance_explicitly_weak and bool(bound_id))))
-      if admit_empty_csid: csid_val=fb_clean
-    if has_inline_err or not has_valid_uuid or(not csid_val and not admit_empty_csid):
-      if has_valid_uuid or credentials_withheld or archived_resp or resumed_false or identity_status or assurance_dicts or lineage_rejected:
-        csidless_positive_mint=csidless_positive_mint or bool(has_valid_uuid and claims_created and not non_binding_resp);csidless_claims_not_new=csidless_claims_not_new or claims_not_new;csidless_non_binding=csidless_non_binding or non_binding_resp;csidless_weak_assurance=csidless_weak_assurance or assurance_explicitly_weak
-        csidless_lineage_rejected=csidless_lineage_rejected or lineage_rejected;csidless_archived=csidless_archived or archived_resp;csidless_resumed_false=csidless_resumed_false or bool(resumed_false or resp.get('is_new')is False or canonical.get('is_new')is False)
-      continue
-    is_new_val=resp.get('is_new')if 'is_new' in resp else canonical.get('is_new')
-    if is_new_val is None and(not non_binding_resp):
-      if identity_status=='created': is_new_val=True
-      elif resp.get('resumed')is True or canonical.get('resumed')is True or identity_status=='resumed': is_new_val=False
-    if used_fallback_csid and lineage_rejected:
-      if not allow_empty_csid: csidless_lineage_rejected=True;continue
-      used_fallback_csid=False
-    parsed_candidates.append({'uuid':uuid_val,'agent_id':str(resp.get('agent_id')or canonical.get('agent_id')or '').strip(),'client_session_id':csid_val,'display_name':str(resp.get('display_name')or canonical.get('display_name')or '').strip(),'session_resolution_source':str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or '').strip(),'onboard_origin':str(summary.get('onboard_origin')or canon_summary.get('onboard_origin')or resp.get('onboard_origin')or 'agent').strip(),'onboard_origin_basis':str(summary.get('onboard_origin_basis')or canon_summary.get('onboard_origin_basis')or resp.get('onboard_origin_basis')or '').strip(),'_is_new':is_new_val,'_identity_status':identity_status,'_positive_mint':positive_mint,'_server_proven_identity':server_proven_identity,'_explicitly_unproven':explicitly_unproven,'_non_binding':non_binding_resp,'_bound_ok':bound_ok,'_lineage_state':lineage_state,'_lineage_rejected':lineage_rejected,'_used_fallback_csid':used_fallback_csid})
-  if not parsed_candidates: return(None,bool(saw_malformed_positive or csidless_positive_mint or len(extra_uuids)>1 or len(extra_csids)>1 or(bool(extra_uuids)and bool(extra_csids))))
-  first=dict(parsed_candidates[0]);first_csid=str(first.get('client_session_id')or '').strip()
-  if any((u!=first['uuid']for u in extra_uuids))or len(extra_csids)>1 or(first_csid and any((c!=first_csid for c in extra_csids)))or(not first_csid and bool(extra_csids))or saw_malformed_positive or saw_malformed_id_type: return(None,True)
-  for other in parsed_candidates[1:]:
-    other_csid=str(other.get('client_session_id')or '').strip()
-    if other['uuid']!=first['uuid']or(first_csid and other_csid and other_csid!=first_csid): return(None,True)
-    if not first_csid and other_csid: first_csid=other_csid;first['client_session_id']=other_csid
-    first_cr=bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created');other_cr=bool(other.get('_positive_mint')or other.get('_is_new')is True or other.get('_identity_status')=='created');first_nn=bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed');other_nn=bool(other.get('_is_new')is False or other.get('_identity_status')=='resumed')
-    if(first_cr and other_nn)or(other_cr and first_nn):
-      return(None,True)
-    for b_k in('_lineage_rejected','_non_binding','_explicitly_unproven','_used_fallback_csid'):
-      first[b_k]=bool(first.get(b_k)or other.get(b_k))
-    first['_positive_mint']=bool(not first['_non_binding']and first.get('_positive_mint')and other.get('_positive_mint'));first['_server_proven_identity']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_server_proven_identity')and other.get('_server_proven_identity'));first['_bound_ok']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_bound_ok')and other.get('_bound_ok'))
-    if first.get('_is_new')!=other.get('_is_new'): first['_is_new']=False if first.get('_is_new')is False or other.get('_is_new')is False else None
-    if first.get('_identity_status')!=other.get('_identity_status'):
-      if first['_non_binding']and 'archived' in(first.get('_identity_status'),other.get('_identity_status')): first['_identity_status']='archived'
-      elif not first['_positive_mint']and first.get('_identity_status')=='created': first['_identity_status']=str(other.get('_identity_status')or '')
-  if csidless_lineage_rejected:
-    first['_lineage_rejected']=True
-    if first.get('_used_fallback_csid'): return(None,False)
-  if csidless_non_binding:
-    first.update(_non_binding=True,_explicitly_unproven=True,_positive_mint=False,_server_proven_identity=False,_bound_ok=False)
-    if csidless_archived: first['_identity_status']='archived'
-    elif first.get('_identity_status')=='created': first['_identity_status']=''
-  if(csidless_claims_not_new and bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created'))or(csidless_positive_mint and bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed')):
-    return(None,True)
-  if csidless_resumed_false and first.get('_is_new')is not False: first['_is_new']=False;first['_positive_mint']=False
-  if csidless_weak_assurance:
-    if not first.get('_positive_mint'): first['_explicitly_unproven']=True
-    first['_server_proven_identity']=False;first['_bound_ok']=False
-  return(first,False)
+ 'Return ``(parsed_candidate_or_None, has_contradictory_identity)``.';raw_extracted=_extract_top_level_json_dicts(text);decoded_objs=[];saw_prose_wrapped=False
+ for resp in raw_extracted:
+  canonical=resp.get('raw_governance')if isinstance(resp.get('raw_governance'),dict)else{}
+  if _onboard_json_is_refused(resp,canonical,check_error_fields=strict_error_refusal):return(None,False)
+  if not strict_error_refusal:
+   if('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict)):
+    return(None,False)
+   chk_bi=resp.get('bound_identity')if isinstance(resp.get('bound_identity'),dict)else{};chk_cbi=canonical.get('bound_identity')if isinstance(canonical.get('bound_identity'),dict)else{}
+   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('agent_uuid'),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1:return(None,False)
+   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get('client_session_id'),)if isinstance(v,str)and v.strip()})>1:return(None,False)
+  if resp.get('_has_surrounding_prose')is True or canonical.get('_has_surrounding_prose')is True:saw_prose_wrapped=True;continue
+  decoded_objs.append((resp,canonical))
+ if saw_prose_wrapped:return(None,any((_dict_carries_positive_onboard_signal(r,r.get('raw_governance')if isinstance(r.get('raw_governance'),dict)else{},allow_bound_identity=allow_bound_identity)for r in raw_extracted)))
+ parsed_candidates=[];extra_uuids=set();extra_csids=set();saw_malformed_positive=False;saw_malformed_id_type=False;csidless_positive_mint=False;csidless_claims_not_new=False;csidless_non_binding=False;csidless_weak_assurance=False;csidless_lineage_rejected=False;csidless_archived=False;csidless_resumed_false=False
+ for(resp,canonical)in decoded_objs:
+  success=resp.get('success')
+  if(canonical.get('success',True)if success is None else success)is not True:
+   continue
+  obs_bi=resp['bound_identity']if isinstance(resp.get('bound_identity'),dict)else{};obs_cbi=canonical['bound_identity']if isinstance(canonical.get('bound_identity'),dict)else{};bound_id=obs_bi if allow_bound_identity else{};canon_bound_id=obs_cbi if allow_bound_identity else{};malformed_id_type=bool(('bound_identity' in resp and resp['bound_identity']is not None and not isinstance(resp['bound_identity'],dict))or('bound_identity' in canonical and canonical['bound_identity']is not None and not isinstance(canonical['bound_identity'],dict))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi)for id_k in('agent_uuid','uuid','client_session_id'))))
+  if malformed_id_type:
+   saw_malformed_id_type=True
+   if resp.get('is_new')is True or canonical.get('is_new')is True or str(resp.get('identity_status')or canonical.get('identity_status')or '').strip().lower()=='created' or _dict_carries_positive_onboard_signal(resp,canonical,allow_bound_identity=allow_bound_identity):saw_malformed_positive=True
+   continue
+  top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get('agent_uuid')),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get('agent_uuid')),_strict_str_id(d_b.get('uuid')))if u]
+  if len(set(top_uuids+bi_uuids))>1:return(None,True)
+  for bi_u in bi_uuids:
+   if _UUID_RE.fullmatch(bi_u):extra_uuids.add(bi_u)
+  explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(d_e.get(k_e))for d_e in(bound_id,canon_bound_id)for k_e in('agent_uuid','uuid')))if u]
+  if len(set(explicit_uuids))>1:return(None,True)
+  uuid_val=explicit_uuids[0]if explicit_uuids else '';has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
+  if has_valid_uuid:extra_uuids.add(uuid_val)
+  top_csids=[c for c in(_strict_str_id(resp.get('client_session_id')),_strict_str_id(canonical.get('client_session_id')))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get('client_session_id')),_strict_str_id(obs_cbi.get('client_session_id')))if c]
+  if len(set(top_csids+bi_csids))>1:return(None,True)
+  extra_csids.update(bi_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get('client_session_id')),_strict_str_id(canon_bound_id.get('client_session_id')))if c]
+  if len(set(explicit_csids))>1:return(None,True)
+  raw_csid=explicit_csids[0]if explicit_csids else ''
+  if raw_csid:extra_csids.add(raw_csid)
+  used_fallback_csid=False;fb_clean=_strict_str_id(fallback_csid);requested_csid_mismatch=bool(fb_clean and raw_csid and raw_csid!=fb_clean)
+  if raw_csid:csid_val=raw_csid
+  elif fb_clean and(resp.get('bound')is True or canonical.get('bound')is True):csid_val=fb_clean;used_fallback_csid=True
+  else:csid_val=''
+  summary=resp.get('state_summary')if isinstance(resp.get('state_summary'),dict)else{};canon_summary=canonical.get('state_summary')if isinstance(canonical.get('state_summary'),dict)else{};raw_id_st_r=str(resp.get('identity_status')or '').strip().lower();raw_id_st_c=str(canonical.get('identity_status')or '').strip().lower()
+  if raw_id_st_r and raw_id_st_c and raw_id_st_r!=raw_id_st_c:return(None,True)
+  identity_status=raw_id_st_r or raw_id_st_c
+  if(isinstance(resp.get('is_new'),bool)and isinstance(canonical.get('is_new'),bool)and resp.get('is_new')!=canonical.get('is_new'))or(isinstance(resp.get('resumed'),bool)and isinstance(canonical.get('resumed'),bool)and resp.get('resumed')!=canonical.get('resumed')):
+   return(None,True)
+  claims_created=bool(resp.get('_outer_claims_created')is True or resp.get('is_new')is True or canonical.get('is_new')is True or identity_status=='created');claims_not_new=bool(resp.get('_outer_claims_not_new')is True or resp.get('is_new')is False or canonical.get('is_new')is False or resp.get('resumed')is True or canonical.get('resumed')is True or identity_status=='resumed')
+  if claims_created and claims_not_new:return(None,True)
+  id_ctx=resp.get('identity_context')if isinstance(resp.get('identity_context'),dict)else{};canon_id_ctx=canonical.get('identity_context')if isinstance(canonical.get('identity_context'),dict)else{};assurance_dicts=[d for d in(resp.get('identity_assurance'),canonical.get('identity_assurance'),id_ctx.get('identity_assurance'),canon_id_ctx.get('identity_assurance'))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{};assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get('caller_proven')is False or str(d.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d.get('tier')or '').strip().lower()=='weak' for d in assurance_dicts)));res_source=str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or primary_assurance.get('session_source')or '').strip().lower();credentials_withheld=bool(resp.get('credentials_withheld')or canonical.get('credentials_withheld'))
+  archived_resp=bool(resp.get('archived')or canonical.get('archived')or identity_status=='archived');resumed_false=bool(resp.get('_outer_resumed_false')is True or((resp.get('resumed')is False or canonical.get('resumed')is False)and not claims_created));non_binding_resp=bool(credentials_withheld or archived_resp or resumed_false or requested_csid_mismatch);lineage_state=str(resp.get('lineage_state')or canonical.get('lineage_state')or summary.get('lineage_state')or canon_summary.get('lineage_state')or resp.get('lineage_disposition')or canonical.get('lineage_disposition')or '').strip().lower();lineage_rejected=lineage_state.startswith('rejected')or lineage_state in('denied','invalid','failed','error')or bool(resp.get('lineage_rejected')or canonical.get('lineage_rejected'));has_inline_err=not strict_error_refusal and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or '').strip());positive_mint=bool(not non_binding_resp and claims_created);explicitly_unproven=bool(non_binding_resp or(assurance_explicitly_weak and not positive_mint))
+  server_proven_identity=bool(not non_binding_resp and(not assurance_explicitly_weak)and(any((d.get('caller_proven')is True or str(d.get('tier')or '').strip().lower()=='strong' for d in assurance_dicts))or resp.get('rebound')is True or canonical.get('rebound')is True or res_source in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}));bound_ok=bool(not non_binding_resp and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get('rebind_refused')or canonical.get('rebind_refused')));admit_empty_csid=False
+  if allow_empty_csid and has_valid_uuid and(not raw_csid)and(not csid_val)and(not has_inline_err):
+   if tool_hint=='bind_session':admit_empty_csid=bool(not non_binding_resp and(not assurance_explicitly_weak)and(bound_ok or resp.get('rebound')is True or canonical.get('rebound')is True))
+   elif tool_hint=='identity':admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity))
+   else:admit_empty_csid=bool(not non_binding_resp and(positive_mint or server_proven_identity or bound_ok or(not assurance_explicitly_weak and bool(bound_id))))
+   if admit_empty_csid:csid_val=fb_clean
+  if has_inline_err or not has_valid_uuid or(not csid_val and not admit_empty_csid):
+   if has_valid_uuid or credentials_withheld or archived_resp or resumed_false or identity_status or assurance_dicts or lineage_rejected:csidless_positive_mint=csidless_positive_mint or bool(has_valid_uuid and claims_created and not non_binding_resp);csidless_claims_not_new=csidless_claims_not_new or claims_not_new;csidless_non_binding=csidless_non_binding or non_binding_resp;csidless_weak_assurance=csidless_weak_assurance or assurance_explicitly_weak;csidless_lineage_rejected=csidless_lineage_rejected or lineage_rejected;csidless_archived=csidless_archived or archived_resp;csidless_resumed_false=csidless_resumed_false or bool(resumed_false or resp.get('is_new')is False or canonical.get('is_new')is False)
+   continue
+  is_new_val=resp.get('is_new')if 'is_new' in resp else canonical.get('is_new')
+  if is_new_val is None and(not non_binding_resp):
+   if identity_status=='created':is_new_val=True
+   elif resp.get('resumed')is True or canonical.get('resumed')is True or identity_status=='resumed':is_new_val=False
+  if used_fallback_csid and lineage_rejected:
+   if not allow_empty_csid:csidless_lineage_rejected=True;continue
+   used_fallback_csid=False
+  parsed_candidates.append({'uuid':uuid_val,'agent_id':str(resp.get('agent_id')or canonical.get('agent_id')or '').strip(),'client_session_id':csid_val,'display_name':str(resp.get('display_name')or canonical.get('display_name')or '').strip(),'session_resolution_source':str(resp.get('session_resolution_source')or canonical.get('session_resolution_source')or '').strip(),'onboard_origin':str(summary.get('onboard_origin')or canon_summary.get('onboard_origin')or resp.get('onboard_origin')or 'agent').strip(),'onboard_origin_basis':str(summary.get('onboard_origin_basis')or canon_summary.get('onboard_origin_basis')or resp.get('onboard_origin_basis')or '').strip(),'_is_new':is_new_val,'_identity_status':identity_status,'_positive_mint':positive_mint,'_server_proven_identity':server_proven_identity,'_explicitly_unproven':explicitly_unproven,'_non_binding':non_binding_resp,'_bound_ok':bound_ok,'_lineage_state':lineage_state,'_lineage_rejected':lineage_rejected,'_used_fallback_csid':used_fallback_csid})
+ if not parsed_candidates:return(None,bool(saw_malformed_positive or csidless_positive_mint or len(extra_uuids)>1 or len(extra_csids)>1 or(bool(extra_uuids)and bool(extra_csids))))
+ first=dict(parsed_candidates[0]);first_csid=str(first.get('client_session_id')or '').strip()
+ if any((u!=first['uuid']for u in extra_uuids))or len(extra_csids)>1 or(first_csid and any((c!=first_csid for c in extra_csids)))or(not first_csid and bool(extra_csids))or saw_malformed_positive or saw_malformed_id_type:return(None,True)
+ for other in parsed_candidates[1:]:
+  other_csid=str(other.get('client_session_id')or '').strip()
+  if other['uuid']!=first['uuid']or(first_csid and other_csid and other_csid!=first_csid):return(None,True)
+  if not first_csid and other_csid:first_csid=other_csid;first['client_session_id']=other_csid
+  first_cr=bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created');other_cr=bool(other.get('_positive_mint')or other.get('_is_new')is True or other.get('_identity_status')=='created');first_nn=bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed');other_nn=bool(other.get('_is_new')is False or other.get('_identity_status')=='resumed')
+  if(first_cr and other_nn)or(other_cr and first_nn):
+   return(None,True)
+  for b_k in('_lineage_rejected','_non_binding','_explicitly_unproven','_used_fallback_csid'):first[b_k]=bool(first.get(b_k)or other.get(b_k))
+  first['_positive_mint']=bool(not first['_non_binding']and first.get('_positive_mint')and other.get('_positive_mint'));first['_server_proven_identity']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_server_proven_identity')and other.get('_server_proven_identity'));first['_bound_ok']=bool(not first['_non_binding']and(not first['_explicitly_unproven'])and first.get('_bound_ok')and other.get('_bound_ok'))
+  if first.get('_is_new')!=other.get('_is_new'):first['_is_new']=False if first.get('_is_new')is False or other.get('_is_new')is False else None
+  if first.get('_identity_status')!=other.get('_identity_status'):
+   if first['_non_binding']and 'archived' in(first.get('_identity_status'),other.get('_identity_status')):first['_identity_status']='archived'
+   elif not first['_positive_mint']and first.get('_identity_status')=='created':first['_identity_status']=str(other.get('_identity_status')or '')
+ if csidless_lineage_rejected:
+  first['_lineage_rejected']=True
+  if first.get('_used_fallback_csid'):return(None,False)
+ if csidless_non_binding:
+  first.update(_non_binding=True,_explicitly_unproven=True,_positive_mint=False,_server_proven_identity=False,_bound_ok=False)
+  if csidless_archived:first['_identity_status']='archived'
+  elif first.get('_identity_status')=='created':first['_identity_status']=''
+ if(csidless_claims_not_new and bool(first.get('_positive_mint')or first.get('_is_new')is True or first.get('_identity_status')=='created'))or(csidless_positive_mint and bool(first.get('_is_new')is False or first.get('_identity_status')=='resumed')):
+  return(None,True)
+ if csidless_resumed_false and first.get('_is_new')is not False:first['_is_new']=False;first['_positive_mint']=False
+ if csidless_weak_assurance:
+  if not first.get('_positive_mint'):first['_explicitly_unproven']=True
+  first['_server_proven_identity']=False;first['_bound_ok']=False
+ return(first,False)
 
 
 def _parse_onboard_json_lines(text:str,*,fallback_csid:str='',allow_bound_identity:bool=False)->dict[str,Any]|None:
@@ -1870,64 +1845,61 @@ def _parse_onboard_json_lines(text:str,*,fallback_csid:str='',allow_bound_identi
 
 
 def _extract_agy_step_timestamp_iso(entry):
-  for key in('completed_at','created_at','timestamp'):
-    raw=entry.get(key)
-    if isinstance(raw,str)and raw.strip(): return raw.strip()
-  content=entry.get('content')
-  if isinstance(content,str)and content:
-    head=content[:512]
-    for label in('Completed At:','Created At:'):
-      match=re.search(f'^\\s*{re.escape(label)}\\s*(\\S+)',head,re.MULTILINE)
-      if match: return match.group(1).strip()
-  return ''
+ for key in('completed_at','created_at','timestamp'):
+  raw=entry.get(key)
+  if isinstance(raw,str)and raw.strip():return raw.strip()
+ content=entry.get('content')
+ if isinstance(content,str)and content:
+  head=content[:512]
+  for label in('Completed At:','Created At:'):
+   match=re.search(f'^\\s*{re.escape(label)}\\s*(\\S+)',head,re.MULTILINE)
+   if match:return match.group(1).strip()
+ return ''
 
 
 def _read_agy_full_spilled_text(content,transcript_path):
-  if 'file://' not in content: return(False,None)
-  stripped_meta=_AGY_SPILL_META_PREFIX_RE.sub('',content,count=1)
-  match=_SPILLED_FILE_RE.match(stripped_meta)
-  if not match: return(False,None)
-  if not transcript_path: return(True,None)
-  spilled_path=match.group(1).rstrip('.,;:)');spilled_cand=Path(spilled_path)
-  if not spilled_path or '..' in spilled_cand.parts or spilled_cand.is_symlink(): return(True,None)
+ if 'file://' not in content:return(False,None)
+ stripped_meta=_AGY_SPILL_META_PREFIX_RE.sub('',content,count=1);match=_SPILLED_FILE_RE.match(stripped_meta)
+ if not match:return(False,None)
+ if not transcript_path:return(True,None)
+ spilled_path=match.group(1).rstrip('.,;:)');spilled_cand=Path(spilled_path)
+ if not spilled_path or '..' in spilled_cand.parts or spilled_cand.is_symlink():return(True,None)
+ try:
+  steps_root=Path(os.path.realpath(transcript_path)).parent.parent/'steps';spilled_real=Path(os.path.realpath(spilled_path))
+  if steps_root not in spilled_real.parents:return(True,None)
+  if not _dir_is_safe_owned(steps_root)or not _dir_is_safe_owned(spilled_real.parent):return(True,None)
+  fd=_open_regular_transcript_fd(spilled_path,check_write_bits=True)
+  if fd is None:return(True,None)
   try:
-    steps_root=Path(os.path.realpath(transcript_path)).parent.parent/'steps';spilled_real=Path(os.path.realpath(spilled_path))
-    if steps_root not in spilled_real.parents: return(True,None)
-    if not _dir_is_safe_owned(steps_root)or not _dir_is_safe_owned(spilled_real.parent): return(True,None)
-    fd=_open_regular_transcript_fd(spilled_path,check_write_bits=True)
-    if fd is None: return(True,None)
-    try:
-      st_sp=os.fstat(fd)
-      if st_sp.st_size>_MAX_JSON_EXTRACT_CHARS: return(True,None)
-      chunks=[];total=0
-      while total<=_MAX_JSON_EXTRACT_CHARS:
-        chunk=os.read(fd,min(65536,_MAX_JSON_EXTRACT_CHARS+1-total))
-        if not chunk: break
-        chunks.append(chunk);total+=len(chunk)
-      if total>_MAX_JSON_EXTRACT_CHARS: return(True,None)
-      return(True,b''.join(chunks).decode('utf-8',errors='replace'))
-    finally:
-      try:
-        os.close(fd)
-      except OSError:
-        pass
-  except OSError:
-    return(True,None)
+   st_sp=os.fstat(fd)
+   if st_sp.st_size>_MAX_JSON_EXTRACT_CHARS:return(True,None)
+   chunks=[];total=0
+   while total<=_MAX_JSON_EXTRACT_CHARS:
+    chunk=os.read(fd,min(65536,_MAX_JSON_EXTRACT_CHARS+1-total))
+    if not chunk:break
+    chunks.append(chunk);total+=len(chunk)
+   if total>_MAX_JSON_EXTRACT_CHARS:return(True,None)
+   return(True,b''.join(chunks).decode('utf-8',errors='replace'))
+  finally:
+   try:
+    os.close(fd)
+   except OSError:pass
+ except OSError:return(True,None)
 
 
 def _extract_onboard_response_from_generic_detailed(entry,transcript_path='',*,fallback_csid='',allow_bound_identity=False):
-  if entry.get('status')in('RUNNING','ERROR')or entry.get('error'): return(None,False)
-  content=entry.get('content')
-  if not isinstance(content,str)or not content.strip(): return(None,False)
-  step_ts=_extract_agy_step_timestamp_iso(entry);is_spilled,spilled_text=_read_agy_full_spilled_text(content,transcript_path)
-  if is_spilled:
-    if spilled_text is None: return(None,False)
-    parsed_spill,spill_contradictory=_parse_onboard_json_lines_detailed(spilled_text,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)
-    if parsed_spill is not None and step_ts: parsed_spill['_step_bound_at']=step_ts
-    return(parsed_spill,spill_contradictory)
-  inline,inline_contradictory=_parse_onboard_json_lines_detailed(content,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)
-  if inline is not None and step_ts: inline['_step_bound_at']=step_ts
-  return(inline,inline_contradictory)
+ if entry.get('status')in('RUNNING','ERROR')or entry.get('error'):return(None,False)
+ content=entry.get('content')
+ if not isinstance(content,str)or not content.strip():return(None,False)
+ step_ts=_extract_agy_step_timestamp_iso(entry);is_spilled,spilled_text=_read_agy_full_spilled_text(content,transcript_path)
+ if is_spilled:
+  if spilled_text is None:return(None,False)
+  parsed_spill,spill_contradictory=_parse_onboard_json_lines_detailed(spilled_text,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)
+  if parsed_spill is not None and step_ts:parsed_spill['_step_bound_at']=step_ts
+  return(parsed_spill,spill_contradictory)
+ inline,inline_contradictory=_parse_onboard_json_lines_detailed(content,fallback_csid=fallback_csid,allow_bound_identity=allow_bound_identity)
+ if inline is not None and step_ts:inline['_step_bound_at']=step_ts
+ return(inline,inline_contradictory)
 
 
 def _extract_onboard_response_from_generic(
@@ -1947,360 +1919,327 @@ def _agy_turn_mint_marker_path(slot:str)->Path:
   digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return Path.home()/'.unitares'/ f'.agy-turn-mint-{safe}-{digest}.json'
 _AGY_PRETOOL_INJECT_TTL_S=7*86400.0;_AGY_PRETOOL_INJECT_PINNED_TTL_S=30*86400.0;_AGY_PRETOOL_INJECT_SWEEP_IDLE_S=_AGY_PRETOOL_INJECT_TTL_S;_AGY_PRETOOL_INJECT_MAX=512;_AGY_PRETOOL_INJECT_MAX_BYTES=262144;_AGY_PRETOOL_INJECT_READ_MAX_BYTES=2097152
 
-def _agy_pretool_inject_safe_slot(slot):
-    return "".join(c if c.isalnum()or c in("-","_")else "_" for c in slot)[:64]
+def _agy_pretool_inject_safe_slot(slot):return "".join(c if c.isalnum()or c in("-","_")else "_" for c in slot)[:64]
 
-def _agy_pretool_inject_dir():
-  return Path.home()/'.unitares'/'agy-pretool-inject'
+def _agy_pretool_inject_dir():return Path.home()/'.unitares'/'agy-pretool-inject'
 
-def _agy_pretool_inject_path(slot):
-  slot_clean=(slot or '').strip();safe=_agy_pretool_inject_safe_slot(slot_clean);digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return _agy_pretool_inject_dir()/ f'inj-{safe}-{digest}.json'
+def _agy_pretool_inject_path(slot):slot_clean=(slot or '').strip();safe=_agy_pretool_inject_safe_slot(slot_clean);digest=hashlib.sha256(slot_clean.encode('utf-8')).hexdigest()[:16];return _agy_pretool_inject_dir()/f'inj-{safe}-{digest}.json'
 
 def _file_has_live_agy_receipt(path,*,now,pinned_only=False):
-  fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
-  if fd is None: return False
+ fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
+ if fd is None:return False
+ try:
+  raw=os.read(fd,_AGY_PRETOOL_INJECT_READ_MAX_BYTES).decode('utf-8',errors='replace').strip()
+ except OSError:return False
+ finally:
   try:
-    raw=os.read(fd,_AGY_PRETOOL_INJECT_READ_MAX_BYTES).decode('utf-8',errors='replace').strip()
-  except OSError:
-    return False
-  finally:
-    try:
-      os.close(fd)
-    except OSError:
-      pass
-  if not raw: return False
-  try:
-    parsed=json.loads(raw)
-  except ValueError:
-    return False
-  if not isinstance(parsed,dict)or not isinstance(parsed.get('records'),list): return False
-  for item in parsed['records']:
-    if not isinstance(item,dict): continue
-    is_pin=item.get('pinned')is True
-    if pinned_only and(not is_pin): continue
-    raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if is_pin else _AGY_PRETOOL_INJECT_TTL_S
-    if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim): return True
-  return False
+   os.close(fd)
+  except OSError:pass
+ if not raw:return False
+ try:
+  parsed=json.loads(raw)
+ except ValueError:return False
+ if not isinstance(parsed,dict)or not isinstance(parsed.get('records'),list):return False
+ for item in parsed['records']:
+  if not isinstance(item,dict):continue
+  is_pin=item.get('pinned')is True
+  if pinned_only and(not is_pin):continue
+  raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if is_pin else _AGY_PRETOOL_INJECT_TTL_S
+  if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim):return True
+ return False
 
 def _close_agy_pretool_lock_fd(lock_fd):
-  if lock_fd is None or lock_fd<0: return
-  try:
-    fcntl.flock(lock_fd,fcntl.LOCK_UN)
-  except OSError:
-    pass
-  try:
-    os.close(lock_fd)
-  except OSError:
-    pass
+ if lock_fd is None or lock_fd<0:return
+ try:
+  fcntl.flock(lock_fd,fcntl.LOCK_UN)
+ except OSError:pass
+ try:
+  os.close(lock_fd)
+ except OSError:pass
 
 def _unlink_stale_agy_pretool_inject_locked(path,*,now,timeout_s=0.0):
-  lock_fd=_open_agy_pretool_lock_fd(path,timeout_s=timeout_s)
-  if lock_fd is None: return
-  try:
-    st2=os.lstat(path)
-    if not stat.S_ISREG(st2.st_mode)or st2.st_uid!=os.getuid(): return
-    age2=now-float(st2.st_mtime)
-    if age2<=_AGY_PRETOOL_INJECT_SWEEP_IDLE_S: return
-    if not _file_has_live_agy_receipt(path,now=now): os.unlink(path)
-  except OSError:
-    pass
-  finally:
-    _close_agy_pretool_lock_fd(lock_fd)
+ lock_fd=_open_agy_pretool_lock_fd(path,timeout_s=timeout_s)
+ if lock_fd is None:return
+ try:
+  st2=os.lstat(path)
+  if not stat.S_ISREG(st2.st_mode)or st2.st_uid!=os.getuid():return
+  age2=now-float(st2.st_mtime)
+  if age2<=_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:return
+  if not _file_has_live_agy_receipt(path,now=now):os.unlink(path)
+ except OSError:pass
+ finally:_close_agy_pretool_lock_fd(lock_fd)
 
 def _sweep_stale_agy_pretool_inject_files(inject_dir,*,now):
-  uid=os.getuid()
-  def _scan_dir(root,match_cap,classify):
-    if not _dir_is_safe_owned(root): return
-    matched=0;total=0
-    try:
-      with os.scandir(str(root))as it:
-        for dent in it:
-          total+=1
-          if total>4096 or matched>=match_cap: break
-          action=classify(dent.name)
-          if not action: continue
-          matched+=1
-          try:
-            if dent.is_symlink()or not dent.is_file(follow_symlinks=False): continue
-            st=dent.stat(follow_symlinks=False)
-            if st.st_uid!=uid: continue
-            age_s=now-float(st.st_mtime)
-            if action=='unlink_tmp' and age_s>3600.0: os.unlink(dent.path)
-            elif action=='unlink_legacy' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S: os.unlink(dent.path)
-            elif action=='locked_inj' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S: _unlink_stale_agy_pretool_inject_locked(Path(dent.path),now=now,timeout_s=0.0)
-          except OSError:
-            continue
-    except OSError:
-      pass
-  _scan_dir(inject_dir,256,lambda n:'locked_inj' if n.startswith('inj-')and n.endswith('.json')else('unlink_tmp' if n.startswith('.tmp-inj-')and n.endswith('.tmp')else ''));_scan_dir(inject_dir.parent,64,lambda n:'unlink_legacy' if n.startswith('.agy-pretool-inject-')and n.endswith('.json')else '')
+ uid=os.getuid()
+ def _scan_dir(root,match_cap,classify):
+  if not _dir_is_safe_owned(root):return
+  matched=0;total=0
+  try:
+   with os.scandir(str(root))as it:
+    for dent in it:
+     total+=1
+     if total>4096 or matched>=match_cap:break
+     action=classify(dent.name)
+     if not action:continue
+     matched+=1
+     try:
+      if dent.is_symlink()or not dent.is_file(follow_symlinks=False):continue
+      st=dent.stat(follow_symlinks=False)
+      if st.st_uid!=uid:continue
+      age_s=now-float(st.st_mtime)
+      if action=='unlink_tmp' and age_s>3600.0:os.unlink(dent.path)
+      elif action=='unlink_legacy' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:os.unlink(dent.path)
+      elif action=='locked_inj' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:_unlink_stale_agy_pretool_inject_locked(Path(dent.path),now=now,timeout_s=0.0)
+     except OSError:continue
+  except OSError:pass
+ _scan_dir(inject_dir,256,lambda n:'locked_inj' if n.startswith('inj-')and n.endswith('.json')else('unlink_tmp' if n.startswith('.tmp-inj-')and n.endswith('.tmp')else ''));_scan_dir(inject_dir.parent,64,lambda n:'unlink_legacy' if n.startswith('.agy-pretool-inject-')and n.endswith('.json')else '')
 
 def _agy_turn_fp_from_boundary(boundary_entry,*,boundary_step,boundary_offset):
-  b_txt=json.dumps(boundary_entry,sort_keys=True,separators=(',',':'))if boundary_entry is not None else ''
-  if boundary_step is not None: material= f'step:{boundary_step}:{b_txt}'
-  elif boundary_offset is not None: material= f'off:{boundary_offset}:{b_txt}'
-  else: material= f'tail:{b_txt}'
-  return hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]
+ b_txt=json.dumps(boundary_entry,sort_keys=True,separators=(',',':'))if boundary_entry is not None else ''
+ if boundary_step is not None:material=f'step:{boundary_step}:{b_txt}'
+ elif boundary_offset is not None:material=f'off:{boundary_offset}:{b_txt}'
+ else:material=f'tail:{b_txt}'
+ return hashlib.sha256(material.encode('utf-8')).hexdigest()[:16]
 
 def _compute_agy_turn_fp_from_lines(lines,*,truncated_at_start,turn_boundary_step=None,found_turn_start=False,transcript_path='',has_partial_eof_write=False):
-  """Compute a turn-scoped fingerprint anchored strictly to the latest USER_INPUT."""
-  _=(turn_boundary_step,found_turn_start);last_user_idx=None;last_user_entry=None
-  for idx,raw in enumerate(lines):
-    if not raw.strip(): continue
-    parsed=_decode_agy_transcript_line(raw)
-    if parsed is None: continue
-    if parsed.get('type')=='USER_INPUT': last_user_idx=idx;last_user_entry=parsed
-  if last_user_entry is None:
-    if truncated_at_start: return ''
-    return _agy_turn_fp_from_boundary(None,boundary_step=None,boundary_offset=0)
-  user_step=_int_step_or_none(last_user_entry)
-  if user_step is not None: return _agy_turn_fp_from_boundary(last_user_entry,boundary_step=user_step,boundary_offset=None)
-  boundary_offset=None;assert last_user_idx is not None
-  if not truncated_at_start: boundary_offset=sum((len(ln)+1 for ln in lines[:last_user_idx]))
-  elif transcript_path:
-    fd=_open_regular_transcript_fd(transcript_path,check_write_bits=False)
-    if fd is not None:
-      try:
-        fsize=os.fstat(fd).st_size;complete_end=fsize;ends_with_nl=bool(lines and lines[-1]==b'')
-        if has_partial_eof_write and fsize>0:
-          probe_start=max(0,fsize-65536);os.lseek(fd,probe_start,os.SEEK_SET);tail_probe=os.read(fd,fsize-probe_start);last_nl=tail_probe.rfind(b'\n')
-          if last_nl>=0: complete_end=probe_start+last_nl+1;ends_with_nl=True
-          else: complete_end=-1
-        if complete_end>=0:
-          if ends_with_nl:
-            comp_lines=lines[:-1]if lines and lines[-1]==b'' else lines
-            if last_user_idx<len(comp_lines):
-              dist=sum((len(ln)+1 for ln in comp_lines[last_user_idx:]))
-              if complete_end>=dist: boundary_offset=complete_end-dist
-          elif last_user_idx<len(lines):
-            dist=sum((len(ln)+1 for ln in lines[last_user_idx:-1]))+len(lines[-1])
-            if complete_end>=dist: boundary_offset=complete_end-dist
-      except OSError:
-        boundary_offset=None
-      finally:
-        try:
-          os.close(fd)
-        except OSError:
-          pass
-  return _agy_turn_fp_from_boundary(last_user_entry,boundary_step=None,boundary_offset=boundary_offset)
+ """Compute a turn-scoped fingerprint anchored strictly to the latest USER_INPUT.""";_=(turn_boundary_step,found_turn_start);last_user_idx=None;last_user_entry=None
+ for idx,raw in enumerate(lines):
+  if not raw.strip():continue
+  parsed=_decode_agy_transcript_line(raw)
+  if parsed is None:continue
+  if parsed.get('type')=='USER_INPUT':last_user_idx=idx;last_user_entry=parsed
+ if last_user_entry is None:
+  if truncated_at_start:return ''
+  return _agy_turn_fp_from_boundary(None,boundary_step=None,boundary_offset=0)
+ user_step=_int_step_or_none(last_user_entry)
+ if user_step is not None:return _agy_turn_fp_from_boundary(last_user_entry,boundary_step=user_step,boundary_offset=None)
+ boundary_offset=None;assert last_user_idx is not None
+ if not truncated_at_start:boundary_offset=sum((len(ln)+1 for ln in lines[:last_user_idx]))
+ elif transcript_path:
+  fd=_open_regular_transcript_fd(transcript_path,check_write_bits=False)
+  if fd is not None:
+   try:
+    fsize=os.fstat(fd).st_size;complete_end=fsize;ends_with_nl=bool(lines and lines[-1]==b'')
+    if has_partial_eof_write and fsize>0:
+     probe_start=max(0,fsize-65536);os.lseek(fd,probe_start,os.SEEK_SET);tail_probe=os.read(fd,fsize-probe_start);last_nl=tail_probe.rfind(b'\n')
+     if last_nl>=0:complete_end=probe_start+last_nl+1;ends_with_nl=True
+     else:complete_end=-1
+    if complete_end>=0:
+     if ends_with_nl:
+      comp_lines=lines[:-1]if lines and lines[-1]==b'' else lines
+      if last_user_idx<len(comp_lines):
+       dist=sum((len(ln)+1 for ln in comp_lines[last_user_idx:]))
+       if complete_end>=dist:boundary_offset=complete_end-dist
+     elif last_user_idx<len(lines):
+      dist=sum((len(ln)+1 for ln in lines[last_user_idx:-1]))+len(lines[-1])
+      if complete_end>=dist:boundary_offset=complete_end-dist
+   except OSError:boundary_offset=None
+   finally:
+    try:
+     os.close(fd)
+    except OSError:pass
+ return _agy_turn_fp_from_boundary(last_user_entry,boundary_step=None,boundary_offset=boundary_offset)
 
 def _atomic_write_agy_pretool_payload(path,encoded):
-  tmp_fd,tmp_name=tempfile.mkstemp(dir=str(path.parent),prefix='.tmp-inj-',suffix='.tmp')
+ tmp_fd,tmp_name=tempfile.mkstemp(dir=str(path.parent),prefix='.tmp-inj-',suffix='.tmp')
+ try:
   try:
-    try:
-      os.write(tmp_fd,encoded);os.fchmod(tmp_fd,384)
-    finally:
-      os.close(tmp_fd)
-    os.replace(tmp_name,str(path))
-  except BaseException:
-    try:
-      os.unlink(tmp_name)
-    except OSError:
-      pass
-    raise
+   os.write(tmp_fd,encoded);os.fchmod(tmp_fd,384)
+  finally:os.close(tmp_fd)
+  os.replace(tmp_name,str(path))
+ except BaseException:
+  try:
+   os.unlink(tmp_name)
+  except OSError:pass
+  raise
 
 def _open_agy_pretool_lock_fd(path,*,timeout_s=0.25):
-  shard_hex=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];lock_path=path.parent/ f'.shard-{shard_hex}.lock';flags=os.O_RDWR|os.O_CREAT
-  if hasattr(os,'O_NOFOLLOW'): flags|=os.O_NOFOLLOW
+ shard_hex=hashlib.sha256(path.name.encode('utf-8')).hexdigest()[0];lock_path=path.parent/f'.shard-{shard_hex}.lock';flags=os.O_RDWR|os.O_CREAT
+ if hasattr(os,'O_NOFOLLOW'):flags|=os.O_NOFOLLOW
+ try:
+  fd=os.open(str(lock_path),flags,384)
+ except OSError:return None
+ try:
+  st=os.fstat(fd)
+  if not stat.S_ISREG(st.st_mode)or st.st_uid!=os.getuid():os.close(fd);return None
+  if st.st_mode&63!=0:os.fchmod(fd,384)
+  deadline=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
+  while True:
+   try:
+    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+   except BlockingIOError:
+    if time.monotonic()>=deadline:os.close(fd);return None
+    time.sleep(0.002)
   try:
-    fd=os.open(str(lock_path),flags,384)
-  except OSError:
-    return None
+   os.utime(fd,None)
+  except OSError:pass
+  return fd
+ except OSError:
   try:
-    st=os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode)or st.st_uid!=os.getuid(): os.close(fd);return None
-    if st.st_mode&63!=0: os.fchmod(fd,384)
-    deadline=time.monotonic()+(0.0 if timeout_s<=0 else max(0.02,timeout_s))
-    while True:
-      try:
-        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
-      except BlockingIOError:
-        if time.monotonic()>=deadline: os.close(fd);return None
-        time.sleep(0.002)
-    try:
-      os.utime(fd,None)
-    except OSError:
-      pass
-    return fd
-  except OSError:
-    try:
-      os.close(fd)
-    except OSError:
-      pass
-    return None
+   os.close(fd)
+  except OSError:pass
+  return None
 
 def _encode_bounded_agy_pretool_payload(slot_clean,records,*,tfp_clean=''):
-  cur=list(records)
-  while True:
-    encoded=json.dumps({'schema_version':1,'slot':slot_clean,'records':cur},separators=(',',':')).encode('utf-8')
-    if len(encoded)<=_AGY_PRETOOL_INJECT_MAX_BYTES or len(cur)<=1: return encoded
-    drop_idx=None
-    for idx,r in enumerate(cur):
-      if r.get('pinned')is True: continue
-      if tfp_clean and _strict_str_id(r.get('turn_fp'))==tfp_clean and _strict_str_id(r.get('csid')): continue
-      drop_idx=idx;break
-    if drop_idx is None:
-      for idx,r in enumerate(cur):
-        if r.get('pinned')is not True: drop_idx=idx;break
-    if drop_idx is None: drop_idx=0
-    cur.pop(drop_idx)
+ cur=list(records)
+ while True:
+  encoded=json.dumps({'schema_version':1,'slot':slot_clean,'records':cur},separators=(',',':')).encode('utf-8')
+  if len(encoded)<=_AGY_PRETOOL_INJECT_MAX_BYTES or len(cur)<=1:return encoded
+  drop_idx=None
+  for idx,r in enumerate(cur):
+   if r.get('pinned')is True:continue
+   if tfp_clean and _strict_str_id(r.get('turn_fp'))==tfp_clean and _strict_str_id(r.get('csid')):continue
+   drop_idx=idx;break
+  if drop_idx is None:
+   for idx,r in enumerate(cur):
+    if r.get('pinned')is not True:drop_idx=idx;break
+  if drop_idx is None:drop_idx=0
+  cur.pop(drop_idx)
 
 def _read_agy_pretool_payload(path,slot_clean,safe_slot):
-  fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
-  if fd is None: return(None,0.0)
+ fd=_open_regular_transcript_fd(str(path),check_write_bits=True)
+ if fd is None:return(None,0.0)
+ try:
+  st_mt=float(os.fstat(fd).st_mtime);raw=os.read(fd,_AGY_PRETOOL_INJECT_READ_MAX_BYTES).decode('utf-8',errors='replace').strip()
+ except OSError:return(None,0.0)
+ finally:
   try:
-    st_mt=float(os.fstat(fd).st_mtime);raw=os.read(fd,_AGY_PRETOOL_INJECT_READ_MAX_BYTES).decode('utf-8',errors='replace').strip()
-  except OSError:
-    return(None,0.0)
-  finally:
-    try:
-      os.close(fd)
-    except OSError:
-      pass
-  if not raw: return(None,st_mt)
-  try:
-    parsed=json.loads(raw)
-  except ValueError:
-    return(None,st_mt)
-  if not isinstance(parsed,dict)or parsed.get('schema_version')!=1 or parsed.get('slot')not in(slot_clean,safe_slot)or(not isinstance(parsed.get('records'),list)): return(None,st_mt)
-  return([r for r in parsed['records']if isinstance(r,dict)],st_mt)
+   os.close(fd)
+  except OSError:pass
+ if not raw:return(None,st_mt)
+ try:
+  parsed=json.loads(raw)
+ except ValueError:return(None,st_mt)
+ if not isinstance(parsed,dict)or parsed.get('schema_version')!=1 or parsed.get('slot')not in(slot_clean,safe_slot)or(not isinstance(parsed.get('records'),list)):return(None,st_mt)
+ return([r for r in parsed['records']if isinstance(r,dict)],st_mt)
 
 def _filter_live_agy_pretool_records(recs,now):
-  out=[]
-  for item in recs:
-    raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if item.get('pinned')is True else _AGY_PRETOOL_INJECT_TTL_S
-    if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim): out.append(item)
-  return out
+ out=[]
+ for item in recs:
+  raw_ts=item.get('ts');ttl_lim=_AGY_PRETOOL_INJECT_PINNED_TTL_S if item.get('pinned')is True else _AGY_PRETOOL_INJECT_TTL_S
+  if isinstance(raw_ts,(int,float))and(not isinstance(raw_ts,bool))and(now-float(raw_ts)<=ttl_lim):out.append(item)
+ return out
 
 def _trim_unpinned_prefer_positive(pool,cap):
-  pos=[r for r in pool if _strict_str_id(r.get('csid'))];neg=[r for r in pool if not _strict_str_id(r.get('csid'))]
-  if len(pos)<=cap: return sorted((neg[-(cap-len(pos)):]if cap-len(pos)>0 else[])+pos,key=lambda x:float(x.get('ts')or 0.0))
-  return pos[-cap:]
+ pos=[r for r in pool if _strict_str_id(r.get('csid'))];neg=[r for r in pool if not _strict_str_id(r.get('csid'))]
+ if len(pos)<=cap:return sorted((neg[-(cap-len(pos)):]if cap-len(pos)>0 else[])+pos,key=lambda x:float(x.get('ts')or 0.0))
+ return pos[-cap:]
 
 def _resolve_agy_pretool_slot(slot,*,create_dirs=False):
-  slot_clean=(slot or '').strip();safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
-  if not safe_slot: return None
-  path=_agy_pretool_inject_path(slot_clean);parent=path.parent
-  if create_dirs:
-    try:
-      parent.parent.mkdir(mode=448,parents=True,exist_ok=True);parent.mkdir(mode=448,parents=True,exist_ok=True)
-    except OSError:
-      return None
-  return(slot_clean,safe_slot,path)if _dir_is_safe_owned(parent)else None
+ slot_clean=(slot or '').strip();safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
+ if not safe_slot:return None
+ path=_agy_pretool_inject_path(slot_clean);parent=path.parent
+ if create_dirs:
+  try:
+   parent.parent.mkdir(mode=448,parents=True,exist_ok=True);parent.mkdir(mode=448,parents=True,exist_ok=True)
+  except OSError:return None
+ return(slot_clean,safe_slot,path)if _dir_is_safe_owned(parent)else None
 
 def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step:int|None=None,turn_fp:str='',csid:str='',pinned:bool=False)->None:
-  """Record whether Antigravity PreToolUse injected a cached CSID for a governance call."""
-  resolved=_resolve_agy_pretool_slot(slot,create_dirs=True)
-  if resolved is None: return
-  (slot_clean,safe_slot,path)=resolved;now=time.time();lock_fd=_open_agy_pretool_lock_fd(path)
-  if lock_fd is None: return
-  try:
-    (raw_recs,_)=_read_agy_pretool_payload(path,slot_clean,safe_slot);records=_filter_live_agy_pretool_records(raw_recs,now)if raw_recs else[];cid_clean=_strict_str_id(call_id);tool_clean=_strict_str_id(tool).casefold();tfp_clean=_strict_str_id(turn_fp);csid_clean=_strict_str_id(csid);pin_clean=bool(pinned);step_clean=last_step if isinstance(last_step,int)and(not isinstance(last_step,bool))else None
-    if cid_clean:
-      kept_cid:list[dict[str,Any]]=[]
-      for r in records:
-        if _strict_str_id(r.get('call_id'))==cid_clean and _strict_str_id(r.get('tool')).casefold()==tool_clean and(_strict_str_id(r.get('turn_fp'))==tfp_clean):
-          if r.get('pinned')is True: pin_clean=True
-        else: kept_cid.append(r)
-      records=kept_cid
-    new_entry:dict[str,Any]={'call_id':cid_clean,'tool':tool_clean,'last_step':step_clean,'turn_fp':tfp_clean,'csid':csid_clean,'ts':now}
-    if pin_clean: new_entry['pinned']=True
-    records.append(new_entry)
-    if len(records)>_AGY_PRETOOL_INJECT_MAX:
-      pinned_recs=[r for r in records if r.get('pinned')is True][-256:];unpinned=[r for r in records if r.get('pinned')is not True];budget=max(1,_AGY_PRETOOL_INJECT_MAX-len(pinned_recs))
-      if len(unpinned)>budget and tfp_clean: cur_turn=[r for r in unpinned if _strict_str_id(r.get('turn_fp'))==tfp_clean];other_turn=[r for r in unpinned if _strict_str_id(r.get('turn_fp'))!=tfp_clean];unpinned=((other_turn[-(budget-len(cur_turn)):]if budget-len(cur_turn)>0 else[])+cur_turn)if len(cur_turn)<=budget else _trim_unpinned_prefer_positive(cur_turn,budget)
-      elif len(unpinned)>budget: unpinned=_trim_unpinned_prefer_positive(unpinned,budget)
-      records=sorted(pinned_recs+unpinned,key=lambda x:float(x.get('ts')or 0.0))
-    _atomic_write_agy_pretool_payload(path,_encode_bounded_agy_pretool_payload(slot_clean,records,tfp_clean=tfp_clean))
-  except OSError:
-    return
-  finally:
-    _close_agy_pretool_lock_fd(lock_fd)
-  _sweep_stale_agy_pretool_inject_files(path.parent,now=now)
+ """Record whether Antigravity PreToolUse injected a cached CSID for a governance call.""";resolved=_resolve_agy_pretool_slot(slot,create_dirs=True)
+ if resolved is None:return
+ (slot_clean,safe_slot,path)=resolved;now=time.time();lock_fd=_open_agy_pretool_lock_fd(path)
+ if lock_fd is None:return
+ try:
+  (raw_recs,_)=_read_agy_pretool_payload(path,slot_clean,safe_slot);records=_filter_live_agy_pretool_records(raw_recs,now)if raw_recs else[];cid_clean=_strict_str_id(call_id);tool_clean=_strict_str_id(tool).casefold();tfp_clean=_strict_str_id(turn_fp);csid_clean=_strict_str_id(csid);pin_clean=bool(pinned);step_clean=last_step if isinstance(last_step,int)and(not isinstance(last_step,bool))else None
+  if cid_clean:
+   kept_cid:list[dict[str,Any]]=[]
+   for r in records:
+    if _strict_str_id(r.get('call_id'))==cid_clean and _strict_str_id(r.get('tool')).casefold()==tool_clean and(_strict_str_id(r.get('turn_fp'))==tfp_clean):
+     if r.get('pinned')is True:pin_clean=True
+    else:kept_cid.append(r)
+   records=kept_cid
+  new_entry:dict[str,Any]={'call_id':cid_clean,'tool':tool_clean,'last_step':step_clean,'turn_fp':tfp_clean,'csid':csid_clean,'ts':now}
+  if pin_clean:new_entry['pinned']=True
+  records.append(new_entry)
+  if len(records)>_AGY_PRETOOL_INJECT_MAX:
+   pinned_recs=[r for r in records if r.get('pinned')is True][-256:];unpinned=[r for r in records if r.get('pinned')is not True];budget=max(1,_AGY_PRETOOL_INJECT_MAX-len(pinned_recs))
+   if len(unpinned)>budget and tfp_clean:cur_turn=[r for r in unpinned if _strict_str_id(r.get('turn_fp'))==tfp_clean];other_turn=[r for r in unpinned if _strict_str_id(r.get('turn_fp'))!=tfp_clean];unpinned=((other_turn[-(budget-len(cur_turn)):]if budget-len(cur_turn)>0 else[])+cur_turn)if len(cur_turn)<=budget else _trim_unpinned_prefer_positive(cur_turn,budget)
+   elif len(unpinned)>budget:unpinned=_trim_unpinned_prefer_positive(unpinned,budget)
+   records=sorted(pinned_recs+unpinned,key=lambda x:float(x.get('ts')or 0.0))
+  _atomic_write_agy_pretool_payload(path,_encode_bounded_agy_pretool_payload(slot_clean,records,tfp_clean=tfp_clean))
+ except OSError:return
+ finally:_close_agy_pretool_lock_fd(lock_fd)
+ _sweep_stale_agy_pretool_inject_files(path.parent,now=now)
 
 def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
-  """Pin a receipt that matched an in-turn dead-binding refusal so ring caps never drop it."""
-  if rec.get('pinned')is True: return
-  resolved=_resolve_agy_pretool_slot(slot)
-  if resolved is None: return
-  (slot_clean,safe_slot,path)=resolved;lock_fd=_open_agy_pretool_lock_fd(path)
-  if lock_fd is None: return
-  try:
-    (recs,_)=_read_agy_pretool_payload(path,slot_clean,safe_slot)
-    if not recs: return
-    target_cid=_strict_str_id(rec.get('call_id'));target_tool=_strict_str_id(rec.get('tool')).casefold();target_csid=_strict_str_id(rec.get('csid'));target_tfp=_strict_str_id(rec.get('turn_fp'));target_ls=rec.get('last_step');changed=False
-    for item in reversed(recs):
-      if target_cid: matched_pin=_strict_str_id(item.get('call_id'))==target_cid and(not target_tool or _strict_str_id(item.get('tool')).casefold()==target_tool)and(not target_tfp or not _strict_str_id(item.get('turn_fp'))or _strict_str_id(item.get('turn_fp'))==target_tfp)and(not target_csid or _strict_str_id(item.get('csid'))==target_csid)
-      else: matched_pin=_strict_str_id(item.get('call_id'))=='' and _strict_str_id(item.get('tool')).casefold()==target_tool and(_strict_str_id(item.get('csid'))==target_csid)and(_strict_str_id(item.get('turn_fp'))==target_tfp)and(item.get('last_step')==target_ls)
-      if matched_pin: item['pinned']=True;changed=True;break
-    if changed: _atomic_write_agy_pretool_payload(path,_encode_bounded_agy_pretool_payload(slot_clean,recs,tfp_clean=target_tfp))
-  except(OSError,ValueError):
-    return
-  finally:
-    _close_agy_pretool_lock_fd(lock_fd)
+ """Pin a receipt that matched an in-turn dead-binding refusal so ring caps never drop it."""
+ if rec.get('pinned')is True:return
+ resolved=_resolve_agy_pretool_slot(slot)
+ if resolved is None:return
+ (slot_clean,safe_slot,path)=resolved;lock_fd=_open_agy_pretool_lock_fd(path)
+ if lock_fd is None:return
+ try:
+  (recs,_)=_read_agy_pretool_payload(path,slot_clean,safe_slot)
+  if not recs:return
+  target_cid=_strict_str_id(rec.get('call_id'));target_tool=_strict_str_id(rec.get('tool')).casefold();target_csid=_strict_str_id(rec.get('csid'));target_tfp=_strict_str_id(rec.get('turn_fp'));target_ls=rec.get('last_step');changed=False
+  for item in reversed(recs):
+   if target_cid:matched_pin=_strict_str_id(item.get('call_id'))==target_cid and(not target_tool or _strict_str_id(item.get('tool')).casefold()==target_tool)and(not target_tfp or not _strict_str_id(item.get('turn_fp'))or _strict_str_id(item.get('turn_fp'))==target_tfp)and(not target_csid or _strict_str_id(item.get('csid'))==target_csid)
+   else:matched_pin=_strict_str_id(item.get('call_id'))=='' and _strict_str_id(item.get('tool')).casefold()==target_tool and(_strict_str_id(item.get('csid'))==target_csid)and(_strict_str_id(item.get('turn_fp'))==target_tfp)and(item.get('last_step')==target_ls)
+   if matched_pin:item['pinned']=True;changed=True;break
+  if changed:_atomic_write_agy_pretool_payload(path,_encode_bounded_agy_pretool_payload(slot_clean,recs,tfp_clean=target_tfp))
+ except(OSError,ValueError):return
+ finally:_close_agy_pretool_lock_fd(lock_fd)
 
 def load_agy_pretool_injections(slot:str)->list[dict[str,Any]]:
-  """Load non-expired Antigravity PreToolUse injection receipts for ``slot``."""
-  resolved=_resolve_agy_pretool_slot(slot)
-  if resolved is None: return[]
-  (slot_clean,safe_slot,path)=resolved;(recs,st_mtime)=_read_agy_pretool_payload(path,slot_clean,safe_slot)
-  if recs is None: return[]
-  now=time.time();out=_filter_live_agy_pretool_records(recs,now)
-  if not out and st_mtime>0.0 and(now-st_mtime>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S): _unlink_stale_agy_pretool_inject_locked(path,now=now,timeout_s=0.0)
-  return out
+ """Load non-expired Antigravity PreToolUse injection receipts for ``slot``.""";resolved=_resolve_agy_pretool_slot(slot)
+ if resolved is None:return[]
+ (slot_clean,safe_slot,path)=resolved;(recs,st_mtime)=_read_agy_pretool_payload(path,slot_clean,safe_slot)
+ if recs is None:return[]
+ now=time.time();out=_filter_live_agy_pretool_records(recs,now)
+ if not out and st_mtime>0.0 and(now-st_mtime>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S):_unlink_stale_agy_pretool_inject_locked(path,now=now,timeout_s=0.0)
+ return out
 
 def _match_agy_pretool_injected_csid(records,*,call_id,tool,prev_logged_step,planner_step,generic_step,consumed_indices,turn_fp='',remaining_idless_for_tool=1,matched_out=None):
-  """Return the verified PreToolUse-injected CSID for one governance call, else ``""``."""
-  if not records: return ''
-  cid_clean=_strict_str_id(call_id);tool_clean=_strict_str_id(tool).casefold();tfp_clean=_strict_str_id(turn_fp)
-  def _rec_common(r_idx,rec,want_cid):
-    if r_idx in consumed_indices or _strict_str_id(rec.get('call_id'))!=want_cid: return None
-    if tool_clean and _strict_str_id(rec.get('tool')).casefold()!=tool_clean: return None
-    rec_tfp=_strict_str_id(rec.get('turn_fp'))
-    if tfp_clean and rec_tfp and(rec_tfp!=tfp_clean): return None
-    raw_ls=rec.get('last_step');rec_ls=raw_ls if isinstance(raw_ls,int)and(not isinstance(raw_ls,bool))else None;return(bool(tfp_clean and rec_tfp==tfp_clean),bool(rec_tfp),rec_ls)
-  def _step_range_ok(rec_ls):
-    assert planner_step is not None and generic_step is not None
-    return(rec_ls==prev_logged_step or planner_step<=rec_ls<=generic_step-1)if prev_logged_step is not None else(planner_step-1<=rec_ls<=generic_step-1)
-  def _consume_rec(r_idx):
-    consumed_indices.add(r_idx);rec=records[r_idx]
-    if matched_out is not None: matched_out.append(dict(rec))
-    return _strict_str_id(rec.get('csid'))
-  if cid_clean:
-    for r_idx in range(len(records)-1,-1,-1):
-      cm=_rec_common(r_idx,records[r_idx],cid_clean)
-      if cm is None: continue
-      (has_turn_corr,_has_rec_tfp,c_rec_ls)=cm;has_step_corr=False
-      if c_rec_ls is not None:
-        if planner_step is not None and generic_step is not None:
-          if not _step_range_ok(c_rec_ls): continue
-          has_step_corr=True
-        elif not has_turn_corr: continue
-      if has_turn_corr or has_step_corr: return _consume_rec(r_idx)
-    return ''
-  eligible_idxs=[]
-  for r_idx,rec in enumerate(records):
-    cm=_rec_common(r_idx,rec,'')
-    if cm is None: continue
-    (has_idless_turn,has_rec_tfp,rec_ls)=cm
-    if not tfp_clean and has_rec_tfp and(rec_ls is None)and(rec.get('pinned')is not True)and(planner_step is not None or generic_step is not None): continue
-    has_idless_step=False
-    if rec_ls is None:
-      if planner_step is not None and generic_step is not None:
-        if not(planner_step<=2 and(prev_logged_step is None or prev_logged_step<=1)): continue
-        if not has_rec_tfp or has_idless_turn: has_idless_step=True
-    elif planner_step is not None and generic_step is not None:
-      if not _step_range_ok(rec_ls): continue
-      has_idless_step=True
-    elif planner_step is not None or generic_step is not None: continue
-    if has_idless_turn or has_idless_step: eligible_idxs.append(r_idx)
-  if not eligible_idxs: return ''
-  rem_need=max(1,int(remaining_idless_for_tool))
-  if planner_step is None and generic_step is None and(len(eligible_idxs)>rem_need):
-    pick_pos=len(eligible_idxs)-rem_need
-    for skip_idx in eligible_idxs[:pick_pos]:
-      consumed_indices.add(skip_idx)
-    return _consume_rec(eligible_idxs[pick_pos])
-  return _consume_rec(eligible_idxs[0])
+ """Return the verified PreToolUse-injected CSID for one governance call, else ``""``."""
+ if not records:return ''
+ cid_clean=_strict_str_id(call_id);tool_clean=_strict_str_id(tool).casefold();tfp_clean=_strict_str_id(turn_fp)
+ def _rec_common(r_idx,rec,want_cid):
+  if r_idx in consumed_indices or _strict_str_id(rec.get('call_id'))!=want_cid:return None
+  if tool_clean and _strict_str_id(rec.get('tool')).casefold()!=tool_clean:return None
+  rec_tfp=_strict_str_id(rec.get('turn_fp'))
+  if tfp_clean and rec_tfp and(rec_tfp!=tfp_clean):return None
+  raw_ls=rec.get('last_step');rec_ls=raw_ls if isinstance(raw_ls,int)and(not isinstance(raw_ls,bool))else None;return(bool(tfp_clean and rec_tfp==tfp_clean),bool(rec_tfp),rec_ls)
+ def _step_range_ok(rec_ls):assert planner_step is not None and generic_step is not None;return(rec_ls==prev_logged_step or planner_step<=rec_ls<=generic_step-1)if prev_logged_step is not None else(planner_step-1<=rec_ls<=generic_step-1)
+ def _consume_rec(r_idx):
+  consumed_indices.add(r_idx);rec=records[r_idx]
+  if matched_out is not None:matched_out.append(dict(rec))
+  return _strict_str_id(rec.get('csid'))
+ if cid_clean:
+  for r_idx in range(len(records)-1,-1,-1):
+   cm=_rec_common(r_idx,records[r_idx],cid_clean)
+   if cm is None:continue
+   (has_turn_corr,_has_rec_tfp,c_rec_ls)=cm;has_step_corr=False
+   if c_rec_ls is not None:
+    if planner_step is not None and generic_step is not None:
+     if not _step_range_ok(c_rec_ls):continue
+     has_step_corr=True
+    elif not has_turn_corr:continue
+   if has_turn_corr or has_step_corr:return _consume_rec(r_idx)
+  return ''
+ eligible_idxs=[]
+ for r_idx,rec in enumerate(records):
+  cm=_rec_common(r_idx,rec,'')
+  if cm is None:continue
+  (has_idless_turn,has_rec_tfp,rec_ls)=cm
+  if not tfp_clean and has_rec_tfp and(rec_ls is None)and(rec.get('pinned')is not True)and(planner_step is not None or generic_step is not None):continue
+  has_idless_step=False
+  if rec_ls is None:
+   if planner_step is not None and generic_step is not None:
+    if not(planner_step<=2 and(prev_logged_step is None or prev_logged_step<=1)):continue
+    if not has_rec_tfp or has_idless_turn:has_idless_step=True
+  elif planner_step is not None and generic_step is not None:
+   if not _step_range_ok(rec_ls):continue
+   has_idless_step=True
+  elif planner_step is not None or generic_step is not None:continue
+  if has_idless_turn or has_idless_step:eligible_idxs.append(r_idx)
+ if not eligible_idxs:return ''
+ rem_need=max(1,int(remaining_idless_for_tool))
+ if planner_step is None and generic_step is None and(len(eligible_idxs)>rem_need):
+  pick_pos=len(eligible_idxs)-rem_need
+  for skip_idx in eligible_idxs[:pick_pos]:consumed_indices.add(skip_idx)
+  return _consume_rec(eligible_idxs[pick_pos])
+ return _consume_rec(eligible_idxs[0])
 
 
 def clear_agy_turn_mint_marker(slot: str) -> None:
@@ -2857,44 +2796,39 @@ def resolve_agy_turn_candidates(
 
 
 def _snapshot_agy_clear_guard(workspace,raw_slot):
-  clean_slot=(raw_slot or '').strip()
-  if not clean_slot: return None
+ clean_slot=(raw_slot or '').strip()
+ if not clean_slot:return None
+ try:
   try:
-    try:
-      from _session_cache_io import peek_session_cache_snapshot;from session_cache import _cache_path,_slot_suffix
-    except ModuleNotFoundError:
-      from scripts._session_cache_io import peek_session_cache_snapshot;from scripts.session_cache import _cache_path,_slot_suffix
-    safe_s=_slot_suffix(clean_slot)
-    if not safe_s: return None
-    ws_p=Path(workspace or Path.cwd()).expanduser().resolve();p_ws=_cache_path('session',ws_p,safe_s);p_hm=_cache_path('session',Path.home(),safe_s);cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm);act_u=_strict_str_id(cur.get('uuid'))if cur.get('prior_process')is not True else '';return(p_ws,p_hm,cg1,cg2,act_u)
-  except Exception:
-    return None
+   from _session_cache_io import peek_session_cache_snapshot;from session_cache import _cache_path,_slot_suffix
+  except ModuleNotFoundError:from scripts._session_cache_io import peek_session_cache_snapshot;from scripts.session_cache import _cache_path,_slot_suffix
+  safe_s=_slot_suffix(clean_slot)
+  if not safe_s:return None
+  ws_p=Path(workspace or Path.cwd()).expanduser().resolve();p_ws=_cache_path('session',ws_p,safe_s);p_hm=_cache_path('session',Path.home(),safe_s);cur,_g,_ag,cg1,cg2=peek_session_cache_snapshot(p_ws,home_path=p_hm);act_u=_strict_str_id(cur.get('uuid'))if cur.get('prior_process')is not True else '';return(p_ws,p_hm,cg1,cg2,act_u)
+ except Exception:return None
 
 
 def _persist_agy_subagent_proofs_guarded(guard_snap,raw_slot,pairs,*,expected_owner_uuid=None):
-  clean_slot=(raw_slot or '').strip()
-  if guard_snap is None or not clean_slot or(not pairs): return False
-  p_ws,p_hm,cg1,cg2,snap_u=guard_snap;exp_u=snap_u if expected_owner_uuid is None else expected_owner_uuid
+ clean_slot=(raw_slot or '').strip()
+ if guard_snap is None or not clean_slot or(not pairs):return False
+ p_ws,p_hm,cg1,cg2,snap_u=guard_snap;exp_u=snap_u if expected_owner_uuid is None else expected_owner_uuid
+ try:
   try:
-    try:
-      from _session_cache_io import run_under_owner_clear_guard;from _session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
-    except ModuleNotFoundError:
-      from scripts._session_cache_io import run_under_owner_clear_guard;from scripts._session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
-
-    def _commit_sub(current):
-      cur_u=_strict_str_id(current.get('uuid'));cur_act_u=cur_u if current.get('prior_process')is not True else '';cur_c=_strict_str_id(current.get('client_session_id'))
-      if cur_act_u!=exp_u: return False
-      cur_hsid=_strict_str_id(current.get('host_session_id'));cur_s=_strict_str_id(current.get('slot'));canon_clean_slot=canonical_vendor_owner_id(clean_slot)
-      if cur_hsid and(not canon_clean_slot or cur_hsid!=canon_clean_slot): return False
-      if not cur_hsid and cur_s and(cur_s!=clean_slot or '_' in cur_s or len(cur_s)>=64)and(not(cur_u and _has_matching_agy_pending_notice(clean_slot,cur_s,cur_u)))and(_slot_filename(cur_s)==_slot_filename(clean_slot)): return False
-      if current.get('prior_process')is True: return False
-      wrote=False
-      for psc,psu in pairs:
-        if psc and psu and(psc!=cur_c)and(psu!=cur_u): wrote=bool(record_subagent_session_proof(clean_slot,psc,psu,owner_uuid=cur_act_u))or wrote
-      return wrote
-    return bool(run_under_owner_clear_guard(p_ws,home_path=p_hm,expected_clear_generation=cg1,expected_mirror_clear_generation=cg2,expected_owner_uuid=exp_u,action=_commit_sub))
-  except Exception:
-    return False
+   from _session_cache_io import run_under_owner_clear_guard;from _session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
+  except ModuleNotFoundError:from scripts._session_cache_io import run_under_owner_clear_guard;from scripts._session_lookup import _has_matching_agy_pending_notice,_slot_filename,record_subagent_session_proof
+  def _commit_sub(current):
+   cur_u=_strict_str_id(current.get('uuid'));cur_act_u=cur_u if current.get('prior_process')is not True else '';cur_c=_strict_str_id(current.get('client_session_id'))
+   if cur_act_u!=exp_u:return False
+   cur_hsid=_strict_str_id(current.get('host_session_id'));cur_s=_strict_str_id(current.get('slot'));canon_clean_slot=canonical_vendor_owner_id(clean_slot)
+   if cur_hsid and(not canon_clean_slot or cur_hsid!=canon_clean_slot):return False
+   if not cur_hsid and cur_s and(cur_s!=clean_slot or '_' in cur_s or len(cur_s)>=64)and(not(cur_u and _has_matching_agy_pending_notice(clean_slot,cur_s,cur_u)))and(_slot_filename(cur_s)==_slot_filename(clean_slot)):return False
+   if current.get('prior_process')is True:return False
+   wrote=False
+   for psc,psu in pairs:
+    if psc and psu and(psc!=cur_c)and(psu!=cur_u):wrote=bool(record_subagent_session_proof(clean_slot,psc,psu,owner_uuid=cur_act_u))or wrote
+   return wrote
+  return bool(run_under_owner_clear_guard(p_ws,home_path=p_hm,expected_clear_generation=cg1,expected_mirror_clear_generation=cg2,expected_owner_uuid=exp_u,action=_commit_sub))
+ except Exception:return False
 
 
 def _recover_agy_identity_with_status(
