@@ -448,10 +448,11 @@ def run_onboard(
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
     raw_req_candidate=(raw_host_session_id or host_session_id or "").strip()
-    if len(raw_req_candidate)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_req_candidate)):
-        clean_req_hsid=''
-    else:
-        clean_req_hsid=raw_req_candidate
+    try:
+        from _slot_from_stdin import canonical_vendor_owner_id as _canon_owner_id
+        clean_req_hsid=_canon_owner_id(raw_req_candidate)
+    except Exception:
+        clean_req_hsid='' if(len(raw_req_candidate)>256 or any((ord(ch)<32 or ord(ch)==127 for ch in raw_req_candidate)))else raw_req_candidate
     has_hook_harness=bool((host_harness or "").strip())
 
     def _is_active_slot_collision(cur_cache:Any)->str:

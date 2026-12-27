@@ -61,6 +61,7 @@ from _session_cache_io import (  # noqa: E402
     update_session_cache,
 )
 from _session_lookup import _slot_filename
+from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id
 
 CACHE_DIR = ".unitares"
 CACHE_FILES = {
@@ -94,8 +95,19 @@ def _slot_suffix(slot: str | None) -> str:
     """Safe-filename slot suffix. Matches onboard_helper/_session_lookup."""
     if not slot:
         return ""
+    clean = slot.strip()
+    if len(clean) > 256:
+        return slot_key_for_vendor_id(clean, sanitize=True)
     safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in slot)
     return safe[:64]
+
+
+def _slot_matches_owner_hsid(slot_str: str, hsid_str: str) -> bool:
+    if not slot_str or not hsid_str:
+        return False
+    if slot_str == _slot_suffix(hsid_str):
+        return True
+    return len(hsid_str) == 71 and hsid_str.startswith("sha256:") and slot_str == f"sid-{hsid_str[7:23]}"
 
 
 def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
@@ -378,9 +390,9 @@ def cmd_set(args: argparse.Namespace) -> int:
         new_u_probe=str(payload.get('uuid')or '').strip()
         new_c_probe=str(payload.get('client_session_id')or '').strip()
         changes_identity=bool('uuid' in payload and new_u_probe!=prev_uuid or('client_session_id' in payload and new_c_probe!=prev_csid)or(prev_inactive and payload.get('prior_process')is not True))
-        same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and(req_slot==_slot_suffix(prev_hsid))and(not changes_identity))
-        eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or req_slot
-        same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and(prev_slot==_slot_suffix(incoming_hsid)))
+        same_owner_sanitized_stamp=bool(args.merge and(not incoming_has_hsid)and prev_hsid and req_slot and _slot_matches_owner_hsid(req_slot,prev_hsid)and(not changes_identity))
+        eff_incoming_owner=prev_hsid if same_owner_sanitized_stamp else incoming_hsid or(canonical_vendor_owner_id(req_slot)if len(req_slot)>256 else req_slot)
+        same_identity_pre_sanitized_upgrade=bool(not changes_identity and prev_uuid and prev_csid and(new_u_probe==prev_uuid)and(new_c_probe==prev_csid)and _slot_matches_owner_hsid(prev_slot,incoming_hsid))
         legacy_hsid_mismatch=False
         if not prev_hsid and prev_slot and incoming_hsid and(incoming_hsid!=prev_slot)and(not same_identity_pre_sanitized_upgrade):
             legacy_hsid_mismatch=True
@@ -550,7 +562,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
         rec=_read_json(auth_cand)
         rec_hsid=str(rec.get('host_session_id')or '').strip()
         rec_slot=str(rec.get('slot')or '').strip()
-        if rec_hsid and _slot_suffix(rec_hsid)==safe_slot:
+        if rec_hsid and _slot_matches_owner_hsid(safe_slot,rec_hsid):
+            canon_raw=canonical_vendor_owner_id(raw_slot)if len(raw_slot)>256 else raw_slot
+            if len(rec_hsid)==71 and rec_hsid.startswith('sha256:'):
+                if len(raw_slot)>256 and canon_raw!=rec_hsid:
+                    return rec_hsid
+                return None
             if rec_hsid!=raw_slot:
                 return rec_hsid
             return None
@@ -866,7 +883,10 @@ def consume_snapshot_and_record_subagent_proof(workspace:Path|str|None,raw_slot:
       if csid_clean==drv_c or uuid_clean==drv_u:
         return False
       from _session_lookup import record_subagent_session_proof
-      return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind))
+      act_owner=drv_u if current.get('prior_process')is not True else ''
+      if not act_owner:
+        return False
+      return bool(record_subagent_session_proof(clean_raw_slot,csid_clean,uuid_clean,kind=kind,owner_uuid=act_owner))
     return run_under_owner_clear_guard(path,home_path=home_path,expected_clear_generation=snapshot['clear_generation'],expected_mirror_clear_generation=snapshot['mirror_clear_generation'],expected_owner_uuid=exp_owner,action=_commit_proof)
   finally:
     snapshot_path.unlink(missing_ok=True)

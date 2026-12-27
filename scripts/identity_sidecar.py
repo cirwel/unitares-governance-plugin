@@ -920,6 +920,7 @@ class IdentitySidecar:
         *,
         expected_generation: CacheGenerationToken | None = None,
         arguments: dict[str, Any] | None = None,
+        tool_name: str = "",
     ) -> str:
         """Persist an identity response for this slot, or say why not.
 
@@ -950,18 +951,32 @@ class IdentitySidecar:
             for id_k in('uuid','agent_uuid','client_session_id'):
                 if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):
                     return 'refused_malformed_identity'
-        u_cands=[v.strip()for d_l in id_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
-        if len(set(u_cands))>1:
+        all_u=[v.strip()for d_l in id_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
+        if len(set(all_u))>1:
             return 'refused_malformed_identity'
-        c_cands=[v.strip()for d_l in id_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
-        if len(set(c_cands))>1:
+        all_c=[v.strip()for d_l in id_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
+        if len(set(all_c))>1:
             return 'refused_malformed_identity'
+        id_ctx=parsed.get('identity_context')if isinstance(parsed.get('identity_context'),dict)else{}
+        c_id_ctx=canonical.get('identity_context')if isinstance(canonical.get('identity_context'),dict)else{}
+        assur_list=[d_a for d_a in(parsed.get('identity_assurance'),canonical.get('identity_assurance'),id_ctx.get('identity_assurance'),c_id_ctx.get('identity_assurance'))if isinstance(d_a,dict)]
+        weak_assur=any((d_a.get('caller_proven')is False or str(d_a.get('proof_origin')or '').strip().lower()=='server_inferred' or str(d_a.get('tier')or '').strip().lower()=='weak' for d_a in assur_list))
+        id_st=str(parsed.get('identity_status')or canonical.get('identity_status')or '').strip().lower()
+        creates_new=bool((parsed.get('is_new')is True or canonical.get('is_new')is True or id_st=='created')and parsed.get('is_new')is not False and(canonical.get('is_new')is not False)and(parsed.get('resumed')is not True)and(canonical.get('resumed')is not True)and(id_st!='resumed'))
+        is_bound_ok=bool(not weak_assur and(parsed.get('bound')is True or canonical.get('bound')is True)and(not tool_name or tool_name=='bind_session'))
+        eff_layers=(parsed,canonical,p_bi_d,c_bi_d)if is_bound_ok else(parsed,canonical)
+        u_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('uuid'),d_l.get('agent_uuid'))if isinstance(v,str)and v.strip()]
+        c_cands=[v.strip()for d_l in eff_layers for v in(d_l.get('client_session_id'),)if isinstance(v,str)and v.strip()]
         uuid=u_cands[0]if u_cands else ''
         sid=c_cands[0]if c_cands else ''
         if not uuid and not sid:
-            return "no_identity"
+            return 'refused_weak_assurance' if(weak_assur and(all_u or all_c))else 'no_identity'
         if not uuid:
             return "refused_no_uuid"
+        raw_req_csid=(arguments or{}).get('client_session_id')if isinstance(arguments,dict)else None
+        if raw_req_csid not in('',None)and(not isinstance(raw_req_csid,str)):
+            return 'refused_malformed_identity'
+        req_csid=str(raw_req_csid or '').strip()
         spawn_reason = str((arguments or {}).get("spawn_reason") or "").strip().lower()
         if spawn_reason == "subagent":
             return "refused_subagent"
@@ -973,14 +988,35 @@ class IdentitySidecar:
             if bound_uuid and bound_uuid != uuid:
                 decision = "refused_owner_mismatch"
                 return None
+            if req_csid and sid and(sid!=req_csid):
+                if tool_name=='bind_session' or(not tool_name and(parsed.get('bound')is True or canonical.get('bound')is True)and(not creates_new)):
+                    decision='refused_failed_response'
+                    return None
+                if not creates_new:
+                    prim_a=assur_list[0]if assur_list else{}
+                    res_src=str(parsed.get('session_resolution_source')or canonical.get('session_resolution_source')or prim_a.get('session_source')or '').strip().lower()
+                    srv_proven=bool(not weak_assur and(any((d_a.get('caller_proven')is True or str(d_a.get('tier')or '').strip().lower()=='strong' for d_a in assur_list))or parsed.get('rebound')is True or canonical.get('rebound')is True or res_src in{'continuity_token','explicit_client_session_id','explicit_client_session_id_scoped'}))
+                    u_low,c_low=(uuid.lower(),sid.lower())
+                    p12=f'agent-{u_low[:12]}' if len(u_low)>=12 else ''
+                    if not(srv_proven and(not p12 or c_low==p12 or(c_low.startswith(p12+'-')and len(c_low)>len(p12)+1))):
+                        decision='refused_failed_response'
+                        return None
             prev_csid=str(existing.get('client_session_id')or '').strip()
-            if not sid and not prev_csid:
+            if weak_assur and(not creates_new):
+                if not(bound_uuid and prev_csid and sid and sid==prev_csid and existing.get('prior_process')is not True):
+                    decision='refused_weak_assurance'
+                    return None
+            eff_sid=sid or(req_csid if is_bound_ok and bool(bound_uuid and bound_uuid==uuid)else '')
+            if not eff_sid and not prev_csid:
                 # A bind_session reply names the agent but not the session;
                 # a binding without one would be unusable and block the slot.
                 decision = "refused_no_session_id"
                 return None
+            if req_csid and(not eff_sid)and(prev_csid!=req_csid):
+                decision='refused_failed_response'
+                return None
             decision = "updated"
-            new_csid=sid or prev_csid
+            new_csid=eff_sid or prev_csid
             now_ts=_now_iso()
             payload: dict[str, Any] = {
                 "server_url": self.server_url,
@@ -1282,6 +1318,7 @@ class IdentitySidecar:
                     parsed,
                     expected_generation=identity_generation,
                     arguments=arguments,
+                    tool_name=name,
                 )
         if name in CHECKIN_TOOL_NAMES:
             self.stamp_session(slot)

@@ -290,7 +290,7 @@ def wslh(home,slot=SLOT,bound_at=None,uuid=UUID,csid=CSID,extra=None):
     b[BAT]=bound_at
   if extra:
     b.update(extra)
-  wtxt(a,jds(b));chmod(a,384)
+  wtxt(a,jds(b));chmod(a,384);scio.cache_authority_path(a).unlink(missing_ok=True)
   return a
 def bagh(e,f,slot=SLOT,bound_at=None,extra=None,uuid=UUID,csid=CSID,**a):
   wslh(e,slot,bound_at,uuid,csid,extra,**a)
@@ -4077,3 +4077,42 @@ def test_pytest_rootdir_flag_with_cwd_relative_failure_withholds_tdd_red_step(tm
   assert rcdx(cxej(sl_exp_d,tr_exp_d),sl_exp_d,None,rts)==PERR
   assert rcdx(cxej(sl_exp_d,tr_exp_d),sl_exp_d,[])==HELD
   assert '"deferred_outcome_stale"' in rtxt(adir(tmp_path)/CI)
+
+def test_sidecar_assurance_subagent_owner_long_sid_and_write_bytes_red_step(tmp_path,monkeypatch):
+  from identity_sidecar import IdentitySidecar
+  cenv(tmp_path,monkeypatch);_,ts,t1,t2=tssq(30,20,10);env={**hkev_e(tmp_path),'PWD':str(tmp_path)}
+  sl_sc=mslt('sc89');bslt(sl_sc,ts,extra={HSID:sl_sc});sidecar=IdentitySidecar(workspace=tmp_path,server_url=HTLO,agent_name='ag89',model_type=CDX,default_slot=sl_sc)
+  assert sidecar.update_cache_from_identity_response(sl_sc,{OK:True,BND:True,BID:{AUID:UUID,CSD:'agent-other-89'}},arguments={CSD:CSID},tool_name=TBS)=='refused_failed_response'
+  assert sidecar.update_cache_from_identity_response(sl_sc,{OK:True,BID:{AUID:UUID,CSD:'agent-other-89'}},arguments={RSM:True},tool_name=TID)=='no_identity'
+  assert sidecar.update_cache_from_identity_response(sl_sc,{OK:True,AUID:UUID,CSD:'agent-weak-89',RSMD:True,ASR:{TIER:WEAK,PRV:False,'proof_origin':SEIN}},arguments={RSM:True},tool_name=TID)=='refused_weak_assurance'
+  assert rslt(sl_sc)[CSD]==CSID
+  assert sidecar.update_cache_from_identity_response(sl_sc,{OK:True,BND:True,BID:{AUID:UUID}},arguments={CSD:'agent-rebound-89'},tool_name=TBS)=='updated'
+  assert rslt(sl_sc)[CSD]=='agent-rebound-89'
+  sl_ch=mslt('ch89');bslt(sl_ch,ts,extra={HSID:sl_ch})
+  assert ridh(hkev(sl_ch,'kchm89',CXSS,mint(UUID,RSUB),mrsp(nid2())),tmp_path,env).returncode==0
+  ev_drv=hkev(sl_ch,'kdrv89',CXID,{CSD:CSID,RSM:True},mrsp({OK:True,AUID:UUID,CSD:'agent-c9e0ec04-30e-drv89',RSMD:True,SER2:EXCL}))
+  assert rhk(HPRE,ev_drv,tmp_path,env).returncode==0
+  ev_sub_bs=hkev(sl_ch,'ksbs89',CXBS,{CSD:CSD2},mrsp({OK:True,BND:True,AUID:UID2,CSD:CSD2}))
+  assert rhk(HPRE,ev_sub_bs,tmp_path,env).returncode==0
+  assert rjs(sc._session_snapshot_path(tmp_path,'ksbs89')).get('read_only')is True
+  assert rhk(HPID,ev_sub_bs,tmp_path,env).returncode==0
+  assert rhk(HPID,ev_drv,tmp_path,env).returncode==0
+  assert rslt(sl_ch)[CSD]=='agent-c9e0ec04-30e-drv89'
+  old_t=nows()-108000;utime(slp(sl_ch),(old_t,old_t))
+  assert dcal(CDX,sl_ch,tmp_path,CXSF,{CSD:CSD2,SUM:'idle-child'})[HOUT][PDEC]==DENY
+  assert ridh(hkev(sl_ch,'ksuc89',CXSS,mint(UUID,REXP),mrsp(idrs(UID3,'agent-succ-89',True))),tmp_path,env).returncode==0
+  assert rslt(sl_ch)[UID]==UID3
+  assert sprf(sdjs(sl_ch),CSD2)is None
+  assert dcal(CDX,sl_ch,tmp_path,CXSF,{CSD:CSD2,SUM:'stale-child'})[HOUT][PDEC]==DENY
+  long_a=('a'*256)+'1';long_b=('a'*256)+'2'
+  assert ridh(hkev(long_a,'klng89',CXSS,mint(),mrsp(idrs(UUID,CSID,True))),tmp_path,env).returncode==0
+  assert uses(tmp_path,jst({SID:long_a}))[UID]==UUID
+  assert uses(tmp_path,jst({SID:long_b}))=={}
+  assert scli(SET,SESS,FWS,str(tmp_path),FSL,sfs.slot_from_payload(jst({SID:long_a})),MERG,STAM,FJS,'{}',env=env).returncode==0
+  assert uses(tmp_path,jst({SID:long_a}))[UID]==UUID
+  wb_py="python3 -c \"from pathlib import Path; Path('tests/test_wb89.py').write_bytes(b'def test_x(): assert 0\\\\n')\""
+  sl_wb=mslt('wb89');tr_wb=bcdx(sl_wb,'wb89.jsonl',ts,extra={HSID:sl_wb})
+  wjl(tr_wb,cmta(sl_wb,WS),ctrn('uwb89',t1),ccmd('kwb1',wb_py,sl_wb,t1,'uwb89',COMP,0,''),ccmd('kwb2','pytest tests/test_wb89.py -q',sl_wb,t1,'uwb89',FAI2,1,'FAILED tests/test_wb89.py::test_x\n'+FL1))
+  assert rcdx(cxej(sl_wb,tr_wb),sl_wb,None,oks)==HELD
+  wjl(tr_wb,ccmd('kwb3','pytest tests/test_wb89.py -q',sl_wb,t2,'uwb89',COMP,0,OK1))
+  assert otcs(pcdx(tr_wb,sl_wb))==[PASS]

@@ -25,10 +25,10 @@ from typing import Any,NamedTuple
 
 try:
     from _redact import redact_secrets
-    from _slot_from_stdin import host_session_id_from_payload,raw_vendor_session_id_from_payload,slot_from_payload
+    from _slot_from_stdin import canonical_vendor_owner_id,host_session_id_from_payload,raw_vendor_session_id_from_payload,slot_from_payload
 except ModuleNotFoundError:  # Imported as ``scripts.stop_hook_event`` in tests.
     from scripts._redact import redact_secrets
-    from scripts._slot_from_stdin import host_session_id_from_payload,raw_vendor_session_id_from_payload,slot_from_payload
+    from scripts._slot_from_stdin import canonical_vendor_owner_id,host_session_id_from_payload,raw_vendor_session_id_from_payload,slot_from_payload
 
 
 SUPPORTED_HOSTS = ("claude", "codex", "agy")
@@ -1458,31 +1458,28 @@ def _coerce_bool_arg(val:Any)->bool:
     return val.strip().lower()in{'1','true','yes','on'}
   return False
 
-def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
+def _parse_agy_gov_tool_and_args(call:Mapping[str,Any])->tuple[str,Any]:
   name=_strict_str_id(call.get('name'))
   if not name:
-    return(False,'',False)
-  raw_args=call.get('args')if isinstance(call.get('args'),dict)else{}
-  tool=''
-  unwrapped_args:Any=None
+    return('',None)
+  raw_args=call.get('args')if isinstance(call.get('args'),Mapping)else{}
   if name=='call_mcp_tool':
     server=str(_unwrap_agy_arg_string(raw_args.get('ServerName'))or '').strip().casefold()
-    if server not in _AGY_GOVERNANCE_SERVERS:
-      return(False,'',False)
     tool=str(_unwrap_agy_arg_string(raw_args.get('ToolName'))or '').strip().casefold()
-    raw_inner_arg=raw_args.get('Arguments')
-    if raw_inner_arg is None or(isinstance(raw_inner_arg,str)and(not raw_inner_arg.strip())):
-      unwrapped_args={}
-    else:
-      unwrapped_args=_unwrap_agy_arg_string(raw_inner_arg)
-      if unwrapped_args is None:
-        unwrapped_args={}
-  else:
-    stripped_tool=_strip_agy_mcp_server_prefix(name.casefold())
-    if stripped_tool is None:
-      return(False,'',False)
-    tool=stripped_tool
-    unwrapped_args=raw_args
+    if server not in _AGY_GOVERNANCE_SERVERS or not tool:
+      return('',None)
+    raw_inner=raw_args.get('Arguments')
+    if raw_inner is None or(isinstance(raw_inner,str)and(not raw_inner.strip())):
+      return(tool,{})
+    unwrapped=_unwrap_agy_arg_string(raw_inner)
+    return(tool,{}if unwrapped is None else unwrapped)
+  stripped_tool=_strip_agy_mcp_server_prefix(name.casefold())
+  return(stripped_tool,dict(raw_args))if stripped_tool is not None else('',None)
+
+def _agy_governance_call_sent_csid(call:Mapping[str,Any])->tuple[bool,str,bool]:
+  (tool,unwrapped_args)=_parse_agy_gov_tool_and_args(call)
+  if not tool:
+    return(False,'',False)
   if not isinstance(unwrapped_args,dict):
     return(True,'',False)
   flat=_flatten_onboard_tool_args(unwrapped_args)
@@ -1818,20 +1815,9 @@ def _evicted_candidate_csids_from_generic(entry:Mapping[str,Any],candidates:list
   return evicted
 
 def _agy_extract_planner_gov_tool_suffix(call:Mapping[str,Any])->str:
-  name=str(call.get('name')or '').strip()
-  args=call.get('args')if isinstance(call.get('args'),Mapping)else{}
-  matched_tool=''
-  tool_args:Any=args
-  if name=='call_mcp_tool':
-    server=str(_unwrap_agy_arg_string(args.get('ServerName'))or '').strip().casefold()
-    tool=str(_unwrap_agy_arg_string(args.get('ToolName'))or '').strip().casefold()
-    if server in _AGY_GOVERNANCE_SERVERS and tool:
-      matched_tool=tool
-      tool_args=_unwrap_agy_arg_string(args.get('Arguments'))
-  else:
-    matched_tool=_strip_agy_mcp_server_prefix(name.casefold())or ''
-  if matched_tool=='use_tool':
-    flat=_flatten_onboard_tool_args(dict(tool_args))if isinstance(tool_args,Mapping)else None
+  (matched_tool,tool_args)=_parse_agy_gov_tool_and_args(call)
+  if matched_tool=='use_tool' and isinstance(tool_args,Mapping):
+    flat=_flatten_onboard_tool_args(dict(tool_args))
     if isinstance(flat,Mapping):
       inner=_normalize_agy_gateway_tool_name(flat.get('tool_name')or flat.get('name'))
       if inner and inner!='use_tool':
@@ -2357,21 +2343,21 @@ def _unlink_stale_agy_pretool_inject_locked(path:Path,*,now:float,timeout_s:floa
 
 def _sweep_stale_agy_pretool_inject_files(inject_dir:Path,*,now:float)->None:
   uid=os.getuid()
-  if _dir_is_safe_owned(inject_dir):
-    matched_count=0
-    total_dentries=0
+  def _scan_dir(root:Path,match_cap:int,classify:Any)->None:
+    if not _dir_is_safe_owned(root):
+      return
+    matched=0
+    total=0
     try:
-      with os.scandir(str(inject_dir))as it:
+      with os.scandir(str(root))as it:
         for dent in it:
-          total_dentries+=1
-          if total_dentries>4096 or matched_count>=256:
+          total+=1
+          if total>4096 or matched>=match_cap:
             break
-          name=dent.name
-          is_json=name.startswith('inj-')and name.endswith('.json')
-          is_tmp=name.startswith('.tmp-inj-')and name.endswith('.tmp')
-          if not(is_json or is_tmp):
+          action=classify(dent.name)
+          if not action:
             continue
-          matched_count+=1
+          matched+=1
           try:
             if dent.is_symlink()or not dent.is_file(follow_symlinks=False):
               continue
@@ -2379,41 +2365,18 @@ def _sweep_stale_agy_pretool_inject_files(inject_dir:Path,*,now:float)->None:
             if st.st_uid!=uid:
               continue
             age_s=now-float(st.st_mtime)
-            if is_tmp:
-              if age_s>3600.0:
-                os.unlink(dent.path)
-            elif age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+            if action=='unlink_tmp' and age_s>3600.0:
+              os.unlink(dent.path)
+            elif action=='unlink_legacy' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
+              os.unlink(dent.path)
+            elif action=='locked_inj' and age_s>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
               _unlink_stale_agy_pretool_inject_locked(Path(dent.path),now=now,timeout_s=0.0)
           except OSError:
             continue
     except OSError:
       pass
-  legacy_root=inject_dir.parent
-  if _dir_is_safe_owned(legacy_root):
-    leg_matched=0
-    leg_total=0
-    try:
-      with os.scandir(str(legacy_root))as it_leg:
-        for dent in it_leg:
-          leg_total+=1
-          if leg_total>4096 or leg_matched>=64:
-            break
-          name=dent.name
-          if not(name.startswith('.agy-pretool-inject-')and name.endswith('.json')):
-            continue
-          leg_matched+=1
-          try:
-            if dent.is_symlink()or not dent.is_file(follow_symlinks=False):
-              continue
-            st=dent.stat(follow_symlinks=False)
-            if st.st_uid!=uid:
-              continue
-            if now-float(st.st_mtime)>_AGY_PRETOOL_INJECT_SWEEP_IDLE_S:
-              os.unlink(dent.path)
-          except OSError:
-            continue
-    except OSError:
-      pass
+  _scan_dir(inject_dir,256,lambda n:'locked_inj' if n.startswith('inj-')and n.endswith('.json')else('unlink_tmp' if n.startswith('.tmp-inj-')and n.endswith('.tmp')else ''))
+  _scan_dir(inject_dir.parent,64,lambda n:'unlink_legacy' if n.startswith('.agy-pretool-inject-')and n.endswith('.json')else '')
 
 def _agy_turn_fp_from_boundary(boundary_entry:Mapping[str,Any]|None,*,boundary_step:int|None,boundary_offset:int|None)->str:
   b_txt=json.dumps(boundary_entry,sort_keys=True,separators=(',',':'))if boundary_entry is not None else ''
@@ -2605,22 +2568,28 @@ def _trim_unpinned_prefer_positive(pool:list[dict[str,Any]],cap:int)->list[dict[
     return sorted((neg[-(cap-len(pos)):]if cap-len(pos)>0 else[])+pos,key=lambda x:float(x.get('ts')or 0.0))
   return pos[-cap:]
 
-def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step:int|None=None,turn_fp:str='',csid:str='',pinned:bool=False)->None:
-  """Record whether Antigravity PreToolUse injected a cached CSID for a governance call."""
+def _resolve_agy_pretool_slot(slot:str,*,create_dirs:bool=False)->tuple[str,str,Path]|None:
   slot_clean=(slot or '').strip()
   safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
   if not safe_slot:
-    return
+    return None
   path=_agy_pretool_inject_path(slot_clean)
   parent=path.parent
-  now=time.time()
-  try:
-    parent.parent.mkdir(mode=448,parents=True,exist_ok=True)
-    parent.mkdir(mode=448,parents=True,exist_ok=True)
-    if not _dir_is_safe_owned(parent):
-      return
-  except OSError:
+  if create_dirs:
+    try:
+      parent.parent.mkdir(mode=448,parents=True,exist_ok=True)
+      parent.mkdir(mode=448,parents=True,exist_ok=True)
+    except OSError:
+      return None
+  return(slot_clean,safe_slot,path)if _dir_is_safe_owned(parent)else None
+
+def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step:int|None=None,turn_fp:str='',csid:str='',pinned:bool=False)->None:
+  """Record whether Antigravity PreToolUse injected a cached CSID for a governance call."""
+  resolved=_resolve_agy_pretool_slot(slot,create_dirs=True)
+  if resolved is None:
     return
+  (slot_clean,safe_slot,path)=resolved
+  now=time.time()
   lock_fd=_open_agy_pretool_lock_fd(path)
   if lock_fd is None:
     return
@@ -2662,19 +2631,16 @@ def record_agy_pretool_injection(slot:str,*,call_id:str='',tool:str='',last_step
     return
   finally:
     _close_agy_pretool_lock_fd(lock_fd)
-  _sweep_stale_agy_pretool_inject_files(parent,now=now)
+  _sweep_stale_agy_pretool_inject_files(path.parent,now=now)
 
 def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
   """Pin a receipt that matched an in-turn dead-binding refusal so ring caps never drop it."""
   if rec.get('pinned')is True:
     return
-  slot_clean=(slot or '').strip()
-  safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
-  if not safe_slot:
+  resolved=_resolve_agy_pretool_slot(slot)
+  if resolved is None:
     return
-  path=_agy_pretool_inject_path(slot_clean)
-  if not _dir_is_safe_owned(path.parent):
-    return
+  (slot_clean,safe_slot,path)=resolved
   lock_fd=_open_agy_pretool_lock_fd(path)
   if lock_fd is None:
     return
@@ -2690,11 +2656,10 @@ def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
     changed=False
     for item in reversed(recs):
       if target_cid:
-        if _strict_str_id(item.get('call_id'))==target_cid and(not target_tool or _strict_str_id(item.get('tool')).casefold()==target_tool)and(not target_tfp or not _strict_str_id(item.get('turn_fp'))or _strict_str_id(item.get('turn_fp'))==target_tfp)and(not target_csid or _strict_str_id(item.get('csid'))==target_csid):
-          item['pinned']=True
-          changed=True
-          break
-      elif _strict_str_id(item.get('call_id'))=='' and _strict_str_id(item.get('tool')).casefold()==target_tool and(_strict_str_id(item.get('csid'))==target_csid)and(_strict_str_id(item.get('turn_fp'))==target_tfp)and(item.get('last_step')==target_ls):
+        matched_pin=_strict_str_id(item.get('call_id'))==target_cid and(not target_tool or _strict_str_id(item.get('tool')).casefold()==target_tool)and(not target_tfp or not _strict_str_id(item.get('turn_fp'))or _strict_str_id(item.get('turn_fp'))==target_tfp)and(not target_csid or _strict_str_id(item.get('csid'))==target_csid)
+      else:
+        matched_pin=_strict_str_id(item.get('call_id'))=='' and _strict_str_id(item.get('tool')).casefold()==target_tool and(_strict_str_id(item.get('csid'))==target_csid)and(_strict_str_id(item.get('turn_fp'))==target_tfp)and(item.get('last_step')==target_ls)
+      if matched_pin:
         item['pinned']=True
         changed=True
         break
@@ -2707,13 +2672,10 @@ def pin_agy_pretool_injection(slot:str,rec:Mapping[str,Any])->None:
 
 def load_agy_pretool_injections(slot:str)->list[dict[str,Any]]:
   """Load non-expired Antigravity PreToolUse injection receipts for ``slot``."""
-  slot_clean=(slot or '').strip()
-  safe_slot=_agy_pretool_inject_safe_slot(slot_clean)
-  if not safe_slot:
+  resolved=_resolve_agy_pretool_slot(slot)
+  if resolved is None:
     return[]
-  path=_agy_pretool_inject_path(slot_clean)
-  if not _dir_is_safe_owned(path.parent):
-    return[]
+  (slot_clean,safe_slot,path)=resolved
   (recs,st_mtime)=_read_agy_pretool_payload(path,slot_clean,safe_slot)
   if recs is None:
     return[]
@@ -2730,69 +2692,60 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
   cid_clean=_strict_str_id(call_id)
   tool_clean=_strict_str_id(tool).casefold()
   tfp_clean=_strict_str_id(turn_fp)
+  def _rec_common(r_idx:int,rec:Mapping[str,Any],want_cid:str)->tuple[bool,bool,int|None]|None:
+    if r_idx in consumed_indices or _strict_str_id(rec.get('call_id'))!=want_cid:
+      return None
+    if tool_clean and _strict_str_id(rec.get('tool')).casefold()!=tool_clean:
+      return None
+    rec_tfp=_strict_str_id(rec.get('turn_fp'))
+    if tfp_clean and rec_tfp and(rec_tfp!=tfp_clean):
+      return None
+    raw_ls=rec.get('last_step')
+    rec_ls=raw_ls if isinstance(raw_ls,int)and(not isinstance(raw_ls,bool))else None
+    return(bool(tfp_clean and rec_tfp==tfp_clean),bool(rec_tfp),rec_ls)
+  def _step_range_ok(rec_ls:int)->bool:
+    assert planner_step is not None and generic_step is not None
+    return(rec_ls==prev_logged_step or planner_step<=rec_ls<=generic_step-1)if prev_logged_step is not None else(planner_step-1<=rec_ls<=generic_step-1)
+  def _consume_rec(r_idx:int)->str:
+    consumed_indices.add(r_idx)
+    rec=records[r_idx]
+    if matched_out is not None:
+      matched_out.append(dict(rec))
+    return _strict_str_id(rec.get('csid'))
   if cid_clean:
     for r_idx in range(len(records)-1,-1,-1):
-      if r_idx in consumed_indices:
+      cm=_rec_common(r_idx,records[r_idx],cid_clean)
+      if cm is None:
         continue
-      rec=records[r_idx]
-      if _strict_str_id(rec.get('call_id'))!=cid_clean:
-        continue
-      if tool_clean and _strict_str_id(rec.get('tool')).casefold()!=tool_clean:
-        continue
-      rec_tfp=_strict_str_id(rec.get('turn_fp'))
-      if tfp_clean and rec_tfp and(rec_tfp!=tfp_clean):
-        continue
-      has_turn_corr=bool(tfp_clean and rec_tfp and(rec_tfp==tfp_clean))
-      raw_c_ls=rec.get('last_step')
-      c_rec_ls=raw_c_ls if isinstance(raw_c_ls,int)and(not isinstance(raw_c_ls,bool))else None
+      (has_turn_corr,_has_rec_tfp,c_rec_ls)=cm
       has_step_corr=False
       if c_rec_ls is not None:
         if planner_step is not None and generic_step is not None:
-          if prev_logged_step is not None:
-            c_step_ok=c_rec_ls==prev_logged_step or planner_step<=c_rec_ls<=generic_step-1
-          else:
-            c_step_ok=planner_step-1<=c_rec_ls<=generic_step-1
-          if not c_step_ok:
+          if not _step_range_ok(c_rec_ls):
             continue
           has_step_corr=True
         elif not has_turn_corr:
           continue
-      if not(has_turn_corr or has_step_corr):
-        continue
-      consumed_indices.add(r_idx)
-      if matched_out is not None:
-        matched_out.append(dict(rec))
-      return _strict_str_id(rec.get('csid'))
+      if has_turn_corr or has_step_corr:
+        return _consume_rec(r_idx)
     return ''
   eligible_idxs:list[int]=[]
   for r_idx,rec in enumerate(records):
-    if r_idx in consumed_indices:
+    cm=_rec_common(r_idx,rec,'')
+    if cm is None:
       continue
-    if _strict_str_id(rec.get('call_id'))!='':
-      continue
-    if tool_clean and _strict_str_id(rec.get('tool')).casefold()!=tool_clean:
-      continue
-    rec_tfp=_strict_str_id(rec.get('turn_fp'))
-    if tfp_clean and rec_tfp and(rec_tfp!=tfp_clean):
-      continue
-    has_idless_turn=bool(tfp_clean and rec_tfp and(rec_tfp==tfp_clean))
-    raw_ls=rec.get('last_step')
-    rec_ls=raw_ls if isinstance(raw_ls,int)and(not isinstance(raw_ls,bool))else None
-    if not tfp_clean and rec_tfp and(rec_ls is None)and(rec.get('pinned')is not True)and(planner_step is not None or generic_step is not None):
+    (has_idless_turn,has_rec_tfp,rec_ls)=cm
+    if not tfp_clean and has_rec_tfp and(rec_ls is None)and(rec.get('pinned')is not True)and(planner_step is not None or generic_step is not None):
       continue
     has_idless_step=False
     if rec_ls is None:
       if planner_step is not None and generic_step is not None:
         if not(planner_step<=2 and(prev_logged_step is None or prev_logged_step<=1)):
           continue
-        if not rec_tfp or has_idless_turn:
+        if not has_rec_tfp or has_idless_turn:
           has_idless_step=True
     elif planner_step is not None and generic_step is not None:
-      if prev_logged_step is not None:
-        step_ok=rec_ls==prev_logged_step or planner_step<=rec_ls<=generic_step-1
-      else:
-        step_ok=planner_step-1<=rec_ls<=generic_step-1
-      if not step_ok:
+      if not _step_range_ok(rec_ls):
         continue
       has_idless_step=True
     elif planner_step is not None or generic_step is not None:
@@ -2804,16 +2757,10 @@ def _match_agy_pretool_injected_csid(records:Sequence[Mapping[str,Any]],*,call_i
   rem_need=max(1,int(remaining_idless_for_tool))
   if planner_step is None and generic_step is None and(len(eligible_idxs)>rem_need):
     pick_pos=len(eligible_idxs)-rem_need
-    for skip_idx in eligible_idxs[:pick_pos+1]:
+    for skip_idx in eligible_idxs[:pick_pos]:
       consumed_indices.add(skip_idx)
-    chosen_r_idx=eligible_idxs[pick_pos]
-  else:
-    chosen_r_idx=eligible_idxs[0]
-    consumed_indices.add(chosen_r_idx)
-  chosen_rec=records[chosen_r_idx]
-  if matched_out is not None:
-    matched_out.append(dict(chosen_rec))
-  return _strict_str_id(chosen_rec.get('csid'))
+    return _consume_rec(eligible_idxs[pick_pos])
+  return _consume_rec(eligible_idxs[0])
 
 
 def clear_agy_turn_mint_marker(slot: str) -> None:
@@ -3644,10 +3591,12 @@ def _persist_agy_subagent_proofs_guarded(guard_snap:tuple[Path,Path,int,int,str]
         return False
       if not cur_hsid and cur_s and(cur_s!=clean_slot or '_' in cur_s or len(cur_s)>=64)and(not(cur_u and _has_matching_agy_pending_notice(clean_slot,cur_s,cur_u)))and(_slot_filename(cur_s)==_slot_filename(clean_slot)):
         return False
+      if not cur_act_u:
+        return False
       wrote=False
       for psc,psu in pairs:
         if psc and psu and(psc!=cur_c)and(psu!=cur_u):
-          wrote=bool(record_subagent_session_proof(clean_slot,psc,psu))or wrote
+          wrote=bool(record_subagent_session_proof(clean_slot,psc,psu,owner_uuid=cur_act_u))or wrote
       return wrote
     return bool(run_under_owner_clear_guard(p_ws,home_path=p_hm,expected_clear_generation=cg1,expected_mirror_clear_generation=cg2,expected_owner_uuid=exp_u,action=_commit_sub))
   except Exception:
@@ -3678,7 +3627,8 @@ def _recover_agy_identity_with_status(
         from scripts.binding_activity import is_idle as _probe_binding_idle
       prior_rec=load_authoritative_session_for_hook(Path(workspace).expanduser().resolve(),raw if isinstance(raw,str)else json.dumps(payload))
       prior_hsid=_strict_str_id(prior_rec.get('host_session_id'))if isinstance(prior_rec,dict)else ''
-      if isinstance(prior_rec,dict)and prior_rec.get('prior_process')is not True and(not prior_hsid or not raw_conv_id or prior_hsid==raw_conv_id)and _strict_str_id(prior_rec.get('uuid'))and _strict_str_id(prior_rec.get('client_session_id')):
+      canon_raw_cid=canonical_vendor_owner_id(raw_conv_id)if raw_conv_id else ''
+      if isinstance(prior_rec,dict)and prior_rec.get('prior_process')is not True and(not prior_hsid or not canon_raw_cid or prior_hsid==canon_raw_cid)and _strict_str_id(prior_rec.get('uuid'))and _strict_str_id(prior_rec.get('client_session_id')):
         proof_p=resolve_proof_session_file(slot_clean)
         if proof_p is None or not _probe_binding_idle(proof_p,slot_clean,_strict_str_id(prior_rec.get('uuid')),_strict_str_id(prior_rec.get('client_session_id'))):
           slot_live_before_turn=True
@@ -3761,9 +3711,9 @@ def _recover_agy_identity_with_status(
         except Exception:
           _agy_slot_fn=lambda s:str(s or '')
           _agy_has_notice=lambda*_a:False
-        req_owner_id=raw_conv_id or slot_clean
+        req_owner_id=canonical_vendor_owner_id(raw_conv_id)or slot_clean
         has_legacy_slot_mismatch=bool(not cur_hsid and cur_slot and req_owner_id and(cur_slot!=req_owner_id or '_' in cur_slot or len(cur_slot)>=64)and(not(raw_conv_id and state_uuid and _agy_has_notice(raw_conv_id,cur_slot,state_uuid)))and(_agy_slot_fn(cur_slot)==_agy_slot_fn(slot_clean)))
-        has_owner_mismatch=bool(cur_hsid and raw_conv_id and(cur_hsid!=raw_conv_id)or has_legacy_slot_mismatch)
+        has_owner_mismatch=bool(cur_hsid and raw_conv_id and(cur_hsid!=canonical_vendor_owner_id(raw_conv_id))or has_legacy_slot_mismatch)
         if state_uuid and state_csid and not state_inherited:
             if _is_live_binding_idle(state_uuid,state_csid,cur_slot or slot_clean):
                 state_inherited = True
@@ -3789,8 +3739,9 @@ def _recover_agy_identity_with_status(
         if matched:
             matched_existing = True
         if resolved is not None:
-            if raw_conv_id and info.is_slot_bound_transcript:
-              resolved={**resolved,'host_session_id':raw_conv_id}
+            canon_cid_out=canonical_vendor_owner_id(raw_conv_id)if raw_conv_id else ''
+            if canon_cid_out and info.is_slot_bound_transcript:
+              resolved={**resolved,'host_session_id':canon_cid_out}
             chosen = resolved
             return resolved
         return None

@@ -39,6 +39,26 @@ def _hash_slot(prefix: str, raw: str) -> str:
     return f"{prefix}-{digest}"
 
 
+def canonical_vendor_owner_id(raw: str) -> str:
+    """Return canonical local ``host_session_id`` (hashing valid IDs >256 chars)."""
+    clean = (raw or "").strip()
+    if not clean or len(clean) > 16384 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        return ""
+    if len(clean) > 256:
+        return f"sha256:{hashlib.sha256(clean.encode('utf-8')).hexdigest()}"
+    return clean
+
+
+def slot_key_for_vendor_id(raw: str, *, sanitize: bool = True) -> str:
+    """Derive slot key for ``raw`` vendor ID, hashing IDs >256 chars and rejecting invalid ones."""
+    clean = (raw or "").strip()
+    if not clean or len(clean) > 16384 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        return ""
+    if len(clean) > 256:
+        return _hash_slot("sid", clean)
+    return _safe_slot(clean) if sanitize else clean
+
+
 def slot_from_payload(payload: str) -> str:
     """Pure function — exposed for unit tests."""
     if not payload:
@@ -55,10 +75,8 @@ def slot_from_payload(payload: str) -> str:
     cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
     if sid and cid and sid != cid:
         return ""
-    if sid:
-        return _safe_slot(sid)
-    if cid:
-        return _safe_slot(cid)
+    if sid or cid:
+        return slot_key_for_vendor_id(sid or cid, sanitize=True)
 
     for field in ("thread_id", "conversation_id", "transcript_path"):
         value = data.get(field)
@@ -74,7 +92,7 @@ _HOST_SESSION_ID_CHARS = frozenset(
 
 
 def raw_vendor_session_id_from_payload(payload: str) -> str:
-    """Return the stripped raw ``session_id`` or ``conversationId`` for local slot-collision checks."""
+    """Return canonical ``session_id`` or ``conversationId`` for local slot-collision checks."""
     try:
         data = json.loads(payload) if payload else None
     except Exception:
@@ -87,12 +105,7 @@ def raw_vendor_session_id_from_payload(payload: str) -> str:
     cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
     if sid and cid and sid != cid:
         return ""
-    chosen = sid or cid
-    if not chosen or len(chosen) > 256:
-        return ""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in chosen):
-        return ""
-    return chosen
+    return canonical_vendor_owner_id(sid or cid)
 
 
 def host_session_id_from_payload(payload: str) -> str:

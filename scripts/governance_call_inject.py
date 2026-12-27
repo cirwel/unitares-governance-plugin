@@ -1857,6 +1857,8 @@ def _foreign_slot_proof_reason(
             session = load_usable_session_for_hook(Path.cwd(), raw)
         except Exception:
             session = {}
+        if session and(not binding_idle):
+            binding_idle=not bool(_current_slot_binding(raw,idle_is_inherited=True))
     if not session:
         return None
     flat_input=_flatten_proof_input(tool_input)
@@ -1875,7 +1877,7 @@ def _foreign_slot_proof_reason(
             or not isinstance(expected, str)
             or value.strip() != expected.strip()
         ):
-            if field=='client_session_id' and allow_subagent_proof and isinstance(value,str)and value.strip():
+            if field=='client_session_id' and allow_subagent_proof and(not binding_idle)and isinstance(value,str)and value.strip():
                 in_turn_sub_map=session.get('_in_turn_subagent_proofs')if isinstance(session.get('_in_turn_subagent_proofs'),dict)else{}
                 rec_sub_uuid=in_turn_sub_map.get(value.strip())
                 if not rec_sub_uuid:
