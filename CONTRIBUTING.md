@@ -14,6 +14,9 @@ Use this delivery flow:
 4. Commit only intentional files and push with an upstream.
 5. Release the owned surface claim after the commit is visible upstream.
 6. Run `git prepr`, open or update a draft PR, and run `git closeout --strict`.
+7. Once CI is green and the review is recorded, mark the PR ready and add the
+   `approved-to-merge` label. The maintainers' merge queue delivers it; a
+   direct merge through their GitHub runner is refused.
 
 The local `git prepr` gate rejects all active claims, so the implementable
 order is push, release, pre-PR gate, PR. This differs from keeping a claim
@@ -85,10 +88,10 @@ reports whether the current diff has one:
 
 What the check does not show:
 
-- **It is advisory today.** Master's required checks are `Plugin tests` and
-  `Scope guard`. Until a maintainer adds `review` to them, GitHub will merge
-  over a red one. Agents under the shared contract wait for two families on a
-  listed path regardless.
+- **GitHub does not require it.** Master's required checks are `Plugin tests`
+  and `Scope guard`, so GitHub itself would merge over a red `review`. The
+  maintainers' merge queue does require it: it will not deliver a pull request
+  whose `review` is red or missing, and on a listed path it needs it green.
 - **A record is not proof.** The check shows that a review was recorded for
   the diff. It cannot show that the review was careful or honest.
 - **Off the listed paths, one record is enough**, and it may come from the
@@ -151,8 +154,11 @@ before.
 
 ### Routine delivery and the canonical skill mirror
 
-The owning agent completes ordinary validated PRs through merge; a manual
-GitHub operation does not require the operator to click it. The operator
+The owning agent completes ordinary validated PRs by marking them ready and
+adding `approved-to-merge`; the merge queue then delivers them (enrolled
+2026-12-28), and no step waits for the operator to click. Never put that label
+on an `auto/plugin-skill-sync` or `auto/plugin-release-prep` PR: the workflow
+below merges those, after checks the queue does not run. The operator
 decides reserved policy and authority changes once. Approved content may then
 propagate without another approval of the same decision.
 
