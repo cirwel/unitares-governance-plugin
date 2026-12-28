@@ -939,6 +939,18 @@ class IdentitySidecar:
             raise ForeignSlotProofError("sidecar session binding invalidated before forwarding")
         return ac, au, gen
 
+    @staticmethod
+    def _effective_forwarded_csid(name: str, arguments: dict[str, Any]) -> str:
+        if name in GATEWAY_SUFFIXES:
+            raw_nested = arguments.get("arguments")
+            if raw_nested is not None and not isinstance(raw_nested, dict):
+                return ""
+            if isinstance(raw_nested, dict) and "client_session_id" in raw_nested:
+                inner_c = raw_nested.get("client_session_id")
+                return inner_c.strip() if isinstance(inner_c, str) else ""
+        outer_c = arguments.get("client_session_id")
+        return outer_c.strip() if isinstance(outer_c, str) else ""
+
     def _verify_post_prepare_binding(
         self, slot: str, name: str, arguments: dict[str, Any], lifecycle: dict[str, Any]
     ) -> CacheGenerationToken | None:
@@ -990,9 +1002,7 @@ class IdentitySidecar:
             if name in GATEWAY_SUFFIXES and isinstance(arguments.get("arguments"), dict)
             else {}
         )
-        sent_csid = str(
-            arguments.get("client_session_id") or nested.get("client_session_id") or ""
-        ).strip()
+        sent_csid = self._effective_forwarded_csid(name, arguments)
         ens_status = str((lifecycle.get("ensure_session") or {}).get("status") or "")
         target_tool = (
             str(arguments.get("tool_name") or "").strip() if name in GATEWAY_SUFFIXES else name
@@ -1032,11 +1042,12 @@ class IdentitySidecar:
         raw_slot = slot
         slot, hsid = self._cache_slot_and_owner(slot)
         arg_d = arguments if isinstance(arguments, dict) else {}
-        nested_d = arg_d.get("arguments") if isinstance(arg_d.get("arguments"), dict) else {}
         rsp_d = response if isinstance(response, dict) else {}
-        arg_c = str(
-            arg_d.get("client_session_id") or nested_d.get("client_session_id") or ""
-        ).strip()
+        arg_c = (
+            self._effective_forwarded_csid("use_tool", arg_d)
+            if "tool_name" in arg_d and "arguments" in arg_d
+            else self._effective_forwarded_csid("sync_state", arg_d)
+        )
         exp_u = str(
             arg_d.get("agent_uuid")
             or arg_d.get("uuid")
@@ -2086,9 +2097,31 @@ class IdentitySidecar:
             # slot-bound proofs, as the PreToolUse hook does: agent_id and
             # agent_uuid there commonly name the agent a tool should look up.
             proof_sources = [("", arguments, PROOF_FIELDS)]
-            nested = arguments.get("arguments") if gateway else None
+            raw_nested_gw = arguments.get("arguments") if gateway else None
+            if gateway and raw_nested_gw is not None and not isinstance(raw_nested_gw, dict):
+                raise ForeignSlotProofError(
+                    "sidecar refuses use_tool call with non-object nested arguments"
+                )
+            nested = raw_nested_gw if isinstance(raw_nested_gw, dict) else None
             if isinstance(nested, dict):
                 proof_sources.append(("arguments.", nested, SLOT_BOUND_PROOF_FIELDS))
+            if (
+                gateway
+                and isinstance(nested, dict)
+                and "client_session_id" in nested
+                and (
+                    nested.get("client_session_id") is None
+                    or (
+                        isinstance(nested.get("client_session_id"), str)
+                        and not nested["client_session_id"].strip()
+                    )
+                )
+                and isinstance(arguments.get("client_session_id"), str)
+                and arguments["client_session_id"].strip()
+            ):
+                raise ForeignSlotProofError(
+                    "sidecar refuses use_tool call whose empty nested client_session_id shadows outer client_session_id"
+                )
             provided = [
                 (prefix, field, value)
                 for prefix, source, fields in proof_sources
@@ -2109,7 +2142,8 @@ class IdentitySidecar:
                     + ", ".join(sorted(mismatched))
                 )
             if idle_explicit_ok:
-                if any(field == "client_session_id" for _p, field, _v in provided):
+                eff_idle_csid = self._effective_forwarded_csid(key, arguments)
+                if eff_idle_csid:
                     lifecycle["_idle_explicit_proof"] = True
                     lifecycle["_prep_bind"] = (
                         str(authority.get("uuid") or "").strip(),
@@ -2172,21 +2206,24 @@ class IdentitySidecar:
         elif name in INJECT_SUFFIXES and identity_generation not in (None, ...):
             unwrapped = unwrap_tool_response(raw)
             res_d = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+            ok_d = (
+                res_d.get("Ok")
+                if isinstance(res_d.get("Ok"), dict)
+                else (raw.get("Ok") if isinstance(raw.get("Ok"), dict) else {})
+            )
             if (
                 bool(unwrapped)
                 and unwrapped.get("success") is not False
                 and not _tool_layer_failed(raw)
                 and not _tool_layer_failed(res_d)
+                and not _tool_layer_failed(ok_d)
                 and not _tool_layer_failed(unwrapped)
             ):
                 try:
                     c_sl, hs_t = self._cache_slot_and_owner(slot)
                     ad_t = arguments if isinstance(arguments, dict) else {}
-                    nd_t = ad_t.get("arguments") if isinstance(ad_t.get("arguments"), dict) else {}
                     ec_t, eu_t = (
-                        str(
-                            ad_t.get("client_session_id") or nd_t.get("client_session_id") or ""
-                        ).strip(),
+                        self._effective_forwarded_csid(name, ad_t),
                         str(ad_t.get("agent_uuid") or ad_t.get("uuid") or "").strip(),
                     )
                     sn_t, cg_t = _peek_cache_snapshot(self.workspace, c_sl)

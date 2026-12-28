@@ -949,7 +949,17 @@ def _session_cache_locks(
             authority_lock.__exit__(None, None, None)
 
 
-def _peek_order_path(path:Path)->Path:return path.parent/f'.{path.name}.peek.json'
+def _peek_order_path(path: Path) -> Path:
+    return path.parent / f".{path.name}.peek.json"
+
+
+def _safe_peek_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
 
 
 def peek_session_cache_snapshot(
@@ -974,8 +984,8 @@ def peek_session_cache_snapshot(
         if reserve_peek:
             pp = _peek_order_path(path)
             pst = read_json_dict_unlocked(pp)
-            cseq = int(pst.get("committed_seq") or 0)
-            issued = max(int(pst.get("issued") or 0), cseq) + 1
+            cseq = _safe_peek_int(pst.get("committed_seq"))
+            issued = max(_safe_peek_int(pst.get("issued")), cseq) + 1
             if pst.get("cur_gen") == generation and pst.get("cur_auth") == authority_generation:
                 vg = [g for g in (pst.get("valid_gens") or []) if isinstance(g, int)]
                 va = [a for a in (pst.get("valid_auths") or []) if a is None or isinstance(a, int)]
@@ -1028,33 +1038,10 @@ def run_under_owner_clear_guard(
         current = _read_transaction_current_unlocked(
             path, authority_path=authority_path, home_is_primary=home_is_primary
         )
-        cur_u = str(current.get("uuid") or "").strip()
-        cur_c = str(current.get("client_session_id") or "").strip()
-        cur_is_idle = False
-        if cur_u and cur_c and current.get("prior_process") is not True:
-            proof_cand = path if home_is_primary else home_path
-            if proof_cand is not None:
-                try:
-                    from binding_activity import _incarnation, idle_hours
-
-                    act_p = proof_cand.with_suffix(".active")
-                    seen_ts: float | None = None
-                    try:
-                        if act_p.read_text(encoding="ascii").strip() == _incarnation(cur_u, cur_c):
-                            seen_ts = act_p.stat().st_mtime
-                    except (OSError, UnicodeDecodeError):
-                        pass
-                    if seen_ts is None:
-                        try:
-                            seen_ts = proof_cand.stat().st_mtime
-                        except OSError:
-                            seen_ts = None
-                    if seen_ts is not None and (time.time() - seen_ts > idle_hours() * 3600):
-                        cur_is_idle = True
-                except Exception:
-                    cur_is_idle = False
         cur_active_uuid = (
-            cur_u if current.get("prior_process") is not True and not cur_is_idle else ""
+            str(current.get("uuid") or "").strip()
+            if current.get("prior_process") is not True
+            else ""
         )
         if expected_owner_uuid is not None and cur_active_uuid != expected_owner_uuid:
             return False
@@ -1101,7 +1088,10 @@ def reserve_session_cache_snapshot(
         pp_r = _peek_order_path(path)
         pst_r = read_json_dict_unlocked(pp_r)
         if pst_r:
-            iss_r = max(int(pst_r.get("issued") or 0), int(pst_r.get("committed_seq") or 0))
+            iss_r = max(
+                _safe_peek_int(pst_r.get("issued")),
+                _safe_peek_int(pst_r.get("committed_seq")),
+            )
             write_json_dict_unlocked(
                 pp_r,
                 {
@@ -1253,7 +1243,7 @@ def update_session_cache(
         pp_u = _peek_order_path(path)
         pst_u = read_json_dict_unlocked(pp_u)
         if peek_seq is not None:
-            if peek_seq <= int(pst_u.get("committed_seq") or 0):
+            if peek_seq <= _safe_peek_int(pst_u.get("committed_seq")):
                 return current, False
             vg_u = pst_u.get("valid_gens") if isinstance(pst_u.get("valid_gens"), list) else []
             va_u = pst_u.get("valid_auths") if isinstance(pst_u.get("valid_auths"), list) else []
@@ -1311,7 +1301,7 @@ def update_session_cache(
             for a_add in (expected_authority_generation, new_auth_u):
                 if a_add not in va2:
                     va2.append(a_add)
-            iss_u = max(int(pst_u.get("issued") or 0), peek_seq)
+            iss_u = max(_safe_peek_int(pst_u.get("issued")), peek_seq)
             write_json_dict_unlocked(
                 pp_u,
                 {
@@ -1324,7 +1314,10 @@ def update_session_cache(
                 },
             )
         elif pst_u:
-            iss_u2 = max(int(pst_u.get("issued") or 0), int(pst_u.get("committed_seq") or 0))
+            iss_u2 = max(
+                _safe_peek_int(pst_u.get("issued")),
+                _safe_peek_int(pst_u.get("committed_seq")),
+            )
             write_json_dict_unlocked(
                 pp_u,
                 {
@@ -1370,9 +1363,12 @@ def clear_session_cache(
             pp_c = _peek_order_path(path)
             pst_c = read_json_dict_unlocked(pp_c)
             if pst_c:
-                iss_c = max(int(pst_c.get("issued") or 0), int(pst_c.get("committed_seq") or 0))
+                iss_c = max(
+                    _safe_peek_int(pst_c.get("issued")),
+                    _safe_peek_int(pst_c.get("committed_seq")),
+                )
                 write_json_dict_unlocked(pp_c, {"issued": iss_c, "committed_seq": iss_c})
-        except OSError:
+        except (OSError, ValueError, TypeError):
             pass
         prev_mirror_valid = True
         authority_generation = None
