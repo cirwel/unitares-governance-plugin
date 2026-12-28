@@ -630,7 +630,11 @@ def test_codex_entries_cover_the_same_tools_under_either_server_name(event: str,
     approved, added = _codex_entries(event, script)
     assert "--server" not in approved["hooks"][0]["command"]
     for key in ("command", "commandWindows"):
-        assert added["hooks"][0][key] == f"{approved['hooks'][0][key]} --server unitares"
+        # The fallback runner must be one that understands ``--server``.
+        expected = approved["hooks"][0][key].replace(
+            "UNITARES_ORCHESTRATED_OWNER_PID", "UNITARES_CODEX_ENTRY_SERVER"
+        )
+        assert added["hooks"][0][key] == f"{expected} --server unitares"
     for tool in (
         "sync_state", "process_agent_update", "start_session", "onboard", "identity",
         "bind_session", "use_tool", "file_claim", "skills", "cleanup_stale_locks",
@@ -682,6 +686,25 @@ def test_each_codex_entry_acts_only_on_its_own_server_name(
         assert result.returncode == 0, result.stderr
         acted.append("deny" in result.stdout)
     assert acted == refused
+
+
+def test_added_codex_entry_falls_back_only_to_a_runner_that_knows_its_flag(tmp_path: Path):
+    """An older runner would pass ``--server`` on, and the hook would do nothing."""
+    added = _codex_entries("PreToolUse", "pre-governance-call")[1]
+    for version, marker in (
+        ("0.1", "UNITARES_ORCHESTRATED_OWNER_PID UNITARES_CODEX_ENTRY_SERVER"),
+        ("0.2", "UNITARES_ORCHESTRATED_OWNER_PID"),
+    ):
+        runner = tmp_path / version / "hooks" / "run-hook.cmd"
+        runner.parent.mkdir(parents=True)
+        runner.write_text(f"#!/bin/sh\n# {marker}\necho {version} \"$@\"\n")
+        runner.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", "-c", added["hooks"][0]["command"]],
+        env={"PATH": os.environ["PATH"], "PLUGIN_ROOT": str(tmp_path / "removed")},
+        text=True, capture_output=True, timeout=10,
+    )
+    assert result.stdout.strip() == "0.1 pre-governance-call --host codex --server unitares"
 
 
 def test_claude_separates_sync_lease_release_from_async_post_hooks():
