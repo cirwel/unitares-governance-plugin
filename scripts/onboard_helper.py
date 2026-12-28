@@ -819,7 +819,7 @@ def run_onboard(
             )
             else ""
         )
-        if not has_hook_harness and raw_slot_str and len(raw_slot_str) > 256:
+        if not has_hook_harness and raw_slot_str:
             slot = _slot_key_vid(raw_slot_str, sanitize=False) or slot
     except Exception:
         clean_req_hsid = (

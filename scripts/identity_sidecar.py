@@ -2239,8 +2239,44 @@ class IdentitySidecar:
                     ok_layers.append(cur_ok_src)
                 else:
                     break
+            st_unw = str(unwrapped.get("status") or "").strip().lower() if isinstance(unwrapped, dict) else ""
+            affirmatively_ok = bool(
+                isinstance(unwrapped, dict)
+                and st_unw
+                not in {
+                    "cancelled",
+                    "canceled",
+                    "failed",
+                    "error",
+                    "refused",
+                    "denied",
+                    "timeout",
+                    "timed_out",
+                }
+                and (
+                    unwrapped.get("success") is True
+                    or st_unw in {"ok", "proceed", "guide", "pause", "recorded", "active", "healthy", "present"}
+                    or any(
+                        k in unwrapped
+                        for k in (
+                            "verdict",
+                            "metrics",
+                            "coherence",
+                            "guidance",
+                            "results",
+                            "discoveries",
+                            "memory_suggestions",
+                            "agents",
+                            "tools",
+                            "finding_id",
+                            "discovery_id",
+                            "note_id",
+                        )
+                    )
+                )
+            )
             if (
-                bool(unwrapped)
+                affirmatively_ok
                 and unwrapped.get("success") is not False
                 and not _tool_layer_failed(raw)
                 and not _tool_layer_failed(res_d)
@@ -2506,22 +2542,23 @@ class IdentitySidecar:
                 and (metadata_by_id.get(r.get("id")) or ("",))[0] in IDENTITY_TOOL_NAMES
             ),
         )
-        for response in responses:
-            if not isinstance(response, dict):
-                continue
-            if "error" in response:
-                continue
-            meta = metadata_by_id.get(response.get("id"))
-            if not meta:
-                continue
-            name, _lifecycle, identity_generation, prepared = meta
-            self.process_tool_response(
-                name=name,
-                slot=slot,
-                raw=response,
-                identity_generation=identity_generation,
-                arguments=prepared,
-            )
+        if 200 <= status < 300:
+            for response in responses:
+                if not isinstance(response, dict):
+                    continue
+                if "error" in response:
+                    continue
+                meta = metadata_by_id.get(response.get("id"))
+                if not meta:
+                    continue
+                name, _lifecycle, identity_generation, prepared = meta
+                self.process_tool_response(
+                    name=name,
+                    slot=slot,
+                    raw=response,
+                    identity_generation=identity_generation,
+                    arguments=prepared,
+                )
         return status, sanitize_model_visible_payload(upstream)
 
     def turn_checkin(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:

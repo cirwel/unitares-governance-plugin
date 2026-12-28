@@ -1447,17 +1447,25 @@ def check_subagent_session_proof_entry(
         if (
             not stat.S_ISREG(fst.st_mode)
             or (callable(getuid) and fst.st_uid != getuid())
-            or (os.name != "nt" and fst.st_mode & 63 != 0)
+            or (os.name != "nt" and (fst.st_mode & 0o077) != 0)
         ):
             return ("unavailable", None, "")
         try:
-            loaded_chk = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw_ledger_txt = path.read_text(encoding="utf-8")
+        except OSError:
             return ("unavailable", None, "")
+        try:
+            loaded_chk = json.loads(raw_ledger_txt)
+        except ValueError:
+            loaded_chk = None
         if not isinstance(loaded_chk, dict) or not isinstance(
             loaded_chk.get("entries"), dict
         ):
-            return ("unavailable", None, "")
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return ("absent", None, "")
         now = time.time()
         all_entries = _load_subagent_proof_entries(path, now)
         cur = {

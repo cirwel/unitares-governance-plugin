@@ -489,6 +489,17 @@ if proof_ok:
                 isinstance(hook, dict)
                 and _response_positively_matches_csid(hook.get("tool_response"), exp_c)
             )
+        elif not matched_tok_only:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle as _chk_is_idle
+
+                _chk_slot = _extract_slot(raw_stdin)
+                _chk_pp = resolve_proof_session_file(_chk_slot) if _chk_slot else None
+                if _chk_pp is not None and _chk_slot and _chk_is_idle(_chk_pp, _chk_slot, exp_u, exp_c):
+                    touch_activity = False
+            except Exception:
+                pass
         if not (matched_tok_only or matched_uuid_only) and (
             any(_non_empty_pf(flat_input, k)[0] for k in PROOF_FIELDS)
             or (isinstance(raw_input, dict) and _nested_kwargs_has_proof_key(raw_input))
@@ -552,6 +563,33 @@ if [[ -z "${NOW_EPOCH}" || "${STAMP_PAYLOAD}" == "{}" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0
 fi
+
+# Preserve pre-write activity timestamp in `.active` before `set session`
+# updates `session-<slot>.json`'s mtime whenever `touch_activity` is False,
+# so a UUID-only or proofless check-in cannot revive an `.active`-less idle slot.
+printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+try:
+    record = json.loads(sys.stdin.read() or "{}")
+    if record.get("touch_activity") is False and sys.argv[2]:
+        from _session_lookup import resolve_proof_session_file
+        from binding_activity import last_active, touch
+
+        u_v = str(record.get("uuid") or "").strip()
+        c_v = str(record.get("client_session_id") or "").strip()
+        pp = resolve_proof_session_file(sys.argv[2])
+        if pp is not None and u_v and c_v:
+            prev_ts = last_active(pp, sys.argv[2], u_v, c_v)
+            if prev_ts is not None:
+                touch(sys.argv[2], u_v, c_v, at=prev_ts)
+except Exception:
+    pass
+PY
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" >/dev/null 2>&1 || true
 
 # The pre-tool session snapshot carries both cache and authority generations.
 # If the slot owner changed while the call was in flight, this CAS fails and

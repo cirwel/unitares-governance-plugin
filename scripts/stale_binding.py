@@ -49,7 +49,11 @@ if _SCRIPTS_DIR not in sys.path:
 
 from _session_cache_io import update_session_cache  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
-from governance_tool_name import governance_server_aliases,governance_tool_suffix,parse_mcp_tool_name
+from governance_tool_name import (
+    governance_server_aliases,
+    governance_tool_suffix,
+    parse_mcp_tool_name,
+)
 from session_cache import (  # noqa: E402
     CACHE_DIR,
     _cache_path,
@@ -67,57 +71,69 @@ CALL_GENERATIONS_DIR = "call-generations"
 CALL_GENERATION_MAX_AGE_S = 3600.0
 PROOF_CONFLICT_KEYS = ("client_session_id", "continuity_token", "agent_uuid")
 
-_APP_PAYLOAD_MARKERS = frozenset({
-    "success",
-    "resume_failed",
-    "error_code",
-    "identity_status",
-    "refused",
-})
+_APP_PAYLOAD_MARKERS = frozenset(
+    {
+        "success",
+        "resume_failed",
+        "error_code",
+        "identity_status",
+        "refused",
+    }
+)
 
-DEAD_STABLE_SESSION_REASONS = frozenset({
-    "tag_mismatch",
-    "no_such_agent",
-    "agent_deleted",
-    "legacy_session_id",
-    "ambiguous_prefix",
-})
+DEAD_STABLE_SESSION_REASONS = frozenset(
+    {
+        "tag_mismatch",
+        "no_such_agent",
+        "agent_deleted",
+        "legacy_session_id",
+        "ambiguous_prefix",
+    }
+)
 
-IDENTITY_REFUSAL_ERROR_CODES = frozenset({
-    "IDENTITY_REQUIRED",
-    "UNBOUND_CALL",
-    "SESSION_ID_NAMES_NO_IDENTITY",
-    "SESSION_RESOLVE_MISS",
-    "STABLE_SESSION_ID_REJECTED",
-    "RESUME_FAILED",
-})
+IDENTITY_REFUSAL_ERROR_CODES = frozenset(
+    {
+        "IDENTITY_REQUIRED",
+        "UNBOUND_CALL",
+        "SESSION_ID_NAMES_NO_IDENTITY",
+        "SESSION_RESOLVE_MISS",
+        "STABLE_SESSION_ID_REJECTED",
+        "RESUME_FAILED",
+    }
+)
 
-TRANSIENT_REASONS = frozenset({
-    "pg_lookup_exception",
-    "lookup_unavailable",
-    "transport_error",
-    "timeout",
-})
+TRANSIENT_REASONS = frozenset(
+    {
+        "pg_lookup_exception",
+        "lookup_unavailable",
+        "transport_error",
+        "timeout",
+    }
+)
 
-NON_EVICTABLE_ERROR_CODES = frozenset({
-    "TIMEOUT",
-    "SERVER_ERROR",
-    "INTERNAL_ERROR",
-    "DB_ERROR",
-    "PATH2_DB_FAIL",
-    "TRANSPORT_ERROR",
-    "VALIDATION_ERROR",
-})
+NON_EVICTABLE_ERROR_CODES = frozenset(
+    {
+        "TIMEOUT",
+        "SERVER_ERROR",
+        "INTERNAL_ERROR",
+        "DB_ERROR",
+        "PATH2_DB_FAIL",
+        "TRANSPORT_ERROR",
+        "VALIDATION_ERROR",
+    }
+)
 
-NON_EVICTABLE_ERRORS = frozenset({
-    "timeout",
-    "server_error",
-    "internal_error",
-    "db_error",
-    "path2_db_fail",
-    "lookup_unavailable",
-    "validation_error",
-})
+NON_EVICTABLE_ERRORS = frozenset(
+    {
+        "timeout",
+        "server_error",
+        "internal_error",
+        "db_error",
+        "path2_db_fail",
+        "lookup_unavailable",
+        "validation_error",
+    }
+)
 
 NON_EVICTABLE_TEXT_SNIPPETS = (
     "unavailable",
@@ -144,7 +160,10 @@ STABLE_SESSION_MESSAGE_TO_REASON = (
     ("this client_session_id is not valid for any agent", "tag_mismatch"),
     ("the agent this client_session_id names was deleted", "agent_deleted"),
     ("this server no longer accepts agent-", "legacy_session_id"),
-    ("this client_session_id's uuid prefix matches more than one agent", "ambiguous_prefix"),
+    (
+        "this client_session_id's uuid prefix matches more than one agent",
+        "ambiguous_prefix",
+    ),
 )
 
 # Exact sentence from unitares identity_bootstrap.SESSION_ID_NAMES_NO_IDENTITY
@@ -182,7 +201,9 @@ def canonical_inner_tool_name(value: object) -> str:
         name = lower_s
         if lower_s.startswith("mcp_"):
             rest = lower_s[4:]
-            for alias in sorted(governance_server_aliases("agy"), key=len, reverse=True):
+            for alias in sorted(
+                governance_server_aliases("agy"), key=len, reverse=True
+            ):
                 prefix = f"{alias}_"
                 if rest.startswith(prefix) and len(rest) > len(prefix):
                     name = rest[len(prefix) :]
@@ -244,7 +265,8 @@ def flatten_kwargs(
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
-        if wrapped is None or(isinstance(wrapped,str)and(not wrapped.strip())):return flat
+        if wrapped is None or (isinstance(wrapped, str) and (not wrapped.strip())):
+            return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
             if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
@@ -318,11 +340,16 @@ _AGENT_ID_FILTER_OR_TARGET_TOOLS = frozenset(
 _KNOWLEDGE_BROWSE_ACTIONS = frozenset({"search", "list", "stats", "details", "get"})
 
 
-def _target_treats_agent_id_as_filter_or_target(target: str, inner_flat: dict[str, Any]) -> bool:
+def _target_treats_agent_id_as_filter_or_target(
+    target: str, inner_flat: dict[str, Any]
+) -> bool:
     if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
         return True
     if target == "knowledge":
-        return str(inner_flat.get("action") or "").strip().casefold() in _KNOWLEDGE_BROWSE_ACTIONS
+        return (
+            str(inner_flat.get("action") or "").strip().casefold()
+            in _KNOWLEDGE_BROWSE_ACTIONS
+        )
     return False
 
 
@@ -373,7 +400,9 @@ def unwrap_use_tool_arguments(
                 or val_oa.strip() != val_ia.strip()
             )
         ):
-            raise InvalidCallArgumentsError("conflicting agent_id across argument layers")
+            raise InvalidCallArgumentsError(
+                "conflicting agent_id across argument layers"
+            )
 
     merged = dict(inner_flat)
     for fwd_key in _USE_TOOL_FORWARDED_FIELDS:
@@ -431,11 +460,18 @@ def current_host_process_anchor() -> str:
 def _call_generation_digest(slot: str, event_id: str) -> str:
     safe_slot = _slot_suffix(str(slot or "").strip())
     clean_event = str(event_id or "").strip()
-    return hashlib.sha256(f"{safe_slot}\0{clean_event}".encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(f"{safe_slot}\0{clean_event}".encode("utf-8")).hexdigest()[
+        :24
+    ]
 
 
 def _call_generation_path(slot: str, event_id: str) -> Path:
-    return Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{_call_generation_digest(slot, event_id)}.json"
+    return (
+        Path.home()
+        / CACHE_DIR
+        / CALL_GENERATIONS_DIR
+        / f"{_call_generation_digest(slot, event_id)}.json"
+    )
 
 
 def _prune_call_generations(*, now: float | None = None) -> int:
@@ -505,10 +541,13 @@ def record_call_generation(
     if session_record is not None:
         current = session_record
     else:
-        current = load_authoritative_session_for_hook(
-            workspace,
-            json.dumps({"session_id": raw_slot}),
-        ) or {}
+        current = (
+            load_authoritative_session_for_hook(
+                workspace,
+                json.dumps({"session_id": raw_slot}),
+            )
+            or {}
+        )
 
     digest = _call_generation_digest(safe_slot, clean_event)
     if digest[0] == "0":
@@ -524,7 +563,9 @@ def record_call_generation(
         "used_cached_csid": bool(used_cached_csid),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    _write_json(Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{digest}.json", record)
+    _write_json(
+        Path.home() / CACHE_DIR / CALL_GENERATIONS_DIR / f"{digest}.json", record
+    )
     return True
 
 
@@ -671,7 +712,9 @@ def _unwrap_mcp_envelope(tool_response: Any, _depth: int = 0) -> dict[str, Any] 
         structured = tool_response.get("structuredContent")
         if isinstance(structured, dict):
             return _unwrap_mcp_envelope(structured, _depth + 1)
-        if "content" in tool_response and isinstance(tool_response.get("content"), list):
+        if "content" in tool_response and isinstance(
+            tool_response.get("content"), list
+        ):
             parts = tool_response.get("content") or []
             if not parts or not isinstance(parts[0], dict):
                 return None
@@ -681,7 +724,9 @@ def _unwrap_mcp_envelope(tool_response: Any, _depth: int = 0) -> dict[str, Any] 
             parsed, ok = _parse_dict_or_json_object(text)
             return _unwrap_mcp_envelope(parsed, _depth + 1) if ok and parsed else None
         if "result" in tool_response:
-            unwrapped_result = _unwrap_mcp_envelope(tool_response.get("result"), _depth + 1)
+            unwrapped_result = _unwrap_mcp_envelope(
+                tool_response.get("result"), _depth + 1
+            )
             if unwrapped_result is not None:
                 return unwrapped_result
         return tool_response
@@ -710,7 +755,10 @@ def _is_failure_or_unbound_envelope(payload: dict[str, Any]) -> bool:
     if payload.get("success") is not True:
         if payload.get("resume_failed") is True:
             return True
-        if str(payload.get("error_code") or "").strip().upper() in IDENTITY_REFUSAL_ERROR_CODES:
+        if (
+            str(payload.get("error_code") or "").strip().upper()
+            in IDENTITY_REFUSAL_ERROR_CODES
+        ):
             return True
 
     if _is_unbound_status(payload.get("status")) and (
@@ -782,7 +830,9 @@ def _has_transient_or_outage_signal(payload: dict[str, Any]) -> bool:
                 sub_reason = str(sub.get(reason_key) or "").strip().lower()
                 if sub_reason in TRANSIENT_REASONS:
                     return True
-            if sub.get("identity_resolution") == "failed" or sub.get("identity_resolution_failure"):
+            if sub.get("identity_resolution") == "failed" or sub.get(
+                "identity_resolution_failure"
+            ):
                 return True
 
     for raw_text in _collect_envelope_texts(payload):
@@ -808,8 +858,16 @@ def _response_csid_check(
     cached_csid: str,
 ) -> tuple[bool, bool]:
     """Return ``(conflict_with_cached_csid, explicitly_echoed_cached_csid)``."""
-    surface = payload.get("surface_context") if isinstance(payload.get("surface_context"), dict) else {}
-    unbound_reason = payload.get("unbound_reason") if isinstance(payload.get("unbound_reason"), dict) else {}
+    surface = (
+        payload.get("surface_context")
+        if isinstance(payload.get("surface_context"), dict)
+        else {}
+    )
+    unbound_reason = (
+        payload.get("unbound_reason")
+        if isinstance(payload.get("unbound_reason"), dict)
+        else {}
+    )
 
     echoed_match = False
     for candidate in (
@@ -838,8 +896,16 @@ def classify_dead_binding_response(
     if payload is None or not _is_failure_or_unbound_envelope(payload):
         return None
 
-    surface = payload.get("surface_context") if isinstance(payload.get("surface_context"), dict) else {}
-    unbound_reason = payload.get("unbound_reason") if isinstance(payload.get("unbound_reason"), dict) else {}
+    surface = (
+        payload.get("surface_context")
+        if isinstance(payload.get("surface_context"), dict)
+        else {}
+    )
+    unbound_reason = (
+        payload.get("unbound_reason")
+        if isinstance(payload.get("unbound_reason"), dict)
+        else {}
+    )
     if payload.get("handler_invoked") is True or surface.get("handler_invoked") is True:
         return None
 
@@ -860,7 +926,9 @@ def classify_dead_binding_response(
     if any("you sent no client_session_id" in t for t in lowered_texts):
         return None
 
-    recovery = payload.get("recovery") if isinstance(payload.get("recovery"), dict) else {}
+    recovery = (
+        payload.get("recovery") if isinstance(payload.get("recovery"), dict) else {}
+    )
     rec_reason = str(recovery.get("reason") or "").strip().lower()
     err_code = str(payload.get("error_code") or "").strip().upper()
     is_session_error_resume_failed = (
@@ -889,7 +957,9 @@ def classify_dead_binding_response(
     details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
 
     surface_rej = str(surface.get("resume_rejected_reason") or "").strip().lower()
-    unbound_rej = str(unbound_reason.get("resume_rejected_reason") or "").strip().lower()
+    unbound_rej = (
+        str(unbound_reason.get("resume_rejected_reason") or "").strip().lower()
+    )
     detail_reason = str(details.get("reason") or "").strip().lower()
 
     # 1. stable_session_id_rejected — MUST carry an explicit terminal reason
@@ -939,10 +1009,7 @@ def classify_dead_binding_response(
             and payload.get("rollout_flag") == "STRICT_IDENTITY_REQUIRED"
             and payload.get("status") == "identity_required"
         )
-        or (
-            payload.get("resume_failed") is True
-            and err_str == "session_resolve_miss"
-        )
+        or (payload.get("resume_failed") is True and err_str == "session_resolve_miss")
         or (
             _is_unbound_status(payload.get("status"))
             and isinstance(payload.get("next_action"), (dict, str))
@@ -988,8 +1055,10 @@ def classify_dead_binding_response(
         or surface_rej == "session_resolve_miss"
         or unbound_rej == "session_resolve_miss"
         or str(surface.get("reason") or "").strip().lower() == "session_resolve_miss"
-        or str(unbound_reason.get("reason") or "").strip().lower() == "session_resolve_miss"
-        or str(unbound_reason.get("error") or "").strip().lower() == "session_resolve_miss"
+        or str(unbound_reason.get("reason") or "").strip().lower()
+        == "session_resolve_miss"
+        or str(unbound_reason.get("error") or "").strip().lower()
+        == "session_resolve_miss"
     )
     if has_explicit_miss:
         return "session_resolve_miss"
@@ -1110,7 +1179,11 @@ def evict_if_stale(
                     return None
                 if isinstance(val, list):
                     verdicts = [_affirmative_ok(item, depth + 1) for item in val]
-                    return False if False in verdicts else (True if True in verdicts else None)
+                    return (
+                        False
+                        if False in verdicts
+                        else (True if True in verdicts else None)
+                    )
                 if not isinstance(val, dict):
                     return None
                 surf = (
@@ -1119,7 +1192,9 @@ def evict_if_stale(
                     else {}
                 )
                 ubr = (
-                    val.get("unbound_reason") if isinstance(val.get("unbound_reason"), dict) else {}
+                    val.get("unbound_reason")
+                    if isinstance(val.get("unbound_reason"), dict)
+                    else {}
                 )
                 st_low = str(val.get("status") or "").strip().lower()
                 sm_low = (
@@ -1128,7 +1203,9 @@ def evict_if_stale(
                     else ""
                 )
                 bi = (
-                    val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
+                    val.get("bound_identity")
+                    if isinstance(val.get("bound_identity"), dict)
+                    else {}
                 )
                 resp_u = {
                     u.strip()
@@ -1170,7 +1247,8 @@ def evict_if_stale(
                     or bool(str(surf.get("resume_rejected_reason") or "").strip())
                     or val.get("error") not in (None, False, "")
                     or bool(str(val.get("error_code") or "").strip())
-                    or str(val.get("decision") or "").strip().lower() in {"deny", "block", "reject"}
+                    or str(val.get("decision") or "").strip().lower()
+                    in {"deny", "block", "reject"}
                     or str(val.get("identity_status") or "").strip().lower()
                     in {"unbound", "archived"}
                     or st_low
@@ -1193,7 +1271,13 @@ def evict_if_stale(
                     return False
                 nested = [
                     _affirmative_ok(val[k], depth + 1)
-                    for k in ("structuredContent", "result", "content", "raw_governance", "Ok")
+                    for k in (
+                        "structuredContent",
+                        "result",
+                        "content",
+                        "raw_governance",
+                        "Ok",
+                    )
                     if k in val
                 ]
                 txt = val.get("text")
@@ -1205,10 +1289,16 @@ def evict_if_stale(
                 return (
                     False
                     if False in nested
-                    else (True if (val.get("success") is True or True in nested) else None)
+                    else (
+                        True if (val.get("success") is True or True in nested) else None
+                    )
                 )
 
-            inner_s = unwrap_use_tool_arguments(outer_flat)[0] if suffix == "use_tool" else suffix
+            inner_s = (
+                unwrap_use_tool_arguments(outer_flat)[0]
+                if suffix == "use_tool"
+                else suffix
+            )
             is_sub_evt = (
                 bool(str(data.get("agent_id") or "").strip())
                 or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
@@ -1216,7 +1306,8 @@ def evict_if_stale(
             if (
                 used_cached_csid
                 and not is_sub_evt
-                and inner_s not in {"onboard", "start_session", "identity", "bind_session"}
+                and inner_s
+                not in {"onboard", "start_session", "identity", "bind_session"}
                 and _identity_binding_digest(session) == expected_cache_digest
                 and _affirmative_ok(raw_response) is True
             ):
@@ -1224,7 +1315,9 @@ def evict_if_stale(
                     from binding_activity import is_idle, touch
 
                     home_slot_p = _cache_path("session", Path.home(), slot)
-                    was_idle = bool(is_idle(home_slot_p, slot, cached_uuid, cached_csid))
+                    was_idle = bool(
+                        is_idle(home_slot_p, slot, cached_uuid, cached_csid)
+                    )
                     touch(slot, cached_uuid, cached_csid)
                     if was_idle:
                         from _session_lookup import (
@@ -1245,7 +1338,8 @@ def evict_if_stale(
 
         def same_binding(record: dict[str, Any]) -> bool:
             return (
-                record.get("uuid") == cached_uuid and record.get("client_session_id") == cached_csid
+                record.get("uuid") == cached_uuid
+                and record.get("client_session_id") == cached_csid
             )
 
         def mark_stale(current: dict[str, Any]) -> dict[str, Any] | None:

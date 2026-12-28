@@ -970,12 +970,17 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and _spawn_reason in {"", "new_session"}
         and not _host_subagent_event
     )
-    if (
-        _cached_uuid or _spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}
-    ) and not (
+    _empty_slot_child_mint = not _cached_uuid and (
+        _spawn_reason == "subagent"
+        or (_spawn_reason in {"dispatch", "dialectic_reviewer"} and not _parent)
+    )
+    if (_cached_uuid or _empty_slot_child_mint) and not (
         _declared_successor or _evicted_owner_fresh_mint or _idle_unmarked_replacement
     ):
-        _is_child_reason = _spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}
+        _is_child_reason = _spawn_reason == "subagent" or (
+            _spawn_reason in {"dispatch", "dialectic_reviewer"}
+            and (bool(_cached_uuid) or not _parent)
+        )
         _is_live_deliberate = (
             _pre_readonly_subagent
             or (_existing.get("prior_process") is not True and (not _slot_idle_post))

@@ -1397,7 +1397,7 @@ def test_child_mint_on_empty_slot_does_not_claim_driver(
     tmp_path: Path,
     child_reason: str,
 ) -> None:
-    """Child spawn_reason mints on an empty Claude/Codex slot record child proofs without caching as driver."""
+    """Unparented child mints and subagent mints on an empty slot do not claim driver, while parented dispatch does."""
     home = tmp_path / "home"
     workspace = tmp_path / "ws"
     home.mkdir()
@@ -1428,6 +1428,38 @@ def test_child_mint_on_empty_slot_does_not_claim_driver(
     _run_hook("pre-governance-call", ev, home=home, workspace=workspace, host="codex")
     _run_hook("post-identity", ev, home=home, workspace=workspace, host="codex")
     assert not _home_slot_path(home, slot).exists()
+
+    if child_reason == "dispatch":
+        disp_slot = "empty-parented-dispatch-cli"
+        disp_ev = {
+            "session_id": disp_slot,
+            "cwd": str(workspace),
+            "tool_use_id": "call-parented-dispatch",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {
+                "force_new": True,
+                "parent_agent_id": OLD_UUID,
+                "spawn_reason": "dispatch",
+            },
+            "tool_response": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "success": True,
+                                "is_new": True,
+                                "agent_uuid": NEW_UUID,
+                                "client_session_id": NEW_CSID,
+                            }
+                        ),
+                    }
+                ]
+            },
+        }
+        _run_hook("pre-governance-call", disp_ev, home=home, workspace=workspace, host="codex")
+        _run_hook("post-identity", disp_ev, home=home, workspace=workspace, host="codex")
+        assert json.loads(_home_slot_path(home, disp_slot).read_text(encoding="utf-8"))["uuid"] == NEW_UUID
 
 
 def test_agy_mixed_call_ids_do_not_swap_driver_and_child(
@@ -1751,3 +1783,291 @@ def test_codex_idle_non_rewrite_passthrough_and_claude_driver_child_proof_guard(
         host="claude",
     )
     assert "deny" not in res_sub.stdout
+
+
+def test_round6_idle_checkin_mtime_sidecar_503_agy_children_and_digest_onboard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-5 review fixes: .active-less idle post-checkin, sidecar 503/cancelled touch, agy child mints, and digest onboard."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    stale_ts = time.time() - 100000.0
+
+    # 1. Codex P1 #2 & Claude Medium #2: .active-less idle slot stays idle after uuid-only or proofless post-checkin
+    no_act_slot = "slot-no-active-idle-chk"
+    no_act_path = _seed_slot(home, no_act_slot, prior_process=False)
+    os.utime(no_act_path, (stale_ts, stale_ts))
+    assert not binding_activity.activity_path(no_act_slot).exists()
+    assert binding_activity.is_idle(no_act_path, no_act_slot, OLD_UUID, OLD_CSID)
+    uonly_chk = {
+        "session_id": no_act_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-no-act-uonly",
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_input": {"agent_uuid": OLD_UUID, "response_text": "uuid only"},
+        "tool_response": {
+            "content": [{"type": "text", "text": json.dumps({"success": True, "verdict": "proceed"})}]
+        },
+    }
+    _run_hook("pre-governance-call", uonly_chk, home=home, workspace=workspace, host="codex")
+    _run_hook("post-checkin", uonly_chk, home=home, workspace=workspace, host="codex")
+    assert binding_activity.is_idle(no_act_path, no_act_slot, OLD_UUID, OLD_CSID)
+
+    # 2. Codex P1 #3: sidecar MCP HTTP 503 or status='cancelled' does not refresh binding_activity
+    sc_slot = "slot-sidecar-503-cancel"
+    sc_path = _seed_slot(home, sc_slot, prior_process=False)
+    binding_activity.touch(sc_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    sidecar = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=workspace,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=sc_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json_any",
+        lambda *_a, **_k: ({"id": 7, "detail": "Service Unavailable"}, 503, 1, ""),
+    )
+    st_503, _ = sidecar.mcp_proxy(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "store_finding",
+                "arguments": {"client_session_id": OLD_CSID, "summary": "x"},
+            },
+        },
+        {},
+        "/mcp",
+    )
+    assert st_503 == 503
+    assert binding_activity.is_idle(sc_path, sc_slot, OLD_UUID, OLD_CSID)
+
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json_any",
+        lambda *_a, **_k: (
+            {"jsonrpc": "2.0", "id": 8, "result": {"status": "cancelled"}},
+            200,
+            1,
+            "",
+        ),
+    )
+    st_canc, _ = sidecar.mcp_proxy(
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "store_finding",
+                "arguments": {"client_session_id": OLD_CSID, "summary": "x"},
+            },
+        },
+        {},
+        "/mcp",
+    )
+    assert st_canc == 200
+    assert binding_activity.is_idle(sc_path, sc_slot, OLD_UUID, OLD_CSID)
+
+    # 3. Codex P1 #1, P2 #4, & P2 #5: Antigravity unflushed mint after refusal_steps stays inconclusive,
+    # and unparented dispatch child neither blocks first driver mint nor loses its child proof when driver mints later
+    ref_cid = "eeeeeeee-1111-4222-8333-444444444444"
+    ref_slot_path = _seed_slot(home, ref_cid, prior_process=False)
+    binding_activity.touch(ref_cid, OLD_UUID, OLD_CSID)
+    ref_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / ref_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        ref_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "turn"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "c-ref",
+                        "name": "mcp_unitares-governance_sync_state",
+                        "args": {"client_session_id": OLD_CSID, "response_text": "stale"},
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "c-ref",
+                "content": json.dumps(
+                    {
+                        "refused": True,
+                        "reason": "no_such_agent",
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    }
+                ),
+            },
+        ],
+    )
+    ref_marker = stop_hook_event._agy_turn_mint_marker_path(ref_cid)
+    ref_marker.write_text(
+        json.dumps(
+            {
+                "ts": time.time(),
+                "turn_boundary_step": 0,
+                "last_step": 2,
+                "tool_call_id": "c-pending-mint",
+                "baseline_failed_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    ref_marker.chmod(0o600)
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(
+            {"conversationId": ref_cid, "transcriptPath": str(ref_tx), "workspacePaths": [str(workspace)]},
+            workspace=workspace,
+            slot=ref_cid,
+        )
+        == stop_hook_event._RECOVER_INCONCLUSIVE
+    )
+    assert ref_marker.exists()
+    assert ref_slot_path.exists()
+
+    child_first_cid = "ffffffff-1111-4222-8333-444444444444"
+    cf_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / child_first_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(cf_tx, [{"step_index": 0, "type": "USER_INPUT", "user_input": "go"}])
+    pre_child_disp = _run_hook(
+        "pre-governance-call",
+        {
+            "conversationId": child_first_cid,
+            "transcriptPath": str(cf_tx),
+            "workspacePaths": [str(workspace)],
+            "toolCall": {
+                "id": "cf-disp",
+                "name": "mcp_unitares-governance_start_session",
+                "args": {"force_new": True, "spawn_reason": "dispatch"},
+            },
+        },
+        home=home,
+        workspace=workspace,
+        host="agy",
+    )
+    assert json.loads(pre_child_disp.stdout)["decision"] == "allow"
+    assert not stop_hook_event._agy_turn_mint_marker_path(child_first_cid).exists()
+
+    _write_agy_tx(
+        cf_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "go"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "cf-disp",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "spawn_reason": "dispatch"},
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "cf-disp",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": SUB_UUID,
+                        "client_session_id": SUB_CSID,
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "cf-drv",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True},
+                    }
+                ],
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "cf-drv",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    cf_info = stop_hook_event._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": child_first_cid, "transcriptPath": str(cf_tx), "workspacePaths": [str(workspace)]},
+        workspace=workspace,
+        persist_subagent_proofs=False,
+    )
+    assert (SUB_CSID, SUB_UUID) in cf_info.subagent_proofs
+
+    # 4. Codex P2 #6 & Claude Low #4: standalone onboard_helper normalizes sha256:<64 hex> slots, and corrupt subagent JSON self-heals
+    sha_slot = "sha256:" + ("ab" * 32)
+    ob_out = onboard_helper.run_onboard(
+        server_url="http://127.0.0.1:8767",
+        agent_name="ag",
+        model_type="codex",
+        workspace=workspace,
+        slot=sha_slot,
+        post_json=lambda *_a, **_k: {
+            "result": {
+                "success": True,
+                "is_new": True,
+                "agent_uuid": NEW_UUID,
+                "client_session_id": NEW_CSID,
+            }
+        },
+    )
+    assert ob_out["status"] in ("ok", "onboarded", "cached") or ob_out.get("uuid") == NEW_UUID
+    assert session_lookup.load_usable_session_for_hook(
+        workspace, json.dumps({"session_id": sha_slot})
+    )["uuid"] == NEW_UUID
+
+    corrupt_ledger = session_lookup._subagent_proof_ledger_path(sha_slot)
+    assert corrupt_ledger is not None
+    corrupt_ledger.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_ledger.write_text("{corrupt-json", encoding="utf-8")
+    corrupt_ledger.chmod(0o600)
+    assert session_lookup.check_subagent_session_proof_entry(
+        json.dumps({"session_id": sha_slot}), SUB_CSID
+    )[0] == "absent"
+    assert not corrupt_ledger.exists()

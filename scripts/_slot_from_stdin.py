@@ -42,7 +42,11 @@ def _hash_slot(prefix: str, raw: str) -> str:
 def canonical_vendor_owner_id(raw: str) -> str:
     """Return canonical local ``host_session_id`` (hashing valid IDs >256 chars)."""
     clean = (raw or "").strip()
-    if not clean or len(clean) > 16384 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+    if (
+        not clean
+        or len(clean) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+    ):
         return ""
     if len(clean) > 256:
         return f"sha256:{hashlib.sha256(clean.encode('utf-8')).hexdigest()}"
@@ -52,7 +56,11 @@ def canonical_vendor_owner_id(raw: str) -> str:
 def slot_key_for_vendor_id(raw: str, *, sanitize: bool = True) -> str:
     """Derive slot key for ``raw`` vendor ID, hashing IDs >256 chars and rejecting invalid ones."""
     clean = (raw or "").strip()
-    if not clean or len(clean) > 16384 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+    if (
+        not clean
+        or len(clean) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+    ):
         return ""
     if (
         len(clean) == 71
@@ -137,7 +145,11 @@ def host_session_id_from_payload(payload: str) -> str:
         return ""
     value = sid or cid
     if value:
-        if len(value) <= 128 and value[0].isalnum() and set(value) <= _HOST_SESSION_ID_CHARS:
+        if (
+            len(value) <= 128
+            and value[0].isalnum()
+            and set(value) <= _HOST_SESSION_ID_CHARS
+        ):
             return value
         return ""
     return ""
@@ -147,7 +159,8 @@ def main() -> int:
     payload = sys.stdin.read()
     if sys.argv[1:] == ["--host-session-id"]:
         print(host_session_id_from_payload(payload))
-    elif sys.argv[1:]== ["--raw-host-session-id"]:print(raw_vendor_session_id_from_payload(payload))
+    elif sys.argv[1:] == ["--raw-host-session-id"]:
+        print(raw_vendor_session_id_from_payload(payload))
     else:
         print(slot_from_payload(payload))
     return 0
