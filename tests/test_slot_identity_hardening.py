@@ -2881,3 +2881,35 @@ def test_round9_eviction_replacement_cancelled_envelopes_atomic_preserve_and_enc
             )
             == SUB_UUID
         )
+
+    # 6. Round-9 Codex P1: cancelled/failed post-stale-binding responses never reactivate an idle binding or adopt unbound child proofs
+    sb_idle_slot = "slot-sb-cancelled-idle-r10"
+    sb_idle_p = _seed_slot(home, sb_idle_slot, prior_process=False)
+    binding_activity.touch(sb_idle_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    assert session_lookup.record_subagent_session_proof(
+        sb_idle_slot, SUB_CSID, SUB_UUID, kind="child", owner_uuid=""
+    )
+    for idx_sb, bad_sb_resp in enumerate(
+        (
+            {"status": "cancelled", "Ok": {"success": True}},
+            {"cancelled": True, "success": True},
+            {"state_summary": {"status": "timed_out"}, "success": True},
+        )
+    ):
+        sb_ev = {
+            "session_id": sb_idle_slot,
+            "cwd": str(workspace),
+            "tool_use_id": f"call-sb-canc-{idx_sb}",
+            "tool_name": "mcp__unitares-governance__store_finding",
+            "tool_input": {"client_session_id": OLD_CSID, "summary": "x"},
+            "tool_response": bad_sb_resp,
+        }
+        _run_hook("pre-governance-call", sb_ev, home=home, workspace=workspace, host="codex")
+        _run_hook("post-stale-binding", sb_ev, home=home, workspace=workspace, host="codex")
+        assert binding_activity.is_idle(sb_idle_p, sb_idle_slot, OLD_UUID, OLD_CSID)
+        assert (
+            session_lookup.lookup_subagent_session_proof(
+                json.dumps({"session_id": sb_idle_slot}), SUB_CSID
+            )
+            == SUB_UUID
+        )

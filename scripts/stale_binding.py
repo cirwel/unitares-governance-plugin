@@ -1231,6 +1231,20 @@ def evict_if_stale(
                     )
                     if isinstance(c, str) and c.strip()
                 }
+                _fail_st = {
+                    "error",
+                    "failed",
+                    "refused",
+                    "rejected",
+                    "rebind_refused",
+                    "duplicate_mint_refused",
+                    "cancelled",
+                    "canceled",
+                    "timed_out",
+                    "timeout",
+                    "aborted",
+                    "denied",
+                }
                 bad_flags = (
                     val.get("isError") is True
                     or val.get("is_error") is True
@@ -1239,6 +1253,9 @@ def evict_if_stale(
                     or val.get("refused") is True
                     or val.get("archived") is True
                     or val.get("resume_failed") is True
+                    or val.get("cancelled") is True
+                    or val.get("canceled") is True
+                    or val.get("timed_out") is True
                     or val.get("bound") is False
                     or val.get("rebound") is False
                     or bool(val.get("rebind_refused"))
@@ -1250,16 +1267,16 @@ def evict_if_stale(
                     or str(val.get("decision") or "").strip().lower()
                     in {"deny", "block", "reject"}
                     or str(val.get("identity_status") or "").strip().lower()
-                    in {"unbound", "archived"}
-                    or st_low
                     in {
-                        "error",
+                        "unbound",
+                        "archived",
+                        "cancelled",
+                        "canceled",
                         "failed",
-                        "refused",
-                        "rejected",
-                        "rebind_refused",
-                        "duplicate_mint_refused",
+                        "error",
                     }
+                    or st_low in _fail_st
+                    or sm_low in _fail_st
                     or st_low.endswith("unbound")
                     or sm_low.endswith("unbound")
                     or _is_failure_or_unbound_envelope(val)
@@ -1312,21 +1329,40 @@ def evict_if_stale(
                 and _affirmative_ok(raw_response) is True
             ):
                 try:
+                    from _session_cache_io import (
+                        read_json_dict_unlocked,
+                        session_cache_lock,
+                    )
                     from binding_activity import is_idle, touch
 
                     home_slot_p = _cache_path("session", Path.home(), slot)
-                    was_idle = bool(
-                        is_idle(home_slot_p, slot, cached_uuid, cached_csid)
-                    )
-                    touch(slot, cached_uuid, cached_csid)
-                    if was_idle:
+                    was_idle = False
+                    did_touch = False
+                    with session_cache_lock(home_slot_p):
+                        cur_home = read_json_dict_unlocked(home_slot_p)
+                        if (
+                            cur_home.get("prior_process") is not True
+                            and _identity_binding_digest(cur_home)
+                            == expected_cache_digest
+                        ):
+                            was_idle = bool(
+                                is_idle(home_slot_p, slot, cached_uuid, cached_csid)
+                            )
+                            touch(slot, cached_uuid, cached_csid)
+                            did_touch = True
+                    if did_touch and was_idle:
                         from _session_lookup import (
                             _raw_nonconflicting_hook_slot,
                             adopt_unbound_subagent_proofs,
                         )
 
                         raw_s = _raw_nonconflicting_hook_slot(stdin_payload) or slot
-                        adopt_unbound_subagent_proofs(raw_s, cached_uuid)
+                        auth_hsid = str(session.get("host_session_id") or "").strip()
+                        adopt_unbound_subagent_proofs(
+                            raw_s,
+                            cached_uuid,
+                            canonical_owner_id=auth_hsid or None,
+                        )
                 except Exception:
                     pass
             return "none"
