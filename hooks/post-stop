@@ -49,10 +49,10 @@ HOST_MODEL_TYPE="codex"
 [[ "${HOOK_HOST}" == "claude" ]] && HOST_MODEL_TYPE="claude-code"
 [[ "${HOOK_HOST}" == "agy" ]] && HOST_MODEL_TYPE="antigravity"
 
-# Codex and agy Stop have a 30-second outer timeout. Keep network work at or
-# below 20 seconds so payload normalization, cache I/O, and process startup
-# retain a meaningful margin. A pending continuity answer (only after an
-# opted-in compaction) adds at most 3 seconds, capped by its own wall clock.
+# Codex and agy Stop have a 30-second outer timeout. Keep total synchronous
+# Stop work within 25.5 seconds (5s onboard + 13s check-in + 3s continuity +
+# 2.5s Codex tool-outcomes + 2.0s test-outcomes) so payload normalization,
+# cache I/O, and process startup retain >=4.5 seconds of shell headroom.
 # Operator overrides may lower these caps, never raise them for Codex/agy.
 # Claude's hook is asynchronous and keeps the configured defaults. Its onboard
 # wait outlasts the server's own 15-second onboard limit: giving up first leaves

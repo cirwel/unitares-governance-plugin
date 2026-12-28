@@ -797,9 +797,9 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 return
         else:
             raw_outcomes = home_dir / CACHE_DIR / "test-outcomes"
-            if not os.path.lexists(raw_outcomes):
+            if not os.path.lexists(raw_outcomes) or os.path.islink(raw_outcomes):
                 return
-            if os.path.islink(raw_outcomes) or not os.path.isdir(raw_outcomes):
+            if not os.path.isdir(raw_outcomes):
                 outcomes_cleared = False
                 return
             outcomes_root = raw_outcomes

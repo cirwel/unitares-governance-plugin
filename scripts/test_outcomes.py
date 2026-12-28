@@ -180,8 +180,25 @@ def _write_priv_b(path, data):
         raise
 
 
+def _ensure_private_dir(dir_p: Path, *, reject_symlink: bool = False) -> None:
+    if reject_symlink and os.path.islink(dir_p):
+        raise OSError(f"refusing symlinked private directory: {dir_p}")
+    dir_p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (reject_symlink and os.path.islink(dir_p)) or not dir_p.is_dir():
+        raise OSError(f"invalid private directory: {dir_p}")
+    if os.name != "nt" and not os.path.islink(dir_p):
+        st_d = os.lstat(dir_p)
+        getuid_fn = getattr(os, "getuid", None)
+        if callable(getuid_fn) and st_d.st_uid != getuid_fn():
+            raise OSError(f"private directory not owned by current uid: {dir_p}")
+        if (st_d.st_mode & 0o777) != 0o700:
+            os.chmod(dir_p, 0o700)
+
+
 def _write_state(path, state):
-    path.parent.mkdir(mode=448, parents=True, exist_ok=True)
+    _ensure_private_dir(
+        path.parent, reject_symlink=not bool(os.environ.get("UNITARES_TEST_OUTCOMES_DIR"))
+    )
     _write_priv_b(path, (json.dumps(dict(state), indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
@@ -4340,7 +4357,9 @@ def _append_withheld_ledger(*, home, agent_uuid, host, verdict, now=None):
     if verdict.get("dropped_commands") is not None:
         record["dropped_commands"] = int(verdict["dropped_commands"])
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(
+            path.parent, reject_symlink=not bool(os.environ.get("UNITARES_ANALYSIS_DIR"))
+        )
         try:
             st_cur = os.lstat(path)
             if not stat.S_ISREG(st_cur.st_mode):
@@ -7966,6 +7985,11 @@ def collect_codex_commands(
                 if ap_active and _patch_out_ok(p.get("output")) and prev_ap_toks:
                     for t_ap in prev_ap_toks:
                         _add_dirty_ed(dirty_t_shas, dirty_edit_ts, t_ap, ap_ts)
+        # Per scripts/codex_tool_outcomes.py:1-7, native event_msg/item_completed/CommandExecution
+        # records include nested commands in code mode and carry authoritative thread_id + integer
+        # exit_code; response_item wrappers only carry unstructured text without thread_id or
+        # exit_code and are deliberately excluded from test collection so tool stdout text can
+        # never forge exit codes and code-mode executions are never double-counted.
         if (
             not (is_cold_hist and ignore_pre_turn_binds)
             and _proc_cdx_bind(
@@ -11836,7 +11860,10 @@ def _flock_exclusive_file(lock_file, *, timeout_s, err_msg):
     if fcntl is None and msvcrt is None:
         yield
         return
-    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_private_dir(
+        lock_file.parent,
+        reject_symlink=not bool(os.environ.get("UNITARES_TEST_OUTCOMES_DIR")),
+    )
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     end_t = time.monotonic() + (0.0 if timeout_s <= 0 else max(0.02, timeout_s))
     fd = os.open(str(lock_file), flags, 384)
@@ -12014,7 +12041,10 @@ def _fold_dis_sc(c_path, state, *, slot_hash=""):
                 st_m = os.lstat(str(m_path))
             except (FileNotFoundError, NotADirectoryError):
                 return (merged, "", False)
-            if not stat.S_ISREG(st_m.st_mode):
+            getuid_m = getattr(os, "getuid", None)
+            if not stat.S_ISREG(st_m.st_mode) or (
+                callable(getuid_m) and st_m.st_uid != getuid_m()
+            ):
                 return (merged, "", True)
             raw_m = _read_dis_sc(m_path)
     except (OSError, ValueError, TimeoutError):

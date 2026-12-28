@@ -551,6 +551,104 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         finally:
             stop_hook_event._close_agy_pretool_lock_fd(held_fd)
 
+        # Check private 0700 mode on test-outcomes directory, symlinked default test-outcomes skip,
+        # and outcome-cursor lock contention diagnostic ("failed to clear outcome cursor state").
+        out_dir = hcache / "test-outcomes"
+        if os.name != "nt":
+            assert (os.lstat(out_dir).st_mode & 0o777) == 0o700
+        (hcache / f"session-{slot_id}.json").write_text(
+            json.dumps(
+                {
+                    "uuid": agent_u,
+                    "client_session_id": agent_c,
+                    "slot": slot_id,
+                    "host_session_id": slot_id,
+                    "schema_version": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cur_p = test_outcomes.cursor_path(thome, slot_id, "codex")
+        cur_p.write_text("{}", encoding="utf-8")
+        cur_lck = test_outcomes._cursor_state_lock_path(cur_p)
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl, os, sys, time; "
+                "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
+                "fcntl.flock(fd, fcntl.LOCK_EX); "
+                "sys.stdout.write('locked\\n'); sys.stdout.flush(); "
+                "time.sleep(10)",
+                str(cur_lck),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
+            res_cur = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "scripts" / "session_cache.py"),
+                    "clear",
+                    "session",
+                    "--workspace",
+                    str(ROOT),
+                    f"--slot={slot_id}",
+                ],
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(thome)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert res_cur.returncode == 1
+            assert "failed to clear outcome cursor state" in res_cur.stderr
+            assert "Antigravity pretool" not in res_cur.stderr
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
+        # If ~/.unitares/test-outcomes is replaced by a symlink, neither test_outcomes nor clear traverses it,
+        # and clearing a slot does not fail with a spurious cursor error.
+        import shutil as _shutil
+
+        _shutil.rmtree(out_dir)
+        sym_target = Path(td) / "outside-outcomes"
+        sym_target.mkdir(mode=0o700)
+        os.symlink(sym_target, out_dir)
+        (hcache / f"session-{slot_id}.json").write_text(
+            json.dumps(
+                {
+                    "uuid": agent_u,
+                    "client_session_id": agent_c,
+                    "slot": slot_id,
+                    "host_session_id": slot_id,
+                    "schema_version": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_sym_clear = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(ROOT / "scripts" / "session_cache.py"),
+                "clear",
+                "session",
+                "--workspace",
+                str(ROOT),
+                f"--slot={slot_id}",
+            ],
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(thome)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert res_sym_clear.returncode == 0
+        assert not (hcache / f"session-{slot_id}.json").exists()
+
 
 def test_windows_hook_wrapper_propagates_exit_codes_and_fails_required_edits_closed():
     wrapper = (ROOT / "hooks" / "run-hook.cmd").read_text(encoding="utf-8")

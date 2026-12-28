@@ -7593,7 +7593,7 @@ def test_agy_transcript():
         SW(g) == 1
         and "review+demo" in g.stderr
         and Nb(f)
-        and Sl(e)
+        and Nb(e)
         and w(
             G4(
                 "start_session",
