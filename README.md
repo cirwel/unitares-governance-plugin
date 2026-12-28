@@ -86,11 +86,13 @@ put the rule in one project's `.claude/settings.json`.
 
 Version 0.4.96 and earlier named this server `unitares-governance`, so their
 tools began with `mcp__plugin_unitares-governance_unitares-governance__`.
-Permission rules written for that prefix no longer match, including `deny` and
-`ask` rules. In each one, in user and project settings, change only the prefix
-to `mcp__plugin_unitares-governance_unitares__` and keep the rest, so its scope
-stays the same. If you had turned the plugin's server off in `/mcp`, turn it off
-again under its new name.
+Permission rules written for that name no longer match, including `deny` and
+`ask` rules and whole-server rules with no tool part. In every settings file
+that has one (user, project, `.claude/settings.local.json`, managed), change
+`mcp__plugin_unitares-governance_unitares-governance` to
+`mcp__plugin_unitares-governance_unitares` and keep the rest, so its scope stays
+the same. If you had turned the plugin's server off in `/mcp`, turn off
+`plugin:unitares-governance:unitares` in each of those projects.
 The hooks accept both names.
 
 A rule written for a server you added yourself (for example
