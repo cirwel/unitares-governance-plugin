@@ -32,7 +32,7 @@ def _expand(value: str, env: dict[str, str]) -> str:
 
 def test_mcp_json_is_valid_and_declares_governance_http_server():
     cfg = _load_mcp()
-    server = cfg["mcpServers"]["unitares-governance"]
+    server = cfg["mcpServers"]["unitares"]
     # Claude Code's `.mcp.json` schema uses "http" (not "url"/"sse") for a
     # remote streamable-HTTP server.
     assert server["type"] == "http"
@@ -40,7 +40,7 @@ def test_mcp_json_is_valid_and_declares_governance_http_server():
 
 
 def test_default_url_targets_local_governance_mcp_endpoint():
-    url = _load_mcp()["mcpServers"]["unitares-governance"]["url"]
+    url = _load_mcp()["mcpServers"]["unitares"]["url"]
     expanded = _expand(url, env={})  # UNITARES_SERVER_URL unset -> default
     assert expanded == "http://localhost:8767/mcp/"
 
@@ -49,7 +49,7 @@ def test_override_base_url_still_gets_mcp_suffix():
     # The whole point of putting `/mcp/` outside the interpolation: an operator
     # who sets the *base* URL (the documented UNITARES_SERVER_URL convention)
     # must still end up with a `/mcp/` endpoint.
-    url = _load_mcp()["mcpServers"]["unitares-governance"]["url"]
+    url = _load_mcp()["mcpServers"]["unitares"]["url"]
     expanded = _expand(url, env={"UNITARES_SERVER_URL": "https://gov.example.org"})
     assert expanded == "https://gov.example.org/mcp/"
 
@@ -62,14 +62,14 @@ def test_claude_mcp_timeout_outlasts_the_slowest_governance_tool():
     # 480 s, so an Antigravity consult that took 5.5 min was abandoned 30 s
     # before its answer. An operator who raises a server budget past ten
     # minutes must raise this too (docs/configuration.md).
-    timeout_ms = _load_mcp()["mcpServers"]["unitares-governance"]["timeout"]
+    timeout_ms = _load_mcp()["mcpServers"]["unitares"]["timeout"]
     assert isinstance(timeout_ms, int)
     assert timeout_ms > 480 * 1000
     assert timeout_ms == 600_000
 
 
 def test_claude_mcp_bundled_transport_never_sends_a_bearer():
-    server = _load_mcp()["mcpServers"]["unitares-governance"]
+    server = _load_mcp()["mcpServers"]["unitares"]
     assert "headers" not in server
 
 
