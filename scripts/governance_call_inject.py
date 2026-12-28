@@ -1991,7 +1991,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
           if _carries_proof(tool_input):return _deny_output('Refusing use_tool call with unparseable or conflicting identity arguments.')
         elif gw_target_c in PROOF_GUARD_SUFFIXES:return None
         else:
-         gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex'or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get(K_PAID)or'').strip());gw_mismatch=None if is_sub_evt else _foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj,allow_subagent_proof=gw_allow_sub)
+         gw_can_inj=_gateway_target_injectable(tool_input)and(host!='codex'or suffix in CODEX_REWRITE_SUFFIXES);gw_allow_sub=is_sub_evt or gw_target_c not in ANCHORED_MINT_SUFFIXES or str(gw_merged_c.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(gw_merged_c.get(K_PAID)or'').strip());gw_mismatch=_foreign_slot_proof_reason(gw_merged_c,raw,auto_inject=gw_can_inj and not is_sub_evt,allow_subagent_proof=gw_allow_sub)
          if gw_mismatch:return _deny_output(gw_mismatch)
          if not is_sub_evt and gw_target_c in IDENTITY_ASSERT_SUFFIXES and isinstance(gw_fwd_c,dict)and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and(_gw_rej_id:=_agy_rejected_slot_identity_mint_reason(gw_fwd_c,raw)):return _deny_output(_gw_rej_id)
         if not is_sub_evt and(host!='claude'or not _is_bundled_claude_tool(data.get(K_TNAM))or _bundled_transport_is_secure())and gw_target_c in(INJECT_SUFFIXES-GATEWAY_SUFFIXES)and(not _is_unbound_safe_read(gw_target_c,gw_fwd_c))and(not _has_caller_identity_proof(gw_target_c,gw_fwd_c)):
@@ -2015,16 +2015,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     can_auto_inject = suffix in INJECT_SUFFIXES and (
         host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
     )
-    direct_flat_pre=_flatten_proof_input(tool_input)if suffix in ANCHORED_MINT_SUFFIXES else None;direct_allow_sub=suffix not in ANCHORED_MINT_SUFFIXES or(isinstance(direct_flat_pre,dict)and(str(direct_flat_pre.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(direct_flat_pre.get(K_PAID)or'').strip())))
-    mismatch=(
-        None
-        if is_sub_evt
-        else _foreign_slot_proof_reason(
-            tool_input,
-            raw,
-            auto_inject=can_auto_inject,
-            allow_subagent_proof=direct_allow_sub,
-        )
+    direct_flat_pre=_flatten_proof_input(tool_input)if suffix in ANCHORED_MINT_SUFFIXES else None;direct_allow_sub=is_sub_evt or suffix not in ANCHORED_MINT_SUFFIXES or(isinstance(direct_flat_pre,dict)and(str(direct_flat_pre.get(K_SPWNR)or'').strip().lower()in DELIBERATE_SPAWN_REASONS or bool(str(direct_flat_pre.get(K_PAID)or'').strip())))
+    mismatch = _foreign_slot_proof_reason(
+        tool_input,
+        raw,
+        auto_inject=can_auto_inject and not is_sub_evt,
+        allow_subagent_proof=direct_allow_sub,
     )
     if mismatch:
         return _deny_output(mismatch)
@@ -2039,7 +2035,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # should resume through that anchor just like the Stop hook's lazy
         # onboarding path. The exception is intentionally narrow: if the agent
         # explicitly names force_new or any proof field, pass the call through.
-        anchor = _env_anchor()
+        anchor = "" if is_sub_evt else _env_anchor()
         if not anchor and not _has_flattened_proof_field(tool_input):
             duplicate=_duplicate_mint_reason(eff_c_mint,raw,host=host)
             if duplicate:

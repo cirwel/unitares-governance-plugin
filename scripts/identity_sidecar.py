@@ -808,6 +808,18 @@ class IdentitySidecar:
         safe_slot = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in cache_slot)[:64]
         return bool((ex_hsid and host_sid and ex_hsid != host_sid) or (ex_slot and ex_slot not in {raw_slot, cache_slot, safe_slot}))
 
+    def _session_is_inherited_or_idle(self, cache_slot: str, session: dict[str, Any]) -> bool:
+        if session.get("prior_process") is True:
+            return True
+        u, c = str(session.get("uuid") or "").strip(), str(session.get(K_CSID) or "").strip()
+        if not (cache_slot and u and c):
+            return False
+        try:
+            from binding_activity import is_idle
+            return bool(is_idle(_cache_path(Path.home(), cache_slot), cache_slot, u, c))
+        except Exception:
+            return False
+
     @staticmethod
     def _response_conflicts_binding(val: Any, exp_uuid: str, exp_csid: str, depth: int = 0) -> bool:
         if depth > 12:
@@ -839,7 +851,7 @@ class IdentitySidecar:
         snap, gen = _peek_cache_snapshot(self.workspace, cache_slot)
         auth = self.read_session(slot)
         ac, au = str(auth.get(K_CSID) or "").strip(), str(auth.get("uuid") or "").strip()
-        if not auth or self._slot_record_collides(slot, cache_slot, host_sid, snap) or snap.get("prior_process") is True or not ac or not au or str(snap.get(K_CSID) or "").strip() != ac or str(snap.get("uuid") or "").strip() != au or (sent_csid and sent_csid != ac) or (exp_uuid and exp_uuid != au):
+        if not auth or self._slot_record_collides(slot, cache_slot, host_sid, snap) or self._session_is_inherited_or_idle(cache_slot, snap) or not ac or not au or str(snap.get(K_CSID) or "").strip() != ac or str(snap.get("uuid") or "").strip() != au or (sent_csid and sent_csid != ac) or (exp_uuid and exp_uuid != au):
             raise ForeignSlotProofError("sidecar session binding invalidated before forwarding")
         return ac, au, gen
 
@@ -850,7 +862,7 @@ class IdentitySidecar:
             snap_id, gen_id = _read_cache_snapshot(self.workspace, cache_slot)
             auth_id = self.read_session(slot)
             if prep_u:
-                if not snap_id or not auth_id or self._slot_record_collides(slot, cache_slot, host_sid, snap_id) or snap_id.get("prior_process") is True or str(snap_id.get("uuid") or "").strip() != prep_u or str(auth_id.get("uuid") or "").strip() != prep_u or (prep_c and (str(snap_id.get(K_CSID) or "").strip() != prep_c or str(auth_id.get(K_CSID) or "").strip() != prep_c)):
+                if not snap_id or not auth_id or self._slot_record_collides(slot, cache_slot, host_sid, snap_id) or self._session_is_inherited_or_idle(cache_slot, snap_id) or str(snap_id.get("uuid") or "").strip() != prep_u or str(auth_id.get("uuid") or "").strip() != prep_u or (prep_c and (str(snap_id.get(K_CSID) or "").strip() != prep_c or str(auth_id.get(K_CSID) or "").strip() != prep_c)):
                     raise ForeignSlotProofError("sidecar slot binding changed after preparation")
             elif snap_id or auth_id or _cache_path(Path.home(), cache_slot).exists() or _cache_path(Path.home(), cache_slot).is_symlink():
                 raise ForeignSlotProofError("sidecar slot became bound or invalid after preparation")
@@ -878,7 +890,7 @@ class IdentitySidecar:
         raw_slot=slot;slot,hsid=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(arg_d.get(K_AUUID)or arg_d.get('uuid')or rsp_d.get('uuid')or rsp_d.get(K_AUUID)or'').strip();exp_c=str(arg_d.get(K_CSID)or rsp_d.get(K_CSID)or'').strip();stamped_rep:dict[str,Any]|None=None;did_commit=False
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
             nonlocal stamped_rep
-            if not session or session.get('prior_process')is True or self._slot_record_collides(raw_slot,slot,hsid,session):return None
+            if not session or self._session_is_inherited_or_idle(slot,session) or self._slot_record_collides(raw_slot,slot,hsid,session):return None
             cur_u=str(session.get('uuid')or'').strip();cur_c=str(session.get(K_CSID)or'').strip()
             if not(cur_u or cur_c)or(exp_u and cur_u and exp_u!=cur_u)or(exp_c and cur_c and exp_c!=cur_c):return None
             if response is not None and self._response_conflicts_binding(response,cur_u,cur_c):return None
@@ -926,7 +938,7 @@ class IdentitySidecar:
                     "error": "another sidecar request is onboarding this slot",
                 }
             session=self.read_session(raw_slot)
-            if session.get("prior_process") is True:
+            if self._session_is_inherited_or_idle(slot, session):
                 # The binding belongs to an earlier process (a resume marked
                 # it inherited). It is no proof for this process's calls.
                 return {
@@ -1066,29 +1078,29 @@ class IdentitySidecar:
           if has_direct:cands=[{k:v for k,v in res_d.items()if k not in('content',K_SCT)}]
           else:return'no_identity'
         else:cands=[res_d]
-        flat_c=[];top_c=[];layers_c=[];cand_full_c=[];cand_groups=[];env_top_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
+        flat_c=[];top_c=[];layers_c=[];chk_layers_c=[];cand_full_c=[];cand_groups=[];env_top_c=[];env_c=[parsed]if res_d is parsed else[parsed,res_d]
         for ed in env_c:
          if ed not in cands:
           erg=ed.get(K_RGOV)
           if erg is not None and(not isinstance(erg,dict)):return K_RMALF
-          ecn=erg if isinstance(erg,dict)else{};eb1,eb2=(ed.get(K_BID),ecn.get(K_BID))
-          if(eb1 is not None and(not isinstance(eb1,dict)))or(eb2 is not None and(not isinstance(eb2,dict))):return K_RMALF
-          flat_c.extend((ed,ecn));env_top_c.extend((ed,ecn));layers_c.extend((ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{}))
+          ecn=erg if isinstance(erg,dict)else{};eb1,eb2,es1,es2=(ed.get(K_BID),ecn.get(K_BID),ed.get('surface_context'),ecn.get('surface_context'))
+          if any(x is not None and not isinstance(x,dict)for x in(eb1,eb2,es1,es2)):return K_RMALF
+          flat_c.extend((ed,ecn));env_top_c.extend((ed,ecn));elr=(ed,ecn,eb1 if isinstance(eb1,dict)else{},eb2 if isinstance(eb2,dict)else{});layers_c.extend(elr);chk_layers_c.extend((*elr,es1 if isinstance(es1,dict)else{},es2 if isinstance(es2,dict)else{}))
         for cd in cands:
          rg_c=cd.get(K_RGOV)
          if rg_c is not None and(not isinstance(rg_c,dict)):return K_RMALF
-         cn_c=rg_c if isinstance(rg_c,dict)else{};b1,b2=(cd.get(K_BID),cn_c.get(K_BID))
-         if(b1 is not None and(not isinstance(b1,dict)))or(b2 is not None and(not isinstance(b2,dict))):return K_RMALF
-         b1d,b2d=(b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{});flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));cand_full_c.extend((cd,cn_c,b1d,b2d));layers_c.extend((cd,cn_c,b1d,b2d));cand_groups.append(((cd,cn_c),(cd,cn_c,b1d,b2d)))
+         cn_c=rg_c if isinstance(rg_c,dict)else{};b1,b2,s1,s2=(cd.get(K_BID),cn_c.get(K_BID),cd.get('surface_context'),cn_c.get('surface_context'))
+         if any(x is not None and not isinstance(x,dict)for x in(b1,b2,s1,s2)):return K_RMALF
+         b1d,b2d=(b1 if isinstance(b1,dict)else{},b2 if isinstance(b2,dict)else{});flat_c.extend((cd,cn_c));top_c.extend((cd,cn_c));cand_full_c.extend((cd,cn_c,b1d,b2d));layers_c.extend((cd,cn_c,b1d,b2d));chk_layers_c.extend((cd,cn_c,b1d,b2d,s1 if isinstance(s1,dict)else{},s2 if isinstance(s2,dict)else{}));cand_groups.append(((cd,cn_c),(cd,cn_c,b1d,b2d)))
         for resp_d in flat_c:
          surf_d=resp_d.get('surface_context')if isinstance(resp_d.get('surface_context'),dict)else{}
          if'Err'in resp_d or resp_d.get('success')is False or resp_d.get('bound')is False or resp_d.get('isError')is True or resp_d.get('is_error')is True or resp_d.get('refused')is True or resp_d.get('resume_failed')is True or resp_d.get('rebound')is False or bool(resp_d.get('rebind_refused'))or bool(resp_d.get('credentials_withheld'))or bool(resp_d.get('archived'))or bool(resp_d.get('unbound_reason'))or bool(str(surf_d.get('resume_rejected_reason')or'').strip())or(resp_d.get('error')not in(None,False,''))or bool(str(resp_d.get('error_code')or'').strip())or(str(resp_d.get(K_IDSTAT)or'').strip().lower()in{'unbound','archived'})or(str(resp_d.get('status')or'').strip().lower()in{'error','failed','refused','rebind_refused','duplicate_mint_refused','rejected'})or str(resp_d.get('status')or'').strip().lower().endswith('unbound')or(isinstance(resp_d.get('state_summary'),dict)and str(resp_d['state_summary'].get('status')or'').strip().lower().endswith('unbound')):return K_RFAIL
-        for src_d in layers_c:
-         for id_k in('uuid',K_AUUID,K_CSID):
+        for src_d in chk_layers_c:
+         for id_k in('uuid',K_AUUID,K_CSID,'session_key'):
           if id_k in src_d and src_d[id_k]is not None and(not isinstance(src_d[id_k],str)):return K_RMALF
-        all_u=[v.strip()for d_l in layers_c for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()]
+        all_u=[v.strip()for d_l in chk_layers_c for v in(d_l.get('uuid'),d_l.get(K_AUUID))if isinstance(v,str)and v.strip()]
         if len(set(all_u))>1:return K_RMALF
-        all_c=[v.strip()for d_l in layers_c for v in(d_l.get(K_CSID),)if isinstance(v,str)and v.strip()]
+        all_c=[v.strip()for d_l in chk_layers_c for v in(d_l.get(K_CSID),d_l.get('session_key'))if isinstance(v,str)and v.strip()]
         if len(set(all_c))>1:return K_RMALF
         assur_list=[d_a for rd_a in flat_c for d_a in(rd_a.get('identity_assurance'),(rd_a.get('identity_context')if isinstance(rd_a.get('identity_context'),dict)else{}).get('identity_assurance'))if isinstance(d_a,dict)];weak_assur=any((d_a.get(K_CPRV)is False or str(d_a.get('proof_origin')or'').strip().lower()=='server_inferred'or str(d_a.get('tier')or'').strip().lower()=='weak'for d_a in assur_list));any_new=any((d.get('is_new')is True or str(d.get(K_IDSTAT)or'').strip().lower()=='created'for d in flat_c));any_res=any((d.get('is_new')is False or d.get('resumed')is True or str(d.get(K_IDSTAT)or'').strip().lower()=='resumed'for d in flat_c));explicit_res=any((d.get('resumed')is True or str(d.get(K_IDSTAT)or'').strip().lower()=='resumed'for d in flat_c));resumed_false=any((d.get('resumed')is False for d in flat_c))
         if(any_new and any_res)or(explicit_res and resumed_false):return K_RMALF
@@ -1271,7 +1283,7 @@ class IdentitySidecar:
             "To switch identity, clear the slot (session_cache.py clear) or "
             "run a separate sidecar on another slot."
         )
-        if binding.get("prior_process") is True:
+        if self._session_is_inherited_or_idle(c_slot, binding):
             raise ForeignSlotProofError(
                 f"sidecar slot binding {bound_uuid} belongs to a prior process "
                 "and is no proof for this one. " + switch_hint
@@ -1470,13 +1482,16 @@ class IdentitySidecar:
             return None
         decision = None
         if name in IDENTITY_TOOL_NAMES:
-            decision=self.update_cache_from_identity_response(
-                slot,
-                raw,
-                expected_generation=eg,
-                arguments=arguments,
-                tool_name=name,
-            )
+            try:
+                decision=self.update_cache_from_identity_response(
+                    slot,
+                    raw,
+                    expected_generation=eg,
+                    arguments=arguments,
+                    tool_name=name,
+                )
+            except TimeoutError:
+                decision="cache_lock_timeout"
         if name in CHECKIN_TOOL_NAMES and identity_generation is not None:
             unwrapped=unwrap_tool_response(raw)
             if unwrapped and unwrapped.get("success")is not False and(
@@ -1484,7 +1499,8 @@ class IdentitySidecar:
                 or any(k in unwrapped for k in("verdict","metrics","coherence","guidance"))
                 or str(unwrapped.get("status")or"").strip().lower()in{"ok","proceed","guide","pause","recorded"}
             ):
-             self.stamp_session(slot,expected_generation=eg,arguments=arguments,response=raw)
+             try:self.stamp_session(slot,expected_generation=eg,arguments=arguments,response=raw)
+             except TimeoutError:decision=decision or"cache_lock_timeout"
         return decision
 
     def tool_call(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
@@ -1505,6 +1521,8 @@ class IdentitySidecar:
             )
         except ForeignSlotProofError as exc:
             return 409, {"success": False, "error": str(exc)}
+        except TimeoutError:
+            return 503, {"success": False, "error": "cache_lock_timeout"}
         try:
             identity_generation = self._verify_post_prepare_binding(slot, name, arguments, lifecycle)
         except ForeignSlotProofError as exc:
@@ -1607,6 +1625,8 @@ class IdentitySidecar:
                         "id": item.get("id"),
                         "error": {"code": -32001, "message": str(exc)},
                     }
+                except TimeoutError:
+                    return 503, {"jsonrpc": "2.0", "id": item.get("id"), "error": {"code": -32000, "message": "cache_lock_timeout"}}
                 if not onboard:
                     p1_keys.append((item.get("id"), name))
                     continue
@@ -1614,8 +1634,12 @@ class IdentitySidecar:
             if not onboard:
                 id_cnt = sum(1 for _, k in p1_keys if k in IDENTITY_TOOL_NAMES)
                 if id_cnt and (id_cnt > 1 or any(k in INJECT_SUFFIXES for _, k in p1_keys)):
-                    if not self.read_session(slot):
-                        bad_id = [cid for cid, k in p1_keys if k in IDENTITY_TOOL_NAMES or k in INJECT_SUFFIXES][1]
+                    bad_id = [cid for cid, k in p1_keys if k in IDENTITY_TOOL_NAMES or k in INJECT_SUFFIXES][1]
+                    try:
+                        has_sess = bool(self.read_session(slot))
+                    except TimeoutError:
+                        return 503, {"jsonrpc": "2.0", "id": bad_id, "error": {"code": -32000, "message": "cache_lock_timeout"}}
+                    if not has_sess:
                         return 409, {"jsonrpc": "2.0", "id": bad_id, "error": {"code": -32001, "message": "sidecar refuses mixing identity and session-requiring calls on an unbound slot"}}
         for want_id in (True, False):
             for item in calls:
@@ -1682,7 +1706,10 @@ class IdentitySidecar:
 
     def turn_checkin(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
         slot = self.slot_from(body, headers)
-        ensured = self.ensure_session(slot)
+        try:
+            ensured = self.ensure_session(slot)
+        except TimeoutError:
+            return 503, sanitize_model_visible_payload({"success": False, "error": "cache_lock_timeout", "slot": slot})
         sid = ensured.get("client_session_id")
         if not isinstance(sid, str) or not sid.strip():
             return 502, sanitize_model_visible_payload({
@@ -1728,7 +1755,10 @@ class IdentitySidecar:
             epistemic_class=body.get("epistemic_class") or "agent_report",
         )
         if status == "sent" and tc_gen is not None:
-            self.stamp_session(slot, expected_generation=tc_gen, arguments={K_CSID: sid.strip(), "uuid": uuid_s})
+            try:
+                self.stamp_session(slot, expected_generation=tc_gen, arguments={K_CSID: sid.strip(), "uuid": uuid_s})
+            except TimeoutError:
+                pass
         return 200 if status in {"sent", "skip_kill_switch"} else 502, sanitize_model_visible_payload({
             "success": status in {"sent", "skip_kill_switch"},
             "status": status,
@@ -1983,7 +2013,8 @@ def make_handler(sidecar: IdentitySidecar) -> type[BaseHTTPRequestHandler]:
             try:
                 self._do_post()
             except TimeoutError:
-                _json_response(self, 503, {"success": False, "error": "cache_lock_timeout"})
+                err_b = {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "cache_lock_timeout"}} if urllib.parse.urlparse(self.path).path.rstrip("/") == "/mcp" else {"success": False, "error": "cache_lock_timeout"}
+                _json_response(self, 503, err_b)
 
         def _do_post(self) -> None:
             if not self._disarm_read_deadline():

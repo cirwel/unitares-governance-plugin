@@ -363,23 +363,25 @@ def unwrap_tool_response(raw: dict) -> dict:
           cands.append(dec)
          elif("{"in s or not cands)and not has_direct:return{}
      if not cands and not has_direct:return{}
-    base_d=cands[0]if cands else result;env_d=[raw]if result is raw else[raw,result];all_d:list[dict[str,Any]]=[];id_layers:list[dict[str,Any]]=[];cand_groups:list[list[dict[str,Any]]]=[];env_id_layers:list[dict[str,Any]]=[]
+    base_d=cands[0]if cands else result;env_d=[raw]if result is raw else[raw,result];all_d:list[dict[str,Any]]=[];id_layers:list[dict[str,Any]]=[];chk_layers:list[dict[str,Any]]=[];cand_groups:list[list[dict[str,Any]]]=[];env_id_layers:list[dict[str,Any]]=[]
     for idx_l,layer in enumerate((*env_d,*cands)):
      is_cand_l=idx_l>=len(env_d);rg=layer.get(K_RGOV)
      if rg is not None and not isinstance(rg,dict):return{}
-     bi=layer.get(K_BID);rbi=rg.get(K_BID)if isinstance(rg,dict)else None
-     if(bi is not None and not isinstance(bi,dict))or(rbi is not None and not isinstance(rbi,dict)):return{}
-     grp=[layer];all_d.append(layer);id_layers.append(layer)
-     if isinstance(bi,dict):id_layers.append(bi);grp.append(bi)
+     bi=layer.get(K_BID);rbi=rg.get(K_BID)if isinstance(rg,dict)else None;sf=layer.get("surface_context");rsf=rg.get("surface_context")if isinstance(rg,dict)else None
+     if any(x is not None and not isinstance(x,dict)for x in(bi,rbi,sf,rsf)):return{}
+     grp=[layer];all_d.append(layer);id_layers.append(layer);chk_layers.append(layer)
+     if isinstance(bi,dict):id_layers.append(bi);chk_layers.append(bi);grp.append(bi)
+     if isinstance(sf,dict):chk_layers.append(sf)
      if isinstance(rg,dict):
-      all_d.append(rg);id_layers.append(rg);grp.append(rg)
-      if isinstance(rbi,dict):id_layers.append(rbi);grp.append(rbi)
+      all_d.append(rg);id_layers.append(rg);chk_layers.append(rg);grp.append(rg)
+      if isinstance(rbi,dict):id_layers.append(rbi);chk_layers.append(rbi);grp.append(rbi)
+      if isinstance(rsf,dict):chk_layers.append(rsf)
      if is_cand_l:cand_groups.append(grp)
      elif layer not in cands:env_id_layers.extend(grp)
-    for id_d in id_layers:
-     for id_k in("uuid",K_AUUID,K_CSID):
+    for id_d in chk_layers:
+     for id_k in("uuid",K_AUUID,K_CSID,"session_key"):
       if id_k in id_d and id_d[id_k]is not None and not isinstance(id_d[id_k],str):return{}
-    u_set={v.strip()for id_d in id_layers for v in(id_d.get("uuid"),id_d.get(K_AUUID))if isinstance(v,str)and v.strip()};c_set={v.strip()for id_d in id_layers for v in(id_d.get(K_CSID),)if isinstance(v,str)and v.strip()}
+    u_set={v.strip()for id_d in chk_layers for v in(id_d.get("uuid"),id_d.get(K_AUUID))if isinstance(v,str)and v.strip()};c_set={v.strip()for id_d in chk_layers for v in(id_d.get(K_CSID),id_d.get("session_key"))if isinstance(v,str)and v.strip()}
     if len(u_set)>1 or len(c_set)>1:return{}
     if cand_groups:
      rep_u={tuple(sorted({v.strip()for g_d in grp for v in(g_d.get("uuid"),g_d.get(K_AUUID))if isinstance(v,str)and v.strip()}))for grp in cand_groups};rep_c={tuple(sorted({v.strip()for g_d in grp for v in(g_d.get(K_CSID),)if isinstance(v,str)and v.strip()}))for grp in cand_groups}

@@ -266,6 +266,14 @@ _host_subagent_event = (
     or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
 )
 if _host_subagent_event:
+    try:
+     _ev_suf=_unwrap_use_tool_fn(_flatten_fn(data.get('tool_input')or{}))[0]if raw_suffix=='use_tool'else raw_suffix
+     if _ev_suf in('onboard','start_session','identity'):
+      from _session_lookup import _raw_nonconflicting_hook_slot,colliding_slot_owner_for_hook,extract_subagent_mint_proof,record_subagent_session_proof;_sub_ev_slot=_raw_nonconflicting_hook_slot(raw_stdin)
+      if _sub_ev_slot and not str(colliding_slot_owner_for_hook(raw_stdin)or'').strip():
+       _ev_pr=extract_subagent_mint_proof(data.get('tool_response'))
+       if _ev_pr and _ev_pr[0]:record_subagent_session_proof(_sub_ev_slot,_ev_pr[0],_ev_pr[1],kind='child')
+    except Exception:pass
     print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
     sys.exit(0)
 

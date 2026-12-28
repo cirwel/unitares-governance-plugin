@@ -372,16 +372,19 @@ def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
   c_obj=d_obj.get('raw_governance')if isinstance(d_obj.get('raw_governance'),dict)else{}
   if _envelope_dict_failed(d_obj)or _envelope_dict_failed(c_obj):return None
   for b_s in(d_obj,c_obj):
-   if K_BID in b_s and b_s[K_BID]is not None and(not isinstance(b_s[K_BID],dict)):return None
-  bi_o=d_obj.get(K_BID)if isinstance(d_obj.get(K_BID),dict)else{};cbi_o=c_obj.get(K_BID)if isinstance(c_obj.get(K_BID),dict)else{};layers=(d_obj,c_obj,bi_o,cbi_o)
-  for src_o in layers:
-   for k_o in('agent_uuid','uuid',K_CSID):
-    if k_o in src_o and src_o[k_o]is not None and(not isinstance(src_o[k_o],str)):return None
+   for mk_o in(K_BID,'surface_context'):
+    if mk_o in b_s and b_s[mk_o]is not None and not isinstance(b_s[mk_o],dict):return None
+  bi_o=d_obj.get(K_BID)if isinstance(d_obj.get(K_BID),dict)else{};cbi_o=c_obj.get(K_BID)if isinstance(c_obj.get(K_BID),dict)else{};sf_o=d_obj.get('surface_context')if isinstance(d_obj.get('surface_context'),dict)else{};csf_o=c_obj.get('surface_context')if isinstance(c_obj.get('surface_context'),dict)else{};layers=(d_obj,c_obj,bi_o,cbi_o);chk_l=(*layers,sf_o,csf_o)
+  for src_o in chk_l:
+   for k_o in('agent_uuid','uuid',K_CSID,'session_key'):
+    if k_o in src_o and src_o[k_o]is not None and not isinstance(src_o[k_o],str):return None
   st_o=str(d_obj.get('identity_status')or'').strip().lower();st_c=str(c_obj.get('identity_status')or'').strip().lower()
   if st_o and st_c and(st_o!=st_c):return None
   id_st=st_o or st_c
   if d_obj.get('is_new')is False or c_obj.get('is_new')is False or d_obj.get('resumed')is True or(c_obj.get('resumed')is True)or(id_st=='resumed'):return None
-  us={v.strip()for lr in layers for v in(lr.get('agent_uuid'),lr.get('uuid'))if isinstance(v,str)and v.strip()};cs={v.strip()for lr in layers for v in(lr.get(K_CSID),)if isinstance(v,str)and v.strip()};return(us,cs,id_st,c_obj)
+  us={v.strip()for lr in layers for v in(lr.get('agent_uuid'),lr.get('uuid'))if isinstance(v,str)and v.strip()};cs={v.strip()for lr in layers for v in(lr.get(K_CSID),)if isinstance(v,str)and v.strip()};au={v.strip()for lr in chk_l for v in(lr.get('agent_uuid'),lr.get('uuid'))if isinstance(v,str)and v.strip()};ac={v.strip()for lr in chk_l for v in(lr.get(K_CSID),lr.get('session_key'))if isinstance(v,str)and v.strip()}
+  if len(au)>1 or len(ac)>1 or(au and au!=us)or(ac and ac!=cs):return None
+  return(us,cs,id_st,c_obj)
  def _collect_env_ids(d_env:dict[str,Any])->bool:
   insp=_inspect_mint_obj(d_env)
   if insp is None:return False

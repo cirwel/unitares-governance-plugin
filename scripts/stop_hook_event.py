@@ -1721,7 +1721,7 @@ def _agy_driver_onboard_call_meta(entry:Mapping[str,Any],*,include_subagents:boo
 
 def _onboard_json_is_refused(resp,canonical,*,check_error_fields=True):
  resp_surface=resp.get(K_SCTX)if isinstance(resp.get(K_SCTX),Mapping)else{};canon_surface=canonical.get(K_SCTX)if isinstance(canonical.get(K_SCTX),Mapping)else{}
- if resp.get(K_OUTERF)is True or canonical.get(K_OUTERF)is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get(K_RSMFLD)is True)or(canonical.get(K_RSMFLD)is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or isinstance(resp.get(K_UNBRSN),Mapping)or isinstance(canonical.get(K_UNBRSN),Mapping)or(_strict_str_id(resp.get(K_IDSTAT)).lower()=='unbound')or(_strict_str_id(canonical.get(K_IDSTAT)).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or'').strip())):return True
+ if resp.get(K_OUTERF)is True or canonical.get(K_OUTERF)is True or resp.get('refused')is True or(canonical.get('refused')is True)or(resp.get(K_RSMFLD)is True)or(canonical.get(K_RSMFLD)is True)or(resp.get('bound')is False)or(canonical.get('bound')is False)or(resp.get('rebound')is False)or(canonical.get('rebound')is False)or(resp.get('success')is False)or(canonical.get('success')is False)or bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR))or(resp.get('isError')is True)or(resp.get('is_error')is True)or(canonical.get('isError')is True)or(canonical.get('is_error')is True)or any(isinstance(v,Mapping)or bool(v.strip()if isinstance(v,str)else v)for v in(resp.get(K_UNBRSN),canonical.get(K_UNBRSN)))or(_strict_str_id(resp.get(K_IDSTAT)).lower()=='unbound')or(_strict_str_id(canonical.get(K_IDSTAT)).lower()=='unbound')or bool(_strict_str_id(resp_surface.get('resume_rejected_reason')))or bool(_strict_str_id(canon_surface.get('resume_rejected_reason')))or bool(_strict_str_id(resp.get('error_code')))or bool(_strict_str_id(canonical.get('error_code')))or(check_error_fields and bool(str(resp.get('error')or canonical.get('error')or resp.get('lineage_error')or canonical.get('lineage_error')or'').strip())):return True
  refused_statuses={K_RBREFR,'duplicate_mint_refused','refused','error','failed','rejected'}
  for raw_st in(resp.get('status'),canonical.get('status')):
   s_low=str(raw_st or'').strip().lower()
@@ -1741,10 +1741,10 @@ def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_ident
   canonical=resp.get(K_RGOV)if isinstance(resp.get(K_RGOV),dict)else{}
   if _onboard_json_is_refused(resp,canonical,check_error_fields=strict_error_refusal):return(None,False)
   if not strict_error_refusal:
-   if(K_BID in resp and resp[K_BID]is not None and not isinstance(resp[K_BID],dict))or(K_BID in canonical and canonical[K_BID]is not None and not isinstance(canonical[K_BID],dict)):return(None,False)
-   chk_bi=resp.get(K_BID)if isinstance(resp.get(K_BID),dict)else{};chk_cbi=canonical.get(K_BID)if isinstance(canonical.get(K_BID),dict)else{}
-   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get(K_AUUID),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1:return(None,False)
-   if len({v.strip()for d_s in(resp,canonical,chk_bi,chk_cbi)for v in(d_s.get(K_CSID),)if isinstance(v,str)and v.strip()})>1:return(None,False)
+   if any(mk in md and md[mk]is not None and not isinstance(md[mk],dict)for md in(resp,canonical)for mk in(K_BID,K_SCTX)):return(None,False)
+   chk_ls=(resp,canonical,resp.get(K_BID)if isinstance(resp.get(K_BID),dict)else{},canonical.get(K_BID)if isinstance(canonical.get(K_BID),dict)else{},resp.get(K_SCTX)if isinstance(resp.get(K_SCTX),dict)else{},canonical.get(K_SCTX)if isinstance(canonical.get(K_SCTX),dict)else{})
+   if len({v.strip()for d_s in chk_ls for v in(d_s.get(K_AUUID),d_s.get('uuid'))if isinstance(v,str)and v.strip()})>1:return(None,False)
+   if len({v.strip()for d_s in chk_ls for v in(d_s.get(K_CSID),d_s.get('session_key'))if isinstance(v,str)and v.strip()})>1:return(None,False)
   if resp.get(K_HASSUR)is True or canonical.get(K_HASSUR)is True:saw_prose_wrapped=True;continue
   decoded_objs.append((resp,canonical))
  if saw_prose_wrapped:return(None,any((_dict_carries_positive_onboard_signal(r,r.get(K_RGOV)if isinstance(r.get(K_RGOV),dict)else{},allow_bound_identity=allow_bound_identity)for r in raw_extracted)))
@@ -1752,22 +1752,22 @@ def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_ident
  for(resp,canonical)in decoded_objs:
   success=resp.get('success')
   if(canonical.get('success',True)if success is None else success)is not True:continue
-  id_ctx=resp.get(K_IDCTX)if isinstance(resp.get(K_IDCTX),dict)else{};canon_id_ctx=canonical.get(K_IDCTX)if isinstance(canonical.get(K_IDCTX),dict)else{};assurance_dicts=[d for d in(resp.get(K_IDASSR),canonical.get(K_IDASSR),id_ctx.get(K_IDASSR),canon_id_ctx.get(K_IDASSR))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{};assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get(K_CPRV)is False or str(d.get('proof_origin')or'').strip().lower()=='server_inferred'or str(d.get('tier')or'').strip().lower()=='weak'for d in assurance_dicts)));obs_bi=resp[K_BID]if isinstance(resp.get(K_BID),dict)else{};obs_cbi=canonical[K_BID]if isinstance(canonical.get(K_BID),dict)else{};bi_ok=bool(allow_bound_identity and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR)));bound_id=obs_bi if bi_ok else{};canon_bound_id=obs_cbi if bi_ok else{};malformed_id_type=bool((K_BID in resp and resp[K_BID]is not None and not isinstance(resp[K_BID],dict))or(K_BID in canonical and canonical[K_BID]is not None and not isinstance(canonical[K_BID],dict))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi)for id_k in(K_AUUID,'uuid',K_CSID))))
+  id_ctx=resp.get(K_IDCTX)if isinstance(resp.get(K_IDCTX),dict)else{};canon_id_ctx=canonical.get(K_IDCTX)if isinstance(canonical.get(K_IDCTX),dict)else{};assurance_dicts=[d for d in(resp.get(K_IDASSR),canonical.get(K_IDASSR),id_ctx.get(K_IDASSR),canon_id_ctx.get(K_IDASSR))if isinstance(d,dict)];primary_assurance=assurance_dicts[0]if assurance_dicts else{};assurance_explicitly_weak=bool(resp.get('_outer_weak_assurance')is True or any((d.get(K_CPRV)is False or str(d.get('proof_origin')or'').strip().lower()=='server_inferred'or str(d.get('tier')or'').strip().lower()=='weak'for d in assurance_dicts)));obs_bi=resp[K_BID]if isinstance(resp.get(K_BID),dict)else{};obs_cbi=canonical[K_BID]if isinstance(canonical.get(K_BID),dict)else{};obs_sf=resp[K_SCTX]if isinstance(resp.get(K_SCTX),dict)else{};obs_csf=canonical[K_SCTX]if isinstance(canonical.get(K_SCTX),dict)else{};bi_ok=bool(allow_bound_identity and(not assurance_explicitly_weak)and(resp.get('bound')is True or canonical.get('bound')is True)and not bool(resp.get(K_RBREFR)or canonical.get(K_RBREFR)));bound_id=obs_bi if bi_ok else{};canon_bound_id=obs_cbi if bi_ok else{};malformed_id_type=bool(any(mk in md and md[mk]is not None and not isinstance(md[mk],dict)for md in(resp,canonical)for mk in(K_BID,K_SCTX))or any((id_k in src_d and src_d[id_k]is not None and not isinstance(src_d[id_k],str)for src_d in(resp,canonical,obs_bi,obs_cbi,obs_sf,obs_csf)for id_k in(K_AUUID,'uuid',K_CSID,'session_key'))))
   if malformed_id_type:
    saw_malformed_id_type=True
    if resp.get(K_NEW)is True or canonical.get(K_NEW)is True or str(resp.get(K_IDSTAT)or canonical.get(K_IDSTAT)or'').strip().lower()==K_CREA or _dict_carries_positive_onboard_signal(resp,canonical,allow_bound_identity=allow_bound_identity):saw_malformed_positive=True
    continue
-  top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get(K_AUUID)),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get(K_AUUID)),_strict_str_id(d_b.get('uuid')))if u]
-  if len(set(top_uuids+bi_uuids))>1:return(None,True)
-  for bi_u in bi_uuids:
+  top_uuids=[u for d_t in(resp,canonical)for u in(_strict_str_id(d_t.get(K_AUUID)),_strict_str_id(d_t.get('uuid')))if u];bi_uuids=[u for d_b in(obs_bi,obs_cbi)for u in(_strict_str_id(d_b.get(K_AUUID)),_strict_str_id(d_b.get('uuid')))if u];sf_uuids=[u for d_s in(obs_sf,obs_csf)for u in(_strict_str_id(d_s.get(K_AUUID)),_strict_str_id(d_s.get('uuid')))if u]
+  if len(set(top_uuids+bi_uuids+sf_uuids))>1:return(None,True)
+  for bi_u in bi_uuids+sf_uuids:
    if _UUID_RE.fullmatch(bi_u):extra_uuids.add(bi_u)
   explicit_uuids=[u for u in(*top_uuids,*(_strict_str_id(d_e.get(k_e))for d_e in(bound_id,canon_bound_id)for k_e in(K_AUUID,'uuid')))if u]
-  if len(set(explicit_uuids))>1:return(None,True)
+  if len(set(explicit_uuids))>1 or(sf_uuids and not explicit_uuids):return(None,True)
   uuid_val=explicit_uuids[0]if explicit_uuids else'';has_valid_uuid=bool(_UUID_RE.fullmatch(uuid_val))
   if has_valid_uuid:extra_uuids.add(uuid_val)
-  top_csids=[c for c in(_strict_str_id(resp.get(K_CSID)),_strict_str_id(canonical.get(K_CSID)))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get(K_CSID)),_strict_str_id(obs_cbi.get(K_CSID)))if c]
-  if len(set(top_csids+bi_csids))>1:return(None,True)
-  extra_csids.update(bi_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get(K_CSID)),_strict_str_id(canon_bound_id.get(K_CSID)))if c]
+  top_csids=[c for c in(_strict_str_id(resp.get(K_CSID)),_strict_str_id(canonical.get(K_CSID)))if c];bi_csids=[c for c in(_strict_str_id(obs_bi.get(K_CSID)),_strict_str_id(obs_cbi.get(K_CSID)))if c];sf_csids=[c for d_s in(resp,canonical,obs_bi,obs_cbi,obs_sf,obs_csf)for c in(_strict_str_id(d_s.get('session_key')),_strict_str_id(d_s.get(K_CSID))if d_s in(obs_sf,obs_csf)else'')if c]
+  if len(set(top_csids+bi_csids+sf_csids))>1:return(None,True)
+  extra_csids.update(bi_csids+sf_csids);explicit_csids=[c for c in(*top_csids,_strict_str_id(bound_id.get(K_CSID)),_strict_str_id(canon_bound_id.get(K_CSID)))if c]
   if len(set(explicit_csids))>1:return(None,True)
   raw_csid=explicit_csids[0]if explicit_csids else''
   if raw_csid:extra_csids.add(raw_csid)
@@ -1775,6 +1775,7 @@ def _parse_onboard_json_lines_detailed(text,*,fallback_csid='',allow_bound_ident
   if raw_csid:csid_val=raw_csid
   elif fb_clean and(resp.get('bound')is True or canonical.get('bound')is True):csid_val=fb_clean;used_fallback_csid=True
   else:csid_val=''
+  if sf_csids and((csid_val or fb_clean)and any(c!=(csid_val or fb_clean)for c in sf_csids)or not(csid_val or fb_clean)):return(None,True)
   summary=resp.get(K_STASUM)if isinstance(resp.get(K_STASUM),dict)else{};canon_summary=canonical.get(K_STASUM)if isinstance(canonical.get(K_STASUM),dict)else{};raw_id_st_r=str(resp.get(K_IDSTAT)or'').strip().lower();raw_id_st_c=str(canonical.get(K_IDSTAT)or'').strip().lower()
   if raw_id_st_r and raw_id_st_c and raw_id_st_r!=raw_id_st_c:return(None,True)
   identity_status=raw_id_st_r or raw_id_st_c

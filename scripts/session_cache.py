@@ -532,7 +532,7 @@ def cmd_set(args: argparse.Namespace) -> int:
                 payload.setdefault("slot", req_slot)
             payload.setdefault("schema_version", 2)
             if not str(payload.get(K_HSID) or "").strip() and eff_incoming_owner and (
-                not args.merge or not existing or has_owner_collision or prev_slot == req_slot or bool(raw_hook_owner)
+                not args.merge or not existing or has_owner_collision or bool(raw_hook_owner) or changes_identity
             ):
                 payload[K_HSID] = eff_incoming_owner
         if args.stamp:
