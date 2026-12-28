@@ -39,6 +39,80 @@ def _hash_slot(prefix: str, raw: str) -> str:
     return f"{prefix}-{digest}"
 
 
+def canonical_vendor_owner_id(raw: str) -> str:
+    """Return injective canonical local ``host_session_id`` for raw vendor ID ``raw``."""
+    clean = (raw or "").strip()
+    if (
+        not clean
+        or len(clean) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+    ):
+        return ""
+    if len(clean) > 256:
+        digest = hashlib.sha256(b"long:" + clean.encode("utf-8")).hexdigest()
+        return f"long-sha256:{digest}"
+    if clean.startswith(("long-sha256:", "lit:")):
+        return f"lit:{clean}"
+    return clean
+
+
+def normalize_stored_owner_id(stored: str) -> str:
+    """Normalize an already-stored ``host_session_id`` without re-wrapping canonical tags."""
+    clean = (stored or "").strip()
+    if (
+        not clean
+        or len(clean) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+    ):
+        return ""
+    if (
+        len(clean) == 76
+        and clean.startswith("long-sha256:")
+        and all(c in "0123456789abcdef" for c in clean[12:])
+    ) or clean.startswith("lit:"):
+        return clean
+    if len(clean) > 256:
+        return canonical_vendor_owner_id(clean)
+    return clean
+
+
+def slot_key_for_vendor_id(raw: str, *, sanitize: bool = True) -> str:
+    """Derive slot key for raw vendor ID ``raw``, hashing IDs >256 chars and rejecting invalid ones."""
+    clean = (raw or "").strip()
+    if (
+        not clean
+        or len(clean) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+    ):
+        return ""
+    if len(clean) > 256:
+        digest = hashlib.sha256(b"long:" + clean.encode("utf-8")).hexdigest()[:16]
+        return f"sid-{digest}"
+    if (
+        len(clean) == 71
+        and clean.startswith("sha256:")
+        and all(c in "0123456789abcdef" for c in clean[7:])
+    ):
+        return f"sid-{clean[7:23]}"
+    return _safe_slot(clean) if sanitize else clean
+
+
+def slot_key_for_canonical_owner_id(owner_id: str, *, sanitize: bool = True) -> str:
+    """Derive slot key corresponding to a stored canonical ``host_session_id``."""
+    clean = (owner_id or "").strip()
+    if not clean:
+        return ""
+    if (
+        len(clean) == 76
+        and clean.startswith("long-sha256:")
+        and all(c in "0123456789abcdef" for c in clean[12:])
+    ):
+        return f"sid-{clean[12:28]}"
+    if clean.startswith("lit:"):
+        return slot_key_for_vendor_id(clean[4:], sanitize=sanitize)
+    return slot_key_for_vendor_id(clean, sanitize=sanitize)
+
+
 def slot_from_payload(payload: str) -> str:
     """Pure function — exposed for unit tests."""
     if not payload:
@@ -49,13 +123,14 @@ def slot_from_payload(payload: str) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    sid = data.get("session_id")
-    if isinstance(sid, str) and sid.strip():
-        return _safe_slot(sid.strip())
-
-    cid = data.get("conversationId")
-    if isinstance(cid, str) and cid.strip():
-        return _safe_slot(cid.strip())
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    if sid or cid:
+        return slot_key_for_vendor_id(sid or cid, sanitize=True)
 
     for field in ("thread_id", "conversation_id", "transcript_path"):
         value = data.get(field)
@@ -68,6 +143,30 @@ def slot_from_payload(payload: str) -> str:
 _HOST_SESSION_ID_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
 )
+
+
+def raw_vendor_session_id_from_payload(payload: str) -> str:
+    """Return validated raw ``session_id`` or ``conversationId`` for local slot-collision checks."""
+    try:
+        data = json.loads(payload) if payload else None
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    chosen = sid or cid
+    if (
+        not chosen
+        or len(chosen) > 16384
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in chosen)
+    ):
+        return ""
+    return chosen
 
 
 def host_session_id_from_payload(payload: str) -> str:
@@ -85,14 +184,21 @@ def host_session_id_from_payload(payload: str) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    for field in ("session_id", "conversationId"):
-        value = data.get(field)
-        if isinstance(value, str) and value.strip():
-            value = value.strip()
-            if (len(value) <= 128 and value[0].isalnum()
-                    and set(value) <= _HOST_SESSION_ID_CHARS):
-                return value
-            return ""
+    raw_sid = data.get("session_id")
+    raw_cid = data.get("conversationId")
+    sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
+    if sid and cid and sid != cid:
+        return ""
+    value = sid or cid
+    if value:
+        if (
+            len(value) <= 128
+            and value[0].isalnum()
+            and set(value) <= _HOST_SESSION_ID_CHARS
+        ):
+            return value
+        return ""
     return ""
 
 
@@ -100,6 +206,8 @@ def main() -> int:
     payload = sys.stdin.read()
     if sys.argv[1:] == ["--host-session-id"]:
         print(host_session_id_from_payload(payload))
+    elif sys.argv[1:] == ["--raw-host-session-id"]:
+        print(raw_vendor_session_id_from_payload(payload))
     else:
         print(slot_from_payload(payload))
     return 0

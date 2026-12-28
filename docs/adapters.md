@@ -31,7 +31,7 @@ to be present.
 | Edit matcher | `Edit\|Write\|MultiEdit` | canonical `^apply_patch$` |
 | Edit input | scalar `tool_input.file_path` (or legacy `path`) | patch envelope in `tool_input.command` |
 | Edit identity | required `tool_use_id`; uncorrelatable legacy events do not lease | required `tool_use_id`; subagents can share the parent `session_id` |
-| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics |
+| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | exact `unitares` and `unitares-governance` aliases only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics |
 | Configuration precedence | explicit environment, then `defaults.env` fallback | explicit environment, then `defaults.env` fallback |
 | Post-edit policy | synchronous lease release alongside asynchronous local milestone plus optional watcher/auto-checkin | synchronous and bounded; lease cleanup plus local milestone only |
 | Long-turn liveness | Stop and edit-threshold lifecycle signals | every completed PostToolUse receipt updates a local, identity-free slot ledger |
@@ -51,7 +51,19 @@ leases are configured as required) and never release session-wide lease state.
 `scripts/stop_hook_event.py` owns Stop summary
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
-older installations.
+older installations. Antigravity Stop identity recovery requires
+owner-owned app-data transcript files that are neither world-writable nor
+group-writable by other users (a `0664` file in a single-member user-private
+group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
+group, recovery fails closed as inconclusive (suppressing auto-onboarding to
+avoid minting a duplicate identity over an unreadable transcript) and records a
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
+non-UUID custom hook caches containing `_` or 64+ characters without a stamped
+`host_session_id` also fail closed until an operator inspects or clears the
+legacy slot cache (`session_cache.py clear session --slot <id>`). Vendor
+session IDs longer than 256 characters map deterministically to `sid-<hash>`
+(`host_session_id` `long-sha256:<hash>`), and IDs containing ASCII control
+characters are rejected.
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a
