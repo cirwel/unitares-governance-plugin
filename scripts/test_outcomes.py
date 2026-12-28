@@ -946,7 +946,8 @@ def _slot_bind_meta(
     data = _read_slot_home_dict(home, slot)
     if data is None:
         return (False, None, "", 0)
-    auth_gen = int(read_json_dict_unlocked(cache_authority_path(home_cand)).get("generation") or 0)
+    raw_gen = read_json_dict_unlocked(cache_authority_path(home_cand)).get("generation")
+    auth_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else 0
     cache_gen = (
         auth_gen,
         data.get("uuid"),
@@ -2658,6 +2659,7 @@ def _parse_r_args(
                 ao_kl = ao_k.strip().lower()
                 if ao_kl in _COLLECTION_INI_KEYS:
                     collection_filtered = True
+                    file_subset_filtered = True
                 if ao_kl == "addopts":
                     ao_ne, ao_bad = _inspect_pytest_addopts(
                         ao_v,
@@ -6436,7 +6438,12 @@ def _init_tx_cursor(
     max_cold_spans,
     deadline,
 ):
-    same = previous.get("inode") == info.st_ino and previous.get("device") == info.st_dev
+    ver_ok = ("schema_version" not in previous) or (previous.get("schema_version") == SCHEMA_VERSION)
+    same = (
+        ver_ok
+        and previous.get("inode") == info.st_ino
+        and previous.get("device") == info.st_dev
+    )
     off = previous.get("offset", 0) if same else 0
     if not _is_int(off) or off < 0 or off > info.st_size:
         off, same = (0, False)
@@ -7761,7 +7768,7 @@ def collect_codex_commands(
             )
         merged_cold = gap_rows + win_entries
         if last_nl < 0 and (not merged_cold) and (not cold_last_turn_id):
-            return ([], _codex_state(start))
+            return ([], _codex_state(start, awaiting_delta=awaiting_in_delta_bind))
         had_prior_cold_gap = bool(same and previous.get("cold_gap_scan") is True)
         pre_cold_state = _codex_state(
             offset,
@@ -8777,6 +8784,8 @@ def collect_agy_commands(
         target_client_session_id=target_client_session_id,
         awaiting_requires_same=False,
     )
+    if identity_changed and is_auto_origin and refusal_cutoff_ts is not None:
+        agy_cut_off_ts = _adv_auto_cut(agy_cut_off_ts, refusal_cutoff_ts, False)
     agy_edit_ts_m = _load_edit_ts(previous, agy_dirty_shas)
     pending_tasks = (
         {
@@ -9489,6 +9498,8 @@ def collect_agy_commands(
         sl_cid_to_idx: dict[str, str] = {}
         sl_dup_cids: set[str] = set()
         sl_consumed_slots: set[str] = set()
+        sl_saw_explicit_cid = False
+        sl_saw_idless_gen = False
         for s_start, s_end, s_ent in slice_entries:
             if stop_when_empty and (not p_ob) and (not p_gov) and (not p_edit):
                 break
@@ -9525,6 +9536,8 @@ def collect_agy_commands(
                     sl_cid_to_idx.clear()
                     sl_dup_cids.clear()
                     sl_consumed_slots.clear()
+                    sl_saw_explicit_cid = False
+                    sl_saw_idless_gen = False
 
             s_type = s_ent.get("type")
             if s_type == "PLANNER_RESPONSE":
@@ -9588,7 +9601,7 @@ def collect_agy_commands(
                 )
                 sl_key = str(g_idx)
                 if sl_gen_cid:
-                    if sl_gen_cid in sl_dup_cids:
+                    if sl_saw_idless_gen or sl_gen_cid in sl_dup_cids:
                         _clear_agy_slice_batch(reset_seq=True)
                         sl_key = ""
                     elif sl_gen_cid in sl_cid_to_idx:
@@ -9599,14 +9612,16 @@ def collect_agy_commands(
                         else:
                             sl_key = cand_sl_k
                             sl_consumed_slots.add(sl_key)
+                            sl_saw_explicit_cid = True
                     elif p_ob or p_gov or p_edit or sl_cid_to_idx:
                         _clear_agy_slice_batch(reset_seq=True)
                         sl_key = ""
-                elif sl_key in sl_consumed_slots:
+                elif sl_saw_explicit_cid or sl_key in sl_consumed_slots:
                     _clear_agy_slice_batch(reset_seq=True)
                     sl_key = ""
-                else:
+                elif p_ob or p_gov or p_edit or sl_cid_to_idx:
                     sl_consumed_slots.add(sl_key)
+                    sl_saw_idless_gen = True
                 ob_m = p_ob.pop(sl_key, None) if sl_key else None
                 gov_m = p_gov.pop(sl_key, None) if sl_key else None
                 ed_m = p_edit.pop(sl_key, None) if sl_key else None
@@ -9828,6 +9843,19 @@ def collect_agy_commands(
     pre_blk_Ranges = []
     if partial_agy_gap and estab_cursor:
         end = agy_gap_end
+        cur_p_s = 0
+        cur_p_e = -1
+        for ps_i, pe_i, pe_ent in agy_gap_rows:
+            pt_i = pe_ent.get("type")
+            if pt_i == "USER_INPUT":
+                if cur_p_e > cur_p_s:
+                    pre_blk_Ranges.append((cur_p_s, cur_p_e))
+                cur_p_s = ps_i
+                cur_p_e = -1
+            elif pt_i == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(pe_ent):
+                cur_p_e = pe_i
+        if cur_p_e > cur_p_s:
+            pre_blk_Ranges.append((cur_p_s, cur_p_e))
         span_entries = [
             item
             for item in agy_gap_rows
@@ -9854,7 +9882,7 @@ def collect_agy_commands(
             end = win_start
             complete_bytes = b""
         if estab_cursor and prev_offset >= end:
-            return ([], _agy_state(prev_offset))
+            return ([], _agy_state(prev_offset, awaiting_delta=awaiting_in_delta_bind))
         raw_lines = complete_bytes.split(b"\n")[:-1] if complete_bytes else []
         pos_cursor = win_start
         all_span_rows = []
@@ -10143,18 +10171,24 @@ def collect_agy_commands(
     main_cid_to_idx: dict[str, str] = {}
     main_dup_cids: set[str] = set()
     main_consumed_slots: set[str] = set()
+    main_saw_explicit_cid = False
+    main_saw_idless_gen = False
+    main_batch_inv_start = 0
+    main_batch_pend_snap: dict[str, dict] = {}
 
     def _in_agy_pre_blocked(off_val):
         return any((bs <= off_val < be for bs, be in pre_blk_Ranges))
 
-    def _clear_agy_main_batch(*, taint_on_ob=True, check_cursor=False, cur_end=0):
+    def _clear_agy_main_batch(*, taint_on_ob=True, check_cursor=False, cur_end=0, rollback_batch=False):
         nonlocal \
             foreign_tainted, \
             bind_batch_id, \
             pending_batch, \
             pending_edit_batch, \
             pend_ob_batch, \
-            pending_gov_batch
+            pending_gov_batch, \
+            main_saw_explicit_cid, \
+            main_saw_idless_gen
         if (
             taint_on_ob
             and _has_binding_ob(pend_ob_batch)
@@ -10164,6 +10198,10 @@ def collect_agy_commands(
             bind_batch_id = 0
             invocations.clear()
             pending_tasks.clear()
+        elif rollback_batch:
+            del invocations[main_batch_inv_start:]
+            pending_tasks.clear()
+            pending_tasks.update(main_batch_pend_snap)
         pending_batch = {}
         pending_edit_batch = {}
         pend_ob_batch = {}
@@ -10171,6 +10209,8 @@ def collect_agy_commands(
         main_cid_to_idx.clear()
         main_dup_cids.clear()
         main_consumed_slots.clear()
+        main_saw_explicit_cid = False
+        main_saw_idless_gen = False
 
     def _advance_agy_end(cur_end, *, check_ob_fn=False):
         nonlocal processed_end
@@ -10213,6 +10253,8 @@ def collect_agy_commands(
             main_batch_prev_step = prev_main_logged
             main_batch_planner_step = curr_step
             _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+            main_batch_inv_start = len(invocations)
+            main_batch_pend_snap = dict(pending_tasks)
             batch_est_bind = False
             batch_planner_created_ts = _parse_entry_timestamp(
                 entry.get("created_at") or entry.get("timestamp")
@@ -10340,19 +10382,20 @@ def collect_agy_commands(
             )
             slot_key_str = str(generic_idx)
             if main_gen_cid:
-                if main_gen_cid in main_dup_cids:
-                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                if main_saw_idless_gen or main_gen_cid in main_dup_cids:
+                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end, rollback_batch=True)
                     prev_batch_step = None
                     slot_key_str = ""
                 elif main_gen_cid in main_cid_to_idx:
                     cand_main_k = main_cid_to_idx[main_gen_cid]
                     if cand_main_k in main_consumed_slots:
-                        _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                        _clear_agy_main_batch(check_cursor=True, cur_end=abs_end, rollback_batch=True)
                         prev_batch_step = None
                         slot_key_str = ""
                     else:
                         slot_key_str = cand_main_k
                         main_consumed_slots.add(slot_key_str)
+                        main_saw_explicit_cid = True
                 elif (
                     pending_batch
                     or pending_edit_batch
@@ -10360,15 +10403,22 @@ def collect_agy_commands(
                     or pending_gov_batch
                     or main_cid_to_idx
                 ):
-                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end, rollback_batch=True)
                     prev_batch_step = None
                     slot_key_str = ""
-            elif slot_key_str in main_consumed_slots:
-                _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+            elif main_saw_explicit_cid or slot_key_str in main_consumed_slots:
+                _clear_agy_main_batch(check_cursor=True, cur_end=abs_end, rollback_batch=True)
                 prev_batch_step = None
                 slot_key_str = ""
-            else:
+            elif (
+                pending_batch
+                or pending_edit_batch
+                or pend_ob_batch
+                or pending_gov_batch
+                or main_cid_to_idx
+            ):
                 main_consumed_slots.add(slot_key_str)
+                main_saw_idless_gen = True
             onboard_meta = pend_ob_batch.pop(slot_key_str, None) if slot_key_str else None
             gov_meta = pending_gov_batch.pop(slot_key_str, None) if slot_key_str else None
             edit_tok = pending_edit_batch.pop(slot_key_str, None) if slot_key_str else None
@@ -10472,10 +10522,17 @@ def collect_agy_commands(
                     and (step_ts is None or step_ts >= effective_cutoff)
                 )
             )
+            eff_bind_cut = (
+                bind_ts
+                if bind_ts is not None
+                else (refusal_cutoff_ts if is_auto_origin else None)
+            )
             post_bind_proven = not batch_est_bind and (
                 not awaiting_in_delta_bind
                 or (
-                    bind_ts is not None and step_start_ts is not None and (step_start_ts >= bind_ts)
+                    eff_bind_cut is not None
+                    and step_start_ts is not None
+                    and (step_start_ts >= eff_bind_cut)
                 )
             )
             bg_match = _AGY_BG_TASK_RE.match(_strip_agy_ts(content))
@@ -10708,8 +10765,13 @@ def collect_agy_commands(
             bg_launch_ok = bg_cutoff is None or (
                 _is_number(bg_launch_ts) and float(bg_launch_ts) >= bg_cutoff
             )
+            eff_msg_bind_cut = (
+                bind_ts
+                if bind_ts is not None
+                else (refusal_cutoff_ts if is_auto_origin else None)
+            )
             msg_post_bind = not awaiting_in_delta_bind or (
-                bind_ts is not None and msg_ts is not None and (msg_ts >= bind_ts)
+                eff_msg_bind_cut is not None and msg_ts is not None and (msg_ts >= eff_msg_bind_cut)
             )
             if (
                 is_pre_blk_bg
@@ -10808,9 +10870,7 @@ def collect_agy_commands(
         _agy_state(
             final_offset,
             cold_gap=bool(rem_agy_cold_spans),
-            awaiting_delta=awaiting_in_delta_bind
-            if broke_on_dl or hold_incomplete_batch or partial_agy_gap or (unres_ob_off is not None)
-            else False,
+            awaiting_delta=awaiting_in_delta_bind,
             trim=True,
             **extra_agy,
         ),
@@ -12880,7 +12940,7 @@ def _cli(argv=None, *, started=None, prev_alarm_handler=None):
         )
         if status == "skip_no_transcript":
             try:
-                st_dir = _outcomes_root()
+                st_dir = cursor_path(Path.home(), args.slot.strip() or "slot", args.host).parent
                 st_file = (
                     st_dir
                     / f".skip-no-tx-{_sha_hex(f'{args.host}:{args.slot.strip()}', 16)}.stamp"

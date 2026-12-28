@@ -14239,3 +14239,162 @@ def test_stage_a3_round3_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
         == 0
     )
     assert "status=post_failed" in chk_log.read_text(encoding="utf-8")
+
+
+def test_stage_a3_round4_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round-4 Stage A.3 regressions: empty-Stop awaiting_in_delta_bind retention, mixed explicit/positional GENERIC batch rollback, partial-gap Stop-block exclusion, python_functions red-step preservation, skip_no_transcript _cli, corrupt authority generation, and cursor schema_version reset."""
+    B9()
+    now_dt, t0, t1, t2, t3, t4, t5 = _i(60, 50, 40, 30, 20, 10)
+
+    # 1. Codex P1 #1: intervening empty Stop after auto-onboard rebind does not attribute pre-bind delayed test to new owner
+    reb_slot = W("agy-empty-stop-rebind")
+    reb_art, reb_tx = p(reb_slot, t0)
+    H(reb_tx, "t-reb0")
+    assert ES(reb_art, reb_slot) == "skip_nothing_new"
+    F4(J, reb_slot, I, U, T, {"onboard_origin": "harness_backstop", "cache_bound_at": t4, "host_session_id": reb_slot})
+    assert ES(reb_art, reb_slot, agent_uuid=U, client_session_id=T) == "skip_nothing_new"
+    N(
+        reb_tx,
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "created_at": t1,
+            "tool_calls": [
+                {
+                    "id": "old-t",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_old_owner.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": t2,
+            "completed_at": t3,
+            "content": "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    reb_sent: list[dict] = []
+    assert ES(reb_art, reb_slot, i=reb_sent, agent_uuid=U, client_session_id=T) == "skip_nothing_new"
+    assert reb_sent == []
+
+    # 2. Codex P1 #2: mixed explicit and positional Antigravity GENERIC results discard ambiguous batch instead of swapping outputs
+    mix_slot = W("agy-mix-cmd")
+    mix_art, mix_tx = p(mix_slot, t0)
+    H(
+        mix_tx,
+        "t-mix",
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "c-fail",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_mix_fail.py -q", "Cwd": S},
+                },
+                {
+                    "id": "c-other",
+                    "name": "run_command",
+                    "args": {"CommandLine": "echo 1 passed in 0.1s", "Cwd": S},
+                },
+            ],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "DONE",
+            "tool_call_id": "c-other",
+            "content": f"Created At: {t1}\nCompleted At: {t2}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 4,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t2}\nCompleted At: {t3}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    )
+    mix_sent: list[dict] = []
+    assert ES(mix_art, mix_slot, i=mix_sent) in ("skip_nothing_new", "withheld")
+    assert mix_sent == []
+
+    # 3. Codex P2 #6: -o python_functions=test_old passing subset does not clear pending red_step protection
+    pf_slot, pf_tx = _3(t0)
+    X(
+        pf_tx,
+        pf_slot,
+        ("turn-pf1", t1),
+        B2(
+            "ap-pf",
+            "apply_patch",
+            "*** Begin Patch\n*** Update File: tests/test_pf_red.py\n@@\n-assert True\n+assert False\n*** End Patch\n",
+            t1,
+        ),
+        B1("ap-pf", "Success. Updated the following files:\nM tests/test_pf_red.py\n", t1),
+        Ue("pytest -o python_functions=test_old tests/test_pf_red.py -q", pf_slot, t2, "turn-pf1"),
+    )
+    assert DA(D4(pf_tx, pf_slot)) == [["tests/test_pf_red.py"]]
+    N(
+        pf_tx,
+        _e("turn-pf2", t3),
+        Ud(
+            "pytest tests/test_pf_red.py -q",
+            pf_slot,
+            t4,
+            "turn-pf2",
+            "FAILED tests/test_pf_red.py::test_new\n1 failed in 0.1s\n",
+        ),
+    )
+    pf_second: list[dict] = []
+    assert Ap(pf_tx, pf_slot, i=pf_second) == "withheld"
+    assert pf_second == []
+
+    # 4. Codex P2 #5 & Claude #1/#5/#6: _cli handles skip_no_transcript cleanly, corrupt authority generation does not crash skip watermark, and mismatched schema_version triggers cold scan
+    no_tx_slot = W("cli-no-tx")
+    _R(no_tx_slot, t0)
+    chk_no_tx = tmp_path / "no-tx-checkins.log"
+    monkeypatch.setenv("UNITARES_CHECKIN_LOG", str(chk_no_tx))
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    monkeypatch.setenv("UNITARES_OUTCOME_TOKEN", "ok-tok")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        type("_S2", (), {"isatty": lambda self: False, "read": lambda self: json.dumps({"session_id": no_tx_slot, "transcript_path": str(tmp_path / "missing.jsonl")})})(),
+    )
+    assert (
+        to._cli(
+            [
+                "--host",
+                "codex",
+                "--uuid",
+                C,
+                "--client-session-id",
+                F,
+                "--slot",
+                no_tx_slot,
+            ]
+        )
+        == 0
+    )
+    assert "status=skip_no_transcript" in chk_no_tx.read_text(encoding="utf-8")
+
+    bad_gen_slot, bad_gen_tx = _3(t0)
+    auth_f = M0.cache_authority_path(Ao(bad_gen_slot))
+    auth_f.parent.mkdir(parents=True, exist_ok=True)
+    auth_f.write_text('{"generation": "not-an-int"}', encoding="utf-8")
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "off")
+    assert Ap(bad_gen_tx, bad_gen_slot) in ("skip_disabled", "skip_stale_binding")
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+
+    sv_slot, sv_tx = _3(t0)
+    X(sv_tx, sv_slot, ("turn-sv", t1), Ue("pytest tests/test_sv_reset.py -q", sv_slot, t2, "turn-sv"))
+    sv_cur = Ai(sv_slot, "codex")
+    sv_cur.parent.mkdir(parents=True, exist_ok=True)
+    st_sv = sv_tx.stat()
+    sv_cur.write_text(
+        json.dumps({"schema_version": 1, "inode": st_sv.st_ino, "device": st_sv.st_dev, "offset": st_sv.st_size}),
+        encoding="utf-8",
+    )
+    assert DA(D4(sv_tx, sv_slot)) == [["tests/test_sv_reset.py"]]
