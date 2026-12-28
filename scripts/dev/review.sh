@@ -1,257 +1,177 @@
 #!/usr/bin/env bash
-# Advisory local diff review helper for unitares-governance-plugin.
+# review.sh: review this branch's pull request diff with the public UNITARES
+# review engine, at the commit the Review Gate workflow reads records with.
+# The engine runs a reviewer CLI read-only, posts the result on the pull
+# request as a record bound to the diff, and the workflow turns that record
+# into the `review` check.
 #
-# Locates a sibling unitares checkout's scripts/dev/review.sh when present (for
-# reference/delegation) and invokes a configured cross-family review CLI
-# (claude, codex, gemini, or antigravity) cleanly against a diff base
-# (default: origin/master). Strictly advisory: never mutates the working tree,
-# never posts PR comments automatically, and does not alter CI gates.
+#   ./scripts/dev/review.sh --reviewer codex          # review and post a record
+#   ./scripts/dev/review.sh --fresh --reviewer antigravity
+#   ./scripts/dev/review.sh record FILE --reviewer-name NAME   # a review done elsewhere
+#   ./scripts/dev/review.sh record --emit ...         # print the record, post nothing
+#   ./scripts/dev/review.sh dispose ...               # answer recorded findings
+#   ./scripts/dev/review.sh waive ...                 # maintainer only
+#   ./scripts/dev/review.sh key                       # this diff's key
+#   ./scripts/dev/review.sh sweep ...                 # a review host's loop
+#   ./scripts/dev/review.sh --pr N <any of the above> # --pr and --base go first
 #
-# Usage:
-#   ./scripts/dev/review.sh --reviewer claude [--base origin/master] [--model MODEL]
-#   ./scripts/dev/review.sh --reviewer codex  [--base origin/master] [--model MODEL]
-#   ./scripts/dev/review.sh --reviewer gemini [--base origin/master] [--model MODEL]
-#   ./scripts/dev/review.sh --reviewer antigravity [--base origin/master] [--model MODEL]
-#   ./scripts/dev/review.sh --dry-run [--reviewer NAME] [--base REF]
+# A relative FILE is read from the repository root, wherever you call from.
+#
+# Reviewers: claude, codex, antigravity. Use one from a model family that did
+# not write the change. Exit codes are the engine's: 0 complete, 1 findings,
+# 2 unreviewed, 3 a second model family is still needed. For a command's own
+# options, give it --help (for example: record --help).
+#
+# The writer and the reader stay on one engine version and one set of rules.
+# The engine pin (ENGINE_COMMIT) and the launcher that applies this
+# repository's policy, plugin_review_gate.py, are both read from origin/master
+# and never from the working tree, so a branch cannot choose what its own
+# review runs. Changing either is a reviewed change to that file.
+#
+# No --background: a caller that lends this script a short-lived GitHub token
+# revokes it when the script returns. Background the caller instead.
 
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CALLER_DIR="$PWD"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+PROJECT_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
+GATE=scripts/dev/plugin_review_gate.py
+
 usage() {
-    cat <<'EOF'
-usage: ./scripts/dev/review.sh --reviewer <claude|codex|gemini|antigravity> [options]
-
-Advisory diff review helper for unitares-governance-plugin.
-
-Options:
-  --reviewer NAME   Explicit reviewer CLI to run: claude, codex, gemini, antigravity
-                    (or set UNITARES_REVIEWER). No implicit provider is chosen.
-  --base REF        Git diff base ref (default: origin/master, fallback: master).
-  --model MODEL     Optional model identifier passed through to the reviewer CLI.
-  --dry-run         Show resolved base, diff summary, sibling unitares helper,
-                    and command without invoking any external CLI.
-  -h, --help        Show this help text.
-
-Exit codes:
-  0  Review completed, diff is empty, or --dry-run / --help succeeded.
-  2  Missing reviewer choice, invalid option, or unavailable reviewer CLI.
-EOF
+    sed -n '2,32p' "$SELF" | sed -E 's/^# ?//'
+    echo
+    echo "The engine source is a cirwel/unitares checkout: UNITARES_REVIEW_ENGINE_SOURCE,"
+    echo "or the unitares directory beside this repository's main checkout."
 }
 
-die() {
-    echo "[review] $*" >&2
-    exit 2
-}
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+esac
 
-discover_sibling_unitares_review() {
-    local candidate=""
-    if [[ -n "${UNITARES_REVIEW_HELPER:-}" && -x "${UNITARES_REVIEW_HELPER}" ]]; then
-        printf '%s\n' "${UNITARES_REVIEW_HELPER}"
-        return 0
+for a in "$@"; do
+    if [[ "$a" == --background ]]; then
+        echo "[review] --background is not supported here; background the caller instead" >&2
+        exit 2
     fi
-    local common_dir
-    common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
-    for candidate in \
-        "${PROJECT_ROOT}/../unitares/scripts/dev/review.sh" \
-        "${common_dir:+${common_dir}/../../unitares/scripts/dev/review.sh}"
-    do
-        if [[ -n "${candidate}" && -x "${candidate}" ]]; then
-            (cd "$(dirname "${candidate}")" && printf '%s/%s\n' "$(pwd)" "$(basename "${candidate}")")
-            return 0
-        fi
-    done
-    return 1
-}
-
-REVIEWER="${UNITARES_REVIEWER:-}"
-BASE=""
-MODEL=""
-DRY_RUN=false
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --reviewer)
-            [[ $# -ge 2 && -n "${2:-}" ]] || die "--reviewer requires a value"
-            REVIEWER="$2"
-            shift 2
-            ;;
-        --base)
-            [[ $# -ge 2 && -n "${2:-}" ]] || die "--base requires a git ref"
-            BASE="$2"
-            shift 2
-            ;;
-        --model)
-            [[ $# -ge 2 && -n "${2:-}" ]] || die "--model requires a value"
-            MODEL="$2"
-            shift 2
-            ;;
-        --dry-run)
-            DRY_RUN=true
-            shift
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            die "unknown option: $1 (run with --help)"
-            ;;
-    esac
 done
 
-if [[ -z "${BASE}" ]]; then
-    if git rev-parse --verify --quiet origin/master >/dev/null 2>&1; then
-        BASE="origin/master"
-    elif git rev-parse --verify --quiet master >/dev/null 2>&1; then
-        BASE="master"
-    else
-        die "cannot resolve default base ref (origin/master or master); pass --base REF"
-    fi
+pin_from() {
+    sed -nE 's/^ENGINE_COMMIT = "([0-9a-f]{40})"$/\1/p'
+}
+
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/plugin-review.XXXXXX")"
+trap 'rm -rf "$SCRATCH"' EXIT
+# Bash skips the EXIT trap when a signal ends it; exiting from these runs it.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+LAUNCHER="$SCRATCH/plugin_review_gate.py"
+
+if git show "origin/master:$GATE" > "$LAUNCHER" 2>/dev/null; then
+    :
+elif git rev-parse --verify --quiet origin/master >/dev/null 2>&1 \
+        && ! git cat-file -e "origin/master:$GATE" 2>/dev/null; then
+    # origin/master has no gate at all (the change that adds it is still
+    # open), so there is no reviewed launcher or pin to protect yet.
+    cp "$GATE" "$LAUNCHER"
+    echo "[review] origin/master has no $GATE; using this checkout's launcher and engine pin" >&2
 else
-    git rev-parse --verify --quiet "${BASE}" >/dev/null 2>&1 \
-        || die "base ref not found: ${BASE}"
+    echo "[review] cannot read origin/master:$GATE; fetch origin first" >&2
+    exit 2
 fi
-
-SIBLING_HELPER="$(discover_sibling_unitares_review || true)"
-
-# Prefer committed branch delta (BASE...HEAD); fall back to working-tree diff
-# against BASE when HEAD has no commits ahead of BASE.
-DIFF_MODE="${BASE}...HEAD"
-DIFF_STAT="$(git diff --stat "${DIFF_MODE}" 2>/dev/null || true)"
-if [[ -z "${DIFF_STAT}" ]]; then
-    DIFF_MODE="${BASE}"
-    DIFF_STAT="$(git diff --stat "${DIFF_MODE}" 2>/dev/null || true)"
-fi
-
-if [[ "${DRY_RUN}" == true ]]; then
-    echo "[review] repo: ${PROJECT_ROOT}"
-    echo "[review] base: ${BASE} (diff spec: ${DIFF_MODE})"
-    echo "[review] sibling unitares review.sh: ${SIBLING_HELPER:-not found}"
-    echo "[review] reviewer: ${REVIEWER:-<unset>}${MODEL:+ (model=${MODEL})}"
-    if [[ -z "${DIFF_STAT}" ]]; then
-        echo "[review] diff: empty"
-    else
-        echo "[review] diff stat:"
-        printf '%s\n' "${DIFF_STAT}"
-    fi
-    exit 0
-fi
-
-if [[ -z "${REVIEWER}" ]]; then
-    avail=()
-    for cli in claude codex gemini agy; do
-        command -v "${cli}" >/dev/null 2>&1 && avail+=("${cli}")
-    done
-    echo "[review] no reviewer selected; pass --reviewer <claude|codex|gemini|antigravity> or set UNITARES_REVIEWER" >&2
-    if [[ ${#avail[@]} -gt 0 ]]; then
-        echo "[review] available CLIs on PATH: ${avail[*]}" >&2
-    else
-        echo "[review] no supported review CLIs found on PATH" >&2
-    fi
-    if [[ -n "${SIBLING_HELPER}" ]]; then
-        echo "[review] sibling unitares review helper located at: ${SIBLING_HELPER}" >&2
-    fi
+COMMIT="$(pin_from < "$LAUNCHER" || true)"
+if [[ -z "$COMMIT" ]]; then
+    echo "[review] no ENGINE_COMMIT in $GATE as read from origin/master" >&2
     exit 2
 fi
 
-if [[ -z "${DIFF_STAT}" ]]; then
-    echo "[review] empty diff against ${BASE}; nothing to review"
-    exit 0
-fi
-
-REVIEW_PROMPT="Review this unitares-governance-plugin diff against ${BASE}. Focus on correctness, identity/slot safety, hook I/O contracts, security boundaries, and regressions. List concrete findings with file and line references, or reply CLEAN if none."
-
-build_input() {
-    printf '%s\n\n' "${REVIEW_PROMPT}"
-    printf '=== git diff --stat %s ===\n' "${DIFF_MODE}"
-    git diff --stat "${DIFF_MODE}"
-    printf '\n=== git diff %s ===\n' "${DIFF_MODE}"
-    git diff "${DIFF_MODE}"
+# A path from the environment is taken relative to where the caller stood,
+# and made absolute: git -C would otherwise resolve it a second time.
+absolute() {
+    local path="$1"
+    [[ "$path" == /* ]] || path="$CALLER_DIR/$path"
+    while [[ "$path" == */ && "$path" != / ]]; do path="${path%/}"; done
+    printf '%s\n' "$path"
 }
 
-case "${REVIEWER}" in
-    claude)
-        command -v claude >/dev/null 2>&1 || die "claude CLI not found on PATH"
-        # Enforce read-only review posture: plan permission mode, read-only
-        # built-in tools, and MCP servers disabled so no write-capable MCP
-        # tools can execute on an untrusted diff.
-        CMD=(
-            claude -p
-            --permission-mode plan
-            --tools Read,Grep,Glob
-            --strict-mcp-config
-            --mcp-config '{"mcpServers":{}}'
-            --disallowedTools 'mcp__*'
-        )
-        [[ -n "${MODEL}" ]] && CMD+=(--model "${MODEL}")
-        build_input | "${CMD[@]}"
-        ;;
-    codex)
-        command -v codex >/dev/null 2>&1 || die "codex CLI not found on PATH"
-        # Enforce read-only sandbox for untrusted diffs.
-        CMD=(codex exec -s read-only)
-        [[ -n "${MODEL}" ]] && CMD+=(-m "${MODEL}")
-        build_input | "${CMD[@]}" -
-        ;;
-    gemini)
-        command -v gemini >/dev/null 2>&1 || die "gemini CLI not found on PATH"
-        # Fail closed unless the installed gemini CLI advertises explicit
-        # read-only enforcement (--approval-mode plan + --sandbox).
-        GEMINI_HELP="$(gemini --help 2>&1 || true)"
-        if grep -qE -- '(^|[^[:alnum:]_-])--approval-mode([^[:alnum:]_-]|$)' <<<"${GEMINI_HELP}" \
-            && grep -qE -- '(^|[^[:alnum:]_-])--sandbox([^[:alnum:]_-]|$)' <<<"${GEMINI_HELP}"; then
-            CMD=(gemini -p "${REVIEW_PROMPT}" --approval-mode plan --sandbox)
-            [[ -n "${MODEL}" ]] && CMD+=(-m "${MODEL}")
-            git diff "${DIFF_MODE}" | "${CMD[@]}"
-        else
-            die "gemini CLI does not advertise verified read-only flags (--approval-mode plan + --sandbox); refusing to run unrestricted tools on untrusted diff (use --reviewer antigravity, claude, or codex)"
-        fi
-        ;;
-    antigravity|agy)
-        command -v agy >/dev/null 2>&1 || die "agy CLI not found on PATH"
-        # Fail closed unless this agy binary advertises exact --mode and --sandbox flags
-        # (boundary-checked so --model does not falsely satisfy --mode).
-        AGY_HELP="$(agy --help 2>&1 || true)"
-        if grep -qE -- '(^|[^[:alnum:]_-])--mode([^[:alnum:]_-]|$)' <<<"${AGY_HELP}" \
-            && grep -qE -- '(^|[^[:alnum:]_-])--sandbox([^[:alnum:]_-]|$)' <<<"${AGY_HELP}"; then
-            # The boundary is a fresh HOME holding only a link to the login
-            # keychain (so the subscription login still works). With the real
-            # HOME, agy loads ~/.gemini: standing permission grants, MCP
-            # servers and user hooks, which headless mode does not deny.
-            # Same rule as unitares scripts/dev/review_gate.py.
-            # --mode plan and --sandbox are defence in depth. The prompt is
-            # attached as -p=..., because agy 1.5.16 otherwise reads the next
-            # flag as the prompt. No --disable-slash-commands: agy turns
-            # plan mode off with it.
-            AGY_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-agy.XXXXXX")"
-            trap 'rm -rf "${AGY_ROOT}"' EXIT
-            AGY_HOME="${AGY_ROOT}/home"
-            mkdir -m 700 "${AGY_HOME}"
-            if [[ -d "${HOME}/Library/Keychains" ]]; then
-                mkdir -m 700 "${AGY_HOME}/Library"
-                ln -s "${HOME}/Library/Keychains" "${AGY_HOME}/Library/Keychains"
-            fi
-            # Headless agy ends the run with no output when the model asks for
-            # a tool it cannot be granted (a shell command, #455). The whole
-            # diff is in the prompt, so say there is no shell, and run in an
-            # empty workspace: the checkout could carry .agents/ rules or
-            # hooks that agy would load from its cwd.
-            AGY_WORK="${AGY_ROOT}/workspace"
-            mkdir -m 700 "${AGY_WORK}"
-            AGY_NOTE="The complete diff is included below; nothing outside it exists in your working directory. There is no shell: grep, find, ls, cat, git and every other command are denied, so review from the diff text alone and do not request any tool."
-            AGY_INPUT="$(build_input)"
-            AGY_PREFIX="${REVIEW_PROMPT} ${AGY_NOTE}"
-            AGY_INPUT="${AGY_PREFIX}${AGY_INPUT#"${REVIEW_PROMPT}"}"
-            CMD=(agy "-p=${AGY_INPUT}" --mode plan --sandbox)
-            [[ -n "${MODEL}" ]] && CMD+=(--model "${MODEL}")
-            (cd "${AGY_WORK}" && HOME="${AGY_HOME}" "${CMD[@]}" </dev/null)
-        else
-            die "agy CLI does not advertise verified read-only flags (--mode plan + --sandbox); refusing to run unrestricted tools on untrusted diff"
-        fi
-        ;;
-    *)
-        die "unsupported reviewer: ${REVIEWER} (expected claude, codex, gemini, or antigravity)"
-        ;;
+if [[ -n "${UNITARES_REVIEW_ENGINE_SOURCE:-}" ]]; then
+    ENGINE_SOURCE="$(absolute "$UNITARES_REVIEW_ENGINE_SOURCE")"
+else
+    COMMON_DIR="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+    ENGINE_SOURCE="$(dirname "$(dirname "$COMMON_DIR")")/unitares"
+fi
+if ! git -C "$ENGINE_SOURCE" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "[review] no cirwel/unitares checkout at $ENGINE_SOURCE; set UNITARES_REVIEW_ENGINE_SOURCE" >&2
+    exit 2
+fi
+# One tree per pin, shared by every run on that pin and never edited.
+ENGINE="$(absolute "${UNITARES_REVIEW_ENGINE_DIR:-$(dirname "$ENGINE_SOURCE")/wt/unitares-governance-plugin-review-engine-${COMMIT:0:12}}")"
+
+# Every run takes this lock for a moment, including one that finds the tree
+# already there: a second run must not read a checkout the first is still
+# writing.
+CREATING="$ENGINE.creating"
+mkdir -p "$(dirname "$ENGINE")"
+waited=0
+until mkdir "$CREATING" 2>/dev/null; do
+    if (( waited >= 120 )); then
+        echo "[review] $CREATING has been held for two minutes; if no review is starting, remove it" >&2
+        exit 2
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
+trap 'rmdir "$CREATING" 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
+if [[ ! -d "$ENGINE" ]]; then
+    if ! git -C "$ENGINE_SOURCE" cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
+        git -C "$ENGINE_SOURCE" fetch --quiet origin "$COMMIT" || {
+            echo "[review] cannot fetch engine commit $COMMIT into $ENGINE_SOURCE" >&2
+            exit 2
+        }
+    fi
+    git -C "$ENGINE_SOURCE" worktree add --quiet --detach "$ENGINE" "$COMMIT" || true
+fi
+rmdir "$CREATING" 2>/dev/null || true
+trap 'rm -rf "$SCRATCH"' EXIT
+# Run only an unchanged copy of the pinned commit, as plugin_review_gate.py does.
+if [[ "$(git -C "$ENGINE" rev-parse HEAD 2>/dev/null)" != "$COMMIT" \
+      || -L "$ENGINE/scripts/dev/review_gate.py" \
+      || -n "$(git -C "$ENGINE" status --porcelain --untracked-files=no 2>/dev/null || echo unreadable)" ]]; then
+    echo "[review] $ENGINE is not an unchanged checkout of $COMMIT; refusing to run it" >&2
+    echo "[review] if an interrupted run left it half-made: git -C $ENGINE_SOURCE worktree remove --force --force $ENGINE" >&2
+    exit 2
+fi
+# Locked so worktree cleanup leaves it alone; already-locked is fine.
+git -C "$ENGINE_SOURCE" worktree lock --reason \
+    "plugin review engine pinned at ${COMMIT:0:12} (scripts/dev/review.sh)" "$ENGINE" 2>/dev/null || true
+
+# --pr and --base belong to the engine itself and come before its command.
+GLOBALS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --pr|--base)
+            [[ $# -ge 2 ]] || { echo "[review] $1 needs a value" >&2; exit 2; }
+            GLOBALS+=("$1" "$2"); shift 2 ;;
+        --pr=*|--base=*) GLOBALS+=("$1"); shift ;;
+        *) break ;;
+    esac
+done
+case "${1:-}" in
+    review|record|dispose|waive|key|sweep) CMD=("$@") ;;
+    *) CMD=(review "$@") ;;
 esac
+
+# The engine runs from the repository root, so it reads a relative FILE from
+# there. Guessing which argument is the file went wrong twice; say it instead.
+if [[ "$CALLER_DIR" != "$PROJECT_ROOT" ]]; then
+    case "${CMD[0]}" in
+        record|dispose)
+            echo "[review] a relative FILE is read from $PROJECT_ROOT, not from $CALLER_DIR" >&2 ;;
+    esac
+fi
+
+# Not exec: the scratch copy of the launcher is removed on exit.
+python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local \
+    ${GLOBALS[@]+"${GLOBALS[@]}"} "${CMD[@]}"

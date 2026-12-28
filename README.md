@@ -1,7 +1,7 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.96-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.98-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
@@ -70,19 +70,32 @@ and register an HTTPS MCP server as described in
 [Server connections](docs/configuration.md#server-connections).
 
 Claude Code names this plugin's tools
-`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+`mcp__plugin_unitares-governance_unitares__<tool>`. To stop approval
 prompts for all of them, add this rule to `permissions.allow` in
 `~/.claude/settings.json`:
 
 ```json
-"mcp__plugin_unitares-governance_unitares-governance__*"
+"mcp__plugin_unitares-governance_unitares__*"
 ```
 
 That rule approves every tool on this server in every project, including the
 ones that write (check-ins, findings, review requests). For narrower access,
 list tools one at a time, for example
-`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+`mcp__plugin_unitares-governance_unitares__search_shared_memory`, or
 put the rule in one project's `.claude/settings.json`.
+
+Version 0.4.96 and earlier named this server `unitares-governance`, so their
+tools began with `mcp__plugin_unitares-governance_unitares-governance__`.
+Permission rules written for that name no longer match, including `deny` and
+`ask` rules and whole-server rules with no tool part. In every settings file
+that has one (user, project, `.claude/settings.local.json`, managed), change
+`mcp__plugin_unitares-governance_unitares-governance` to
+`mcp__plugin_unitares-governance_unitares` and keep the rest, so its scope stays
+the same. If you had turned the plugin's server off in `/mcp`, turn off
+`plugin:unitares-governance:unitares` in each of those projects.
+If a `deniedMcpServers` entry blocks the old server by `serverName`, add one for
+that new name before upgrading.
+The hooks accept both names.
 
 A rule written for a server you added yourself (for example
 `mcp__unitares__*`) does not match the plugin's tools. With both your own entry
