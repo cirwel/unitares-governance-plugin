@@ -32,7 +32,7 @@ arrives as
 `mcp__plugin_unitares-governance_unitares__<tool>`. Codex uses the
 concrete unauthenticated local transport in `.codex-mcp.json`, plus synchronous
 `hooks/codex-hooks.json`, and reports the bare
-`mcp__unitares-governance__<tool>` form. The separate files keep each host's
+`mcp__unitares__<tool>` form. The separate files keep each host's
 configuration, naming, and execution contracts explicit.
 
 The edit contract is also host-specific. Codex reports the canonical
@@ -47,21 +47,21 @@ outcome-helper, process, and cache overhead inside the 30-second hook deadline.
 
 For a hosted, authenticated, or otherwise non-local server, disable the bundled
 local transport and register the separate URL under the exact
-`unitares-governance` alias. Exporting a token alone does not add authentication
+`unitares` alias. Exporting a token alone does not add authentication
 to the bundled localhost entry. Runtime hook policy uses a case-normalized
 alias allowlist; substring lookalikes and Claude's plugin-scoped alias are
 deliberately ignored at the Codex boundary and never implicitly approved:
 
 ```toml
 # ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
 ```bash
 export UNITARES_SERVER_URL=https://gov.example.org
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
-codex mcp add unitares-governance \
+codex mcp add unitares \
   --url "${UNITARES_SERVER_URL%/}/mcp/" \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
@@ -72,7 +72,7 @@ such as `consult` are not abandoned at Codex's 60-second default (see
 
 ```toml
 # ~/.codex/config.toml
-[mcp_servers.unitares-governance]
+[mcp_servers.unitares]
 tool_timeout_sec = 600
 ```
 

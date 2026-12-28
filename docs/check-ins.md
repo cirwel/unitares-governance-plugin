@@ -204,8 +204,8 @@ Bearer token. Check-ins, skill fetches, onboarding, the identity sidecar, and
 identity-free floor observations forward the non-empty value in the
 `Authorization` header. The bundled Claude MCP transport never sends it. Current Claude hook payloads identify that plugin server as
 `plugin_unitares-governance_unitares`. Codex hook payloads use the
-bare `unitares-governance` alias for native calls and its normalized
-`unitares_governance` spelling for code-mode calls.
+bare `unitares` alias, or `unitares-governance` (`unitares_governance` in
+code-mode calls) for a server registered under the older name.
 
 The bundled Codex transport is deliberately unauthenticated localhost and has
 no `bearer_token_env_var`. For hosted or authenticated governance, disable the
@@ -214,18 +214,18 @@ alias:
 
 ```toml
 # ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
 ```bash
-codex mcp add unitares-governance \
+codex mcp add unitares \
   --url "${UNITARES_SERVER_URL%/}/mcp/" \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
 
 Then add `tool_timeout_sec = 600` to that server's
-`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`; see
+`[mcp_servers.unitares]` table in `~/.codex/config.toml`; see
 [Tool-call time limits](configuration.md#tool-call-time-limits).
 
 For hosted governance, set the client variable to one token accepted by the

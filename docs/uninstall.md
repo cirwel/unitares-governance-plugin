@@ -42,14 +42,17 @@ registered your own server, remove that too, along with the table that
 disabled the bundled transport in `~/.codex/config.toml`:
 
 ```bash
-codex mcp remove unitares-governance
+codex mcp remove unitares
 ```
 
 ```toml
 # delete from ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
+
+Setups made before the server was renamed use `unitares-governance` in place of
+`unitares` in both.
 
 **Antigravity.** `scripts/install_agy_hooks.py` has no uninstall mode. Delete
 the top-level `"unitares-governance"` entry from `~/.gemini/config/hooks.json`
