@@ -504,22 +504,20 @@ def test_review_sh_locks_the_engine_tree_only_after_verifying_it():
     assert "worktree remove --force --force" in text
 
 
-def test_review_sh_finds_a_file_named_from_the_callers_directory(tmp_path):
+def test_review_sh_leaves_arguments_alone_and_says_where_a_file_is_read_from(tmp_path):
     text = REVIEW_SH.read_text()
     routing = text[text.index("# --pr and --base belong to the engine itself"):]
-    (tmp_path / "notes.md").write_text("review\n")
+    for name in ("notes.md", "codex", "record"):
+        (tmp_path / name).write_text("")
     script = tmp_path / "route.sh"
     script.write_text(f"set -euo pipefail\nLAUNCHER=l ENGINE=e CALLER_DIR={tmp_path} PROJECT_ROOT=/elsewhere\n"
                       "python3() { shift 5; echo \"$@\"; }\n" + routing)
-    out = subprocess.run(["/bin/bash", str(script), "record", "notes.md", "--reviewer-name", "codex"],
-                         text=True, capture_output=True, timeout=20)
-    assert out.stdout.strip() == f"record {tmp_path}/notes.md --reviewer-name codex", out.stderr
-    # A reviewer or command name that is also a file here is left alone.
-    for name in ("codex", "key"):
-        (tmp_path / name).write_text("")
-    for given in (["--reviewer", "codex"], ["key"], ["record", "--emit", "codex"]):
-        out = subprocess.run(["/bin/bash", str(script), *given], text=True, capture_output=True, timeout=20)
-        assert str(tmp_path) not in out.stdout, given
+    given = ["record", "--emit", "notes.md", "--reviewer-name", "codex"]
+    out = subprocess.run(["/bin/bash", str(script), *given], text=True, capture_output=True, timeout=20)
+    assert out.stdout.strip() == " ".join(given)
+    assert "read from /elsewhere" in out.stderr
+    quiet = subprocess.run(["/bin/bash", str(script), "--reviewer", "codex"], text=True, capture_output=True, timeout=20)
+    assert quiet.stdout.strip() == "review --reviewer codex" and quiet.stderr == ""
 
 
 def test_every_workflow_is_on_the_list():

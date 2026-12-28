@@ -15,6 +15,8 @@
 #   ./scripts/dev/review.sh sweep ...                 # a review host's loop
 #   ./scripts/dev/review.sh --pr N <any of the above> # --pr and --base go first
 #
+# A relative FILE is read from the repository root, wherever you call from.
+#
 # Reviewers: claude, codex, antigravity. Use one from a model family that did
 # not write the change. Exit codes are the engine's: 0 complete, 1 findings,
 # 2 unreviewed, 3 a second model family is still needed. For a command's own
@@ -39,7 +41,7 @@ cd "$PROJECT_ROOT"
 GATE=scripts/dev/plugin_review_gate.py
 
 usage() {
-    sed -n '2,30p' "$SELF" | sed -E 's/^# ?//'
+    sed -n '2,32p' "$SELF" | sed -E 's/^# ?//'
     echo
     echo "The engine source is a cirwel/unitares checkout: UNITARES_REVIEW_ENGINE_SOURCE,"
     echo "or the unitares directory beside this repository's main checkout."
@@ -161,16 +163,12 @@ case "${1:-}" in
     *) CMD=(review "$@") ;;
 esac
 
-# The engine runs from the repository root. A file named relative to where
-# the caller stood (record FILE, dispose FILE) would not be found from there.
-# Only that one operand: an option's value that happens to name a file stays.
-if [[ "$CALLER_DIR" != "$PROJECT_ROOT" && ${#CMD[@]} -ge 2 ]]; then
+# The engine runs from the repository root, so it reads a relative FILE from
+# there. Guessing which argument is the file went wrong twice; say it instead.
+if [[ "$CALLER_DIR" != "$PROJECT_ROOT" ]]; then
     case "${CMD[0]}" in
         record|dispose)
-            arg="${CMD[1]}"
-            if [[ "$arg" != -* && "$arg" != /* && -f "$CALLER_DIR/$arg" ]]; then
-                CMD[1]="$CALLER_DIR/$arg"
-            fi ;;
+            echo "[review] a relative FILE is read from $PROJECT_ROOT, not from $CALLER_DIR" >&2 ;;
     esac
 fi
 
