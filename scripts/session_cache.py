@@ -785,48 +785,59 @@ def cmd_clear(args: argparse.Namespace) -> int:
                         inj_path.unlink(missing_ok=True)
                     except OSError:
                         outcomes_cleared = False
-        cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
-        outcomes_root = (
-            Path(cfg_outcomes).expanduser().resolve()
-            if cfg_outcomes
-            else home_dir / CACHE_DIR / "test-outcomes"
-        )
-        if os.path.lexists(outcomes_root):
-            if os.path.islink(outcomes_root) or not os.path.isdir(outcomes_root):
-                outcomes_cleared = False
-            else:
-                try:
-                    from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid
-                    from test_outcomes import _disabled_sidecar_lock, _state_lock
-
-                    cursor_keys = (
-                        {raw_slot}
-                        if conflict_owner
-                        else {
-                            k for k in (raw_slot, _sk_vid(raw_slot, sanitize=False)) if k
-                        }
-                    )
-                    for host_tag in ("codex", "agy"):
-                        for ck_s in cursor_keys:
-                            c_digest = hashlib.sha256(
-                                f"{host_tag}:{ck_s}".encode("utf-8")
-                            ).hexdigest()[:32]
-                            c_path = outcomes_root / f"cursor-{c_digest}.json"
-                            m_path = outcomes_root / f"cursor-{c_digest}.json.disabled"
-                            with _state_lock(c_path, timeout_s=2.0):
-                                if ck_s != raw_slot and c_path.is_file():
-                                    rec_raw_sid = str(
-                                        _read_json(c_path).get("raw_session_id") or ""
-                                    ).strip()
-                                    if rec_raw_sid and rec_raw_sid != raw_slot:
-                                        continue
-                                c_path.unlink(missing_ok=True)
-                                with _disabled_sidecar_lock(m_path, timeout_s=2.0):
-                                    m_path.unlink(missing_ok=True)
-                            if os.path.lexists(c_path) or os.path.lexists(m_path):
-                                outcomes_cleared = False
-                except Exception:
+        if not conflict_owner:
+            cfg_outcomes = os.environ.get("UNITARES_TEST_OUTCOMES_DIR")
+            raw_outcomes = (
+                Path(cfg_outcomes).expanduser()
+                if cfg_outcomes
+                else home_dir / CACHE_DIR / "test-outcomes"
+            )
+            if os.path.lexists(raw_outcomes):
+                if os.path.islink(raw_outcomes):
                     outcomes_cleared = False
+                else:
+                    outcomes_root = raw_outcomes.resolve() if cfg_outcomes else raw_outcomes
+                    if not os.path.isdir(outcomes_root):
+                        outcomes_cleared = False
+                    else:
+                        try:
+                            from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid
+
+                            cursor_keys = {
+                                k for k in (raw_slot, _sk_vid(raw_slot, sanitize=False)) if k
+                            }
+                            existing_pairs = []
+                            for host_tag in ("codex", "agy"):
+                                for ck_s in cursor_keys:
+                                    c_digest = hashlib.sha256(
+                                        f"{host_tag}:{ck_s}".encode("utf-8")
+                                    ).hexdigest()[:32]
+                                    c_path = outcomes_root / f"cursor-{c_digest}.json"
+                                    m_path = outcomes_root / f"cursor-{c_digest}.json.disabled"
+                                    if os.path.lexists(c_path) or os.path.lexists(m_path):
+                                        existing_pairs.append((ck_s, c_path, m_path))
+                            if existing_pairs:
+                                from test_outcomes import _disabled_sidecar_lock, _state_lock
+
+                                for ck_s, c_path, m_path in existing_pairs:
+                                    skipped_foreign = False
+                                    with _state_lock(c_path, timeout_s=2.0):
+                                        if ck_s != raw_slot and c_path.is_file():
+                                            rec_raw_sid = str(
+                                                _read_json(c_path).get("raw_session_id") or ""
+                                            ).strip()
+                                            if rec_raw_sid and rec_raw_sid != raw_slot:
+                                                skipped_foreign = True
+                                        if not skipped_foreign:
+                                            c_path.unlink(missing_ok=True)
+                                            with _disabled_sidecar_lock(m_path, timeout_s=2.0):
+                                                m_path.unlink(missing_ok=True)
+                                    if not skipped_foreign and (
+                                        os.path.lexists(c_path) or os.path.lexists(m_path)
+                                    ):
+                                        outcomes_cleared = False
+                        except Exception:
+                            outcomes_cleared = False
     if conflict_owner:
         safe_owner = "".join(
             (ch if 32 <= ord(ch) < 127 else "?" for ch in str(conflict_owner)[:128])

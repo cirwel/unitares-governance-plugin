@@ -4043,6 +4043,8 @@ def _coerce_command_metadata(raw, *, cwd=None):
     raw_rootdir = raw.get("rootdir")
     if _is_str(raw_rootdir) and raw_rootdir.strip():
         out_meta["rootdir"] = raw_rootdir.strip()
+    if raw.get("_pre_blocked"):
+        out_meta["_pre_blocked"] = True
     return out_meta
 
 
@@ -9484,6 +9486,9 @@ def collect_agy_commands(
         sl_batch_id = 0
         sl_target_batch_id = 0
         sl_turn_fp = init_sl_tfp
+        sl_cid_to_idx: dict[str, str] = {}
+        sl_dup_cids: set[str] = set()
+        sl_consumed_slots: set[str] = set()
         for s_start, s_end, s_ent in slice_entries:
             if stop_when_empty and (not p_ob) and (not p_gov) and (not p_edit):
                 break
@@ -9517,6 +9522,9 @@ def collect_agy_commands(
                     g_idx = 0
                     p_step = None
                     exp_stepless = False
+                    sl_cid_to_idx.clear()
+                    sl_dup_cids.clear()
+                    sl_consumed_slots.clear()
 
             s_type = s_ent.get("type")
             if s_type == "PLANNER_RESPONSE":
@@ -9983,17 +9991,10 @@ def collect_agy_commands(
             if wakeup_sys:
                 wakeup_sys.reverse()
                 span_entries = wakeup_sys + span_entries
-        if estab_cursor and (
-            not (
-                not (found_start or reached_bof)
-                and last_block_pos is None
-                and can_recover_large_turn
-            )
-        ):
-            first_cur_start = span_entries[0][0] if span_entries else end
+        if estab_cursor or can_recover_large_turn:
             combined_for_carry = (
                 list(agy_gap_rows) + list(all_span_rows)
-                if win_start > prev_offset
+                if (not estab_cursor or win_start > prev_offset)
                 else list(all_span_rows)
             )
             cur_t_s = 0
@@ -10009,19 +10010,28 @@ def collect_agy_commands(
                     cur_blk_e = ce_i
             if cur_blk_e > cur_t_s:
                 pre_blk_Ranges.append((cur_t_s, cur_blk_e))
-            carryover = [
-                item
-                for item in combined_for_carry
-                if item[1] > prev_offset
-                and item[0] < first_cur_start
-                and (
-                    not (
-                        item[2].get("type") == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(item[2])
-                    )
+            if estab_cursor and (
+                not (
+                    not (found_start or reached_bof)
+                    and last_block_pos is None
+                    and can_recover_large_turn
                 )
-            ]
-            if carryover:
-                span_entries = carryover + span_entries
+            ):
+                first_cur_start = span_entries[0][0] if span_entries else end
+                carryover = [
+                    item
+                    for item in combined_for_carry
+                    if item[1] > prev_offset
+                    and item[0] < first_cur_start
+                    and (
+                        not (
+                            item[2].get("type") == "SYSTEM_MESSAGE"
+                            and _is_agy_stop_hook_block(item[2])
+                        )
+                    )
+                ]
+                if carryover:
+                    span_entries = carryover + span_entries
         first_slice_start = span_entries[0][0] if span_entries else end
         combined_pre_candidates = (
             list(agy_gap_rows) + list(all_span_rows)
@@ -10130,6 +10140,9 @@ def collect_agy_commands(
     broke_on_dl = False
     rem_agy_cold_spans = []
     agy_rec_err_n = 0
+    main_cid_to_idx: dict[str, str] = {}
+    main_dup_cids: set[str] = set()
+    main_consumed_slots: set[str] = set()
 
     def _in_agy_pre_blocked(off_val):
         return any((bs <= off_val < be for bs, be in pre_blk_Ranges))
@@ -10155,6 +10168,9 @@ def collect_agy_commands(
         pending_edit_batch = {}
         pend_ob_batch = {}
         pending_gov_batch = {}
+        main_cid_to_idx.clear()
+        main_dup_cids.clear()
+        main_consumed_slots.clear()
 
     def _advance_agy_end(cur_end, *, check_ob_fn=False):
         nonlocal processed_end
@@ -12848,19 +12864,35 @@ def _cli(argv=None, *, started=None, prev_alarm_handler=None):
             host=args.host,
             deadline=t_start + COOPERATIVE_DEADLINE_S,
         )
-        if status in {
+        should_diag_log = status in {
             "skip_untrusted_outcome_socket",
             "skip_untrusted_remote_server",
             "skip_session_mismatch",
             "ledger_error",
-            "skip_no_transcript",
+            "post_failed",
+            "partial_failed",
         } or (
             status == "skip_no_operator_token"
             and (
                 _outcome_mode() == "on"
                 or _resolve_verified_outcome_unix_socket()[1] in {"ok", "missing"}
             )
-        ):
+        )
+        if status == "skip_no_transcript":
+            try:
+                st_dir = _outcomes_root()
+                st_file = (
+                    st_dir
+                    / f".skip-no-tx-{_sha_hex(f'{args.host}:{args.slot.strip()}', 16)}.stamp"
+                )
+                now_d = time.time()
+                if not st_file.is_file() or (now_d - st_file.stat().st_mtime >= 3600.0):
+                    should_diag_log = True
+                    st_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    st_file.write_text(str(int(now_d)), encoding="ascii")
+            except OSError:
+                should_diag_log = True
+        if should_diag_log:
             try:
                 lp = Path(
                     os.environ.get("UNITARES_CHECKIN_LOG")
@@ -12871,7 +12903,7 @@ def _cli(argv=None, *, started=None, prev_alarm_handler=None):
                     stat.S_ISREG(os.lstat(lp).st_mode)
                     and (uid_l is None or os.lstat(lp).st_uid == uid_l)
                 ):
-                    lp.parent.mkdir(mode=448, parents=True, exist_ok=True)
+                    lp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     lfd = os.open(
                         str(lp),
                         os.O_WRONLY
@@ -12879,13 +12911,18 @@ def _cli(argv=None, *, started=None, prev_alarm_handler=None):
                         | os.O_APPEND
                         | getattr(os, "O_NONBLOCK", 0)
                         | getattr(os, "O_NOFOLLOW", 0),
-                        384,
+                        0o600,
                     )
                     try:
                         if stat.S_ISREG(os.fstat(lfd).st_mode):
+                            http_extra = (
+                                f" http_status={_LAST_OUTCOME_HTTP_STATUS}"
+                                if _LAST_OUTCOME_HTTP_STATUS
+                                else ""
+                            )
                             os.write(
                                 lfd,
-                                f"[{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}] test_outcomes host={args.host} status={status}\n".encode(
+                                f"[{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}] test_outcomes host={args.host} status={status}{http_extra}\n".encode(
                                     "utf-8"
                                 ),
                             )

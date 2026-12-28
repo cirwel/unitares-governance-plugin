@@ -14059,3 +14059,183 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
     sp_inv, _ = As(sp_tx, sp_slot, J, mid_state)
     assert len(sp_inv) == 1
     assert not sp_inv[0]["command"].get("prior_test_edit")
+
+
+def test_stage_a3_round3_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round-3 Stage A.3 regressions: refused literal sid- clear cursor safety, split planner/GENERIC read window, persisted _pre_blocked background tasks, large-turn Stop-block exclusion, and post_failed checkins.log diagnostic."""
+    B9()
+    _, t0, t1, t2, t3, t4, t5 = _i(60, 50, 40, 30, 20, 10)
+
+    # 1. Codex P1 #1: refused clear on literal sid-<16 hex> when >256-char vendor ID owns cache preserves owner's cursor
+    long_owner = "long-vendor-owner-" + ("q" * 260)
+    lit_sid_slot = MR.slot_key_for_vendor_id(long_owner, sanitize=False)
+    _R(lit_sid_slot, t0, {"host_session_id": long_owner})
+    owner_cur = Ai(lit_sid_slot, "codex")
+    owner_cur.parent.mkdir(parents=True, exist_ok=True)
+    owner_cur.write_text(
+        json.dumps({"offset": 777, "schema_version": 20, "raw_session_id": long_owner}),
+        encoding="utf-8",
+    )
+    ref_lit = Rn(R(J), lit_sid_slot, EP())
+    assert ref_lit.returncode == 1
+    assert owner_cur.exists()
+
+    # 2. Codex P1 #2: 2 MiB read boundary starting at an unmatched GENERIC never raises UnboundLocalError
+    spl_slot = W("agy-split-gen")
+    spl_art, spl_tx = p(spl_slot, t0)
+    H(spl_tx, "t-init")
+    assert ES(spl_art, spl_slot) == "skip_nothing_new"
+    spl_rows = [
+        {"step_index": 2, "type": "USER_INPUT", "user_input": "big"},
+        {
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"id": "r1", "name": "read_file", "args": {"Path": f"{S}/a.py"}}],
+        },
+        {"step_index": 4, "type": "GENERIC", "status": "DONE", "content": "ok"},
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "t-ok",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_spl.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 6,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1}\nCompleted At: {t2}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    ]
+    spl_rows += [{"step_index": i, "type": "PLANNER_RESPONSE", "content": "a" * 10000} for i in range(7, 216)]
+    extra_pad = (2**21) + len(json.dumps(spl_rows[1])) // 2 - sum(1 + len(json.dumps(r)) for r in spl_rows[1:])
+    spl_rows[-1]["content"] = "a" * (10000 + max(0, extra_pad))
+    N(spl_tx, *spl_rows)
+    sent_spl = Fo(spl_art, spl_slot)
+    assert [it["detail"]["targets"] for it in sent_spl] == [["tests/test_spl.py"]]
+
+    # 3. Codex P2 #3: background task launched in a Stop-blocked turn retains _pre_blocked across Stops
+    bg_slot = W("agy-bg-blk")
+    bg_art, bg_tx = p(bg_slot, t0)
+    H(bg_tx, "t-bg-seed")
+    assert ES(bg_art, bg_slot) == "skip_nothing_new"
+    N(
+        bg_tx,
+        {"step_index": 10, "type": "USER_INPUT", "user_input": "blocked bg turn"},
+        {
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "bg-c1",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_bg_blk.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1}\nTool is running as a background task with task id: {bg_slot}/task-91\n",
+        },
+        {
+            "step_index": 13,
+            "type": "SYSTEM_MESSAGE",
+            "content": "The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\nStop hook blocked termination: wait\n</SYSTEM_MESSAGE>",
+        },
+        {"step_index": 14, "type": "PLANNER_RESPONSE", "content": "still running"},
+        {"step_index": 15, "type": "USER_INPUT", "user_input": "next turn"},
+        {"step_index": 16, "type": "PLANNER_RESPONSE", "content": "waiting"},
+    )
+    assert ES(bg_art, bg_slot) == "skip_nothing_new"
+    saved_cur = json.loads(Ai(bg_slot, "agy").read_text(encoding="utf-8"))
+    assert saved_cur["pending_tasks"][f"{bg_slot}/task-91"].get("_pre_blocked") is True
+    N(
+        bg_tx,
+        {
+            "step_index": 17,
+            "type": "USER_INPUT",
+            "user_input": (
+                f"The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n"
+                f"[Message] timestamp={t2} sender={bg_slot}/task-91 priority=MESSAGE_PRIORITY_HIGH "
+                f'content=Task id "{bg_slot}/task-91" finished with result:\n'
+                "Command exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n"
+                "</SYSTEM_MESSAGE>"
+            ),
+        },
+        {"step_index": 18, "type": "PLANNER_RESPONSE", "content": "done"},
+    )
+    bg_sent: list[dict] = []
+    assert ES(bg_art, bg_slot, i=bg_sent) == "skip_nothing_new"
+    assert bg_sent == []
+
+    # 4. Codex P2 #4: >2 MiB large-turn recovery still excludes Stop-blocked turn outcomes
+    lg_slot = W("agy-lg-blk")
+    lg_art, lg_tx = p(lg_slot, t0)
+    H(lg_tx, "t-lg0")
+    assert ES(lg_art, lg_slot) == "skip_nothing_new"
+    lg_rows = [
+        {"step_index": 10, "type": "USER_INPUT", "user_input": "large blocked"},
+        {
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "lg-t1",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_lg_blocked.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t1}\nCompleted At: {t2}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 13,
+            "type": "SYSTEM_MESSAGE",
+            "content": "The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\nStop hook blocked termination: retry\n</SYSTEM_MESSAGE>",
+        },
+        {"step_index": 14, "type": "PLANNER_RESPONSE", "content": "z" * (2 * 1024 * 1024 + 200000)},
+    ]
+    N(lg_tx, *lg_rows)
+    lg_sent: list[dict] = []
+    assert ES(lg_art, lg_slot, i=lg_sent) in ("skip_nothing_new", "withheld")
+    assert lg_sent == []
+
+    # 5. Claude Medium #1: _cli logs post_failed to checkins.log so 403/5xx delivery failures are visible
+    cli_slot, cli_tx = _3(t0)
+    X(cli_tx, cli_slot, ("turn-cli", t1), Ue("pytest tests/test_cli_403.py -q", cli_slot, t2, "turn-cli"))
+    chk_log = tmp_path / "cli-checkins.log"
+    monkeypatch.setenv("UNITARES_CHECKIN_LOG", str(chk_log))
+    monkeypatch.setenv("UNITARES_TEST_OUTCOMES", "on")
+    monkeypatch.setenv("UNITARES_OUTCOME_TOKEN", "bad-tok")
+    monkeypatch.setattr(to, "post_harness_outcome_detailed", lambda *_a, **_k: "permanent_failure")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        type("_S", (), {"isatty": lambda self: False, "read": lambda self: json.dumps(H0(cli_slot, cli_tx))})(),
+    )
+    assert (
+        to._cli(
+            [
+                "--host",
+                "codex",
+                "--uuid",
+                C,
+                "--client-session-id",
+                F,
+                "--slot",
+                cli_slot,
+            ]
+        )
+        == 0
+    )
+    assert "status=post_failed" in chk_log.read_text(encoding="utf-8")
