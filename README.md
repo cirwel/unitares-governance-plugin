@@ -93,6 +93,8 @@ that has one (user, project, `.claude/settings.local.json`, managed), change
 `mcp__plugin_unitares-governance_unitares` and keep the rest, so its scope stays
 the same. If you had turned the plugin's server off in `/mcp`, turn off
 `plugin:unitares-governance:unitares` in each of those projects.
+If a `deniedMcpServers` entry blocks the old server by `serverName`, add one for
+that new name before upgrading.
 The hooks accept both names.
 
 A rule written for a server you added yourself (for example
