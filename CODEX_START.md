@@ -116,6 +116,26 @@ continuous agent runtime.
 - `dogfood-light`: explicit check-ins plus stronger milestone reminders
 - `dogfood-heavy`: research mode for tighter automation and deterministic outcome capture
 
+### User-Level Hook Profiles (`thin` / `full` / `off`)
+
+Because Codex executes command hooks synchronously, you can install a leaner
+user-level `~/.codex/hooks.json` directly from a checkout of this repository
+without enabling the full plugin hook bundle:
+
+```bash
+# Default thin profile: keeps continuity, governance-call injection, edit leases, and Stop;
+# omits synchronous per-tool post-activity (.*) and per-prompt watcher-context.
+python3 scripts/install_codex_hooks.py --profile thin
+
+# Switch to full or remove UNITARES hooks cleanly while preserving unrelated hooks:
+python3 scripts/install_codex_hooks.py --profile full
+python3 scripts/install_codex_hooks.py --profile off
+python3 scripts/install_codex_hooks.py --profile thin --check
+```
+
+Antigravity supports the same `--profile full|thin|off` selector via
+`scripts/install_agy_hooks.py`.
+
 This plugin still optimizes for `explicit` agent-authored check-ins. If you
 want adapter-like onboarding/check-in behavior from a client that cannot load
 the Codex lifecycle hooks, run the sidecar and send governance REST tool calls
