@@ -215,23 +215,32 @@ def run_local(engine, *, root: Path, argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="plugin-review-policy-") as scratch:
         try:
             install_local_policy(engine, root, Path(scratch))
+            # Inside the try: the engine reads a base's policy while it runs.
+            return engine.main(argv)
         except PolicyError as exc:
+            # 2 is the engine's "unreviewed"; 1 would read as review findings.
             print(f"plugin review gate: {exc}", file=sys.stderr)
             return 2
-        return engine.main(argv)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Everything after --local is the engine's, untouched: argparse would
+    # stop at a "--" meant for the engine.
+    local = None
+    if "--local" in argv:
+        at = argv.index("--local")
+        argv, local = argv[:at], argv[at + 1:]
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="--local ENGINE_ARGS...: run an engine command from review.sh "
+                                    "with this repository's rules; must come last")
     parser.add_argument("--engine-checkout", type=Path, required=True)
     parser.add_argument("--repo")
     parser.add_argument("--pr", type=int)
-    parser.add_argument("--local", nargs=argparse.REMAINDER, metavar="ENGINE_ARGS",
-                        help="run an engine command from review.sh with this repository's rules")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     engine = load_engine(args.engine_checkout.resolve())
-    if args.local is not None:
-        return run_local(engine, root=Path.cwd(), argv=args.local)
+    if local is not None:
+        return run_local(engine, root=Path.cwd(), argv=local)
     if not args.repo or args.pr is None:
         parser.error("--repo and --pr are required for the check")
     return run_gate(engine, root=Path.cwd(), repo=args.repo, pr=args.pr)

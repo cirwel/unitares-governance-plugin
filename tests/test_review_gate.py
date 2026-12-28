@@ -446,3 +446,30 @@ def test_pinned_engine_takes_the_local_rules_too(engine, tmp_path):
     gate.install_local_policy(engine, Path.cwd(), scratch)
     assert engine.sensitive_paths(["hooks/post-stop", "README.md"], engine.base_policy_paths("HEAD")) == ["hooks/post-stop"]
     assert engine.second_family_paths() == json.loads(POLICY)["second_family_paths"]
+
+
+def test_local_run_reports_a_bad_base_policy_as_unreviewed_not_as_findings(tmp_path):
+    engine = _local_engine(tmp_path, base="malformed")
+    engine.main.side_effect = lambda argv: engine.base_policy_paths("origin/other-base")
+    assert gate.run_local(engine, root=tmp_path, argv=["review"]) == 2
+
+
+def test_command_line_hands_everything_after_local_to_the_engine(tmp_path, monkeypatch):
+    engine = _local_engine(tmp_path)
+    monkeypatch.setattr(gate, "load_engine", lambda checkout: engine)
+    monkeypatch.chdir(tmp_path)
+    forwarded = ["--pr", "7", "record", "--", "-notes.md", "--local"]
+    assert gate.main(["--engine-checkout", str(tmp_path), "--local", *forwarded]) == 0
+    engine.main.assert_called_once_with(forwarded)
+
+
+def test_command_line_runs_the_check_without_local(tmp_path, monkeypatch):
+    (tmp_path / "scripts/dev").mkdir(parents=True)
+    (tmp_path / gate.POLICY_PATH).write_text(POLICY)
+    engine = _fake_engine(tmp_path)
+    monkeypatch.setattr(gate, "load_engine", lambda checkout: engine)
+    monkeypatch.chdir(tmp_path)
+    assert gate.main(["--engine-checkout", str(tmp_path), "--repo", "owner/plugin", "--pr", "7"]) == 0
+    engine.main.assert_called_once_with(["--pr", "7", "ci", "--repo", "owner/plugin", "--post-status"])
+    with pytest.raises(SystemExit):
+        gate.main(["--engine-checkout", str(tmp_path)])

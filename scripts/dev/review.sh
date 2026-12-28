@@ -94,6 +94,21 @@ fi
 # One tree per pin, shared by every run on that pin and never edited.
 ENGINE="${UNITARES_REVIEW_ENGINE_DIR:-$(dirname "$ENGINE_SOURCE")/wt/unitares-governance-plugin-review-engine-${COMMIT:0:12}}"
 
+# Every run takes this lock for a moment, including one that finds the tree
+# already there: a second run must not read a checkout the first is still
+# writing.
+CREATING="$ENGINE.creating"
+mkdir -p "$(dirname "$ENGINE")"
+waited=0
+until mkdir "$CREATING" 2>/dev/null; do
+    if (( waited >= 120 )); then
+        echo "[review] $CREATING has been held for two minutes; if no review is starting, remove it" >&2
+        exit 2
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
+trap 'rmdir "$CREATING" 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
 if [[ ! -d "$ENGINE" ]]; then
     if ! git -C "$ENGINE_SOURCE" cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
         git -C "$ENGINE_SOURCE" fetch --quiet origin "$COMMIT" || {
@@ -101,24 +116,10 @@ if [[ ! -d "$ENGINE" ]]; then
             exit 2
         }
     fi
-    mkdir -p "$(dirname "$ENGINE")"
-    # Two first runs on a new pin: one creates the tree, the other waits for
-    # it instead of reading a half-written checkout.
-    CREATING="$ENGINE.creating"
-    waited=0
-    until mkdir "$CREATING" 2>/dev/null; do
-        if (( waited >= 120 )); then
-            echo "[review] $CREATING has been held for two minutes; if no review is starting, remove it" >&2
-            exit 2
-        fi
-        sleep 1
-        waited=$((waited + 1))
-    done
-    if [[ ! -d "$ENGINE" ]]; then
-        git -C "$ENGINE_SOURCE" worktree add --quiet --detach "$ENGINE" "$COMMIT" || true
-    fi
-    rmdir "$CREATING" 2>/dev/null || true
+    git -C "$ENGINE_SOURCE" worktree add --quiet --detach "$ENGINE" "$COMMIT" || true
 fi
+rmdir "$CREATING" 2>/dev/null || true
+trap 'rm -rf "$SCRATCH"' EXIT
 # Locked so worktree cleanup leaves it alone; already-locked is fine.
 git -C "$ENGINE_SOURCE" worktree lock --reason \
     "plugin review engine pinned at ${COMMIT:0:12} (scripts/dev/review.sh)" "$ENGINE" 2>/dev/null || true
