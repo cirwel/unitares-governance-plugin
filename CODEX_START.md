@@ -24,8 +24,8 @@ Git Bash as `python3`. The hook wrapper fails visibly when Bash is unavailable;
 with `UNITARES_FILE_LEASES_REQUIRED=1`, its PreToolUse path denies edits instead
 of silently bypassing required leases.
 
-Claude uses `.mcp.json`, including its `UNITARES_SERVER_URL` expansion and an
-optional `Authorization` header sourced from `UNITARES_HTTP_API_TOKEN`, plus the
+Claude uses `.mcp.json`, including its `UNITARES_SERVER_URL` expansion (it sends
+no `Authorization` header), plus the
 async handlers in `hooks/claude-hooks.json`. Current Claude hook payloads scope its
 bundled server as `plugin_unitares-governance_unitares`, so a tool
 arrives as

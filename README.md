@@ -85,9 +85,12 @@ list tools one at a time, for example
 put the rule in one project's `.claude/settings.json`.
 
 Version 0.4.96 and earlier named this server `unitares-governance`, so their
-tools began with `mcp__plugin_unitares-governance_unitares-governance__`. A permission
-rule written for that name no longer matches: add the rule above. If you had
-turned the plugin's server off in `/mcp`, turn it off again under its new name.
+tools began with `mcp__plugin_unitares-governance_unitares-governance__`.
+Permission rules written for that prefix no longer match, including `deny` and
+`ask` rules. In each one, in user and project settings, change only the prefix
+to `mcp__plugin_unitares-governance_unitares__` and keep the rest, so its scope
+stays the same. If you had turned the plugin's server off in `/mcp`, turn it off
+again under its new name.
 The hooks accept both names.
 
 A rule written for a server you added yourself (for example

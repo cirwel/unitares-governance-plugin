@@ -108,7 +108,9 @@ its entry in `~/.claude.json` or the project
 `.mcp.json`. For Codex, add `tool_timeout_sec = 600` to its
 `[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`. When you
 point at a different endpoint, also disable the bundled transport as shown
-above, so the two are not both active.
+above, so the two are not both active. Claude Code's bundled server was named
+`unitares-governance` through version 0.4.96, so one you turned off in `/mcp`
+under that name must be turned off again as `unitares`.
 
 ## Environment variables
 
