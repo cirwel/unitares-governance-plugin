@@ -24,41 +24,56 @@ def cache_generation_path(path: Path) -> Path:
     return path.with_suffix(".generation")
 
 
-def clear_generation_path(path:Path)->Path:
- return path.with_suffix('.clear-generation')
+def clear_generation_path(path: Path) -> Path:
+    return path.with_suffix(".clear-generation")
 
 
-def _read_small_int_file_unlocked(g_path:Path)->int:
- fd=-1
- try:
-  fd=os.open(str(g_path),os.O_RDONLY|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_NOFOLLOW',0));st=os.fstat(fd)
-  if not stat.S_ISREG(st.st_mode)or st.st_size<=0 or st.st_size>64:return 0
-  raw=os.read(fd,65);return 0 if len(raw)>64 else max(0,int(raw.decode('ascii')))
- except(OSError,ValueError,UnicodeDecodeError):return 0
- finally:
-  if fd>=0:
-   try:os.close(fd)
-   except OSError:pass
+def _read_small_int_file_unlocked(g_path: Path) -> int:
+    fd = -1
+    try:
+        fd = os.open(
+            str(g_path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        )
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 64:
+            return 0
+        raw = os.read(fd, 65)
+        return 0 if len(raw) > 64 else max(0, int(raw.decode("ascii")))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return 0
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
-def read_clear_generation_unlocked(path:Path)->int:
- return _read_small_int_file_unlocked(clear_generation_path(path))
+def read_clear_generation_unlocked(path: Path) -> int:
+    return _read_small_int_file_unlocked(clear_generation_path(path))
 
 
-def advance_clear_generation_unlocked(path:Path)->int:
- nxt=read_clear_generation_unlocked(path)+1;c_path=clear_generation_path(path);c_path.parent.mkdir(parents=True,exist_ok=True);ensure_cache_dir_ignored(c_path.parent);fd,tmp=tempfile.mkstemp(dir=str(c_path.parent),suffix='.tmp')
- try:
-  try:
-   os.write(fd,f'{nxt}\n'.encode('ascii'))
-   if hasattr(os,'fchmod'):os.fchmod(fd,384)
-  finally:os.close(fd)
-  os.replace(tmp,str(c_path))
- except BaseException:
-  try:
-   os.unlink(tmp)
-  except OSError:pass
-  raise
- return nxt
+def advance_clear_generation_unlocked(path: Path) -> int:
+    nxt = read_clear_generation_unlocked(path) + 1
+    c_path = clear_generation_path(path)
+    c_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_cache_dir_ignored(c_path.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(c_path.parent), suffix=".tmp")
+    try:
+        try:
+            os.write(fd, f"{nxt}\n".encode("ascii"))
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 384)
+        finally:
+            os.close(fd)
+        os.replace(tmp, str(c_path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return nxt
 
 
 def read_cache_generation_unlocked(path: Path) -> int:
@@ -781,8 +796,8 @@ def _transaction_paths(
     A slotted session's HOME cache is the only proof-bearing copy protected
     from a workspace writer.  Older revisions treated the workspace path as
     primary and copied it into HOME on every merge, which let a modified
-    workspace cache promote attacker-controlled proof into the protected
-    mirror.  When a HOME path is supplied, make it the transaction primary
+    workspace cache overwrite the protected HOME session proof from a
+    workspace copy.  When a HOME path is supplied, make it the transaction primary
     and treat the workspace path as a diagnostic/compatibility mirror.
     """
     raw_home = home_path
@@ -937,45 +952,105 @@ def _session_cache_locks(
 def _peek_order_path(path:Path)->Path:return path.parent/f'.{path.name}.peek.json'
 
 
-def peek_session_cache_snapshot(path:Path,*,home_path:Path|None=None,reserve_peek:bool=False)->Any:
- path,home_path,authority_path,home_is_primary=_transaction_paths(path,home_path);home_cache_path=path if home_is_primary else home_path
- with _session_cache_locks(path,home_path,authority_path=authority_path,lock_mirror=False):
-  current=_read_transaction_current_unlocked(path,authority_path=authority_path,home_is_primary=home_is_primary);authority_generation=None
-  if authority_path is not None and home_cache_path is not None:authority_generation=int(_read_authority_unlocked(authority_path,home_cache_path).get('generation')or 0)
-  generation=read_cache_generation_unlocked(path);clear_gen=read_clear_generation_unlocked(path);mirror_clear_gen=read_clear_generation_unlocked(home_path)if home_path is not None else clear_gen
-  if reserve_peek:
-   pp=_peek_order_path(path);pst=read_json_dict_unlocked(pp);cseq=int(pst.get('committed_seq')or 0);issued=max(int(pst.get('issued')or 0),cseq)+1
-   if pst.get('cur_gen')==generation and pst.get('cur_auth')==authority_generation:
-    vg=[g for g in(pst.get('valid_gens')or[])if isinstance(g,int)];va=[a for a in(pst.get('valid_auths')or[])if a is None or isinstance(a,int)]
-    if generation not in vg:vg.append(generation)
-    if authority_generation not in va:va.append(authority_generation)
-    pst={'issued':issued,'committed_seq':cseq,'valid_gens':vg[-32:],'valid_auths':va[-32:],'cur_gen':generation,'cur_auth':authority_generation}
-   else:pst={'issued':issued,'committed_seq':cseq,'valid_gens':[generation],'valid_auths':[authority_generation],'cur_gen':generation,'cur_auth':authority_generation}
-   write_json_dict_unlocked(pp,pst);return(current,generation,authority_generation,clear_gen,mirror_clear_gen,issued)
-  return(current,generation,authority_generation,clear_gen,mirror_clear_gen)
+def peek_session_cache_snapshot(
+    path: Path, *, home_path: Path | None = None, reserve_peek: bool = False
+) -> Any:
+    path, home_path, authority_path, home_is_primary = _transaction_paths(path, home_path)
+    home_cache_path = path if home_is_primary else home_path
+    with _session_cache_locks(path, home_path, authority_path=authority_path, lock_mirror=False):
+        current = _read_transaction_current_unlocked(
+            path, authority_path=authority_path, home_is_primary=home_is_primary
+        )
+        authority_generation = None
+        if authority_path is not None and home_cache_path is not None:
+            authority_generation = int(
+                _read_authority_unlocked(authority_path, home_cache_path).get("generation") or 0
+            )
+        generation = read_cache_generation_unlocked(path)
+        clear_gen = read_clear_generation_unlocked(path)
+        mirror_clear_gen = (
+            read_clear_generation_unlocked(home_path) if home_path is not None else clear_gen
+        )
+        if reserve_peek:
+            pp = _peek_order_path(path)
+            pst = read_json_dict_unlocked(pp)
+            cseq = int(pst.get("committed_seq") or 0)
+            issued = max(int(pst.get("issued") or 0), cseq) + 1
+            if pst.get("cur_gen") == generation and pst.get("cur_auth") == authority_generation:
+                vg = [g for g in (pst.get("valid_gens") or []) if isinstance(g, int)]
+                va = [a for a in (pst.get("valid_auths") or []) if a is None or isinstance(a, int)]
+                if generation not in vg:
+                    vg.append(generation)
+                if authority_generation not in va:
+                    va.append(authority_generation)
+                pst = {
+                    "issued": issued,
+                    "committed_seq": cseq,
+                    "valid_gens": vg[-32:],
+                    "valid_auths": va[-32:],
+                    "cur_gen": generation,
+                    "cur_auth": authority_generation,
+                }
+            else:
+                pst = {
+                    "issued": issued,
+                    "committed_seq": cseq,
+                    "valid_gens": [generation],
+                    "valid_auths": [authority_generation],
+                    "cur_gen": generation,
+                    "cur_auth": authority_generation,
+                }
+            write_json_dict_unlocked(pp, pst)
+            return (current, generation, authority_generation, clear_gen, mirror_clear_gen, issued)
+        return (current, generation, authority_generation, clear_gen, mirror_clear_gen)
 
 
-def run_under_owner_clear_guard(path:Path,*,home_path:Path|None=None,expected_clear_generation:int,expected_mirror_clear_generation:int,expected_owner_uuid:str|None,action:Callable[[dict[str,Any]],bool])->bool:
- path,home_path,authority_path,home_is_primary=_transaction_paths(path,home_path)
- with _session_cache_locks(path,home_path,authority_path=authority_path,lock_mirror=False):
-  if read_clear_generation_unlocked(path)!=expected_clear_generation:return False
-  cur_mirror_clear=read_clear_generation_unlocked(home_path)if home_path is not None else read_clear_generation_unlocked(path)
-  if cur_mirror_clear!=expected_mirror_clear_generation:return False
-  current=_read_transaction_current_unlocked(path,authority_path=authority_path,home_is_primary=home_is_primary);cur_active_uuid=str(current.get('uuid')or'').strip()if current.get('prior_process')is not True else''
-  if expected_owner_uuid is not None and cur_active_uuid!=expected_owner_uuid:return False
-  return bool(action(current))
+def run_under_owner_clear_guard(
+    path: Path,
+    *,
+    home_path: Path | None = None,
+    expected_clear_generation: int,
+    expected_mirror_clear_generation: int,
+    expected_owner_uuid: str | None,
+    action: Callable[[dict[str, Any]], bool],
+) -> bool:
+    path, home_path, authority_path, home_is_primary = _transaction_paths(path, home_path)
+    with _session_cache_locks(path, home_path, authority_path=authority_path, lock_mirror=False):
+        if read_clear_generation_unlocked(path) != expected_clear_generation:
+            return False
+        cur_mirror_clear = (
+            read_clear_generation_unlocked(home_path)
+            if home_path is not None
+            else read_clear_generation_unlocked(path)
+        )
+        if cur_mirror_clear != expected_mirror_clear_generation:
+            return False
+        current = _read_transaction_current_unlocked(
+            path, authority_path=authority_path, home_is_primary=home_is_primary
+        )
+        cur_active_uuid = (
+            str(current.get("uuid") or "").strip()
+            if current.get("prior_process") is not True
+            else ""
+        )
+        if expected_owner_uuid is not None and cur_active_uuid != expected_owner_uuid:
+            return False
+        return bool(action(current))
 
 
-def read_session_clear_counters(path:Path,*,home_path:Path|None=None)->tuple[int,int]:
- p_tx,h_tx,_auth,_hip=_transaction_paths(path,home_path);c1=read_clear_generation_unlocked(p_tx);c2=read_clear_generation_unlocked(h_tx)if h_tx is not None else c1;return(c1,c2)
+def read_session_clear_counters(path: Path, *, home_path: Path | None = None) -> tuple[int, int]:
+    p_tx, h_tx, _auth, _hip = _transaction_paths(path, home_path)
+    c1 = read_clear_generation_unlocked(p_tx)
+    c2 = read_clear_generation_unlocked(h_tx) if h_tx is not None else c1
+    return (c1, c2)
 
 
 def reserve_session_cache_snapshot(
     path: Path,
     *,
     home_path: Path | None = None,
-    include_clear_counters:bool=False,
-)->Any:
+    include_clear_counters: bool = False,
+) -> Any:
     """Reserve invocation order and return the cache plus generation token."""
     path, home_path, authority_path, home_is_primary = _transaction_paths(
         path,
@@ -1000,9 +1075,25 @@ def reserve_session_cache_snapshot(
                 home_cache_path,
             )
         generation = advance_cache_generation_unlocked(path)
-        pp_r=_peek_order_path(path);pst_r=read_json_dict_unlocked(pp_r)
-        if pst_r:iss_r=max(int(pst_r.get('issued')or 0),int(pst_r.get('committed_seq')or 0));write_json_dict_unlocked(pp_r,{'issued':iss_r,'committed_seq':iss_r,'valid_gens':[generation],'valid_auths':[authority_generation],'cur_gen':generation,'cur_auth':authority_generation})
-        if include_clear_counters:c1=read_clear_generation_unlocked(path);c2=read_clear_generation_unlocked(home_path)if home_path is not None else c1;return current,generation,authority_generation,c1,c2
+        pp_r = _peek_order_path(path)
+        pst_r = read_json_dict_unlocked(pp_r)
+        if pst_r:
+            iss_r = max(int(pst_r.get("issued") or 0), int(pst_r.get("committed_seq") or 0))
+            write_json_dict_unlocked(
+                pp_r,
+                {
+                    "issued": iss_r,
+                    "committed_seq": iss_r,
+                    "valid_gens": [generation],
+                    "valid_auths": [authority_generation],
+                    "cur_gen": generation,
+                    "cur_auth": authority_generation,
+                },
+            )
+        if include_clear_counters:
+            c1 = read_clear_generation_unlocked(path)
+            c2 = read_clear_generation_unlocked(home_path) if home_path is not None else c1
+            return current, generation, authority_generation, c1, c2
         return current, generation, authority_generation
 
 
@@ -1107,7 +1198,7 @@ def update_session_cache(
     home_path: Path | None = None,
     expected_generation: int | None = None,
     expected_authority_generation: int | None = None,
-    peek_seq:int|None=None,
+    peek_seq: int | None = None,
     on_mirror_error: Callable[[Path, Exception], None] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one generation-aware read-modify-write transaction.
@@ -1132,16 +1223,44 @@ def update_session_cache(
             authority_path=authority_path,
             home_is_primary=home_is_primary,
         )
-        cur_gen_u=read_cache_generation_unlocked(path);cur_auth_u=None
-        if authority_path is not None and home_cache_path is not None:cur_auth_u=_read_authority_unlocked(authority_path,home_cache_path).get("generation")
-        pp_u=_peek_order_path(path);pst_u=read_json_dict_unlocked(pp_u)
+        cur_gen_u = read_cache_generation_unlocked(path)
+        cur_auth_u = None
+        if authority_path is not None and home_cache_path is not None:
+            cur_auth_u = _read_authority_unlocked(authority_path, home_cache_path).get("generation")
+        pp_u = _peek_order_path(path)
+        pst_u = read_json_dict_unlocked(pp_u)
         if peek_seq is not None:
-         if peek_seq<=int(pst_u.get("committed_seq")or 0):return current,False
-         vg_u=pst_u.get("valid_gens")if isinstance(pst_u.get("valid_gens"),list)else[];va_u=pst_u.get("valid_auths")if isinstance(pst_u.get("valid_auths"),list)else[];gen_ok=(expected_generation is None or cur_gen_u==expected_generation or(cur_gen_u==pst_u.get("cur_gen")and expected_generation in vg_u));auth_ok=(expected_authority_generation is None or(authority_path is not None and home_cache_path is not None and(cur_auth_u==expected_authority_generation or(cur_auth_u==pst_u.get("cur_auth")and expected_authority_generation in va_u))))
-         if not(gen_ok and auth_ok):return current,False
+            if peek_seq <= int(pst_u.get("committed_seq") or 0):
+                return current, False
+            vg_u = pst_u.get("valid_gens") if isinstance(pst_u.get("valid_gens"), list) else []
+            va_u = pst_u.get("valid_auths") if isinstance(pst_u.get("valid_auths"), list) else []
+            gen_ok = (
+                expected_generation is None
+                or cur_gen_u == expected_generation
+                or (cur_gen_u == pst_u.get("cur_gen") and expected_generation in vg_u)
+            )
+            auth_ok = expected_authority_generation is None or (
+                authority_path is not None
+                and home_cache_path is not None
+                and (
+                    cur_auth_u == expected_authority_generation
+                    or (
+                        cur_auth_u == pst_u.get("cur_auth")
+                        and expected_authority_generation in va_u
+                    )
+                )
+            )
+            if not (gen_ok and auth_ok):
+                return current, False
         else:
-         if expected_generation is not None and cur_gen_u!=expected_generation:return current,False
-         if expected_authority_generation is not None and(authority_path is None or home_cache_path is None or cur_auth_u!=expected_authority_generation):return current,False
+            if expected_generation is not None and cur_gen_u != expected_generation:
+                return current, False
+            if expected_authority_generation is not None and (
+                authority_path is None
+                or home_cache_path is None
+                or cur_auth_u != expected_authority_generation
+            ):
+                return current, False
         replacement = mutator(dict(current))
         if replacement is None:
             return current, False
@@ -1154,25 +1273,56 @@ def update_session_cache(
             authority_path=authority_path,
             on_mirror_error=on_mirror_error,
         )
-        new_gen_u=read_cache_generation_unlocked(path);new_auth_u=_read_authority_unlocked(authority_path,home_cache_path).get("generation")if(authority_path is not None and home_cache_path is not None)else None
+        new_gen_u = read_cache_generation_unlocked(path)
+        new_auth_u = (
+            _read_authority_unlocked(authority_path, home_cache_path).get("generation")
+            if (authority_path is not None and home_cache_path is not None)
+            else None
+        )
         if peek_seq is not None:
-         vg2=[g for g in(pst_u.get("valid_gens")or[])if isinstance(g,int)];va2=[a for a in(pst_u.get("valid_auths")or[])if a is None or isinstance(a,int)]
-         for g_add in(expected_generation,new_gen_u):
-          if isinstance(g_add,int)and g_add not in vg2:vg2.append(g_add)
-         for a_add in(expected_authority_generation,new_auth_u):
-          if a_add not in va2:va2.append(a_add)
-         iss_u=max(int(pst_u.get("issued")or 0),peek_seq);write_json_dict_unlocked(pp_u,{"issued":iss_u,"committed_seq":peek_seq,"valid_gens":vg2[-32:],"valid_auths":va2[-32:],"cur_gen":new_gen_u,"cur_auth":new_auth_u})
-        elif pst_u:iss_u2=max(int(pst_u.get("issued")or 0),int(pst_u.get("committed_seq")or 0));write_json_dict_unlocked(pp_u,{"issued":iss_u2,"committed_seq":iss_u2,"valid_gens":[new_gen_u],"valid_auths":[new_auth_u],"cur_gen":new_gen_u,"cur_auth":new_auth_u})
+            vg2 = [g for g in (pst_u.get("valid_gens") or []) if isinstance(g, int)]
+            va2 = [a for a in (pst_u.get("valid_auths") or []) if a is None or isinstance(a, int)]
+            for g_add in (expected_generation, new_gen_u):
+                if isinstance(g_add, int) and g_add not in vg2:
+                    vg2.append(g_add)
+            for a_add in (expected_authority_generation, new_auth_u):
+                if a_add not in va2:
+                    va2.append(a_add)
+            iss_u = max(int(pst_u.get("issued") or 0), peek_seq)
+            write_json_dict_unlocked(
+                pp_u,
+                {
+                    "issued": iss_u,
+                    "committed_seq": peek_seq,
+                    "valid_gens": vg2[-32:],
+                    "valid_auths": va2[-32:],
+                    "cur_gen": new_gen_u,
+                    "cur_auth": new_auth_u,
+                },
+            )
+        elif pst_u:
+            iss_u2 = max(int(pst_u.get("issued") or 0), int(pst_u.get("committed_seq") or 0))
+            write_json_dict_unlocked(
+                pp_u,
+                {
+                    "issued": iss_u2,
+                    "committed_seq": iss_u2,
+                    "valid_gens": [new_gen_u],
+                    "valid_auths": [new_auth_u],
+                    "cur_gen": new_gen_u,
+                    "cur_auth": new_auth_u,
+                },
+            )
         return replacement, True
 
 
 def clear_session_cache(
-    path:Path,
+    path: Path,
     *,
-    home_path:Path|None=None,
-    owner_guard:Callable[[Path|None,Path],str|None]|None=None,
-    on_cleared_locked:Callable[[],None]|None=None,
-)->str|None:
+    home_path: Path | None = None,
+    owner_guard: Callable[[Path | None, Path], str | None] | None = None,
+    on_cleared_locked: Callable[[], None] | None = None,
+) -> str | None:
     path, home_path, authority_path, home_is_primary = _transaction_paths(
         path,
         home_path,
@@ -1184,39 +1334,66 @@ def clear_session_cache(
         authority_path=authority_path,
     ) as (locked_home, _home_error):
         if owner_guard is not None:
-         auth_primary=path if home_is_primary else locked_home;secondary_mirror=(locked_home if locked_home is not None else path)if home_is_primary else path;conflict_owner=owner_guard(auth_primary,secondary_mirror)
-         if conflict_owner:return conflict_owner
-        advance_cache_generation_unlocked(path);advance_clear_generation_unlocked(path)
+            auth_primary = path if home_is_primary else locked_home
+            secondary_mirror = (
+                (locked_home if locked_home is not None else path) if home_is_primary else path
+            )
+            conflict_owner = owner_guard(auth_primary, secondary_mirror)
+            if conflict_owner:
+                return conflict_owner
+        advance_cache_generation_unlocked(path)
+        advance_clear_generation_unlocked(path)
         try:
-         pp_c=_peek_order_path(path);pst_c=read_json_dict_unlocked(pp_c)
-         if pst_c:iss_c=max(int(pst_c.get('issued')or 0),int(pst_c.get('committed_seq')or 0));write_json_dict_unlocked(pp_c,{'issued':iss_c,'committed_seq':iss_c})
-        except OSError:pass
-        prev_mirror_valid=True
-        authority_generation=None
+            pp_c = _peek_order_path(path)
+            pst_c = read_json_dict_unlocked(pp_c)
+            if pst_c:
+                iss_c = max(int(pst_c.get("issued") or 0), int(pst_c.get("committed_seq") or 0))
+                write_json_dict_unlocked(pp_c, {"issued": iss_c, "committed_seq": iss_c})
+        except OSError:
+            pass
+        prev_mirror_valid = True
+        authority_generation = None
         if authority_path is not None and home_cache_path is not None:
-            prev_mirror_valid=bool(_read_authority_unlocked(authority_path,home_cache_path).get('mirror_valid'))
-            authority_generation=_advance_authority_unlocked(
+            prev_mirror_valid = bool(
+                _read_authority_unlocked(authority_path, home_cache_path).get("mirror_valid")
+            )
+            authority_generation = _advance_authority_unlocked(
                 authority_path,
                 home_cache_path,
                 mirror_valid=False,
             )
         try:
-         path.unlink(missing_ok=True)
-         if on_cleared_locked is not None:on_cleared_locked()
-         mirror_cleared=home_is_primary
-         if locked_home is not None:
-          try:
-           advance_cache_generation_unlocked(locked_home);advance_clear_generation_unlocked(locked_home);locked_home.unlink(missing_ok=True);mirror_cleared=True
-          except OSError:
-           try:
-            locked_home.unlink(missing_ok=True)
-           except OSError:pass
-           mirror_cleared=not locked_home.exists()
+            path.unlink(missing_ok=True)
+            if on_cleared_locked is not None:
+                on_cleared_locked()
+            mirror_cleared = home_is_primary
+            if locked_home is not None:
+                try:
+                    advance_cache_generation_unlocked(locked_home)
+                    advance_clear_generation_unlocked(locked_home)
+                    locked_home.unlink(missing_ok=True)
+                    mirror_cleared = True
+                except OSError:
+                    try:
+                        locked_home.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    mirror_cleared = not locked_home.exists()
         except BaseException:
-         if authority_path is not None and authority_generation is not None and home_cache_path is not None and prev_mirror_valid and home_cache_path.exists():
-          try:_write_authority_unlocked(authority_path,generation=authority_generation,mirror_valid=True)
-          except OSError:pass
-         raise
+            if (
+                authority_path is not None
+                and authority_generation is not None
+                and home_cache_path is not None
+                and prev_mirror_valid
+                and home_cache_path.exists()
+            ):
+                try:
+                    _write_authority_unlocked(
+                        authority_path, generation=authority_generation, mirror_valid=True
+                    )
+                except OSError:
+                    pass
+            raise
         if authority_path is not None and authority_generation is not None and mirror_cleared:
             try:
                 _write_authority_unlocked(

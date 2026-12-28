@@ -88,8 +88,19 @@ def _write_transcript(path: Path, entries: list[dict]) -> str:
     return str(path)
 
 
-def _slot_tx_path(h:Path,s:str)->Path:
-  p=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs'/'transcript.jsonl';p.parent.mkdir(parents=True,exist_ok=True);return p
+def _slot_tx_path(h: Path, s: str) -> Path:
+    p = (
+        h
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / s
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def _agy_pre_tool_payload(
@@ -2101,7 +2112,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
 
     # (a) First start_session already flushed in transcript, followed by mid-turn SYSTEM_MESSAGEs.
     slot_flushed = "slot-midturn-sysmsg-flushed"
-    tx_flushed=_slot_tx_path(fake_home,slot_flushed)
+    tx_flushed = _slot_tx_path(fake_home, slot_flushed)
     _write_transcript(
         tx_flushed,
         [
@@ -2173,7 +2184,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (b) Pending in-turn mint marker written before a mid-turn SYSTEM_MESSAGE arrives:
     # turn_boundary_step stays anchored to USER_INPUT (step 0), so Call 2 is still denied.
     slot_pending = "slot-midturn-sysmsg-pending"
-    tx_pending=_slot_tx_path(fake_home,slot_pending)
+    tx_pending = _slot_tx_path(fake_home, slot_pending)
     _write_transcript(
         tx_pending,
         [
@@ -2235,7 +2246,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (c) PLANNER_RESPONSE(no tool_calls) -> host Stop-hook block SYSTEM_MESSAGE -> retry mint:
     # the blocked Stop did NOT end the turn, so a second unparented start_session is denied.
     slot_stop_blk = "slot-midturn-stop-hook-blocked"
-    tx_stop_blk=_slot_tx_path(fake_home,slot_stop_blk)
+    tx_stop_blk = _slot_tx_path(fake_home, slot_stop_blk)
     _write_transcript(
         tx_stop_blk,
         [
@@ -2308,7 +2319,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (e.g. marker has turn_boundary_step=5, transcript has boundary=0) must NOT unlock
     # a second concurrent mint, whereas strictly advancing boundary (6 > 5) unlocks.
     slot_mono = "conv-monotonic-marker"
-    tx_mono=_slot_tx_path(fake_home,slot_mono)
+    tx_mono = _slot_tx_path(fake_home, slot_mono)
     tx_mono.write_text(
         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}) + "\n"
     )
@@ -2343,7 +2354,9 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
             [
                 json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}),
                 json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": "done"}),
-                json.dumps({"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}),
+                json.dumps(
+                    {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}
+                ),
             ]
         )
         + "\n"
@@ -2357,7 +2370,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # has turn_boundary_step > last_step; >30m markers expire normally even on corrupt
     # turns; and unverified candidate denials omit recommending a potentially second-place UUID.
     slot_trunc_m = "conv-trunc-last-step"
-    tx_trunc_m=_slot_tx_path(fake_home,slot_trunc_m)
+    tx_trunc_m = _slot_tx_path(fake_home, slot_trunc_m)
     tx_trunc_m.write_text(
         json.dumps({"step_index": 40, "type": "GENERIC", "content": "tail"}) + "\n"
     )
@@ -2391,7 +2404,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
 
     slot_expired_corrupt = "conv-expired-corrupt-ttl"
-    tx_exp_corrupt=_slot_tx_path(fake_home,slot_expired_corrupt)
+    tx_exp_corrupt = _slot_tx_path(fake_home, slot_expired_corrupt)
     tx_exp_corrupt.write_bytes(
         b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
         b"{corrupt_line\n"
@@ -2423,7 +2436,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "allow"
 
     slot_unverified_cand = "conv-unverified-cand-deny"
-    tx_unv_cand=_slot_tx_path(fake_home,slot_unverified_cand)
+    tx_unv_cand = _slot_tx_path(fake_home, slot_unverified_cand)
     tx_unv_cand.write_bytes(
         b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
         b"{corrupt_first_mint\n"

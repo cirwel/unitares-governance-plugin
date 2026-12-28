@@ -235,9 +235,12 @@ def _transcript(tmp_path, entries, name="session.jsonl"):
     return str(path)
 
 
-def _agy_slot_dir(h,s:str):
- d=h/'.gemini'/'antigravity'/'brain'/s/'.system_generated'/'logs';d.mkdir(parents=True,exist_ok=True);return d
-def _agy_slot_transcript(home,slot:str,entries):return _transcript(_agy_slot_dir(home,slot),entries,name='transcript.jsonl')
+def _agy_slot_dir(h, s: str):
+    d = h / ".gemini" / "antigravity" / "brain" / s / ".system_generated" / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+def _agy_slot_transcript(home, slot: str, entries):
+    return _transcript(_agy_slot_dir(home, slot), entries, name="transcript.jsonl")
 
 
 def _assistant(model):
@@ -589,16 +592,17 @@ def test_agy_stop_contract_rejects_cross_session_brain_path_and_symlinks(tmp_pat
     assert event_symlink.tool_count is None
 
 
-def test_agy_transcript_identity_recovery_binds_driver_start_session(
-    tmp_path, monkeypatch
-):
+def test_agy_transcript_identity_recovery_binds_driver_start_session(tmp_path, monkeypatch):
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
     ws = tmp_path / "ws"
     ws.mkdir()
     conv_id = "6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"
-    transcript = _agy_slot_transcript(fake_home, conv_id, [
+    transcript = _agy_slot_transcript(
+        fake_home,
+        conv_id,
+        [
             {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
             {
                 "step_index": 1,
@@ -656,9 +660,7 @@ def test_agy_transcript_identity_recovery_binds_driver_start_session(
         ],
     )
     payload = {"conversationId": conv_id, "transcriptPath": transcript}
-    assert stop_hook_event.recover_agy_identity_from_transcript(
-        payload, workspace=ws, slot=conv_id
-    )
+    assert stop_hook_event.recover_agy_identity_from_transcript(payload, workspace=ws, slot=conv_id)
 
     from scripts._session_lookup import load_usable_session_for_hook
 
@@ -1771,9 +1773,7 @@ def _wrap_host_sysmsg(body: str) -> str:
     )
 
 
-def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(
-    tmp_path, monkeypatch
-):
+def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(tmp_path, monkeypatch):
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
@@ -1789,7 +1789,10 @@ def test_agy_stop_hook_block_after_planner_response_and_spoof_resistance(
     conv_block = "conv-planner-stop-block"
     uuid_blk = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
     csid_blk = "agent-cccccccc-blk"
-    block_tx = _agy_slot_transcript(fake_home, conv_block, [
+    block_tx = _agy_slot_transcript(
+        fake_home,
+        conv_block,
+        [
             {"step_index": 0, "type": "USER_INPUT", "content": "finish task"},
             {
                 "step_index": 1,
