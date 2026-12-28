@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Run the pinned UNITARES review engine with this repository's review policy.
+
+The review-gate workflow runs this file from the default branch. A pull
+request's code is fetched only as Git objects by the engine, never checked out
+or executed. Nothing here runs a reviewer or calls a model: the unchanged
+engine reads the review records already posted on the pull request and sets
+the `review` check from them.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+# cirwel/unitares commit whose scripts/dev/review_gate.py is the engine.
+# scripts/dev/review.sh and .github/workflows/review-gate.yml use the same one.
+ENGINE_COMMIT = "53108d30d4b1112279d2768f02fc0f172badb175"
+POLICY_PATH = "scripts/dev/review_policy.json"
+# A policy that stops covering any of these is refused outright.
+PROTECTED_PATHS = (
+    "hooks/session-start",
+    "hooks/claude-hooks.json",
+    "scripts/onboard_helper.py",
+    "scripts/session_cache.py",
+    ".mcp.json",
+    ".github/workflows/mirror-delivery.yml",
+    ".github/workflows/review-gate.yml",
+    "scripts/dev/plugin_review_gate.py",
+    "scripts/dev/review.sh",
+    POLICY_PATH,
+)
+# Files the automated skill mirror and version bump change. Those pull
+# requests have no model author, so a policy that covers one of them would
+# hold every such delivery forever.
+AUTOMATED_PATHS = (
+    "skills/SKILLS_MANIFEST.sha256",
+    "skills/.attestations/example.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    ".codex-plugin/plugin.json",
+    "pyproject.toml",
+    "README.md",
+    "scripts/checkin.py",
+)
+
+
+class PolicyError(ValueError):
+    """The trusted policy is unavailable or would drop required coverage."""
+
+
+def _covered(path: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def policy_paths(text: str) -> list[str]:
+    try:
+        policy = json.loads(text)
+    except (TypeError, ValueError):
+        raise PolicyError("review policy is not valid JSON") from None
+    paths = policy.get("second_family_paths") if isinstance(policy, dict) else None
+    if not isinstance(paths, list) or not paths or any(not isinstance(p, str) or not p for p in paths):
+        raise PolicyError("review policy needs a nonempty list of path patterns")
+    if policy.get("proposal_advisory") is True:
+        raise PolicyError("review policy must not enable the proposal-only bypass")
+    if any(not _covered(path, paths) for path in PROTECTED_PATHS):
+        raise PolicyError("review policy omits a protected hook, identity or gate path")
+    if any(_covered(path, paths) for path in AUTOMATED_PATHS):
+        raise PolicyError("review policy covers a file the automated mirror or version bump changes")
+    return paths
+
+
+def install_policy(engine, root: Path) -> None:
+    """Validate the default-branch policy and make every later read strict."""
+    trusted_path = root / POLICY_PATH
+    try:
+        default_text = engine.git("show", f"HEAD:{POLICY_PATH}")
+        if trusted_path.read_text() != default_text:
+            raise PolicyError("checked-out policy differs from its commit")
+    except (OSError, SystemExit):
+        raise PolicyError("default-branch review policy is missing or unreadable") from None
+    policy_paths(default_text)
+    # The engine's last fallback is the policy beside its own source, which
+    # describes another repository. Point it at this repository's copy.
+    engine.POLICY_FILE = trusted_path
+
+    def trusted_base_paths(base: str) -> list[str]:
+        try:
+            text = engine.git("show", f"{base}:{POLICY_PATH}")
+        except SystemExit:
+            raise PolicyError("review policy is missing or unreadable on the pull request's base") from None
+        return policy_paths(text)
+
+    engine.base_policy_paths = trusted_base_paths
+    # An unreviewed ordinary change stays neutral: a visible warning. An
+    # unreviewed change to a listed path must not read as passing, and GitHub
+    # counts neutral as passing for a required check.
+    original = engine.second_family_check
+
+    def second_family_check(conclusion, description, sensitive, families, *args, **kwargs):
+        if conclusion == "neutral" and sensitive:
+            return "action_required", f"Sensitive plugin path needs completed review coverage: {description}"
+        return original(conclusion, description, sensitive, families, *args, **kwargs)
+
+    engine.second_family_check = second_family_check
+    engine.WAIVER_NEVER = (*engine.WAIVER_NEVER, "scripts/dev/plugin_review_gate.py")
+
+
+def load_engine(checkout: Path):
+    """Import only an unchanged copy of the pinned engine commit."""
+    source = checkout / "scripts/dev/review_gate.py"
+    try:
+        head = subprocess.check_output(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+        committed = subprocess.check_output(
+            ["git", "-C", str(checkout), "show", f"{ENGINE_COMMIT}:scripts/dev/review_gate.py"])
+        if head != ENGINE_COMMIT or source.is_symlink() or source.read_bytes() != committed:
+            raise ValueError("review engine checkout is not the unchanged pinned revision")
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError("cannot verify the pinned review engine checkout") from None
+    spec = importlib.util.spec_from_file_location("plugin_pinned_review_engine", source)
+    engine = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = engine
+    spec.loader.exec_module(engine)
+    return engine
+
+
+def run_gate(engine, *, root: Path, repo: str, pr: int) -> int:
+    try:
+        install_policy(engine, root)
+        return engine.main(["--pr", str(pr), "ci", "--repo", repo, "--post-status"])
+    except PolicyError as exc:
+        # A failed workflow alone would leave an earlier green `review` check
+        # standing on this head, for example after the base was retargeted.
+        info = engine.gh_json("api", f"repos/{repo}/pulls/{pr}")
+        if info.get("state") == "open":
+            engine.post_check(repo, pr, info["head"]["sha"], "action_required",
+                              f"Review policy refused: {exc}",
+                              f"https://github.com/{repo}/blob/{info['base']['ref']}/{POLICY_PATH}")
+        print(f"plugin review gate: {exc}", file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine-checkout", type=Path, required=True)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--pr", type=int, required=True)
+    args = parser.parse_args()
+    engine = load_engine(args.engine_checkout.resolve())
+    return run_gate(engine, root=Path.cwd(), repo=args.repo, pr=args.pr)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

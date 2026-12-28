@@ -69,6 +69,50 @@ If a change touches both behavior and docs, keep them together only if the docs 
 
 ## Practical Review Standard
 
+### The `review` check
+
+Every pull request gets a `review` check from the `Review Gate` workflow. It
+calls no model. It reads the review records posted on the pull request and
+reports whether the current diff has been reviewed:
+
+- **Passing:** a record for this exact diff is clean, or each of its findings
+  has an answer.
+- **Neutral:** nobody has reviewed this diff. This is a warning, not a block.
+- **Action required:** a review left findings without answers, or the diff
+  touches a path in `scripts/dev/review_policy.json` and does not yet have
+  passing reviews from two model families other than its authors.
+
+The listed paths are the ones that run inside every agent session or decide an
+agent's identity (`hooks/`, the onboarding, session and identity helpers, the
+server address), the privileged delivery workflows, and the gate's own files.
+
+To review a branch that has an open pull request, run a reviewer from a model
+family that did not write the change:
+
+```bash
+./scripts/dev/review.sh --reviewer codex
+./scripts/dev/review.sh --reviewer antigravity
+```
+
+Reviewers are `claude`, `codex` and `antigravity`. The script runs the reviewer
+read-only and posts its result as a comment bound to the diff. A later push
+that changes the diff needs a new review. `record` posts a review done
+elsewhere and `dispose` answers findings; `--help` lists the rest. It needs a
+`cirwel/unitares` checkout beside this repository, or
+`UNITARES_REVIEW_ENGINE_SOURCE` pointing at one.
+
+The check and the script run the same engine: `scripts/dev/review_gate.py` from
+`cirwel/unitares` at the commit named by `ENGINE_COMMIT` in
+`scripts/dev/plugin_review_gate.py`. The workflow names the same commit, and a
+test keeps the two equal. The workflow executes only default-branch code and
+that pinned file. It reads the policy from the pull request's base, so a pull
+request cannot change the rules applied to itself. A green check shows that a
+review was recorded for the diff, not that the review was right.
+
+The skill mirror and the version bump carry no model author. Their files stay
+out of the policy, so those pull requests show a neutral check and deliver as
+before.
+
 ### Routine delivery and the canonical skill mirror
 
 The owning agent completes ordinary validated PRs through merge; a manual

@@ -1,0 +1,72 @@
+name: Review Gate
+
+# Sets the `review` check on a pull request's head from the review records
+# posted on it. Only default-branch code and a pinned copy of the public
+# UNITARES review engine execute. The pull request's head is fetched as Git
+# objects for hashing; no step may check it out, run it or install from it.
+# No model is called here: the review itself runs on the author's side
+# (scripts/dev/review.sh) and arrives as a comment.
+#
+# Why pull_request_target: a fork's `pull_request` token cannot write a check.
+# Why the comment and review events: the record arrives after CI has run on
+# the push. Edits and deletions re-evaluate too, so a record edited away
+# cannot leave its green check standing.
+on:
+  pull_request_target:
+    # edited: a retargeted pull request has a different diff on the same head.
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: write
+
+concurrency:
+  group: plugin-review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+        ((github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+          github.event.label.name == 'review-requested' || github.event.label.name == 'no-auto-review')) ||
+      ((github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment') &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        (github.event.action != 'created' || contains(github.event.comment.body, 'unitares-review v1') ||
+          contains(github.event.comment.body, 'unitares-review-waiver v1') ||
+          github.event.comment.user.login == 'chatgpt-codex-connector[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the pinned review engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: cirwel/unitares
+          ref: 53108d30d4b1112279d2768f02fc0f172badb175
+          path: .review-engine
+          sparse-checkout: scripts/dev/review_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Set the review check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        # -I: isolated mode, so only the standard library is importable.
+        run: >-
+          python3 -I scripts/dev/plugin_review_gate.py --engine-checkout .review-engine
+          --repo "$GITHUB_REPOSITORY" --pr "$PR"

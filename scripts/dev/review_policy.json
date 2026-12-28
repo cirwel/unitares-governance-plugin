@@ -1,0 +1,41 @@
+{
+  "_doc": "Review policy for this repository. The pinned UNITARES review engine reads it from the PR's base ref, never from the PR's own files, so a PR cannot change the rules applied to itself. A diff touching any path under second_family_paths needs passing reviews from two model families other than its authors before the review check goes green. Patterns are fnmatch globs and \"*\" also matches \"/\". The list holds what runs inside every agent session or decides an agent's identity, the server address, the privileged delivery workflows, and the gate itself. Keep the files that the automated skill mirror and version bump change out of it (skills/, the plugin manifests, pyproject.toml, README.md, scripts/checkin.py): those pull requests carry no model author and could never pass.",
+  "second_family_paths": [
+    "hooks/*",
+    ".mcp.json",
+    ".codex-mcp.json",
+    "config/defaults.env",
+    "scripts/onboard_helper.py",
+    "scripts/session_cache.py",
+    "scripts/_session_cache_io.py",
+    "scripts/_session_lookup.py",
+    "scripts/_slot_from_stdin.py",
+    "scripts/identity_sidecar.py",
+    "scripts/sidecar_client.py",
+    "scripts/governance_call_inject.py",
+    "scripts/governance_tool_name.py",
+    "scripts/_http_auth.py",
+    "scripts/stale_binding.py",
+    "scripts/reconstruct_predecessor.py",
+    "scripts/agy_pre_invocation.py",
+    "scripts/install_agy_hooks.py",
+    "scripts/thread-anchor-exec",
+    "scripts/dev/merge-skill-mirror.py",
+    "scripts/dev/release-prep.py",
+    ".github/workflows/mirror-delivery.yml",
+    ".github/workflows/agent-pr-relay.yml",
+    ".github/workflows/review-gate.yml",
+    "scripts/dev/plugin_review_gate.py",
+    "scripts/dev/review_policy.json",
+    "scripts/dev/review.sh"
+  ],
+  "proposal_advisory": false,
+  "waiver": {
+    "never_waive": [
+      "scripts/dev/plugin_review_gate.py",
+      "scripts/dev/review_policy.json",
+      "scripts/dev/review.sh",
+      ".github/workflows/review-gate.yml"
+    ]
+  }
+}
