@@ -628,6 +628,13 @@ def _deny_reason(result) -> str | None:
 class TestBundledCleartextTransport:
     """Proof never goes to the bundled server over non-loopback cleartext."""
 
+    @pytest.fixture(autouse=True, params=["unitares-governance", "unitares"])
+    def _bundled_server_name(self, request, monkeypatch):
+        """Run every case under both names the bundled server may declare."""
+        monkeypatch.setitem(
+            globals(), "BUNDLED", f"mcp__plugin_unitares-governance_{request.param}__"
+        )
+
     @pytest.fixture(autouse=True)
     def _no_anchor(self, monkeypatch):
         for name in (
@@ -965,15 +972,16 @@ class TestBundledCleartextTransport:
         assert specific["permissionDecision"] == "deny"
 
     @pytest.mark.parametrize(
-        "tool_name",
+        ("suffix", "upper"),
         [
-            f"{BUNDLED}sync_state__x",
-            f"{BUNDLED}a__b__c",
-            f"{BUNDLED}__sync_state",
-            f"{BUNDLED.upper()}sync_state",
+            ("sync_state__x", False),
+            ("a__b__c", False),
+            ("__sync_state", False),
+            ("sync_state", True),
         ],
     )
-    def test_bundled_prefix_decides_the_server(self, tmp_path, monkeypatch, tool_name):
+    def test_bundled_prefix_decides_the_server(self, tmp_path, monkeypatch, suffix, upper):
+        tool_name = f"{BUNDLED.upper() if upper else BUNDLED}{suffix}"
         # Claude names tools mcp__<server>__<tool>; the tool part may itself
         # contain "__", so the server is the known prefix, not a split.
         matchers = _pre_governance_matchers("hooks/claude-hooks.json", "claude")

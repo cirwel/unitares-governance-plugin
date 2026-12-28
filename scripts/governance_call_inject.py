@@ -305,10 +305,14 @@ IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_GUARD_SUFFIXES=frozenset({"bind_session"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
-# Claude scopes the plugin's own .mcp.json server under this alias. Its URL is
+# Claude scopes the plugin's own .mcp.json server under one of these aliases,
+# depending on the server name that file declares. Its URL is
 # ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/, so the hook can see the
 # transport it uses. Other aliases are registered elsewhere and stay unchecked.
-BUNDLED_CLAUDE_SERVER_ALIAS = "plugin_unitares-governance_unitares-governance"
+BUNDLED_CLAUDE_SERVER_ALIASES = (
+    "plugin_unitares-governance_unitares-governance",
+    "plugin_unitares-governance_unitares",
+)
 BUNDLED_CLAUDE_DEFAULT_SERVER_URL = "http://localhost:8767"
 # spawn_reason values that declare a deliberate new identity inside an already
 # bound slot. "new_session" and an absent reason do not: a process that is
@@ -1799,7 +1803,9 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
 # string costs its length, because the scan may decode it as JSON. A call that
 # needs more is denied rather than half-scanned.
 _PROOF_SCAN_BUDGET = 4_000_000
-_BUNDLED_CLAUDE_TOOL_PREFIX = f"mcp__{BUNDLED_CLAUDE_SERVER_ALIAS}__"
+_BUNDLED_CLAUDE_TOOL_PREFIXES = tuple(
+    f"mcp__{alias}__" for alias in BUNDLED_CLAUDE_SERVER_ALIASES
+)
 _PROOF_KEYS = frozenset(PROOF_FIELDS)
 # A proof field name in text, unless a name character runs into it from the
 # left: parent_agent_id names a lineage parent, not this caller, so it alone
@@ -1872,7 +1878,7 @@ def _is_bundled_claude_tool(tool_name: object) -> bool:
     by splitting the name.
     """
     return isinstance(tool_name, str) and tool_name.casefold().startswith(
-        _BUNDLED_CLAUDE_TOOL_PREFIX
+        _BUNDLED_CLAUDE_TOOL_PREFIXES
     )
 
 

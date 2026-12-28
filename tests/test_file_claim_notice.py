@@ -515,7 +515,8 @@ def test_codex_covers_file_claim_without_changing_the_approved_entry(tmp_path):
     of the matcher covers whole. Naming file_claim there would gain nothing.
     """
     entries = json.loads((ROOT / "hooks" / "codex-hooks.json").read_text())["hooks"]["PreToolUse"]
-    calls = [entry["matcher"] for entry in entries if "pre-governance-call" in json.dumps(entry)]
+    calls = [entry["matcher"] for entry in entries
+             if "pre-governance-call" in json.dumps(entry) and "--server" not in json.dumps(entry)]
     assert "file_claim" not in "".join(calls)
     for server, refused in (
         ("unitares-governance", True), ("unitares_governance", True),

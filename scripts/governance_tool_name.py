@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+import os
 
 
 # MCP server names are case-insensitive at this hook boundary. Keep this list
@@ -18,6 +19,7 @@ GOVERNANCE_SERVER_ALIASES = frozenset(
         # Claude scopes plugin-bundled MCP servers as
         # plugin_<plugin-name>_<server-name> in hook payloads.
         "plugin_unitares-governance_unitares-governance",
+        "plugin_unitares-governance_unitares",
     }
 )
 # Codex exposes the configured MCP server name in two equivalent forms at the
@@ -28,6 +30,13 @@ GOVERNANCE_SERVER_ALIASES = frozenset(
 CODEX_GOVERNANCE_SERVER_ALIASES = frozenset(
     {"unitares-governance", "unitares_governance"}
 )
+# Codex runs a hook entry only after the user approves it. The server name
+# ``unitares`` has entries of its own in hooks/codex-hooks.json, and only those
+# trust it: run-hook.cmd sets this variable from their ``--server unitares``
+# and clears it for every other entry. So an approval given for the names above
+# never extends to a server named ``unitares``, and one call has one owner.
+CODEX_ENTRY_SERVER_ENV = "UNITARES_CODEX_ENTRY_SERVER"
+CODEX_SHORT_SERVER_ALIASES = frozenset({"unitares"})
 AGY_GOVERNANCE_SERVER_ALIASES = frozenset(
     {"unitares-governance", "unitares_governance", "governance", "unitares"}
 )
@@ -36,6 +45,8 @@ AGY_GOVERNANCE_SERVER_ALIASES = frozenset(
 def governance_server_aliases(host: str | None = None) -> frozenset[str]:
     """Return aliases trusted by a host-specific hook boundary."""
     if host == "codex":
+        if os.environ.get(CODEX_ENTRY_SERVER_ENV) == "unitares":
+            return CODEX_SHORT_SERVER_ALIASES
         return CODEX_GOVERNANCE_SERVER_ALIASES
     if host == "agy":
         return AGY_GOVERNANCE_SERVER_ALIASES
