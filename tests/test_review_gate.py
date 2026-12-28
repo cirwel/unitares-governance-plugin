@@ -514,6 +514,12 @@ def test_review_sh_finds_a_file_named_from_the_callers_directory(tmp_path):
     out = subprocess.run(["/bin/bash", str(script), "record", "notes.md", "--reviewer-name", "codex"],
                          text=True, capture_output=True, timeout=20)
     assert out.stdout.strip() == f"record {tmp_path}/notes.md --reviewer-name codex", out.stderr
+    # A reviewer or command name that is also a file here is left alone.
+    for name in ("codex", "key"):
+        (tmp_path / name).write_text("")
+    for given in (["--reviewer", "codex"], ["key"], ["record", "--emit", "codex"]):
+        out = subprocess.run(["/bin/bash", str(script), *given], text=True, capture_output=True, timeout=20)
+        assert str(tmp_path) not in out.stdout, given
 
 
 def test_every_workflow_is_on_the_list():
@@ -522,3 +528,11 @@ def test_every_workflow_is_on_the_list():
         assert any(fnmatch.fnmatchcase(f".github/workflows/{workflow.name}", p) for p in paths), workflow.name
     # Dependabot's own configuration and the funding file are not workflows.
     assert not any(fnmatch.fnmatchcase(".github/dependabot.yml", p) for p in paths)
+
+
+def test_workflow_comment_filter_uses_the_pinned_engines_markers(engine):
+    """Records, dispositions and waivers must each wake the check."""
+    assert f"'{engine.MARKER}'" in WORKFLOW and f"'{engine.WAIVER_MARKER}'" in WORKFLOW
+    assert f"'{engine.CODEX_BOT}'" in WORKFLOW
+    record = engine.Record(key="k", verdict="FINDINGS", findings=1, disposed=True, reviewer="codex")
+    assert engine.MARKER in engine.render_marker(record)  # a disposition carries the record marker

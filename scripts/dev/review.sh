@@ -163,13 +163,15 @@ esac
 
 # The engine runs from the repository root. A file named relative to where
 # the caller stood (record FILE, dispose FILE) would not be found from there.
-if [[ "$CALLER_DIR" != "$PROJECT_ROOT" ]]; then
-    for i in "${!CMD[@]}"; do
-        arg="${CMD[$i]}"
-        if [[ "$arg" != -* && "$arg" != /* && -f "$CALLER_DIR/$arg" ]]; then
-            CMD[$i]="$CALLER_DIR/$arg"
-        fi
-    done
+# Only that one operand: an option's value that happens to name a file stays.
+if [[ "$CALLER_DIR" != "$PROJECT_ROOT" && ${#CMD[@]} -ge 2 ]]; then
+    case "${CMD[0]}" in
+        record|dispose)
+            arg="${CMD[1]}"
+            if [[ "$arg" != -* && "$arg" != /* && -f "$CALLER_DIR/$arg" ]]; then
+                CMD[1]="$CALLER_DIR/$arg"
+            fi ;;
+    esac
 fi
 
 # Not exec: the scratch copy of the launcher is removed on exit.
