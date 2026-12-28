@@ -29,6 +29,8 @@ PROTECTED_PATHS = (
     "scripts/session_cache.py",
     ".mcp.json",
     ".github/workflows/mirror-delivery.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/a-workflow-added-later.yml",
     ".github/workflows/review-gate.yml",
     "scripts/dev/plugin_review_gate.py",
     "scripts/dev/review.sh",

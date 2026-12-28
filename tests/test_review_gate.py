@@ -433,7 +433,8 @@ def test_review_sh_puts_engine_options_before_the_command(given, sent, tmp_path)
     text = REVIEW_SH.read_text()
     routing = text[text.index("# --pr and --base belong to the engine itself"):]
     script = tmp_path / "route.sh"
-    script.write_text("set -euo pipefail\nLAUNCHER=l ENGINE=e\npython3() { shift 5; echo \"$@\"; }\n" + routing)
+    script.write_text("set -euo pipefail\nLAUNCHER=l ENGINE=e CALLER_DIR=/ PROJECT_ROOT=/\n"
+                      "python3() { shift 5; echo \"$@\"; }\n" + routing)
     out = subprocess.run(["/bin/bash", str(script), *given.split()], text=True, capture_output=True, timeout=20)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == sent
@@ -501,3 +502,23 @@ def test_review_sh_locks_the_engine_tree_only_after_verifying_it():
     text = REVIEW_SH.read_text()
     assert text.index("refusing to run it") < text.index("worktree lock --reason")
     assert "worktree remove --force --force" in text
+
+
+def test_review_sh_finds_a_file_named_from_the_callers_directory(tmp_path):
+    text = REVIEW_SH.read_text()
+    routing = text[text.index("# --pr and --base belong to the engine itself"):]
+    (tmp_path / "notes.md").write_text("review\n")
+    script = tmp_path / "route.sh"
+    script.write_text(f"set -euo pipefail\nLAUNCHER=l ENGINE=e CALLER_DIR={tmp_path} PROJECT_ROOT=/elsewhere\n"
+                      "python3() { shift 5; echo \"$@\"; }\n" + routing)
+    out = subprocess.run(["/bin/bash", str(script), "record", "notes.md", "--reviewer-name", "codex"],
+                         text=True, capture_output=True, timeout=20)
+    assert out.stdout.strip() == f"record {tmp_path}/notes.md --reviewer-name codex", out.stderr
+
+
+def test_every_workflow_is_on_the_list():
+    paths = gate.policy_paths(POLICY)
+    for workflow in (ROOT / ".github/workflows").iterdir():
+        assert any(fnmatch.fnmatchcase(f".github/workflows/{workflow.name}", p) for p in paths), workflow.name
+    # Dependabot's own configuration and the funding file are not workflows.
+    assert not any(fnmatch.fnmatchcase(".github/dependabot.yml", p) for p in paths)

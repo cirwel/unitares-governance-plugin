@@ -161,6 +161,17 @@ case "${1:-}" in
     *) CMD=(review "$@") ;;
 esac
 
+# The engine runs from the repository root. A file named relative to where
+# the caller stood (record FILE, dispose FILE) would not be found from there.
+if [[ "$CALLER_DIR" != "$PROJECT_ROOT" ]]; then
+    for i in "${!CMD[@]}"; do
+        arg="${CMD[$i]}"
+        if [[ "$arg" != -* && "$arg" != /* && -f "$CALLER_DIR/$arg" ]]; then
+            CMD[$i]="$CALLER_DIR/$arg"
+        fi
+    done
+fi
+
 # Not exec: the scratch copy of the launcher is removed on exit.
 python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local \
     ${GLOBALS[@]+"${GLOBALS[@]}"} "${CMD[@]}"

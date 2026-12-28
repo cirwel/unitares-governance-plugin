@@ -98,8 +98,8 @@ What the check does not show:
 
 The listed paths are a chosen set, not everything a session runs: `hooks/`,
 the onboarding, session, identity and binding helpers, the code that holds or
-sends the bearer token or strips secrets, the server address, the privileged
-delivery workflows, and the gate's own files. Hook helpers that only report,
+sends the bearer token or strips secrets, the server address, every workflow,
+and the gate's own files. Hook helpers that only report,
 recall or log are left out, and a test names each one. The plugin manifests
 and `scripts/checkin.py` are left out because the version bump edits them; a
 test pins the hook and server files the manifests point at.
@@ -141,8 +141,9 @@ test keeps the two equal. The workflow's steps execute only default-branch
 code and that pinned file. It reads the policy from the pull request's base,
 so a pull request cannot change the rules applied to itself. Anyone who can
 push a branch here can also add a workflow that writes a check named
-`review`; reviewers should treat a new or changed workflow as they would a
-change to the gate.
+`review`, which is one reason every workflow file is on the list: the diff
+that does it needs two families, and reviewers should read a new or changed
+workflow as they would a change to the gate.
 
 The skill mirror and the version bump carry no model author. Their files stay
 out of the policy, so those pull requests show a neutral check and deliver as
