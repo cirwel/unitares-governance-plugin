@@ -79,7 +79,9 @@ codex mcp add unitares-governance --url "${UNITARES_SERVER_URL%/}/mcp/"
 Codex hooks trust only the exact server names `unitares-governance` and
 `unitares`, plus `unitares_governance` (Codex can rewrite `-` to `_`).
 Claude's plugin-scoped names are host-specific and are not accepted at the
-Codex hook boundary.
+Codex hook boundary. Register UNITARES under one of these names only: the hooks
+treat them as the same server, so a session bound on one would be sent to the
+other.
 
 ### Tool-call time limits
 

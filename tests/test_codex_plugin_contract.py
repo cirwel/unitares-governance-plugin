@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,11 @@ import subprocess
 import sys
 
 import pytest
+
+from scripts.governance_tool_name import (
+    CODEX_FIRST_ENTRY_TOOL_BRANCH,
+    codex_first_entry_routes,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -560,10 +566,9 @@ def test_both_hosts_route_identity_calls_through_pretool_generation_guard():
             "plugin_unitares-governance_unitares-governance",
             "plugin_unitares-governance_unitares",
         ),
-        ("hooks/codex-hooks.json", "unitares-governance", "unitares"),
     ],
 )
-def test_every_matcher_treats_both_server_names_alike(
+def test_claude_matchers_treat_both_server_names_alike(
     relative: str, long_name: str, short_name: str
 ):
     matchers = [
@@ -582,6 +587,101 @@ def test_every_matcher_treats_both_server_names_alike(
     assert not any(
         re.fullmatch(m, f"mcp__{short_name}_shadow__skills") for m in matchers
     )
+
+
+def _codex_entries(event: str, script: str) -> list[dict]:
+    return [
+        group
+        for group in _load("hooks/codex-hooks.json")["hooks"][event]
+        if f" {script} --host codex" in group["hooks"][0]["command"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("event", "script", "digest"),
+    [
+        ("PreToolUse", "pre-governance-call", "f76247505a279d5a"),
+        ("PostToolUse", "post-identity", "1d1873e295eb3a60"),
+        ("PostToolUse", "post-stale-binding", "8c2b8f59e0cbb321"),
+    ],
+)
+def test_codex_approved_entries_are_unchanged(event: str, script: str, digest: str):
+    """Codex runs an edited entry only after every user approves it again.
+
+    Cover a new case with another entry. Change a digest only when turning the
+    hook off for each user until they approve it is intended.
+    """
+    approved, added = _codex_entries(event, script)
+    content = json.dumps(approved, sort_keys=True).encode()
+    assert hashlib.sha256(content).hexdigest()[:16] == digest
+    # Codex also stores approvals by position, so additions go last.
+    groups = _load("hooks/codex-hooks.json")["hooks"][event]
+    assert groups.index(added) > max(
+        i for i, group in enumerate(groups) if "mcp__unitares__" not in group["matcher"]
+    )
+
+
+CODEX_SAMPLE_TOOLS = (
+    "sync_state", "start_session", "identity", "use_tool", "file_claim", "skills",
+    "cleanup_stale_locks", "config", "config_extra", "delegate_inference",
+)
+
+
+@pytest.mark.parametrize("tool", CODEX_SAMPLE_TOOLS)
+@pytest.mark.parametrize("script", ["pre-governance-call", "post-identity", "post-stale-binding"])
+def test_codex_hooks_run_once_and_alike_under_both_server_names(script: str, tool: str):
+    event = "PreToolUse" if script == "pre-governance-call" else "PostToolUse"
+
+    def runs(server: str) -> int:
+        name = f"mcp__{server}__{tool}"
+        count = 0
+        for group in _codex_entries(event, script):
+            # Codex searches for the pattern anywhere in the tool name.
+            if not re.search(group["matcher"], name):
+                continue
+            skips = "--skip-if-routed" in group["hooks"][0]["command"]
+            count += not (skips and codex_first_entry_routes(name))
+        return count
+
+    assert runs("unitares") == runs("unitares-governance") == runs("unitares_governance")
+    assert runs("unitares") <= 1
+    if script != "post-identity":
+        assert runs("unitares") == 1
+
+
+def test_codex_skip_list_matches_the_approved_entry():
+    approved, _added = _codex_entries("PreToolUse", "pre-governance-call")
+    assert approved["matcher"].endswith(f"|{CODEX_FIRST_ENTRY_TOOL_BRANCH}")
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input", "routed"),
+    [
+        ("file_claim", {"action": "release", "all": True}, False),
+        (
+            "use_tool",
+            {"tool_name": "file_claim", "arguments": {"action": "release", "all": True}},
+            True,
+        ),
+    ],
+)
+def test_codex_added_pre_call_entry_leaves_routed_tools_alone(
+    tmp_path: Path, tool: str, tool_input: dict, routed: bool
+):
+    """Run both entries' own commands on a call the hook refuses."""
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s", "agent_id": "sub-1",
+               "tool_name": f"mcp__unitares__{tool}", "tool_input": tool_input}
+    refused = []
+    for entry in _codex_entries("PreToolUse", "pre-governance-call"):
+        result = subprocess.run(
+            ["/bin/sh", "-c", entry["hooks"][0]["command"]],
+            input=json.dumps(payload), text=True, capture_output=True, timeout=20,
+            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PLUGIN_ROOT": str(ROOT)},
+        )
+        assert result.returncode == 0, result.stderr
+        refused.append("deny" in result.stdout)
+    # The approved entry's command always refuses; Codex runs it only when routed.
+    assert refused == [True, not routed]
 
 
 def test_claude_separates_sync_lease_release_from_async_post_hooks():

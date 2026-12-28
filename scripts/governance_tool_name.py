@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+import json
+import re
+import sys
 
 
 # MCP server names are case-insensitive at this hook boundary. Keep this list
@@ -32,6 +35,27 @@ CODEX_GOVERNANCE_SERVER_ALIASES = frozenset(
 AGY_GOVERNANCE_SERVER_ALIASES = frozenset(
     {"unitares-governance", "unitares_governance", "governance", "unitares"}
 )
+
+
+# The tool-name branch of the first pre-governance-call matcher in
+# hooks/codex-hooks.json, which routes these tools for a server of any name.
+# Codex searches with it unanchored, so a longer name that starts with one of
+# these is routed too. A test keeps the two equal.
+CODEX_FIRST_ENTRY_TOOL_BRANCH = (
+    "mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update"
+    "|sync_state|get_governance_metrics|check_working_state|outcome_event"
+    "|record_result|knowledge|search_shared_memory|store_finding|update_finding"
+    "|leave_note|dialectic|request_review|observe|calibration|export|config|agent"
+    "|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check"
+    "|consult|use_tool)"
+)
+
+
+def codex_first_entry_routes(tool_name: object) -> bool:
+    """Whether Codex's first pre-call entry already runs for this tool."""
+    return isinstance(tool_name, str) and bool(
+        re.search(CODEX_FIRST_ENTRY_TOOL_BRANCH, tool_name)
+    )
 
 
 def governance_server_aliases(host: str | None = None) -> frozenset[str]:
@@ -85,3 +109,19 @@ def is_governance_tool(
     if suffixes is None:
         return True
     return suffix in {candidate.casefold() for candidate in suffixes}
+
+
+def main(argv: list[str]) -> int:
+    """``--codex-first-entry-routes``: exit 0 if it does, for a payload on stdin."""
+    if argv != ["--codex-first-entry-routes"]:
+        return 2
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return 1
+    tool_name = payload.get("tool_name") if isinstance(payload, dict) else None
+    return 0 if codex_first_entry_routes(tool_name) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

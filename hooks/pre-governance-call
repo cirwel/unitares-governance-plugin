@@ -17,12 +17,17 @@ set -uo pipefail
 export UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}"
 
 HOOK_HOST="claude"
+SKIP_IF_ROUTED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host)
       [[ $# -ge 2 ]] || exit 0
       HOOK_HOST="$2"
       shift 2
+      ;;
+    --skip-if-routed)
+      SKIP_IF_ROUTED=1
+      shift
       ;;
     *)
       exit 0
@@ -54,6 +59,15 @@ fi
 
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
+
+# Codex approves each hook entry by content, so its first entry stays as
+# approved and a second one covers the server name `unitares`. That entry sees
+# every tool on the server; leave those the first entry also routes to it, or
+# the hook would run twice on one call.
+if [[ "${SKIP_IF_ROUTED}" == "1" ]] && printf '%s' "${HOOK_INPUT}" \
+  | python3 -I "${PLUGIN_ROOT}/scripts/governance_tool_name.py" --codex-first-entry-routes; then
+  exit 0
+fi
 
 # Classify the governance call FIRST via stdin (never passing HOOK_INPUT on argv,
 # and before `governance_call_inject.py` runs, matching `origin/master`):
