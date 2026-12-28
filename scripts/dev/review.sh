@@ -133,17 +133,17 @@ if [[ ! -d "$ENGINE" ]]; then
 fi
 rmdir "$CREATING" 2>/dev/null || true
 trap 'rm -rf "$SCRATCH"' EXIT
-# Locked so worktree cleanup leaves it alone; already-locked is fine.
-git -C "$ENGINE_SOURCE" worktree lock --reason \
-    "plugin review engine pinned at ${COMMIT:0:12} (scripts/dev/review.sh)" "$ENGINE" 2>/dev/null || true
 # Run only an unchanged copy of the pinned commit, as plugin_review_gate.py does.
 if [[ "$(git -C "$ENGINE" rev-parse HEAD 2>/dev/null)" != "$COMMIT" \
       || -L "$ENGINE/scripts/dev/review_gate.py" \
       || -n "$(git -C "$ENGINE" status --porcelain --untracked-files=no 2>/dev/null || echo unreadable)" ]]; then
     echo "[review] $ENGINE is not an unchanged checkout of $COMMIT; refusing to run it" >&2
-    echo "[review] if an interrupted run left it half-made: git -C $ENGINE_SOURCE worktree remove --force $ENGINE" >&2
+    echo "[review] if an interrupted run left it half-made: git -C $ENGINE_SOURCE worktree remove --force --force $ENGINE" >&2
     exit 2
 fi
+# Locked so worktree cleanup leaves it alone; already-locked is fine.
+git -C "$ENGINE_SOURCE" worktree lock --reason \
+    "plugin review engine pinned at ${COMMIT:0:12} (scripts/dev/review.sh)" "$ENGINE" 2>/dev/null || true
 
 # --pr and --base belong to the engine itself and come before its command.
 GLOBALS=()

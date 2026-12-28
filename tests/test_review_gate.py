@@ -487,3 +487,17 @@ def test_review_sh_makes_environment_paths_absolute_and_cleans_up_on_signals():
     assert 'ENGINE_SOURCE="$(absolute "$UNITARES_REVIEW_ENGINE_SOURCE")"' in text
     assert 'ENGINE="$(absolute "${UNITARES_REVIEW_ENGINE_DIR:-' in text
     assert "trap 'exit 130' INT" in text and "trap 'exit 143' TERM" in text
+
+
+def test_check_run_fails_cleanly_when_the_engine_cannot_publish(tmp_path, capsys):
+    engine = _fake_engine(tmp_path)
+    del engine.post_check
+    assert gate.run_gate(engine, root=tmp_path, repo="owner/plugin", pr=7) == 1
+    assert "no post_check" in capsys.readouterr().err
+    engine.main.assert_not_called()
+
+
+def test_review_sh_locks_the_engine_tree_only_after_verifying_it():
+    text = REVIEW_SH.read_text()
+    assert text.index("refusing to run it") < text.index("worktree lock --reason")
+    assert "worktree remove --force --force" in text

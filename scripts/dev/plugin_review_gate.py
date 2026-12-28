@@ -201,12 +201,14 @@ def run_gate(engine, *, root: Path, repo: str, pr: int) -> int:
     except PolicyError as exc:
         # A failed workflow alone would leave an earlier green `review` check
         # standing on this head, for example after the base was retargeted.
+        print(f"plugin review gate: {exc}", file=sys.stderr)
+        if not hasattr(engine, "post_check"):
+            return 1  # nothing to publish with; the failed run is the signal
         info = engine.gh_json("api", f"repos/{repo}/pulls/{pr}")
         if info.get("state") == "open":
             engine.post_check(repo, pr, info["head"]["sha"], "action_required",
                               f"Review policy refused: {exc}",
                               f"https://github.com/{repo}/blob/{info['base']['ref']}/{POLICY_PATH}")
-        print(f"plugin review gate: {exc}", file=sys.stderr)
         return 1
 
 
