@@ -55,12 +55,14 @@ fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
 
-# Classify the governance call FIRST via stdin (never passing HOOK_INPUT on argv,
-# and before `governance_call_inject.py` runs, matching `origin/master`):
-# - reads the authoritative HOME slot cache ONCE and passes `session_record`
-#   directly into `record_call_generation` so the pre-call digest and
-#   `used_cached_csid` always come from the exact same atomic read;
-# - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
+# Single-process PreToolUse pipeline via stdin (never passing HOOK_INPUT on argv):
+# - runs `governance_call_inject._decide` first so denied calls never advance
+#   slot cache generations or reserve orphaned snapshots;
+# - reserves `session_cache.py` snapshots under lock and re-verifies that the
+#   authoritative HOME slot binding did not change between `_decide` and the
+#   snapshot reservation (re-evaluating `_decide` or adjusting injection if a
+#   concurrent writer raced), passing the verified `session_record` into
+#   `record_call_generation`;
 # - reserves read-only `kind = "subagent_identity"` snapshots on subagents
 #   (`agent_id` or `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
 # - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
@@ -1055,23 +1057,65 @@ if kind == "checkin" and tool_use_id and slot:
 if kind in ("identity", "subagent_identity", "peek_identity") and tool_use_id and slot:
     try:
         import argparse as _ap_id
-        from session_cache import cmd_snapshot_session as _cmd_snap_s
+        from pathlib import Path as _Path_id
+        from _session_lookup import load_authoritative_session_for_hook as _load_auth_id
+        from session_cache import (
+            _discard_session_snapshot_file as _disc_snap_id,
+            _session_snapshot_path as _snap_path_id,
+            _workspace_path as _ws_path_id,
+            cmd_snapshot_session as _cmd_snap_s,
+        )
 
+        _snap_slot_arg = raw_slot or slot
         _cmd_snap_s(
             _ap_id.Namespace(
                 workspace=os.getcwd(),
                 event_id=tool_use_id,
-                slot=raw_slot or slot,
+                slot=_snap_slot_arg,
                 read_only=kind == "subagent_identity",
                 peek=kind == "peek_identity",
                 echo=False,
             )
         )
         kind = ""
+        _post_snap_auth = _load_auth_id(os.getcwd(), raw_stdin) or {}
+        _pre_sig = (
+            cached_uuid,
+            cached_csid,
+            existing.get("prior_process") is True,
+            str(existing.get("prior_process_reason") or "").strip(),
+        )
+        _post_sig = (
+            str(_post_snap_auth.get("uuid") or "").strip(),
+            str(_post_snap_auth.get("client_session_id") or "").strip(),
+            _post_snap_auth.get("prior_process") is True,
+            str(_post_snap_auth.get("prior_process_reason") or "").strip(),
+        )
+        if _post_sig != _pre_sig and _gci_d is not None:
+            _recheck = _gci_d(host, payload, raw_stdin)
+            if (
+                isinstance(_recheck, dict)
+                and (_recheck.get("hookSpecificOutput") or {}).get("permissionDecision")
+                == "deny"
+            ):
+                _ws_id = _ws_path_id(os.getcwd())
+                _disc_snap_id(
+                    _snap_path_id(_ws_id, tool_use_id),
+                    event_id=tool_use_id,
+                    slot=_snap_slot_arg,
+                )
+                _meta_flushed = True
+                print("deny", file=_ORIG_STDOUT)
+                print(json.dumps(_recheck), file=_ORIG_STDOUT)
+                _ORIG_STDOUT.flush()
+                sys.exit(0)
+            existing = _post_snap_auth
+            cached_uuid, cached_csid = _post_sig[0], _post_sig[1]
+            existing_usable = bool(not _post_sig[2] and cached_uuid and cached_csid)
     except TimeoutError:
         kind = ""
     except Exception:
-        kind = ""
+        pass
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
@@ -1108,11 +1152,11 @@ if [[ "${PRE_KIND}" == "checkin" \
   if python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
-      --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1; then
+      "--slot=${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1; then
     python3 -I "${SESSION_CACHE_HELPER}" snapshot-milestone \
       --workspace "${PWD}" \
       --event-id "${PRE_EVENT_ID}" \
-      --slot "${HOOK_SLOT}" >/dev/null 2>&1 || true
+      "--slot=${HOOK_SLOT}" >/dev/null 2>&1 || true
   fi
 elif [[ "${PRE_KIND}" == "identity" \
         && -n "${PRE_EVENT_ID}" \
@@ -1121,7 +1165,7 @@ elif [[ "${PRE_KIND}" == "identity" \
   python3 -I "${SESSION_CACHE_HELPER}" snapshot-session \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
+    "--slot=${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 elif [[ "${PRE_KIND}" == "subagent_identity" \
         && -n "${PRE_EVENT_ID}" \
         && -n "${HOOK_SLOT}" \
@@ -1130,7 +1174,7 @@ elif [[ "${PRE_KIND}" == "subagent_identity" \
     --read-only \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
+    "--slot=${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 elif [[ "${PRE_KIND}" == "peek_identity" \
         && -n "${PRE_EVENT_ID}" \
         && -n "${HOOK_SLOT}" \
@@ -1139,7 +1183,7 @@ elif [[ "${PRE_KIND}" == "peek_identity" \
     --peek \
     --workspace "${PWD}" \
     --event-id "${PRE_EVENT_ID}" \
-    --slot "${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
+    "--slot=${HOOK_RAW_SLOT:-${HOOK_SLOT}}" >/dev/null 2>&1 || true
 fi
 
 if [[ -n "${INJECT_OUT}" ]]; then

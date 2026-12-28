@@ -1213,6 +1213,7 @@ def update_session_cache(
     expected_authority_generation: int | None = None,
     peek_seq: int | None = None,
     on_mirror_error: Callable[[Path, Exception], None] | None = None,
+    on_committed_locked: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one generation-aware read-modify-write transaction.
 
@@ -1329,6 +1330,8 @@ def update_session_cache(
                     "cur_auth": new_auth_u,
                 },
             )
+        if on_committed_locked is not None:
+            on_committed_locked(replacement)
         return replacement, True
 
 

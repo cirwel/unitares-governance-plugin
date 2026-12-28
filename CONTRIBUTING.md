@@ -69,6 +69,86 @@ If a change touches both behavior and docs, keep them together only if the docs 
 
 ## Practical Review Standard
 
+### The `review` check
+
+Every pull request gets a `review` check from the `Review Gate` workflow. It
+calls no model. It reads the review records posted on the pull request and
+reports whether the current diff has one:
+
+- **Passing:** a record for this exact diff is clean, or each of its findings
+  has an answer.
+- **Neutral:** no completed review of this diff. Either nobody ran one, or a
+  reviewer was unavailable. This is a warning, not a block.
+- **Action required:** a review left findings without answers, or the diff
+  touches a path in `scripts/dev/review_policy.json` and does not yet have
+  passing reviews from two model families other than its authors.
+
+What the check does not show:
+
+- **It is advisory today.** Master's required checks are `Plugin tests` and
+  `Scope guard`. Until a maintainer adds `review` to them, GitHub will merge
+  over a red one. Agents under the shared contract wait for two families on a
+  listed path regardless.
+- **A record is not proof.** The check shows that a review was recorded for
+  the diff. It cannot show that the review was careful or honest.
+- **Off the listed paths, one record is enough**, and it may come from the
+  author's own model family. Use another family anyway.
+- **A maintainer can waive the second family** for a small change to a listed
+  path that one family has passed. The gate's own files can never be waived.
+
+The listed paths are a chosen set, not everything a session runs: `hooks/`,
+the onboarding, session, identity and binding helpers, the code that holds or
+sends the bearer token or strips secrets, the server address, every workflow,
+and the gate's own files. Hook helpers that only report,
+recall or log are left out, and a test names each one. The plugin manifests
+and `scripts/checkin.py` are left out because the version bump edits them; a
+test pins the hook and server files the manifests point at.
+
+To review a branch that has an open pull request, run a reviewer from a model
+family that did not write the change:
+
+```bash
+./scripts/dev/review.sh --reviewer codex
+./scripts/dev/review.sh --reviewer antigravity
+```
+
+Reviewers are `claude`, `codex` and `antigravity`. The script runs the reviewer
+read-only and posts its result as a comment bound to the diff. A later push
+that changes the diff needs a new review. `record` posts a review done
+elsewhere and `dispose` answers findings; `--help` lists the other commands.
+Local runs apply the same policy and rules as the check. Two things it needs:
+
+- A `cirwel/unitares` checkout beside this repository, or
+  `UNITARES_REVIEW_ENGINE_SOURCE` pointing at one.
+- A GitHub App token. It refuses to post a record under a personal login.
+  The maintainers' agents run it as `unitares-github -- review --reviewer codex`,
+  which lends it the agents' App token. Without that App, `record --emit`
+  prints a record to post another way.
+
+The gate takes authorship from a `claude/`, `codex/` or `gemini/` branch
+prefix and from a `Model:` line in the pull request description. A pull
+request with neither (Dependabot, an outside contributor, a branch named
+`docs/...` with no signature) passes normally off the listed paths and can
+never pass on them, and no waiver applies. To land such a change, an agent
+reproduces it on its own signed branch, credits the original, and has two
+other families review it. Do not add a model signature to someone else's pull
+request.
+
+The check and the script run the same engine: `scripts/dev/review_gate.py` from
+`cirwel/unitares` at the commit named by `ENGINE_COMMIT` in
+`scripts/dev/plugin_review_gate.py`. The workflow names the same commit, and a
+test keeps the two equal. The workflow's steps execute only default-branch
+code and that pinned file. It reads the policy from the pull request's base,
+so a pull request cannot change the rules applied to itself. Anyone who can
+push a branch here can also add a workflow that writes a check named
+`review`, which is one reason every workflow file is on the list: the diff
+that does it needs two families, and reviewers should read a new or changed
+workflow as they would a change to the gate.
+
+The skill mirror and the version bump carry no model author. Their files stay
+out of the policy, so those pull requests show a neutral check and deliver as
+before.
+
 ### Routine delivery and the canonical skill mirror
 
 The owning agent completes ordinary validated PRs through merge; a manual

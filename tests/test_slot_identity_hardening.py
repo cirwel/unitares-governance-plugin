@@ -2609,3 +2609,275 @@ def test_round8_same_turn_child_resume_idle_unproven_vendor_domain_sep_and_sidec
         expected_owner_uuid=OLD_UUID,
     )
     assert (st_cr, u_cr, k_cr) == ("present", NEW_UUID, "co_resident")
+
+
+def test_round9_eviction_replacement_cancelled_envelopes_atomic_preserve_and_encoded_adoption(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-8 review fixes: in-turn rejection dispatch replacement, cancelled onboard/checkin envelopes, atomic preserve-activity, encoded child adoption, and csid redaction."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    stale_ts = time.time() - (binding_activity.idle_hours() * 3600 + 600)
+
+    # 1. Codex P1 #1: live-bound Antigravity slot suffers in-turn rejection and recovers with parented dispatch successor
+    ev_rep_cid = "dddd9991-1111-4222-8333-444444444444"
+    ev_rep_p = _seed_slot(home, ev_rep_cid, prior_process=False)
+    binding_activity.touch(ev_rep_cid, OLD_UUID, OLD_CSID)
+    ev_rep_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / ev_rep_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        ev_rep_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "evict then dispatch successor"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "call-evict",
+                        "name": "mcp_unitares-governance_sync_state",
+                        "args": {"client_session_id": OLD_CSID, "response_text": "ping"},
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "call-evict",
+                "content": json.dumps(
+                    {
+                        "success": False,
+                        "error_code": "STRICT_IDENTITY_REQUIRED",
+                        "reason": "no_such_agent",
+                        "client_session_id": OLD_CSID,
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "call-succ-disp",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {
+                            "force_new": True,
+                            "parent_agent_id": OLD_UUID,
+                            "spawn_reason": "dispatch",
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "call-succ-disp",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(
+            {
+                "conversationId": ev_rep_cid,
+                "transcriptPath": str(ev_rep_tx),
+                "workspacePaths": [str(workspace)],
+            },
+            workspace=workspace,
+            slot=ev_rep_cid,
+        )
+        == stop_hook_event._RECOVER_COMMITTED
+    )
+    ev_rep_after = json.loads(ev_rep_p.read_text(encoding="utf-8"))
+    assert ev_rep_after["uuid"] == NEW_UUID
+    assert ev_rep_after["client_session_id"] == NEW_CSID
+    assert ev_rep_after.get("prior_process") is not True
+
+    # 2. Codex P1 #2: CANCELLED Antigravity transcript step and cancelled result.Ok envelope rejected
+    canc_cid = "dddd9992-1111-4222-8333-444444444444"
+    canc_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / canc_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        canc_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "cancelled onboard"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "call-canc",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True},
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "CANCELLED",
+                "tool_call_id": "call-canc",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(
+            {
+                "conversationId": canc_cid,
+                "transcriptPath": str(canc_tx),
+                "workspacePaths": [str(workspace)],
+            },
+            workspace=workspace,
+            slot=canc_cid,
+        )
+        == stop_hook_event._RECOVER_NONE
+    )
+    canc_wrapped = {
+        "result": {
+            "status": "cancelled",
+            "Ok": {
+                "success": True,
+                "is_new": True,
+                "agent_uuid": NEW_UUID,
+                "client_session_id": NEW_CSID,
+            },
+        }
+    }
+    unw_canc = onboard_helper.unwrap_tool_response(canc_wrapped)
+    assert onboard_helper.is_successful_onboard(unw_canc) is False
+
+    # 3. Codex P2 #4 & Claude Low #7: cancelled check-in envelope does not acknowledge edits; leading-dash slot works
+    dash_slot = "-leading-dash-slot-r9"
+    dash_p = _seed_slot(home, dash_slot, prior_process=False)
+    binding_activity.touch(dash_slot, OLD_UUID, OLD_CSID)
+    canc_chk_ev = {
+        "session_id": dash_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-canc-chk-r9",
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_input": {"client_session_id": OLD_CSID, "response_text": "cancelled"},
+        "tool_response": {"status": "cancelled", "Ok": {"success": True}},
+    }
+    _run_hook("pre-governance-call", canc_chk_ev, home=home, workspace=workspace, host="codex")
+    _run_hook("post-checkin", canc_chk_ev, home=home, workspace=workspace, host="codex")
+    assert "last_checkin_ts" not in json.loads(dash_p.read_text(encoding="utf-8"))
+
+    # 4. Codex P1 #3 & P2 #6 + Claude Medium #1: UUID-only metadata check-in on idle slot preserves idle activity AND leaves unbound child proofs unadopted; bare identity() redacts csid
+    idle_meta_slot = "slot-idle-meta-unadopted-r9"
+    idle_meta_p = _seed_slot(home, idle_meta_slot, prior_process=False)
+    binding_activity.touch(idle_meta_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    assert session_lookup.record_subagent_session_proof(
+        idle_meta_slot, SUB_CSID, SUB_UUID, kind="child", owner_uuid=""
+    )
+    bare_id_res = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": idle_meta_slot,
+            "cwd": str(workspace),
+            "tool_use_id": "call-idle-bare-id-r9",
+            "tool_name": "mcp__unitares-governance__identity",
+            "tool_input": {},
+        },
+        home=home,
+        workspace=workspace,
+        host="codex",
+    )
+    bare_id_deny = json.loads(bare_id_res.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert OLD_CSID not in bare_id_deny
+    assert "identity(client_session_id=..., resume=true)" in bare_id_deny
+
+    uuid_only_chk = {
+        "session_id": idle_meta_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-idle-uuid-only-chk-r9",
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_input": {"agent_uuid": OLD_UUID, "response_text": "lean uuid checkin"},
+        "tool_response": {"content": [{"type": "text", "text": json.dumps({"success": True})}]},
+    }
+    _run_hook("pre-governance-call", uuid_only_chk, home=home, workspace=workspace, host="codex")
+    _run_hook("post-checkin", uuid_only_chk, home=home, workspace=workspace, host="codex")
+    assert binding_activity.is_idle(idle_meta_p, idle_meta_slot, OLD_UUID, OLD_CSID)
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": idle_meta_slot}), SUB_CSID
+        )
+        == SUB_UUID
+    )
+
+    # 5. Codex P2 #5: unbound child proofs under >256-char and lit:-encoded vendor IDs are adopted when driver binds
+    for idx_enc, enc_vid in enumerate(
+        ("vendor-long-adopt-" + ("w" * 280), "long-sha256:" + ("ab" * 32))
+    ):
+        enc_child_csid = f"agent-enc-child-{idx_enc}"
+        assert session_lookup.record_subagent_session_proof(
+            enc_vid, enc_child_csid, SUB_UUID, kind="child", owner_uuid=""
+        )
+        drv_bind_ev = {
+            "session_id": enc_vid,
+            "cwd": str(workspace),
+            "tool_use_id": f"call-enc-drv-bind-{idx_enc}",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True},
+            "tool_response": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "success": True,
+                                "is_new": True,
+                                "agent_uuid": NEW_UUID,
+                                "client_session_id": NEW_CSID,
+                            }
+                        ),
+                    }
+                ]
+            },
+        }
+        _run_hook("pre-governance-call", drv_bind_ev, home=home, workspace=workspace, host="codex")
+        _run_hook("post-identity", drv_bind_ev, home=home, workspace=workspace, host="codex")
+        assert (
+            session_lookup.lookup_subagent_session_proof(
+                json.dumps({"session_id": enc_vid}), enc_child_csid
+            )
+            == SUB_UUID
+        )

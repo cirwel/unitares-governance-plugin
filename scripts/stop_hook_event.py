@@ -2663,7 +2663,11 @@ def _onboard_json_is_refused(resp, canonical, *, check_error_fields=True):
             bool(d_chk.get("rebind_refused"))
             or d_chk.get("isError") is True
             or d_chk.get("is_error") is True
-            or _strict_str_id(d_chk.get("identity_status")).lower() == "unbound"
+            or d_chk.get("cancelled") is True
+            or d_chk.get("canceled") is True
+            or d_chk.get("timed_out") is True
+            or _strict_str_id(d_chk.get("identity_status")).lower()
+            in {"unbound", "archived", "cancelled", "canceled", "failed", "error"}
         ):
             return True
         ub_v = d_chk.get("unbound_reason")
@@ -2689,16 +2693,22 @@ def _onboard_json_is_refused(resp, canonical, *, check_error_fields=True):
         "error",
         "failed",
         "rejected",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
     }
     for raw_st in (resp.get("status"), canonical.get("status")):
         s_low = str(raw_st or "").strip().lower()
         if s_low in refused_statuses or s_low.endswith("unbound"):
             return True
     for sum_d in (resp.get("state_summary"), canonical.get("state_summary")):
-        if isinstance(sum_d, Mapping) and str(
-            sum_d.get("status") or ""
-        ).strip().lower().endswith("unbound"):
-            return True
+        if isinstance(sum_d, Mapping):
+            sm_low = str(sum_d.get("status") or "").strip().lower()
+            if sm_low in refused_statuses or sm_low.endswith("unbound"):
+                return True
     return False
 
 
@@ -3544,10 +3554,31 @@ def _read_agy_full_spilled_text(content, transcript_path):
         return (True, None)
 
 
+_AGY_FAILED_ENTRY_STATUSES = frozenset(
+    {
+        "RUNNING",
+        "ERROR",
+        "CANCELLED",
+        "CANCELED",
+        "FAILED",
+        "ABORTED",
+        "TIMED_OUT",
+        "TIMEOUT",
+    }
+)
+
+
+def _agy_entry_has_failed_status(entry) -> bool:
+    raw_st = entry.get("status")
+    return bool(
+        isinstance(raw_st, str) and raw_st.strip().upper() in _AGY_FAILED_ENTRY_STATUSES
+    )
+
+
 def _extract_onboard_response_from_generic_detailed(
     entry, transcript_path="", *, fallback_csid="", allow_bound_identity=False
 ):
-    if entry.get("status") in ("RUNNING", "ERROR") or entry.get("error"):
+    if _agy_entry_has_failed_status(entry) or entry.get("error"):
         return (None, False)
     content = entry.get("content")
     if not isinstance(content, str) or not content.strip():
@@ -4944,7 +4975,7 @@ def _inspect_current_turn_agy_onboards_internal(
                 if call_meta.get("subagent_mint") == "1":
                     if (
                         is_trusted_tx
-                        and entry.get("status") not in ("RUNNING", "ERROR")
+                        and (not _agy_entry_has_failed_status(entry))
                         and (not entry.get("error"))
                     ):
                         (_sub_c, _) = _extract_onboard_response_from_generic_detailed(
@@ -4983,7 +5014,7 @@ def _inspect_current_turn_agy_onboards_internal(
                         if not is_uuid_ro:
                             if (
                                 is_ro_cand
-                                and entry.get("status") not in ("RUNNING", "ERROR")
+                                and (not _agy_entry_has_failed_status(entry))
                                 and (not entry.get("error"))
                             ):
                                 (_untr_sp, _untr_txt) = _read_agy_full_spilled_text(
@@ -5136,40 +5167,6 @@ def _inspect_current_turn_agy_onboards_internal(
                                                 _cu_chk, "child"
                                             ),
                                         ),
-                                    )
-                                candidate = None
-                        if candidate is not None:
-                            _cand_parent_s = _strict_str_id(
-                                call_meta.get("parent_agent_id")
-                            )
-                            _cand_sr_s = call_meta.get("spawn_reason")
-                            if (
-                                tool_kind in ("onboard", "start_session")
-                                and _cand_sr_s in ("dispatch", "dialectic_reviewer")
-                                and (
-                                    has_live_slot_so_far
-                                    or not _cand_parent_s
-                                    or (
-                                        bool(drv_auth_uuid)
-                                        and _cand_parent_s != drv_auth_uuid
-                                    )
-                                )
-                            ):
-                                if (
-                                    not candidate.get("_non_binding")
-                                    and candidate.get("_positive_mint") is True
-                                    and candidate.get("_is_new") is not False
-                                    and candidate.get("_resumed") is not True
-                                    and (not candidate.get("_lineage_rejected"))
-                                ):
-                                    _record_turn_sub_pair(
-                                        _strict_str_id(candidate.get("uuid")),
-                                        _strict_str_id(
-                                            candidate.get("client_session_id")
-                                        ),
-                                        turn_seq,
-                                        _cand_parent_s,
-                                        sub_kind="child",
                                     )
                                 candidate = None
                         if candidate is not None:
@@ -5771,6 +5768,8 @@ def resolve_agy_turn_candidates(
     # Evaluate candidates in chronological order so that on an unbound/idle
     # slot the FIRST valid mint binds the slot and any subsequent unparented
     # duplicate in the same turn is rejected by live-slot protection.
+    non_driver_child_uuids: set[str] = set()
+    non_driver_child_csids: set[str] = set()
     for candidate, meta in candidates:
         if meta.get("readonly_lookup") == "1" and not (
             not candidate.get("_non_binding")
@@ -5925,6 +5924,16 @@ def resolve_agy_turn_candidates(
         tool_name = _strict_str_id(meta.get("tool"))
         req_meta_csid = _strict_str_id(meta.get("requested_csid"))
         if not _agy_cand_matches_requested_ids(candidate, meta):
+            continue
+        if (
+            (cand_uuid and cand_uuid in non_driver_child_uuids)
+            or (cand_csid and cand_csid in non_driver_child_csids)
+            or (req_meta_csid and req_meta_csid in non_driver_child_csids)
+        ):
+            if cand_uuid:
+                non_driver_child_uuids.add(cand_uuid)
+            if cand_csid:
+                non_driver_child_csids.add(cand_csid)
             continue
         if tool_name == "bind_session" and (not is_slot_bound_cand):
             continue
@@ -6103,6 +6112,9 @@ def resolve_agy_turn_candidates(
                     or declared_successor
                     or evicted_owner_fresh_mint
                 ):
+                    if candidate.get("_positive_mint") is True:
+                        non_driver_child_uuids.add(cand_uuid)
+                        non_driver_child_csids.add(cand_csid)
                     continue
                 if truncated_without_start:
                     return _abort_on_truncation()
@@ -6126,6 +6138,9 @@ def resolve_agy_turn_candidates(
                     )
                 )
             ):
+                if candidate.get("_positive_mint") is True:
+                    non_driver_child_uuids.add(cand_uuid)
+                    non_driver_child_csids.add(cand_csid)
                 continue
             if candidate.get("_explicitly_unproven") or (
                 tool_name == "bind_session" and candidate.get("_bound_ok") is not True
@@ -6206,6 +6221,9 @@ def resolve_agy_turn_candidates(
         )
         if declared_switch:
             _commit_agy_cand(pop_stale=False)
+        elif candidate.get("_positive_mint") is True:
+            non_driver_child_uuids.add(cand_uuid)
+            non_driver_child_csids.add(cand_csid)
     _advance_refusals_until(None)
     if mutated and state.get("prior_process") is True:
         owner_changed = bool(

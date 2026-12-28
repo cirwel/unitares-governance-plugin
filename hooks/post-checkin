@@ -61,10 +61,10 @@ _discard_snapshots() {
   [[ -z "${event_id}" || "${event_id}" == *$'\n'* || "${event_id}" == *$'\r'* ]] && return 0
   _rs="${UNITARES_HOOK_RAW_SLOT:-$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)}"
   python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
-    --workspace "${PWD}" --slot "${SLOT}" --event-id "${event_id}" \
+    --workspace "${PWD}" "--slot=${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
   python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
-    --workspace "${PWD}" --slot "${_rs:-${SLOT}}" --event-id "${event_id}" \
+    --workspace "${PWD}" "--slot=${_rs:-${SLOT}}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
 }
 
@@ -170,6 +170,20 @@ def explicit_success(value, depth=0):
         if isinstance(value.get("state_summary"), dict)
         else ""
     )
+    _fail_st = (
+        "error",
+        "failed",
+        "refused",
+        "rejected",
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
+    )
     if (
         value.get("isError") is True
         or value.get("is_error") is True
@@ -177,6 +191,9 @@ def explicit_success(value, depth=0):
         or value.get("refused") is True
         or value.get("archived") is True
         or value.get("resume_failed") is True
+        or value.get("cancelled") is True
+        or value.get("canceled") is True
+        or value.get("timed_out") is True
         or value.get("bound") is False
         or value.get("rebound") is False
         or bool(value.get("rebind_refused"))
@@ -185,9 +202,10 @@ def explicit_success(value, depth=0):
         or bool(str(surf.get("resume_rejected_reason") or "").strip())
         or value.get("error") not in (None, False, "")
         or bool(str(value.get("error_code") or "").strip())
-        or str(value.get("identity_status") or "").strip().lower() in ("unbound", "archived")
-        or st_low
-        in ("error", "failed", "refused", "rejected", "rebind_refused", "duplicate_mint_refused")
+        or str(value.get("identity_status") or "").strip().lower()
+        in ("unbound", "archived", "cancelled", "canceled", "failed", "error")
+        or st_low in _fail_st
+        or sm_low in _fail_st
         or st_low.endswith("unbound")
         or sm_low.endswith("unbound")
     ):
@@ -554,78 +572,43 @@ if [[ -z "${NOW_EPOCH}" || "${STAMP_PAYLOAD}" == "{}" ]]; then
   exit 0
 fi
 
-# Capture pre-write activity timestamp before `set session` updates
-# `session-<slot>.json`'s mtime whenever `touch_activity` is False, and write
-# it only after `set session` commits so rejected writes leave `.active` untouched.
-PREV_CHECKIN_ACTIVE_TS=$(printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
-import json
-import os
-import sys
+CHECKIN_ACTIVITY_FLAG="--touch-activity"
+if printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c 'import json,sys;sys.exit(0 if json.loads(sys.stdin.read() or "{}").get("touch_activity") is False else 1)' >/dev/null 2>&1; then
+  CHECKIN_ACTIVITY_FLAG="--preserve-activity"
+fi
 
-sys.path.insert(0, os.path.realpath(sys.argv[1]))
-try:
-    record = json.loads(sys.stdin.read() or "{}")
-    if record.get("touch_activity") is False and sys.argv[2]:
-        from _session_lookup import resolve_proof_session_file
-        from binding_activity import last_active
-
-        u_v = str(record.get("uuid") or "").strip()
-        c_v = str(record.get("client_session_id") or "").strip()
-        pp = resolve_proof_session_file(sys.argv[2])
-        if pp is not None and u_v and c_v:
-            prev_ts = last_active(pp, sys.argv[2], u_v, c_v)
-            if prev_ts is not None:
-                print(repr(float(prev_ts)))
-except Exception:
-    pass
-PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" 2>/dev/null || true)
-
-# The pre-tool session snapshot carries both cache and authority generations.
-# If the slot owner changed while the call was in flight, this CAS fails and
-# the milestone remains pending for the new owner.
+# The pre-tool session snapshot carries both cache and authority generations,
+# and `--touch-activity` / `--preserve-activity` updates `.active` atomically
+# under the exclusive session cache lock only if the CAS commits.
 if ! python3 -I "${SESSION_CACHE_HELPER}" set session \
     --workspace "${PWD}" \
-    --slot "${SLOT}" \
+    "--slot=${SLOT}" \
+    "${CHECKIN_ACTIVITY_FLAG}" \
     --merge \
     --stamp \
     --snapshot-id "${TOOL_USE_ID}" \
     --json "${STAMP_PAYLOAD}" >/dev/null 2>&1; then
   python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
-    --workspace "${PWD}" --slot "${SLOT}" --event-id "${TOOL_USE_ID}" \
+    --workspace "${PWD}" "--slot=${SLOT}" --event-id "${TOOL_USE_ID}" \
     >/dev/null 2>&1 || true
   exit 0
 fi
 
 python3 -I "${SESSION_CACHE_HELPER}" reset-milestone \
   --workspace "${PWD}" \
-  --slot "${SLOT}" \
+  "--slot=${SLOT}" \
   --snapshot-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 
 # Opportunistically clean up the pre-call observation after a healthy check-in.
-printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
-import json
+python3 -I -c "$(cat <<'PY'
 import os
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
-try:
-    from binding_activity import touch
-
-    record = json.loads(sys.stdin.read() or "{}")
-    uuid_val = str(record.get("uuid") or "").strip()
-    csid_val = str(record.get("client_session_id") or "").strip()
-    if sys.argv[2] and uuid_val and csid_val:
-        if record.get("touch_activity") is not False:
-            touch(sys.argv[2], uuid_val, csid_val)
-        elif sys.argv[4]:
-            touch(sys.argv[2], uuid_val, csid_val, at=float(sys.argv[4]))
-except Exception:
-    pass
 from stale_binding import discard_call_generation
 
 discard_call_generation(sys.argv[2], sys.argv[3])
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${PREV_CHECKIN_ACTIVE_TS}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 
 exit 0
