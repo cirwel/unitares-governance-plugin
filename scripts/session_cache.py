@@ -405,9 +405,18 @@ def cmd_set(args: argparse.Namespace) -> int:
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal payload, result_code, was_unbound_slot
         prev_uuid = str(existing.get("uuid") or "").strip()
-        prev_inactive = bool(existing.get("prior_process") is True)
-        was_unbound_slot = not prev_uuid or prev_inactive
         prev_csid = str(existing.get("client_session_id") or "").strip()
+        prev_is_idle = False
+        if prev_uuid and prev_csid and existing.get("prior_process") is not True and slot:
+            try:
+                from binding_activity import is_idle as _prev_slot_is_idle
+
+                prev_home_p = _cache_path("session", Path.home(), slot)
+                prev_is_idle = bool(_prev_slot_is_idle(prev_home_p, slot, prev_uuid, prev_csid))
+            except Exception:
+                prev_is_idle = False
+        prev_inactive = bool(existing.get("prior_process") is True or prev_is_idle)
+        was_unbound_slot = not prev_uuid or prev_inactive
         prev_bound_at = existing.get("bound_at")
         prev_hsid = str(existing.get("host_session_id") or "").strip()
         prev_slot = str(existing.get("slot") or "").strip()
@@ -584,7 +593,9 @@ def cmd_set(args: argparse.Namespace) -> int:
             or payload.get("schema_version") == 2
         ) and payload.get("schema_version") in (None, 2):
             if req_slot:
-                payload.setdefault("slot", req_slot)
+                derived_slot = slot_key_for_vendor_id(req_slot, sanitize=False) or req_slot
+                if not payload.get("slot") or payload.get("slot") == req_slot:
+                    payload["slot"] = derived_slot
             payload.setdefault("schema_version", 2)
             if (
                 not str(payload.get("host_session_id") or "").strip()
@@ -702,12 +713,8 @@ def cmd_clear(args: argparse.Namespace) -> int:
         rec_hsid = str(rec.get("host_session_id") or "").strip()
         rec_slot = str(rec.get("slot") or "").strip()
         if rec_hsid and _slot_matches_owner_hsid(safe_slot, rec_hsid):
-            canon_raw = canonical_vendor_owner_id(raw_slot) if len(raw_slot) > 256 else raw_slot
-            if len(rec_hsid) == 71 and rec_hsid.startswith("sha256:"):
-                if len(raw_slot) > 256 and canon_raw != rec_hsid:
-                    return rec_hsid
-                return None
-            if rec_hsid != raw_slot:
+            canon_raw = canonical_vendor_owner_id(raw_slot) or raw_slot
+            if canon_raw != rec_hsid:
                 return rec_hsid
             return None
         if rec_slot and _slot_suffix(rec_slot) == safe_slot and (rec_slot != raw_slot):
@@ -734,20 +741,19 @@ def cmd_clear(args: argparse.Namespace) -> int:
         on_cleared_locked=_clear_sub_proofs_locked if raw_slot and safe_slot else None,
     )
     outcomes_cleared = True
-    if raw_slot and safe_slot:
-        if not conflict_owner:
-            try:
-                (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
-            except OSError:
-                pass
-            try:
-                (
-                    home_dir
-                    / CACHE_DIR
-                    / Path(_slot_filename(safe_slot)).with_suffix(".active").name
-                ).unlink(missing_ok=True)
-            except OSError:
-                pass
+    if raw_slot and safe_slot and not conflict_owner:
+        try:
+            (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            (
+                home_dir
+                / CACHE_DIR
+                / Path(_slot_filename(safe_slot)).with_suffix(".active").name
+            ).unlink(missing_ok=True)
+        except OSError:
+            pass
         inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
         raw_safe64 = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slot))[:64]
         for agy_pfx in dict.fromkeys((p for p in (safe_slot, raw_safe64) if p)):
@@ -1089,8 +1095,8 @@ def _discard_session_snapshot_file(
         doc = _read_json(path)
         if doc.get("event_id") != event_id:
             return False
+        by_slot = _extract_snapshot_by_slot(doc, event_id)
         if slot:
-            by_slot = _extract_snapshot_by_slot(doc, event_id)
             hit = _resolve_snapshot_slot_key(by_slot, slot)
             entry = by_slot.get(hit) if hit else None
             if (
@@ -1106,9 +1112,10 @@ def _discard_session_snapshot_file(
                 return True
             path.unlink(missing_ok=True)
             return True
-        if isinstance(doc.get("by_slot"), dict) and doc.get("by_slot"):
+        if len(by_slot) > 1:
             return False
-        if generation is not None and doc.get("generation") != generation:
+        check_entry = next(iter(by_slot.values()), doc)
+        if generation is not None and check_entry.get("generation") != generation:
             return False
         path.unlink(missing_ok=True)
         return True
@@ -1158,10 +1165,20 @@ def consume_snapshot_and_record_subagent_proof(
         home_path = _cache_path("session", Path.home(), safe_slot)
 
         def _commit_proof(current: dict[str, Any]) -> bool:
-            is_inact = bool(current.get('prior_process') is True)
-            drv_c = "" if is_inact else str(current.get('client_session_id') or "").strip()
-            drv_u = "" if is_inact else str(current.get("uuid") or "").strip()
-            if (drv_c and csid_clean == drv_c) or (drv_u and uuid_clean == drv_u):
+            cur_u = str(current.get("uuid") or "").strip()
+            cur_c = str(current.get('client_session_id') or "").strip()
+            cur_idle = False
+            if cur_u and cur_c and current.get('prior_process') is not True:
+                try:
+                    from binding_activity import is_idle as _prf_is_idle
+
+                    cur_idle = bool(_prf_is_idle(home_path, safe_slot, cur_u, cur_c))
+                except Exception:
+                    cur_idle = False
+            is_inact = bool(current.get('prior_process') is True or cur_idle)
+            drv_c = "" if is_inact else cur_c
+            drv_u = "" if is_inact else cur_u
+            if (cur_c and csid_clean == cur_c) or (cur_u and uuid_clean == cur_u):
                 return False
             from _session_lookup import record_subagent_session_proof
 
@@ -1204,7 +1221,17 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         current, generation, authority_generation, clear_gen, mirror_clear_gen = (
             reserve_session_cache_snapshot(path, home_path=home_path, include_clear_counters=True)
         )
-    owner_uuid = str(current.get("uuid") or "").strip() if current.get('prior_process') is not True else ""
+    cur_u = str(current.get("uuid") or "").strip()
+    cur_c = str(current.get("client_session_id") or "").strip()
+    cur_idle = False
+    if cur_u and cur_c and current.get('prior_process') is not True:
+        try:
+            from binding_activity import is_idle as _snap_cur_idle
+
+            cur_idle = bool(_snap_cur_idle(home_path, slot, cur_u, cur_c))
+        except Exception:
+            cur_idle = False
+    owner_uuid = cur_u if (current.get('prior_process') is not True and not cur_idle) else ""
     _prune_session_snapshots(workspace)
     snapshot = {
         "schema_version": 1,
@@ -1231,11 +1258,21 @@ def cmd_discard_session_snapshot(args: argparse.Namespace) -> int:
     """Discard an identity-call snapshot after a non-cacheable response."""
     workspace = _workspace_path(args.workspace)
     slot_arg = getattr(args, "slot", None) or None
-    _discard_session_snapshot_file(
-        _session_snapshot_path(workspace, args.event_id),
+    snap_path = _session_snapshot_path(workspace, args.event_id)
+    discarded = _discard_session_snapshot_file(
+        snap_path,
         event_id=args.event_id,
         slot=slot_arg,
     )
+    if not discarded and not slot_arg:
+        doc = _read_json(snap_path)
+        if len(_extract_snapshot_by_slot(doc, args.event_id)) > 1:
+            print(
+                f"session_cache.py: refusing slotless discard-session-snapshot for event_id "
+                f"{args.event_id!r} shared across multiple slots; pass --slot",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 

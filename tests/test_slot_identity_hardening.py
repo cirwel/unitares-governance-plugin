@@ -695,3 +695,339 @@ def test_round2_clear_active_stamp_nested_event_id_idle_child_sidecar_failures_a
     )
     assert usable["uuid"] == NEW_UUID
     assert usable["client_session_id"] == NEW_CSID
+
+
+def test_round3_sidecar_legacy_slots_agy_children_markers_and_hashed_caches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 3: legacy custom sidecar slots, agy idle child mints, inconclusive Stop markers, and hashed cache CLI."""
+    import stop_hook_event
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir(mode=0o700)
+    workspace.mkdir(mode=0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
+    stale_ts = time.time() - 40.0 * 3600.0
+
+    # 1. Claude Medium #1: legacy 0.4.96 sidecar custom slots with '_' or >=64 chars keep working and upgrade host_session_id
+    for custom_slot in ("my_agent", "custom_daemon_slot_" + ("x" * 50)):
+        legacy_path = home / ".unitares" / _slot_filename(custom_slot)
+        cache_io.replace_session_cache(
+            legacy_path,
+            {
+                "uuid": OLD_UUID,
+                "client_session_id": OLD_CSID,
+                "slot": custom_slot,
+                "schema_version": 2,
+                "prior_process": False,
+            },
+            home_path=legacy_path,
+        )
+        # Hook lookup still rejects host_session_id-less '_' / >=64-char records as ambiguous
+        assert (
+            session_lookup.load_authoritative_session_for_hook(
+                workspace, json.dumps({"session_id": custom_slot})
+            )
+            == {}
+        )
+        sc_ws = tmp_path / f"ws-{custom_slot[:12]}"
+        sc_ws.mkdir()
+        sidecar = identity_sidecar.IdentitySidecar(
+            server_url="http://127.0.0.1:8767",
+            workspace=sc_ws,
+            agent_name="ag",
+            model_type="codex",
+            default_slot=custom_slot,
+        )
+        assert sidecar.read_session(custom_slot)["uuid"] == OLD_UUID
+        ens = sidecar.ensure_session(custom_slot)
+        assert ens["status"] == "cached"
+        assert ens["client_session_id"] == OLD_CSID
+        monkeypatch.setattr(
+            identity_sidecar,
+            "_post_json",
+            lambda _u, _pl, *_r: ({"result": {"success": True}}, 1, ""),
+        )
+        code, _ = sidecar.tool_call({"name": "sync_state", "arguments": {"response_text": "ok"}}, {})
+        assert code == 200
+        upgraded = json.loads(legacy_path.read_text(encoding="utf-8"))
+        assert upgraded["host_session_id"] == custom_slot
+
+    # 2. Codex P1 #1 & P2 #3: Antigravity Stop + PreToolUse preserve idle/inherited driver on unparented dispatch/dialectic_reviewer child mints, and child proof works while parent is idle
+    for idx, child_reason in enumerate(("dispatch", "dialectic_reviewer")):
+        cid = f"aaaa000{idx}-1111-4111-8111-111111111111"
+        agy_path = _seed_slot(home, cid, prior_process=False)
+        binding_activity.touch(cid, OLD_UUID, OLD_CSID, at=stale_ts)
+        tx_file = (
+            home
+            / ".gemini"
+            / "antigravity"
+            / "brain"
+            / cid
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        tx_file.parent.mkdir(parents=True, exist_ok=True)
+        for ancestor in (
+            home / ".gemini",
+            home / ".gemini" / "antigravity",
+            home / ".gemini" / "antigravity" / "brain",
+            home / ".gemini" / "antigravity" / "brain" / cid,
+            home / ".gemini" / "antigravity" / "brain" / cid / ".system_generated",
+            tx_file.parent,
+        ):
+            os.chmod(ancestor, 0o700)
+        child_csid = f"agent-agy-{child_reason[:4]}"
+        entries = [
+            {"step_index": 1, "type": "USER_INPUT", "content": "run worker"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": f"tc-{idx}",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "spawn_reason": child_reason},
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "tool_call_id": f"tc-{idx}",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": SUB_UUID,
+                        "client_session_id": child_csid,
+                    }
+                ),
+            },
+        ]
+        tx_file.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+        os.chmod(tx_file, 0o600)
+        agy_payload = {
+            "conversationId": cid,
+            "transcriptPath": str(tx_file),
+            "workspacePaths": [str(workspace)],
+        }
+        # In-turn PreToolUse while driver is idle allows child's explicit client_session_id
+        pre_in_turn = _run_hook(
+            "pre-governance-call",
+            {
+                **agy_payload,
+                "toolCall": {
+                    "id": f"tc-sync-{idx}",
+                    "name": "mcp_unitares-governance_sync_state",
+                    "args": {"client_session_id": child_csid, "response_text": "child ok"},
+                },
+            },
+            home=home,
+            workspace=workspace,
+            host="agy",
+        )
+        assert json.loads(pre_in_turn.stdout)["decision"] == "allow"
+        rec_status = stop_hook_event._recover_agy_identity_with_status(
+            agy_payload,
+            workspace=workspace,
+            slot=cid,
+        )
+        assert rec_status == stop_hook_event._RECOVER_NONE
+        assert json.loads(agy_path.read_text(encoding="utf-8"))["uuid"] == OLD_UUID
+        # Subsequent turn PreToolUse while driver remains idle still accepts persisted child proof
+        tx_file.write_text(
+            json.dumps({"step_index": 10, "type": "USER_INPUT", "content": "next turn"}) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(tx_file, 0o600)
+        pre_next_turn = _run_hook(
+            "pre-governance-call",
+            {
+                **agy_payload,
+                "toolCall": {
+                    "id": f"tc-sync2-{idx}",
+                    "name": "mcp_unitares-governance_sync_state",
+                    "args": {"client_session_id": child_csid, "response_text": "still ok"},
+                },
+            },
+            home=home,
+            workspace=workspace,
+            host="agy",
+        )
+        assert json.loads(pre_next_turn.stdout)["decision"] == "allow"
+
+    # Codex/Claude child minted while parent driver is idle can call sync_state, whereas pre-idle child stays denied
+    codex_idle_slot = "slot-codex-idle-child-usable"
+    codex_idle_path = _seed_slot(home, codex_idle_slot, prior_process=False)
+    pre_idle_csid = "agent-pre-idle-child"
+    assert session_lookup.record_subagent_session_proof(
+        codex_idle_slot, pre_idle_csid, "44444444-4444-4444-8444-444444444444", owner_uuid=OLD_UUID
+    )
+    binding_activity.touch(codex_idle_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    new_idle_child_csid = "agent-minted-during-idle"
+    mint_ev = {
+        "session_id": codex_idle_slot,
+        "tool_use_id": "call-mint-while-idle",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True, "spawn_reason": "dispatch"},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": SUB_UUID,
+                            "client_session_id": new_idle_child_csid,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", mint_ev, home=home, workspace=workspace)
+    _run_hook("post-identity", mint_ev, home=home, workspace=workspace)
+    assert json.loads(codex_idle_path.read_text(encoding="utf-8"))["uuid"] == OLD_UUID
+    allowed_child = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": codex_idle_slot,
+            "tool_use_id": "call-child-sync-idle",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"client_session_id": new_idle_child_csid, "response_text": "child work"},
+        },
+        home=home,
+        workspace=workspace,
+    )
+    assert "deny" not in allowed_child.stdout
+    denied_pre_idle_child = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": codex_idle_slot,
+            "tool_use_id": "call-pre-idle-child-sync",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"client_session_id": pre_idle_csid, "response_text": "stale child"},
+        },
+        home=home,
+        workspace=workspace,
+    )
+    assert json.loads(denied_pre_idle_child.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    # 3. Codex P1 #2: inconclusive Antigravity Stop recovery keeps .agy-turn-mint-* across consecutive missing-transcript Stops
+    missing_tx_cid = "bbbb0001-2222-4222-8222-222222222222"
+    marker_file = stop_hook_event._agy_turn_mint_marker_path(missing_tx_cid)
+    marker_file.parent.mkdir(parents=True, exist_ok=True)
+    marker_file.write_text(json.dumps({"ts": time.time(), "tool_call_id": "tc-1"}), encoding="utf-8")
+    missing_payload = {"conversationId": missing_tx_cid, "workspaceRoots": [str(workspace)]}
+    for _ in range(2):
+        st_rec = stop_hook_event._recover_agy_identity_with_status(
+            missing_payload,
+            workspace=workspace,
+            slot=missing_tx_cid,
+        )
+        assert st_rec == stop_hook_event._RECOVER_INCONCLUSIVE
+        assert marker_file.exists()
+
+    # 4. Codex P2 #4 & P2 #5: direct set session + clear session owner guard for >256-char and sha256:<64 hex> IDs
+    sc_cli = [sys.executable, str(REPO_ROOT / "scripts" / "session_cache.py")]
+    cli_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    long_sid = "vendor-long-" + ("q" * 260)
+    digest_owner_1 = "sha256:" + ("1234567890abcdef" * 4)
+    digest_owner_2 = "sha256:" + "1234567890abcdef" + ("fedcba0987654321" * 3)
+    for raw_vid in (long_sid, digest_owner_1):
+        subprocess.run(
+            [
+                *sc_cli,
+                "set",
+                "session",
+                "--workspace",
+                str(workspace),
+                "--slot",
+                raw_vid,
+                "--json",
+                json.dumps({"uuid": NEW_UUID, "client_session_id": NEW_CSID}),
+            ],
+            env=cli_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        loaded = session_lookup.load_usable_session_for_hook(
+            str(workspace), json.dumps({"session_id": raw_vid})
+        )
+        assert loaded["uuid"] == NEW_UUID
+        assert loaded["client_session_id"] == NEW_CSID
+
+    # Colliding digest_owner_2 (same first 16 hex chars -> same sid-1234567890abcdef filename) must be refused by clear!
+    refused_clear = subprocess.run(
+        [*sc_cli, "clear", "session", "--workspace", str(workspace), "--slot", digest_owner_2],
+        env=cli_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert refused_clear.returncode == 1
+    assert "refusing to clear" in refused_clear.stderr
+    assert (
+        session_lookup.load_usable_session_for_hook(
+            str(workspace), json.dumps({"session_id": digest_owner_1})
+        )["uuid"]
+        == NEW_UUID
+    )
+    ok_clear = subprocess.run(
+        [*sc_cli, "clear", "session", "--workspace", str(workspace), "--slot", digest_owner_1],
+        env=cli_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert ok_clear.returncode == 0
+
+    # 5. Codex P3 #6: discard-session-snapshot without --slot discards single-slot snapshots and exits 1 on multi-slot collision
+    single_ev = "ev-single-slot-discard"
+    subprocess.run(
+        [*sc_cli, "snapshot-session", "--workspace", str(workspace), "--slot", "slot-one", "--event-id", single_ev],
+        env=cli_env,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    snap_single_path = home / ".unitares" / "session-snapshots" / (
+        __import__("hashlib").sha256(single_ev.encode("utf-8")).hexdigest()[:24] + ".json"
+    )
+    assert snap_single_path.exists()
+    disc_single = subprocess.run(
+        [*sc_cli, "discard-session-snapshot", "--workspace", str(workspace), "--event-id", single_ev],
+        env=cli_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert disc_single.returncode == 0
+    assert not snap_single_path.exists()
+
+    multi_ev = "ev-multi-slot-discard"
+    for s_name in ("slot-m1", "slot-m2"):
+        subprocess.run(
+            [*sc_cli, "snapshot-session", "--workspace", str(workspace), "--slot", s_name, "--event-id", multi_ev],
+            env=cli_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+    disc_multi = subprocess.run(
+        [*sc_cli, "discard-session-snapshot", "--workspace", str(workspace), "--event-id", multi_ev],
+        env=cli_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert disc_multi.returncode == 1
+    assert "shared across multiple slots" in disc_multi.stderr

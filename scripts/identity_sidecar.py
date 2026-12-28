@@ -817,7 +817,11 @@ class IdentitySidecar:
 
     def read_session(self, slot: str) -> dict[str, Any]:
         payload_str = json.dumps({"session_id": slot})
-        return load_authoritative_session_for_hook(self.workspace, payload_str)
+        return load_authoritative_session_for_hook(
+            self.workspace,
+            payload_str,
+            allow_exact_legacy_slot=True,
+        )
 
     def _slot_record_collides(
         self, raw_slot: str, cache_slot: str, host_sid: str, record: dict[str, Any]
@@ -1066,6 +1070,7 @@ class IdentitySidecar:
                 return None
             session.pop("continuity_token", None)
             session.setdefault("schema_version", 2)
+            session.setdefault("host_session_id", hsid)
             session["last_checkin_ts"] = int(time.time())
             session["updated_at"] = _now_iso()
             stamped_rep = session

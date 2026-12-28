@@ -604,10 +604,12 @@ if (
                 kind = "subagent_identity"
             elif (
                 existing_usable
-                and (not slot_idle)
                 and (not _req_sub_u)
                 and (_chk_c or (_req_sub_t and _req_sub_t != cached_token and not _req_sub_c))
-                and has_any_subagent_session_proofs(raw_stdin, expected_owner_uuid=cached_uuid)
+                and has_any_subagent_session_proofs(
+                    raw_stdin,
+                    expected_owner_uuid="" if slot_idle else cached_uuid,
+                )
             ):
                 kind = "peek_identity"
         except Exception:
