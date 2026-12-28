@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+
 try:
     import fcntl as _fc_sl
 except ImportError:
@@ -46,7 +47,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from _session_cache_io import home_session_mirror_is_valid
-from _slot_from_stdin import canonical_vendor_owner_id,slot_key_for_vendor_id
+from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id
 
 CACHE_FILE = "session.json"
 
@@ -152,7 +153,7 @@ def resolve_proof_session_file(slot: Optional[str]) -> Optional[Path]:
         info = os.lstat(path)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode)or(os.name!="nt"and(info.st_mode&0o077)):
+    if not stat.S_ISREG(info.st_mode) or (os.name != "nt" and (info.st_mode & 0o077)):
         return None
     getuid = getattr(os, "getuid", None)
     if callable(getuid) and info.st_uid != getuid():
@@ -198,12 +199,14 @@ def _raw_vendor_session_id(stdin_payload):
     if not isinstance(data, dict):
         return ""
     raw_sid = data.get("session_id")
-    raw_cid = data.get('conversationId')
+    raw_cid = data.get("conversationId")
     sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
     cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
     if sid and cid and (sid != cid):
         return ""
     return canonical_vendor_owner_id(sid or cid)
+
+
 def _has_conflicting_vendor_session_ids(stdin_payload):
     if not stdin_payload:
         return False
@@ -214,14 +217,16 @@ def _has_conflicting_vendor_session_ids(stdin_payload):
     if not isinstance(data, dict):
         return False
     raw_sid = data.get("session_id")
-    raw_cid = data.get('conversationId')
+    raw_cid = data.get("conversationId")
     sid = raw_sid.strip() if isinstance(raw_sid, str) and raw_sid.strip() else ""
     cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else ""
     return bool(sid and cid and (sid != cid))
+
+
 def _has_host_session_id_mismatch(data, stdin_payload):
     if _has_conflicting_vendor_session_ids(stdin_payload):
         return True
-    cached_hsid = str(data.get('host_session_id') or "").strip()
+    cached_hsid = str(data.get("host_session_id") or "").strip()
     if not cached_hsid:
         return False
     raw_in_sid = _raw_vendor_session_id(stdin_payload)
@@ -233,13 +238,18 @@ def _has_host_session_id_mismatch(data, stdin_payload):
             and str(data.get("slot") or "").strip() == fb_slot
         )
     return cached_hsid != raw_in_sid
+
+
 def _has_matching_agy_pending_notice(raw_cid, data_slot, uuid_str):
     if not raw_cid or not data_slot or (not uuid_str):
         return False
     safe_prefix = "".join(
         (
             ch
-            if "a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9" or (ch in ("-", "_"))
+            if "a" <= ch <= "z"
+            or "A" <= ch <= "Z"
+            or "0" <= ch <= "9"
+            or (ch in ("-", "_"))
             else "_"
             for ch in raw_cid
         )
@@ -247,7 +257,10 @@ def _has_matching_agy_pending_notice(raw_cid, data_slot, uuid_str):
     slot_safe_prefix = "".join(
         (
             ch
-            if "a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9" or (ch in ("-", "_"))
+            if "a" <= ch <= "z"
+            or "A" <= ch <= "Z"
+            or "0" <= ch <= "9"
+            or (ch in ("-", "_"))
             else "_"
             for ch in data_slot
         )
@@ -324,21 +337,30 @@ def _has_matching_agy_pending_notice(raw_cid, data_slot, uuid_str):
                 other_cid = str(other.get("conversation_id") or "").strip()
                 if (
                     other_slot
-                    and (other_slot == data_slot or _slot_filename(other_slot) == target_slot_file)
+                    and (
+                        other_slot == data_slot
+                        or _slot_filename(other_slot) == target_slot_file
+                    )
                     and (other_cid != raw_cid)
                 ):
                     return False
     except OSError:
         return False
     return True
-_CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$')
+
+
+_CODEX_HASHED_FALLBACK_SLOT_RE = re.compile(
+    "^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$"
+)
+
+
 def _legacy_owner_ambiguous(
     data: dict[str, Any],
     stdin_payload: str,
     *,
     allow_exact_legacy_slot: bool = False,
 ) -> bool:
-    cached_hsid = str(data.get('host_session_id') or "").strip()
+    cached_hsid = str(data.get("host_session_id") or "").strip()
     if cached_hsid:
         return False
     raw_in_sid = _raw_vendor_session_id(stdin_payload)
@@ -355,7 +377,9 @@ def _legacy_owner_ambiguous(
     try:
         parsed = json.loads(stdin_payload) if stdin_payload else None
         if isinstance(parsed, dict):
-            has_cid = isinstance(parsed.get('conversationId'), str) and bool(parsed['conversationId'].strip())
+            has_cid = isinstance(parsed.get("conversationId"), str) and bool(
+                parsed["conversationId"].strip()
+            )
             uses_agy_cid = has_cid
     except Exception:
         uses_agy_cid = False
@@ -364,6 +388,8 @@ def _legacy_owner_ambiguous(
         if _has_matching_agy_pending_notice(raw_in_sid, data_slot, uuid_str):
             return False
     return True
+
+
 def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
     slot = _extract_slot(stdin_payload)
     path = resolve_proof_session_file(slot)
@@ -379,18 +405,18 @@ def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
         not isinstance(data, dict)
         or not data_slot
         or _slot_filename(data_slot) != _slot_filename(slot)
-        or (data.get('schema_version') != 2)
+        or (data.get("schema_version") != 2)
         or (data.get("prior_process") is True)
     ):
         return ""
-    cached_hsid = str(data.get('host_session_id') or "").strip()
-    has_mismatch = _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+    cached_hsid = str(data.get("host_session_id") or "").strip()
+    has_mismatch = _has_host_session_id_mismatch(
         data, stdin_payload
-    )
+    ) or _legacy_owner_ambiguous(data, stdin_payload)
     if not has_mismatch:
         return ""
     uuid = str(data.get("uuid") or "").strip()
-    csid = str(data.get('client_session_id') or "").strip()
+    csid = str(data.get("client_session_id") or "").strip()
     if not uuid or not csid:
         return ""
     try:
@@ -401,6 +427,8 @@ def colliding_slot_owner_for_hook(stdin_payload: str) -> str:
     except Exception:
         pass
     return cached_hsid or data_slot
+
+
 def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str, Any]:
     """Read the slot-scoped session file matching this hook invocation.
     Returns {} if no cache file is found or the file isn't JSON."""
@@ -412,11 +440,11 @@ def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
-            if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
+            if _has_host_session_id_mismatch(
                 data, stdin_payload
-            ):
+            ) or _legacy_owner_ambiguous(data, stdin_payload):
                 return {}
-            cached_hsid_w = str(data.get('host_session_id') or "").strip()
+            cached_hsid_w = str(data.get("host_session_id") or "").strip()
             raw_in_w = _raw_vendor_session_id(stdin_payload)
             data_slot_w = str(data.get("slot") or "").strip()
             slot_matches_w = (
@@ -465,14 +493,14 @@ def load_authoritative_session_for_hook(
         return {}
     data_slot = str(data.get("slot") or "").strip()
     raw_in_sid = _raw_vendor_session_id(stdin_payload)
-    cached_hsid = str(data.get('host_session_id') or "").strip()
+    cached_hsid = str(data.get("host_session_id") or "").strip()
     slot_matches = data_slot == slot or (
         bool(data_slot)
         and _slot_filename(data_slot) == _slot_filename(slot)
         and bool(cached_hsid)
         and (cached_hsid == raw_in_sid)
     )
-    if not slot_matches or data.get('schema_version') != 2:
+    if not slot_matches or data.get("schema_version") != 2:
         return {}
     if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
         data,
@@ -502,6 +530,8 @@ def load_usable_session_for_hook(
 
 _SUBAGENT_PROOF_TTL_S = 86400.0
 _SUBAGENT_PROOF_CAP = 64
+
+
 def _subagent_proof_ledger_path(raw_slot, *, home=None):
     clean = (raw_slot or "").strip()
     if not clean:
@@ -510,9 +540,18 @@ def _subagent_proof_ledger_path(raw_slot, *, home=None):
     if not canon_key:
         return None
     slot_key = slot_key_for_vendor_id(clean, sanitize=False) or clean
-    safe = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in slot_key))[:64]
+    safe = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in slot_key))[
+        :64
+    ]
     digest = hashlib.sha256(canon_key.encode("utf-8")).hexdigest()[:32]
-    return (home or Path.home()) / ".unitares" / "subagent-proofs" / f"sub-{safe}-{digest}.json"
+    return (
+        (home or Path.home())
+        / ".unitares"
+        / "subagent-proofs"
+        / f"sub-{safe}-{digest}.json"
+    )
+
+
 def _raw_nonconflicting_hook_slot(stdin_payload):
     try:
         parsed = json.loads(stdin_payload or "{}")
@@ -521,7 +560,7 @@ def _raw_nonconflicting_hook_slot(stdin_payload):
     if not isinstance(parsed, dict):
         return ""
     sid = parsed.get("session_id")
-    cid = parsed.get('conversationId')
+    cid = parsed.get("conversationId")
     sid_s = sid.strip() if isinstance(sid, str) else ""
     cid_s = cid.strip() if isinstance(cid, str) else ""
     if sid_s and cid_s and (sid_s != cid_s):
@@ -530,8 +569,12 @@ def _raw_nonconflicting_hook_slot(stdin_payload):
         chosen_s = sid_s or cid_s
         return chosen_s if canonical_vendor_owner_id(chosen_s) else ""
     return str(_extract_slot(stdin_payload) or "").strip()
+
+
 def _envelope_dict_failed(d):
-    surf = d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
+    surf = (
+        d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
+    )
     st_l = str(d.get("status") or "").strip().lower()
     sm_l = (
         str(d["state_summary"].get("status") or "").strip().lower()
@@ -557,12 +600,26 @@ def _envelope_dict_failed(d):
     if str(d.get("identity_status") or "").strip().lower() in ("unbound", "archived"):
         return True
     if (
-        st_l in ("rebind_refused", "duplicate_mint_refused", "refused", "error", "failed", "rejected")
+        st_l
+        in (
+            "rebind_refused",
+            "duplicate_mint_refused",
+            "refused",
+            "error",
+            "failed",
+            "rejected",
+        )
         or st_l.endswith("unbound")
         or sm_l.endswith("unbound")
     ):
         return True
-    return bool(str(d.get("error") or d.get("error_code") or d.get("lineage_error") or "").strip())
+    return bool(
+        str(
+            d.get("error") or d.get("error_code") or d.get("lineage_error") or ""
+        ).strip()
+    )
+
+
 def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]:
     resp = tool_response
     env_uuids: set[str] = set()
@@ -571,26 +628,50 @@ def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]
     def _inspect_mint_obj(
         d_obj: dict[str, Any],
     ) -> Optional[tuple[set[str], set[str], str, dict[str, Any]]]:
-        c_obj = d_obj.get("raw_governance") if isinstance(d_obj.get("raw_governance"), dict) else {}
+        c_obj = (
+            d_obj.get("raw_governance")
+            if isinstance(d_obj.get("raw_governance"), dict)
+            else {}
+        )
         if _envelope_dict_failed(d_obj) or _envelope_dict_failed(c_obj):
             return None
         for b_s in (d_obj, c_obj):
             for mk_o in ("bound_identity", "surface_context"):
-                if mk_o in b_s and b_s[mk_o] is not None and not isinstance(b_s[mk_o], dict):
+                if (
+                    mk_o in b_s
+                    and b_s[mk_o] is not None
+                    and not isinstance(b_s[mk_o], dict)
+                ):
                     return None
-        bi_o = d_obj.get("bound_identity") if isinstance(d_obj.get("bound_identity"), dict) else {}
-        cbi_o = c_obj.get("bound_identity") if isinstance(c_obj.get("bound_identity"), dict) else {}
+        bi_o = (
+            d_obj.get("bound_identity")
+            if isinstance(d_obj.get("bound_identity"), dict)
+            else {}
+        )
+        cbi_o = (
+            c_obj.get("bound_identity")
+            if isinstance(c_obj.get("bound_identity"), dict)
+            else {}
+        )
         sf_o = (
-            d_obj.get("surface_context") if isinstance(d_obj.get("surface_context"), dict) else {}
+            d_obj.get("surface_context")
+            if isinstance(d_obj.get("surface_context"), dict)
+            else {}
         )
         csf_o = (
-            c_obj.get("surface_context") if isinstance(c_obj.get("surface_context"), dict) else {}
+            c_obj.get("surface_context")
+            if isinstance(c_obj.get("surface_context"), dict)
+            else {}
         )
         layers = (d_obj, c_obj, bi_o, cbi_o)
         chk_l = (*layers, sf_o, csf_o)
         for src_o in chk_l:
             for k_o in ("agent_uuid", "uuid", "client_session_id", "session_key"):
-                if k_o in src_o and src_o[k_o] is not None and not isinstance(src_o[k_o], str):
+                if (
+                    k_o in src_o
+                    and src_o[k_o] is not None
+                    and not isinstance(src_o[k_o], str)
+                ):
                     return None
         st_o = str(d_obj.get("identity_status") or "").strip().lower()
         st_c = str(c_obj.get("identity_status") or "").strip().lower()
@@ -647,7 +728,11 @@ def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]
         if not _collect_env_ids(resp):
             return None
         for wk in ("result", "Ok"):
-            if wk in resp and "success" not in resp and isinstance(resp.get(wk), (dict, list)):
+            if (
+                wk in resp
+                and "success" not in resp
+                and isinstance(resp.get(wk), (dict, list))
+            ):
                 resp = resp[wk]
                 break
         else:
@@ -712,7 +797,11 @@ def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]
         if (canon.get("success", True) if ok is None else ok) is not True:
             return None
         if (
-            not (obj.get("is_new") is True or canon.get("is_new") is True or id_st == "created")
+            not (
+                obj.get("is_new") is True
+                or canon.get("is_new") is True
+                or id_st == "created"
+            )
             or len(u_vals) != 1
             or len(c_vals) != 1
         ):
@@ -746,10 +835,14 @@ def extract_subagent_rebind_proof(
 
     def _assurance_weak(d_obj: dict[str, Any], c_obj: dict[str, Any]) -> bool:
         id_ctx = (
-            d_obj.get("identity_context") if isinstance(d_obj.get("identity_context"), dict) else {}
+            d_obj.get("identity_context")
+            if isinstance(d_obj.get("identity_context"), dict)
+            else {}
         )
         c_ctx = (
-            c_obj.get("identity_context") if isinstance(c_obj.get("identity_context"), dict) else {}
+            c_obj.get("identity_context")
+            if isinstance(c_obj.get("identity_context"), dict)
+            else {}
         )
         for ad in (
             d_obj.get("identity_assurance"),
@@ -759,7 +852,8 @@ def extract_subagent_rebind_proof(
         ):
             if isinstance(ad, dict) and (
                 ad.get("caller_proven") is False
-                or str(ad.get("proof_origin") or "").strip().lower() == "server_inferred"
+                or str(ad.get("proof_origin") or "").strip().lower()
+                == "server_inferred"
                 or str(ad.get("tier") or "").strip().lower() == "weak"
             ):
                 return True
@@ -768,7 +862,11 @@ def extract_subagent_rebind_proof(
     def _inspect_rebind_obj(
         d_obj: dict[str, Any],
     ) -> Optional[tuple[set[str], set[str], dict[str, Any]]]:
-        c_obj = d_obj.get("raw_governance") if isinstance(d_obj.get("raw_governance"), dict) else {}
+        c_obj = (
+            d_obj.get("raw_governance")
+            if isinstance(d_obj.get("raw_governance"), dict)
+            else {}
+        )
         if (
             _envelope_dict_failed(d_obj)
             or _envelope_dict_failed(c_obj)
@@ -777,21 +875,41 @@ def extract_subagent_rebind_proof(
             return None
         for b_s in (d_obj, c_obj):
             for mk_o in ("bound_identity", "surface_context"):
-                if mk_o in b_s and b_s[mk_o] is not None and not isinstance(b_s[mk_o], dict):
+                if (
+                    mk_o in b_s
+                    and b_s[mk_o] is not None
+                    and not isinstance(b_s[mk_o], dict)
+                ):
                     return None
-        bi_o = d_obj.get("bound_identity") if isinstance(d_obj.get("bound_identity"), dict) else {}
-        cbi_o = c_obj.get("bound_identity") if isinstance(c_obj.get("bound_identity"), dict) else {}
+        bi_o = (
+            d_obj.get("bound_identity")
+            if isinstance(d_obj.get("bound_identity"), dict)
+            else {}
+        )
+        cbi_o = (
+            c_obj.get("bound_identity")
+            if isinstance(c_obj.get("bound_identity"), dict)
+            else {}
+        )
         sf_o = (
-            d_obj.get("surface_context") if isinstance(d_obj.get("surface_context"), dict) else {}
+            d_obj.get("surface_context")
+            if isinstance(d_obj.get("surface_context"), dict)
+            else {}
         )
         csf_o = (
-            c_obj.get("surface_context") if isinstance(c_obj.get("surface_context"), dict) else {}
+            c_obj.get("surface_context")
+            if isinstance(c_obj.get("surface_context"), dict)
+            else {}
         )
         layers = (d_obj, c_obj, bi_o, cbi_o)
         chk_l = (*layers, sf_o, csf_o)
         for src_o in chk_l:
             for k_o in ("agent_uuid", "uuid", "client_session_id", "session_key"):
-                if k_o in src_o and src_o[k_o] is not None and not isinstance(src_o[k_o], str):
+                if (
+                    k_o in src_o
+                    and src_o[k_o] is not None
+                    and not isinstance(src_o[k_o], str)
+                ):
                     return None
         us = {
             v.strip()
@@ -830,7 +948,11 @@ def extract_subagent_rebind_proof(
         env_uuids.update(insp_e[0])
         env_csids.update(insp_e[1])
         for wk in ("result", "Ok"):
-            if wk in resp and "success" not in resp and isinstance(resp.get(wk), (dict, list)):
+            if (
+                wk in resp
+                and "success" not in resp
+                and isinstance(resp.get(wk), (dict, list))
+            ):
                 resp = resp[wk]
                 break
         else:
@@ -841,8 +963,10 @@ def extract_subagent_rebind_proof(
             return None
         env_uuids.update(insp_r[0])
         env_csids.update(insp_r[1])
-        if "structuredContent" in resp and resp["structuredContent"] is not None and (
-            not isinstance(resp["structuredContent"], dict)
+        if (
+            "structuredContent" in resp
+            and resp["structuredContent"] is not None
+            and (not isinstance(resp["structuredContent"], dict))
         ):
             return None
     candidates: list[dict[str, Any]] = (
@@ -926,6 +1050,8 @@ def extract_subagent_rebind_proof(
         )
         else pair
     )
+
+
 def _load_subagent_proof_entries(path, now):
     try:
         st = os.lstat(path)
@@ -950,7 +1076,7 @@ def _load_subagent_proof_entries(path, now):
         if not isinstance(k, str) or len(k) != 32 or (not isinstance(rec, dict)):
             continue
         ts_v, u_v = (rec.get("ts"), rec.get("uuid"))
-        k_v = 'co_resident' if rec.get("kind") == 'co_resident' else "child"
+        k_v = "co_resident" if rec.get("kind") == "co_resident" else "child"
         if (
             isinstance(ts_v, (int, float))
             and (not isinstance(ts_v, bool))
@@ -962,20 +1088,22 @@ def _load_subagent_proof_entries(path, now):
                 "ts": float(ts_v),
                 "uuid": u_v.strip(),
                 "kind": k_v,
-                'owner_uuid': str(rec.get('owner_uuid') or "").strip(),
+                "owner_uuid": str(rec.get("owner_uuid") or "").strip(),
             }
     return out
+
+
 def _active_slot_driver_uuid(raw_slot, *, home=None):
     slot_key = slot_key_for_vendor_id(raw_slot, sanitize=False)
     if not slot_key:
-        return '__inactive__'
+        return "__inactive__"
     cand = (home or Path.home()) / ".unitares" / _slot_filename(slot_key)
     try:
         st_c = os.lstat(cand)
     except FileNotFoundError:
         return ""
     except OSError:
-        return '__inactive__'
+        return "__inactive__"
     getuid_c = getattr(os, "getuid", None)
     if (
         cand.is_symlink()
@@ -984,18 +1112,18 @@ def _active_slot_driver_uuid(raw_slot, *, home=None):
         or (os.name != "nt" and st_c.st_mode & 63 != 0)
         or (callable(getuid_c) and st_c.st_uid != getuid_c())
     ):
-        return '__inactive__'
+        return "__inactive__"
     try:
         data = json.loads(cand.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return '__inactive__'
-    if not isinstance(data, dict) or data.get('schema_version') != 2:
-        return '__inactive__'
+        return "__inactive__"
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        return "__inactive__"
     u_str = str(data.get("uuid") or "").strip()
-    c_str = str(data.get('client_session_id') or "").strip()
+    c_str = str(data.get("client_session_id") or "").strip()
     if not u_str or not c_str:
-        return '__inactive__'
-    cached_hsid = str(data.get('host_session_id') or "").strip()
+        return "__inactive__"
+    cached_hsid = str(data.get("host_session_id") or "").strip()
     canon_owner = canonical_vendor_owner_id(raw_slot)
     data_slot = str(data.get("slot") or "").strip()
     if cached_hsid:
@@ -1004,21 +1132,27 @@ def _active_slot_driver_uuid(raw_slot, *, home=None):
             if len(cached_hsid) == 71 and cached_hsid.startswith("sha256:")
             else ""
         )
-        if canon_owner and cached_hsid != canon_owner and (canon_owner != hsid_hashed_slot):
-            return '__inactive__'
+        if (
+            canon_owner
+            and cached_hsid != canon_owner
+            and (canon_owner != hsid_hashed_slot)
+        ):
+            return "__inactive__"
     elif data_slot and _slot_filename(data_slot) != _slot_filename(slot_key):
-        return '__inactive__'
+        return "__inactive__"
     elif (
         data_slot
         and data_slot != slot_key
         and (
             not (
                 home is None
-                and _has_matching_agy_pending_notice((raw_slot or "").strip(), data_slot, u_str)
+                and _has_matching_agy_pending_notice(
+                    (raw_slot or "").strip(), data_slot, u_str
+                )
             )
         )
     ):
-        return '__inactive__'
+        return "__inactive__"
     if data.get("prior_process") is True:
         return ""
     try:
@@ -1041,13 +1175,22 @@ def _active_slot_driver_uuid(raw_slot, *, home=None):
     except Exception:
         pass
     return u_str
+
+
 def _subagent_lock_path(path):
     shard = hashlib.sha256(path.name.encode("utf-8")).hexdigest()[0]
     return path.parent / f".shard-{shard}.lock"
+
+
 def _acquire_subagent_lock(lock_path, timeout_s=0.5):
     if _fc_sl is None and _ms_sl is None:
         return -1
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_CREAT
+        | os.O_RDWR
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
     end_t = time.monotonic() + max(0.02, timeout_s)
     if _fc_sl is None:
         fd = os.open(str(lock_path), flags, 384)
@@ -1100,6 +1243,8 @@ def _acquire_subagent_lock(lock_path, timeout_s=0.5):
             except OSError:
                 pass
             raise
+
+
 def _release_subagent_lock(lock_fd):
     if lock_fd is None or lock_fd < 0:
         return
@@ -1115,12 +1260,15 @@ def _release_subagent_lock(lock_fd):
         os.close(lock_fd)
     except OSError:
         pass
+
+
 def _write_subagent_proof_entries_unlocked(path, entries):
     if len(entries) > _SUBAGENT_PROOF_CAP:
         ordered = sorted(entries.items(), key=lambda kv: float(kv[1]["ts"]))
         entries = dict(ordered[-_SUBAGENT_PROOF_CAP:])
     payload_bytes = (
-        json.dumps({'schema_version': 1, "entries": entries}, separators=(",", ":")) + "\n"
+        json.dumps({"schema_version": 1, "entries": entries}, separators=(",", ":"))
+        + "\n"
     ).encode("utf-8")
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
@@ -1138,6 +1286,8 @@ def _write_subagent_proof_entries_unlocked(path, entries):
         except OSError:
             pass
         return False
+
+
 def _prune_stale_subagent_proof_files(parent, now):
     if not parent.is_dir() or parent.is_symlink():
         return
@@ -1173,7 +1323,9 @@ def _prune_stale_subagent_proof_files(parent, now):
                     if now - float(st.st_mtime) < _SUBAGENT_PROOF_TTL_S:
                         continue
                     p_js = Path(dent.path)
-                    lfd = _acquire_subagent_lock(_subagent_lock_path(p_js), timeout_s=0.02)
+                    lfd = _acquire_subagent_lock(
+                        _subagent_lock_path(p_js), timeout_s=0.02
+                    )
                     if lfd is None:
                         continue
                     try:
@@ -1185,6 +1337,8 @@ def _prune_stale_subagent_proof_files(parent, now):
                     continue
     except OSError:
         return
+
+
 def record_subagent_session_proof(
     raw_slot: str,
     client_session_id: str,
@@ -1195,14 +1349,16 @@ def record_subagent_session_proof(
 ) -> bool:
     csid_clean = (client_session_id or "").strip()
     uuid_clean = (agent_uuid or "").strip()
-    norm_kind = 'co_resident' if kind == 'co_resident' else "child"
+    norm_kind = "co_resident" if kind == "co_resident" else "child"
     path = _subagent_proof_ledger_path(raw_slot)
     if path is None or not csid_clean or (not uuid_clean):
         return False
     eff_owner = (
-        owner_uuid.strip() if isinstance(owner_uuid, str) else _active_slot_driver_uuid(raw_slot)
+        owner_uuid.strip()
+        if isinstance(owner_uuid, str)
+        else _active_slot_driver_uuid(raw_slot)
     )
-    if eff_owner == '__inactive__':
+    if eff_owner == "__inactive__":
         return False
     csid_sha = hashlib.sha256(csid_clean.encode("utf-8")).hexdigest()[:32]
     now = time.time()
@@ -1222,9 +1378,14 @@ def record_subagent_session_proof(
         entries = {
             k: v
             for (k, v) in _load_subagent_proof_entries(path, now).items()
-            if not eff_owner or str(v.get('owner_uuid') or "") == eff_owner
+            if not eff_owner or str(v.get("owner_uuid") or "") == eff_owner
         }
-        entries[csid_sha] = {"ts": now, "uuid": uuid_clean, "kind": norm_kind, 'owner_uuid': eff_owner}
+        entries[csid_sha] = {
+            "ts": now,
+            "uuid": uuid_clean,
+            "kind": norm_kind,
+            "owner_uuid": eff_owner,
+        }
         ok = _write_subagent_proof_entries_unlocked(path, entries)
     except OSError:
         return False
@@ -1233,6 +1394,8 @@ def record_subagent_session_proof(
     if ok:
         _prune_stale_subagent_proof_files(parent, now)
     return ok
+
+
 def check_subagent_session_proof_entry(
     stdin_payload: str,
     client_session_id: str = "",
@@ -1253,7 +1416,7 @@ def check_subagent_session_proof_entry(
         if isinstance(expected_owner_uuid, str)
         else _active_slot_driver_uuid(raw_slot)
     )
-    if active_owner == '__inactive__':
+    if active_owner == "__inactive__":
         return ("absent", None, "")
     parent = path.parent
     try:
@@ -1261,68 +1424,71 @@ def check_subagent_session_proof_entry(
     except (FileNotFoundError, NotADirectoryError):
         return ("absent", None, "")
     except OSError:
-        return ('unavailable', None, "")
+        return ("unavailable", None, "")
     if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
-        return ('unavailable', None, "")
-    digest = hashlib.sha256(csid_clean.encode("utf-8")).hexdigest()[:32] if csid_clean else ""
+        return ("unavailable", None, "")
+    digest = (
+        hashlib.sha256(csid_clean.encode("utf-8")).hexdigest()[:32]
+        if csid_clean
+        else ""
+    )
     lock_fd: Optional[int] = None
     try:
         lock_fd = _acquire_subagent_lock(_subagent_lock_path(path), timeout_s=0.5)
         if lock_fd is None:
-            return ('unavailable', None, "")
+            return ("unavailable", None, "")
         try:
             fst = os.lstat(path)
         except FileNotFoundError:
             return ("absent", None, "")
         except OSError:
-            return ('unavailable', None, "")
+            return ("unavailable", None, "")
         getuid = getattr(os, "getuid", None)
         if (
             not stat.S_ISREG(fst.st_mode)
             or (callable(getuid) and fst.st_uid != getuid())
             or (os.name != "nt" and fst.st_mode & 63 != 0)
         ):
-            return ('unavailable', None, "")
+            return ("unavailable", None, "")
         try:
             loaded_chk = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return ('unavailable', None, "")
-        if not isinstance(loaded_chk, dict) or not isinstance(loaded_chk.get("entries"), dict):
-            return ('unavailable', None, "")
+            return ("unavailable", None, "")
+        if not isinstance(loaded_chk, dict) or not isinstance(
+            loaded_chk.get("entries"), dict
+        ):
+            return ("unavailable", None, "")
         now = time.time()
         all_entries = _load_subagent_proof_entries(path, now)
         cur = {
             k: v
             for (k, v) in all_entries.items()
-            if str(v.get('owner_uuid') or "") == active_owner
+            if str(v.get("owner_uuid") or "") == active_owner
         }
-        matched_key = digest if digest and digest in cur else ""
-        if not matched_key and uuid_clean:
+        if digest:
+            matched_key = digest if digest in cur else ""
+        elif uuid_clean:
+            matched_key = ""
             for k_u, rec_u in cur.items():
                 if str(rec_u.get("uuid") or "").strip() == uuid_clean:
                     matched_key = k_u
                     break
+        else:
+            matched_key = ""
         rec = cur.get(matched_key) if matched_key else None
         if not rec:
             return ("absent", None, "")
         found_uuid = str(rec.get("uuid") or "").strip()
-        if not found_uuid:
+        if not found_uuid or (uuid_clean and found_uuid != uuid_clean):
             return ("absent", None, "")
-        found_kind = 'co_resident' if rec.get("kind") == 'co_resident' else "child"
-        updated_entry = {
-            "ts": now,
-            "uuid": found_uuid,
-            "kind": found_kind,
-            'owner_uuid': active_owner,
-        }
-        write_entries = dict(all_entries) if not active_owner else cur
-        write_entries[matched_key] = updated_entry
-        _write_subagent_proof_entries_unlocked(path, write_entries)
+        found_kind = "co_resident" if rec.get("kind") == "co_resident" else "child"
         return ("present", found_uuid, found_kind)
     except OSError:
-        return ('unavailable', None, "")
+        return ("unavailable", None, "")
     finally:
         _release_subagent_lock(lock_fd)
+
+
 def check_subagent_session_proof_status(
     stdin_payload: str,
     client_session_id: str = "",
@@ -1337,13 +1503,25 @@ def check_subagent_session_proof_status(
         expected_owner_uuid=expected_owner_uuid,
     )
     return (st_p, u_p)
+
+
 def lookup_subagent_session_proof(
-    stdin_payload: str, client_session_id: str, *, expected_owner_uuid: Optional[str] = None
+    stdin_payload: str,
+    client_session_id: str,
+    *,
+    expected_owner_uuid: Optional[str] = None,
+    allow_child: bool = True,
 ) -> Optional[str]:
-    st_p, found_u = check_subagent_session_proof_status(
+    st_p, found_u, found_k = check_subagent_session_proof_entry(
         stdin_payload, client_session_id, expected_owner_uuid=expected_owner_uuid
     )
-    return found_u if st_p == "present" else None
+    if st_p != "present":
+        return None
+    if not allow_child and found_k != "co_resident":
+        return None
+    return found_u
+
+
 def load_all_subagent_proof_entries(
     raw_slot: str, *, home: Optional[Path] = None
 ) -> dict[str, tuple[str, str]]:
@@ -1351,21 +1529,34 @@ def load_all_subagent_proof_entries(
     if path is None:
         return {}
     active_owner = _active_slot_driver_uuid(raw_slot, home=home)
-    if active_owner == '__inactive__':
+    if active_owner == "__inactive__":
         return {}
     return {
-        k: (str(v["uuid"]), 'co_resident' if v.get("kind") == 'co_resident' else "child")
+        k: (
+            str(v["uuid"]),
+            "co_resident" if v.get("kind") == "co_resident" else "child",
+        )
         for k, v in _load_subagent_proof_entries(path, time.time()).items()
-        if str(v.get('owner_uuid') or "") == active_owner
+        if str(v.get("owner_uuid") or "") == active_owner
     }
-def load_subagent_proof_csid_map(raw_slot: str, *, home: Optional[Path] = None) -> dict[str, str]:
+
+
+def load_subagent_proof_csid_map(
+    raw_slot: str, *, home: Optional[Path] = None
+) -> dict[str, str]:
     return {
         k: u
         for k, (u, kd) in load_all_subagent_proof_entries(raw_slot, home=home).items()
         if kd == "child"
     }
-def load_subagent_proof_csid_shas(raw_slot: str, *, home: Optional[Path] = None) -> set[str]:
+
+
+def load_subagent_proof_csid_shas(
+    raw_slot: str, *, home: Optional[Path] = None
+) -> set[str]:
     return set(load_subagent_proof_csid_map(raw_slot, home=home).keys())
+
+
 def has_any_subagent_session_proofs(
     stdin_payload: str, *, expected_owner_uuid: Optional[str] = None
 ) -> bool:
@@ -1378,14 +1569,17 @@ def has_any_subagent_session_proofs(
         if isinstance(expected_owner_uuid, str)
         else _active_slot_driver_uuid(raw_slot)
     )
-    if active_owner == '__inactive__':
+    if active_owner == "__inactive__":
         return False
     return any(
         (
-            str(v.get('owner_uuid') or "") == active_owner and bool(str(v.get("uuid") or "").strip())
+            str(v.get("owner_uuid") or "") == active_owner
+            and bool(str(v.get("uuid") or "").strip())
             for v in _load_subagent_proof_entries(path, time.time()).values()
         )
     )
+
+
 def adopt_unbound_subagent_proofs(
     raw_slot: str, owner_uuid: str, *, home: Optional[Path] = None
 ) -> None:
@@ -1398,15 +1592,20 @@ def adopt_unbound_subagent_proofs(
         return
     try:
         cur = _load_subagent_proof_entries(path, time.time())
-        if any((not str(v.get('owner_uuid') or "") for v in cur.values())):
+        if any((not str(v.get("owner_uuid") or "") for v in cur.values())):
             for v in cur.values():
-                if not str(v.get('owner_uuid') or ""):
-                    v['owner_uuid'] = u_clean
+                if not str(v.get("owner_uuid") or ""):
+                    v["owner_uuid"] = u_clean
             _write_subagent_proof_entries_unlocked(path, cur)
     finally:
         _release_subagent_lock(lfd)
+
+
 def clear_subagent_session_proofs(
-    raw_slot: str, *, home: Optional[Path] = None, evict_owner_uuid: Optional[str] = None
+    raw_slot: str,
+    *,
+    home: Optional[Path] = None,
+    evict_owner_uuid: Optional[str] = None,
 ) -> bool:
     path = _subagent_proof_ledger_path(raw_slot, home=home)
     if path is None:
@@ -1428,10 +1627,12 @@ def clear_subagent_session_proofs(
         if evict_owner_uuid is not None and os.path.lexists(path):
             ev_u = str(evict_owner_uuid or "").strip()
             active_owner = _active_slot_driver_uuid(raw_slot, home=home)
-            if active_owner not in ("", '__inactive__') and active_owner != ev_u:
+            if active_owner not in ("", "__inactive__") and active_owner != ev_u:
                 cur = _load_subagent_proof_entries(path, time.time())
                 kept = {
-                    k: v for (k, v) in cur.items() if str(v.get('owner_uuid') or "") == active_owner
+                    k: v
+                    for (k, v) in cur.items()
+                    if str(v.get("owner_uuid") or "") == active_owner
                 }
                 if kept:
                     _write_subagent_proof_entries_unlocked(path, kept)
@@ -1445,6 +1646,8 @@ def clear_subagent_session_proofs(
         _release_subagent_lock(lock_fd)
     _prune_stale_subagent_proof_files(parent, time.time())
     return True
+
+
 def _cli() -> int:
     """Emit resolved session fields as shell-sourceable vars on stdout.
 

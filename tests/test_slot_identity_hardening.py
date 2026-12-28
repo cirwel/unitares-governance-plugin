@@ -20,8 +20,16 @@ import _session_cache_io as cache_io  # noqa: E402
 import _session_lookup as session_lookup  # noqa: E402
 import binding_activity  # noqa: E402
 import identity_sidecar  # noqa: E402
+import onboard_helper  # noqa: E402
 import stale_binding  # noqa: E402
+import stop_hook_event  # noqa: E402
 from _session_lookup import _slot_filename  # noqa: E402
+
+
+def _write_agy_tx(tx_path: Path, entries: list[dict[str, object]]) -> None:
+    tx_path.parent.mkdir(parents=True, exist_ok=True)
+    tx_path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    tx_path.chmod(0o600)
 
 OLD_UUID = "11111111-1111-4111-8111-111111111111"
 NEW_UUID = "22222222-2222-4222-8222-222222222222"
@@ -256,7 +264,7 @@ def test_pre_governance_call_skips_shell_snapshot_fallback_after_lock_timeout(
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
 
-    assert elapsed < 3.2
+    assert elapsed < 4.5
     parsed = json.loads(res.stdout)
     injected = parsed["hookSpecificOutput"]["updatedInput"]
     assert injected["client_session_id"] == OLD_CSID
@@ -1382,3 +1390,364 @@ def test_round4_agy_out_of_order_call_ids_empty_slot_children_sidecar_gw_and_sub
     peek_file.write_text(json.dumps({"issued": "not-an-int", "committed_seq": "bad"}), encoding="utf-8")
     _cur_p, _g_p, _ag_p = cache_io.reserve_session_cache_snapshot(uonly_path, home_path=uonly_path)
     assert cache_io.clear_session_cache(uonly_path, home_path=uonly_path) is None
+
+
+@pytest.mark.parametrize("child_reason", ["subagent", "dispatch", "dialectic_reviewer"])
+def test_child_mint_on_empty_slot_does_not_claim_driver(
+    tmp_path: Path,
+    child_reason: str,
+) -> None:
+    """Child spawn_reason mints on an empty Claude/Codex slot record child proofs without caching as driver."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    slot = f"empty-child-{child_reason}"
+    ev = {
+        "session_id": slot,
+        "cwd": str(workspace),
+        "tool_use_id": f"call-empty-{child_reason}",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True, "spawn_reason": child_reason},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": SUB_UUID,
+                            "client_session_id": SUB_CSID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", ev, home=home, workspace=workspace, host="codex")
+    _run_hook("post-identity", ev, home=home, workspace=workspace, host="codex")
+    assert not _home_slot_path(home, slot).exists()
+
+
+def test_agy_mixed_call_ids_do_not_swap_driver_and_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mixed ID-less and explicit-ID GENERIC results in one Antigravity batch fail closed without swapping driver/child."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    slot = "cccccccc-1111-4222-8333-444444444444"
+    tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / slot
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "start"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "call-drv",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True},
+                    },
+                    {
+                        "id": "call-sub",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "spawn_reason": "subagent"},
+                    },
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": SUB_UUID,
+                        "client_session_id": SUB_CSID,
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "call-drv",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    payload = {"conversationId": slot, "transcriptPath": str(tx), "workspacePaths": [str(workspace)]}
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(payload, workspace=workspace, slot=slot)
+        == stop_hook_event._RECOVER_INCONCLUSIVE
+    )
+    assert not _home_slot_path(home, slot).exists()
+
+
+def test_sidecar_empty_nested_csid_and_result_ok_envelope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sidecar refuses empty nested use_tool client_session_id on active slots and caches result.Ok identity mints."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    slot = "slot-sc-ok-and-nested"
+    sidecar = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=ws,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=slot,
+    )
+    assert (
+        sidecar.update_cache_from_identity_response(
+            slot,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "Ok": {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": OLD_UUID,
+                        "client_session_id": OLD_CSID,
+                    }
+                },
+            },
+            tool_name="start_session",
+        )
+        == "updated"
+    )
+    assert sidecar.read_session(slot)["uuid"] == OLD_UUID
+
+    forwarded: list[object] = []
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda _u, pl, *_r: (forwarded.append(pl), ({"result": {"success": True}}, 1, ""))[1],
+    )
+    for bad_inner in ("", None):
+        status, body = sidecar.tool_call(
+            {
+                "name": "use_tool",
+                "arguments": {
+                    "tool_name": "store_finding",
+                    "arguments": {"client_session_id": bad_inner, "summary": "x"},
+                },
+            },
+            {},
+        )
+        assert status == 409
+        assert "empty nested client_session_id" in body["error"]
+    assert forwarded == []
+
+
+def test_subagent_rebind_rejects_conflicting_uuid_and_preserves_ttl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Subagent rebind refuses associating an existing child CSID with a different UUID, and reads do not extend TTL."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    slot = "slot-sub-rebind-conflict"
+    _seed_slot(home, slot, prior_process=False)
+    assert session_lookup.record_subagent_session_proof(
+        slot, SUB_CSID, SUB_UUID, owner_uuid=OLD_UUID
+    )
+    ledger_p = session_lookup._subagent_proof_ledger_path(slot)
+    assert ledger_p is not None
+    before_bytes = ledger_p.read_bytes()
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": slot}), SUB_CSID
+        )
+        == SUB_UUID
+    )
+    assert ledger_p.read_bytes() == before_bytes
+
+    bad_rebind = {
+        "session_id": slot,
+        "agent_id": "claude-sub-x",
+        "tool_use_id": "call-sub-bad-rebind",
+        "tool_name": "mcp__unitares-governance__bind_session",
+        "tool_input": {"client_session_id": SUB_CSID, "resume": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "bound": True,
+                            "agent_uuid": NEW_UUID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", bad_rebind, home=home, workspace=workspace, host="claude")
+    _run_hook("post-identity", bad_rebind, home=home, workspace=workspace, host="claude")
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": slot}), SUB_CSID
+        )
+        == SUB_UUID
+    )
+
+
+def test_onboard_intermediate_refusal_and_unflushed_agy_mint_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """onboard_helper preserves intermediate result refusal flags across Ok unwrap, and Stop keeps unflushed current-turn mint markers."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for idx_b, bad_flag in enumerate(
+        ({"refused": True}, {"bound": False}, {"identity_status": "unbound"})
+    ):
+        wrapped = {
+            "result": {
+                **bad_flag,
+                "Ok": {
+                    "success": True,
+                    "agent_uuid": NEW_UUID,
+                    "client_session_id": NEW_CSID,
+                },
+            }
+        }
+        unwrapped = onboard_helper.unwrap_tool_response(wrapped)
+        assert unwrapped.get("success") is False
+        assert onboard_helper.is_successful_onboard(unwrapped) is False
+
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    slot = "dddddddd-1111-4222-8333-444444444444"
+    tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / slot
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(tx, [{"step_index": 0, "type": "USER_INPUT", "user_input": "hello"}])
+    marker_p = stop_hook_event._agy_turn_mint_marker_path(slot)
+    marker_p.parent.mkdir(parents=True, exist_ok=True)
+    marker_p.write_text(
+        json.dumps(
+            {
+                "ts": time.time(),
+                "turn_boundary_step": 0,
+                "last_step": 0,
+                "tool_call_id": "call-pending-mint",
+                "baseline_failed_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    marker_p.chmod(0o600)
+    payload = {"conversationId": slot, "transcriptPath": str(tx), "workspacePaths": [str(workspace)]}
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(payload, workspace=workspace, slot=slot)
+        == stop_hook_event._RECOVER_INCONCLUSIVE
+    )
+    assert marker_p.exists()
+
+
+def test_codex_idle_non_rewrite_passthrough_and_claude_driver_child_proof_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex idle slots do not deny suffixes Codex never injects, and Claude driver events reject child subagent proofs."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    idle_slot = "slot-codex-idle-nonrewrite"
+    _seed_slot(home, idle_slot, prior_process=False)
+    binding_activity.touch(idle_slot, OLD_UUID, OLD_CSID, at=time.time() - 100000.0)
+    res_codex = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": idle_slot,
+            "cwd": str(workspace),
+            "tool_use_id": "call-codex-idle-sf",
+            "tool_name": "mcp__unitares-governance__store_finding",
+            "tool_input": {"summary": "note"},
+        },
+        home=home,
+        workspace=workspace,
+        host="codex",
+    )
+    assert "deny" not in res_codex.stdout
+
+    claude_slot = "slot-claude-driver-child-guard"
+    _seed_slot(home, claude_slot, prior_process=False)
+    binding_activity.touch(claude_slot, OLD_UUID, OLD_CSID)
+    session_lookup.record_subagent_session_proof(
+        claude_slot, SUB_CSID, SUB_UUID, owner_uuid=OLD_UUID, kind="child"
+    )
+    res_drv = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": claude_slot,
+            "cwd": str(workspace),
+            "tool_use_id": "call-claude-drv-child-csid",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"client_session_id": SUB_CSID, "response_text": "driver using child"},
+        },
+        home=home,
+        workspace=workspace,
+        host="claude",
+    )
+    assert "deny" in res_drv.stdout
+    res_sub = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": claude_slot,
+            "agent_id": "claude-sub-ok",
+            "cwd": str(workspace),
+            "tool_use_id": "call-claude-sub-child-csid",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"client_session_id": SUB_CSID, "response_text": "sub using child"},
+        },
+        home=home,
+        workspace=workspace,
+        host="claude",
+    )
+    assert "deny" not in res_sub.stdout

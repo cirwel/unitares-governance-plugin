@@ -381,6 +381,9 @@ def unwrap_tool_response(raw: dict) -> dict:
         or result.get("is_error") is True
         or "Err" in result
     )
+    env_d: list[dict[str, Any]] = [raw]
+    if result is not raw:
+        env_d.append(result)
     for _ in range(2):
         if (
             isinstance(result, dict)
@@ -390,6 +393,7 @@ def unwrap_tool_response(raw: dict) -> dict:
             and isinstance(result.get("Ok"), dict)
         ):
             result = result["Ok"]
+            env_d.append(result)
             if result.get("isError") is True or result.get("is_error") is True or "Err" in result:
                 env_failed = True
         else:
@@ -451,7 +455,6 @@ def unwrap_tool_response(raw: dict) -> dict:
         if not cands and not has_direct:
             return {}
     base_d = cands[0] if cands else result
-    env_d = [raw] if result is raw else [raw, result]
     all_d: list[dict[str, Any]] = []
     id_layers: list[dict[str, Any]] = []
     chk_layers: list[dict[str, Any]] = []

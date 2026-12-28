@@ -52,7 +52,7 @@ leases are configured as required) and never release session-wide lease state.
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
 older installations. Antigravity Stop identity recovery and `test_outcomes.py`
-require owner-only non-group/world-writable (`mode & 0o022 == 0`) app-data
+require owner-only non-group/world-writable (`(mode & 0o022) == 0`) app-data
 transcript files; when a host runs under `umask 002` with a shared primary
 group, recovery fails closed as inconclusive (suppressing auto-onboarding to
 avoid minting a duplicate identity over an unreadable transcript) and records a

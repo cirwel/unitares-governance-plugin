@@ -360,19 +360,25 @@ if _host_subagent_event:
                         tool_name=_ev_suf,
                         requested_csid=_ev_req_c,
                     )
-                    if (
-                        _rb_pr is not None
-                        and check_subagent_session_proof_entry(
-                            raw_stdin, _ev_req_c, agent_uuid=_rb_pr[1]
-                        )[0]
-                        == "present"
-                    ):
-                        _ev_pr = _rb_pr
+                    if _rb_pr is not None and _rb_pr[1]:
+                        _st_by_c, _u_by_c, _ = check_subagent_session_proof_entry(
+                            raw_stdin, _ev_req_c
+                        )
+                        if _st_by_c == "present":
+                            if _u_by_c == _rb_pr[1]:
+                                _ev_pr = _rb_pr
+                        elif _st_by_c == "absent":
+                            _st_by_u, _u_by_u, _ = check_subagent_session_proof_entry(
+                                raw_stdin, "", agent_uuid=_rb_pr[1]
+                            )
+                            if _st_by_u == "present" and _u_by_u == _rb_pr[1]:
+                                _ev_pr = _rb_pr
                 _ev_c, _ev_u = _ev_pr if (_ev_pr and _ev_pr[0]) else ("", "")
-                consume_snapshot_and_record_subagent_proof(
-                    os.getcwd(), _sub_ev_slot, _tool_event_id, _ev_c, _ev_u, kind="child"
+                _sub_consumed_snap = bool(
+                    consume_snapshot_and_record_subagent_proof(
+                        os.getcwd(), _sub_ev_slot, _tool_event_id, _ev_c, _ev_u, kind="child"
+                    )
                 )
-                _sub_consumed_snap = True
     except Exception:
         pass
     if _sub_consumed_snap:
@@ -964,16 +970,19 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and _spawn_reason in {"", "new_session"}
         and not _host_subagent_event
     )
-    if _cached_uuid and not (
+    if (
+        _cached_uuid or _spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}
+    ) and not (
         _declared_successor or _evicted_owner_fresh_mint or _idle_unmarked_replacement
     ):
-        _is_child_reason = _spawn_reason in {"dispatch", "dialectic_reviewer"}
+        _is_child_reason = _spawn_reason in {"subagent", "dispatch", "dialectic_reviewer"}
         _is_live_deliberate = (
             _pre_readonly_subagent
             or (_existing.get("prior_process") is not True and (not _slot_idle_post))
         ) and (_spawn_reason in {"explicit", "compaction"} or _is_child_reason or bool(_parent))
         if not _colliding_owner and (
-            _is_live_deliberate
+            _is_child_reason
+            or _is_live_deliberate
             or (
                 (_existing.get("prior_process") is True or _slot_idle_post or _slot_marked_idle)
                 and _is_child_reason
@@ -990,16 +999,18 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
                 if _live_sub_slot:
                     _live_proof = extract_subagent_mint_proof(data.get("tool_response"))
                     _lp_c, _lp_u = _live_proof if _live_proof is not None else ("", "")
-                    consume_snapshot_and_record_subagent_proof(
+                    if consume_snapshot_and_record_subagent_proof(
                         os.getcwd(),
                         _live_sub_slot,
                         _tool_event_id,
                         _lp_c,
                         _lp_u,
                         kind="child" if _is_child_reason else "co_resident",
-                    )
-                    print("__SKIP_NO_SNAPSHOT__:mint_uuid_mismatch_without_authoritative_lineage")
-                    sys.exit(0)
+                    ):
+                        print(
+                            "__SKIP_NO_SNAPSHOT__:mint_uuid_mismatch_without_authoritative_lineage"
+                        )
+                        sys.exit(0)
             except Exception:
                 pass
         _skip("mint_uuid_mismatch_without_authoritative_lineage")

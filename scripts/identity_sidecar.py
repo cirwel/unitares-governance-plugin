@@ -1007,8 +1007,8 @@ class IdentitySidecar:
         target_tool = (
             str(arguments.get("tool_name") or "").strip() if name in GATEWAY_SUFFIXES else name
         )
-        if not sent_csid and not prep_c:
-            if ens_status not in {"cached", "ok"} and not _is_unbound_safe_read(
+        if not sent_csid:
+            if not _is_unbound_safe_read(
                 target_tool, nested if name in GATEWAY_SUFFIXES else arguments
             ):
                 if ens_status in {"cache_lock_timeout", "onboard_in_progress"}:
@@ -1019,7 +1019,7 @@ class IdentitySidecar:
             if not (name in CHECKIN_TOOL_NAMES and ens_status in {"cached", "ok"}):
                 return None
         return self._verified_active_binding(
-            slot, sent_csid or prep_c, prep_u, allow_idle=idle_exp and bool(sent_csid)
+            slot, sent_csid, prep_u, allow_idle=idle_exp and bool(sent_csid)
         )[2]
 
     def write_session(self, slot: str, payload: dict[str, Any]) -> None:
@@ -1272,12 +1272,12 @@ class IdentitySidecar:
             or (parsed.get("error") not in (None, False, ""))
         ):
             return "refused_failed_response"
+        env_c: list[dict[str, Any]] = [parsed]
         if "result" in parsed:
             res_d = parsed.get("result")
             if not isinstance(res_d, dict):
                 return "refused_malformed_identity"
-        elif "Ok" in parsed and isinstance(parsed.get("Ok"), dict):
-            res_d = parsed["Ok"]
+            env_c.append(res_d)
         else:
             res_d = parsed
         if (
@@ -1288,6 +1288,26 @@ class IdentitySidecar:
             or (res_d.get("error") not in (None, False, ""))
         ):
             return "refused_failed_response"
+        for _ in range(2):
+            if (
+                isinstance(res_d, dict)
+                and "Ok" in res_d
+                and "Err" not in res_d
+                and "success" not in res_d
+                and isinstance(res_d.get("Ok"), dict)
+            ):
+                res_d = res_d["Ok"]
+                env_c.append(res_d)
+                if (
+                    "Err" in res_d
+                    or res_d.get("isError") is True
+                    or res_d.get("is_error") is True
+                    or res_d.get("success") is False
+                    or (res_d.get("error") not in (None, False, ""))
+                ):
+                    return "refused_failed_response"
+            else:
+                break
         has_sc = "structuredContent" in res_d and res_d.get("structuredContent") is not None
         has_cnt = "content" in res_d and res_d.get("content") is not None
         has_direct = any(
@@ -1357,7 +1377,6 @@ class IdentitySidecar:
         cand_full_c = []
         cand_groups = []
         env_top_c = []
-        env_c = [parsed] if res_d is parsed else [parsed, res_d]
         for ed in env_c:
             if ed not in cands:
                 erg = ed.get("raw_governance")
@@ -2116,12 +2135,18 @@ class IdentitySidecar:
                         and not nested["client_session_id"].strip()
                     )
                 )
-                and isinstance(arguments.get("client_session_id"), str)
-                and arguments["client_session_id"].strip()
             ):
-                raise ForeignSlotProofError(
-                    "sidecar refuses use_tool call whose empty nested client_session_id shadows outer client_session_id"
-                )
+                if isinstance(arguments.get("client_session_id"), str) and arguments[
+                    "client_session_id"
+                ].strip():
+                    raise ForeignSlotProofError(
+                        "sidecar refuses use_tool call whose empty nested client_session_id shadows outer client_session_id"
+                    )
+                gw_inner_target = str(arguments.get("tool_name") or "").strip()
+                if not _is_unbound_safe_read(gw_inner_target, nested):
+                    raise ForeignSlotProofError(
+                        "sidecar refuses use_tool call with empty nested client_session_id"
+                    )
             provided = [
                 (prefix, field, value)
                 for prefix, source, fields in proof_sources
@@ -2206,17 +2231,20 @@ class IdentitySidecar:
         elif name in INJECT_SUFFIXES and identity_generation not in (None, ...):
             unwrapped = unwrap_tool_response(raw)
             res_d = raw.get("result") if isinstance(raw.get("result"), dict) else {}
-            ok_d = (
-                res_d.get("Ok")
-                if isinstance(res_d.get("Ok"), dict)
-                else (raw.get("Ok") if isinstance(raw.get("Ok"), dict) else {})
-            )
+            ok_layers: list[dict[str, Any]] = []
+            cur_ok_src = res_d if res_d else raw
+            for _ in range(2):
+                if isinstance(cur_ok_src, dict) and isinstance(cur_ok_src.get("Ok"), dict):
+                    cur_ok_src = cur_ok_src["Ok"]
+                    ok_layers.append(cur_ok_src)
+                else:
+                    break
             if (
                 bool(unwrapped)
                 and unwrapped.get("success") is not False
                 and not _tool_layer_failed(raw)
                 and not _tool_layer_failed(res_d)
-                and not _tool_layer_failed(ok_d)
+                and not any(_tool_layer_failed(od) for od in ok_layers)
                 and not _tool_layer_failed(unwrapped)
             ):
                 try:
