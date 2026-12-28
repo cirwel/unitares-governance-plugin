@@ -49,6 +49,7 @@ from typing import Any, Optional
 from _session_cache_io import home_session_mirror_is_valid
 from _slot_from_stdin import (
     canonical_vendor_owner_id,
+    normalize_stored_owner_id,
     slot_key_for_canonical_owner_id,
     slot_key_for_vendor_id,
 )
@@ -536,14 +537,23 @@ _SUBAGENT_PROOF_TTL_S = 86400.0
 _SUBAGENT_PROOF_CAP = 64
 
 
-def _subagent_proof_ledger_path(raw_slot, *, home=None):
-    clean = (raw_slot or "").strip()
-    if not clean:
-        return None
-    canon_key = canonical_vendor_owner_id(clean)
-    if not canon_key:
-        return None
-    slot_key = slot_key_for_vendor_id(clean, sanitize=False) or clean
+def _subagent_proof_ledger_path(raw_slot, *, home=None, canonical_owner_id=None):
+    norm_owner = (
+        normalize_stored_owner_id(canonical_owner_id)
+        if canonical_owner_id
+        else ""
+    )
+    if norm_owner:
+        canon_key = norm_owner
+        slot_key = slot_key_for_canonical_owner_id(norm_owner, sanitize=False) or norm_owner
+    else:
+        clean = (raw_slot or "").strip()
+        if not clean:
+            return None
+        canon_key = canonical_vendor_owner_id(clean)
+        if not canon_key:
+            return None
+        slot_key = slot_key_for_vendor_id(clean, sanitize=False) or clean
     safe = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in slot_key))[
         :64
     ]
@@ -585,12 +595,29 @@ def _envelope_dict_failed(d):
         if isinstance(d.get("state_summary"), dict)
         else ""
     )
+    _fail_st = (
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "refused",
+        "error",
+        "failed",
+        "rejected",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
+    )
     if (
         d.get("isError") is True
         or d.get("is_error") is True
         or d.get("success") is False
         or d.get("refused") is True
         or d.get("resume_failed") is True
+        or d.get("cancelled") is True
+        or d.get("canceled") is True
+        or d.get("timed_out") is True
         or "Err" in d
         or d.get("credentials_withheld")
         or d.get("archived")
@@ -601,18 +628,18 @@ def _envelope_dict_failed(d):
         or bool(str(surf.get("resume_rejected_reason") or "").strip())
     ):
         return True
-    if str(d.get("identity_status") or "").strip().lower() in ("unbound", "archived"):
+    if str(d.get("identity_status") or "").strip().lower() in (
+        "unbound",
+        "archived",
+        "cancelled",
+        "canceled",
+        "failed",
+        "error",
+    ):
         return True
     if (
-        st_l
-        in (
-            "rebind_refused",
-            "duplicate_mint_refused",
-            "refused",
-            "error",
-            "failed",
-            "rejected",
-        )
+        st_l in _fail_st
+        or sm_l in _fail_st
         or st_l.endswith("unbound")
         or sm_l.endswith("unbound")
     ):
@@ -1587,9 +1614,15 @@ def has_any_subagent_session_proofs(
 
 
 def adopt_unbound_subagent_proofs(
-    raw_slot: str, owner_uuid: str, *, home: Optional[Path] = None
+    raw_slot: str,
+    owner_uuid: str,
+    *,
+    home: Optional[Path] = None,
+    canonical_owner_id: Optional[str] = None,
 ) -> None:
-    path = _subagent_proof_ledger_path(raw_slot, home=home)
+    path = _subagent_proof_ledger_path(
+        raw_slot, home=home, canonical_owner_id=canonical_owner_id
+    )
     u_clean = (owner_uuid or "").strip()
     if path is None or not u_clean or (not path.is_file()):
         return
@@ -1625,6 +1658,11 @@ def clear_subagent_session_proofs(
         return False
     if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
         return False
+    active_owner = (
+        _active_slot_driver_uuid(raw_slot, home=home)
+        if evict_owner_uuid is not None
+        else ""
+    )
     lock_fd: Optional[int] = None
     try:
         lock_fd = _acquire_subagent_lock(_subagent_lock_path(path), timeout_s=2.0)
@@ -1632,7 +1670,6 @@ def clear_subagent_session_proofs(
             return False
         if evict_owner_uuid is not None and os.path.lexists(path):
             ev_u = str(evict_owner_uuid or "").strip()
-            active_owner = _active_slot_driver_uuid(raw_slot, home=home)
             if active_owner not in ("", "__inactive__") and active_owner != ev_u:
                 cur = _load_subagent_proof_entries(path, time.time())
                 kept = {

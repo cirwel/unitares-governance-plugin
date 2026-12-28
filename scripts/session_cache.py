@@ -403,18 +403,34 @@ def cmd_set(args: argparse.Namespace) -> int:
             expected_peek_seq = raw_pseq
 
     was_unbound_slot = False
+    preserve_activity_flag = bool(getattr(args, "preserve_activity", False))
+    touch_activity_flag = bool(getattr(args, "touch_activity", False))
+    safe_slot_for_act = _slot_suffix(slot) if slot else ""
+    captured_prev_active: tuple[str, str, float | None] = ("", "", None)
 
     def update_session(existing: dict[str, Any]) -> dict[str, Any] | None:
-        nonlocal payload, result_code, was_unbound_slot
+        nonlocal payload, result_code, was_unbound_slot, captured_prev_active
         prev_uuid = str(existing.get("uuid") or "").strip()
         prev_csid = str(existing.get("client_session_id") or "").strip()
         prev_is_idle = False
-        if prev_uuid and prev_csid and existing.get("prior_process") is not True and slot:
+        if prev_uuid and prev_csid and safe_slot_for_act:
             try:
-                from binding_activity import is_idle as _prev_slot_is_idle
+                from binding_activity import (
+                    is_idle as _prev_slot_is_idle,
+                    last_active as _prev_last_active,
+                )
 
                 prev_home_p = _cache_path("session", Path.home(), slot)
-                prev_is_idle = bool(_prev_slot_is_idle(prev_home_p, slot, prev_uuid, prev_csid))
+                if preserve_activity_flag and prev_home_p.is_file():
+                    captured_prev_active = (
+                        prev_uuid,
+                        prev_csid,
+                        _prev_last_active(prev_home_p, safe_slot_for_act, prev_uuid, prev_csid),
+                    )
+                if existing.get("prior_process") is not True:
+                    prev_is_idle = bool(
+                        _prev_slot_is_idle(prev_home_p, safe_slot_for_act, prev_uuid, prev_csid)
+                    )
             except Exception:
                 prev_is_idle = False
         prev_inactive = bool(existing.get("prior_process") is True or prev_is_idle)
@@ -640,6 +656,26 @@ def cmd_set(args: argparse.Namespace) -> int:
         )
 
     home_path = _cache_path("session", Path.home(), slot) if slot else None
+    def _apply_activity_locked(committed_rec: dict[str, Any]) -> None:
+        if not safe_slot_for_act or not (touch_activity_flag or preserve_activity_flag):
+            return
+        try:
+            from binding_activity import touch as _locked_touch
+
+            cu = str(committed_rec.get("uuid") or "").strip()
+            cc = str(committed_rec.get("client_session_id") or "").strip()
+            if not (cu and cc):
+                return
+            if touch_activity_flag and not preserve_activity_flag:
+                if committed_rec.get("prior_process") is not True:
+                    _locked_touch(safe_slot_for_act, cu, cc)
+            elif preserve_activity_flag:
+                pu, pc, pts = captured_prev_active
+                if pts is not None and (cu, cc) == (pu, pc):
+                    _locked_touch(safe_slot_for_act, cu, cc, at=pts)
+        except Exception:
+            pass
+
     try:
         authoritative, committed = update_session_cache(
             path,
@@ -649,6 +685,7 @@ def cmd_set(args: argparse.Namespace) -> int:
             expected_authority_generation=expected_authority_generation,
             peek_seq=expected_peek_seq,
             on_mirror_error=mirror_error,
+            on_committed_locked=_apply_activity_locked,
         )
     finally:
         if snapshot_path is not None:
@@ -670,14 +707,32 @@ def cmd_set(args: argparse.Namespace) -> int:
         return 4
     if committed:
         payload = authoritative
-        if was_unbound_slot and slot and authoritative.get("prior_process") is not True:
+        if (
+            was_unbound_slot
+            and slot
+            and not preserve_activity_flag
+            and authoritative.get("prior_process") is not True
+        ):
             try:
                 from _session_lookup import adopt_unbound_subagent_proofs
+                from binding_activity import is_idle as _post_set_is_idle
 
                 new_drv_u = str(authoritative.get("uuid") or "").strip()
-                adopt_s = str(authoritative.get("host_session_id") or "").strip() or slot.strip()
-                if adopt_s:
-                    adopt_unbound_subagent_proofs(adopt_s, new_drv_u)
+                new_drv_c = str(authoritative.get("client_session_id") or "").strip()
+                post_home_p = _cache_path("session", Path.home(), slot)
+                still_idle = bool(
+                    safe_slot_for_act
+                    and new_drv_u
+                    and new_drv_c
+                    and _post_set_is_idle(post_home_p, safe_slot_for_act, new_drv_u, new_drv_c)
+                )
+                if not still_idle:
+                    auth_hsid = str(authoritative.get("host_session_id") or "").strip()
+                    adopt_unbound_subagent_proofs(
+                        slot.strip(),
+                        new_drv_u,
+                        canonical_owner_id=auth_hsid or None,
+                    )
             except Exception:
                 pass
 
@@ -1567,6 +1622,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--snapshot-id",
         default="",
         help="Commit a session write only if this pre-tool generation still matches.",
+    )
+    p_set.add_argument(
+        "--touch-activity",
+        action="store_true",
+        help="Atomically refresh `.active` under the session cache lock on commit.",
+    )
+    p_set.add_argument(
+        "--preserve-activity",
+        action="store_true",
+        help="Atomically preserve pre-write activity timestamp under lock on commit.",
     )
     p_set.add_argument("--echo", action="store_true")
     p_set.set_defaults(func=cmd_set)

@@ -862,8 +862,8 @@ def _proofless_identity_reason(
         return ""
     if binding is None and _idle_slot_uuid(raw):
         if _env_anchor():
-            return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume this orchestrated thread\'s anchor with bare start_session() (never force_new=true on an anchored thread), or inspect with identity(client_session_id="{csid}", resume=true).'
-        return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id="{csid}", resume=true), or start a new governed session with start_session(force_new=true).'
+            return f"Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume this orchestrated thread's anchor with bare start_session() (never force_new=true on an anchored thread), or inspect with identity(client_session_id=..., resume=true)."
+        return f"Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id=..., resume=true), or start a new governed session with start_session(force_new=true)."
     return (
         f"This process is already bound to governance as agent_uuid {uuid}. "
         "Bare identity() has no read-only meaning: the server treats it as "
@@ -3063,7 +3063,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         elif gw_target_c in PROOF_GUARD_SUFFIXES:
             return None
         else:
-            gw_can_inj = _gateway_target_injectable(tool_input) and (
+            gw_can_inj = _gateway_target_injectable(tool_input, host=host) and (
                 host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
             )
             gw_allow_sub = (
@@ -3113,7 +3113,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         ):
             if _idl_u := _idle_slot_uuid(raw):
                 return _deny_output(_idle_proofless_deny_msg(gw_target_c, _idl_u))
-        if not _gateway_target_injectable(tool_input):
+        if not _gateway_target_injectable(tool_input, host=host):
             if host == "claude":
                 stamped = dict(tool_input)
                 resolved = _resolve_claim_paths(suffix, stamped)

@@ -332,6 +332,20 @@ def _tool_layer_failed(d: dict[str, Any]) -> bool:
         if isinstance(d.get("state_summary"), dict)
         else ""
     )
+    _fail_st = {
+        "error",
+        "failed",
+        "refused",
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "rejected",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
+    }
     return bool(
         d.get("success") is False
         or d.get("isError") is True
@@ -339,6 +353,9 @@ def _tool_layer_failed(d: dict[str, Any]) -> bool:
         or "Err" in d
         or d.get("refused") is True
         or d.get("resume_failed") is True
+        or d.get("cancelled") is True
+        or d.get("canceled") is True
+        or d.get("timed_out") is True
         or d.get("rebound") is False
         or d.get("bound") is False
         or d.get("rebind_refused")
@@ -348,9 +365,10 @@ def _tool_layer_failed(d: dict[str, Any]) -> bool:
         or str(surf.get("resume_rejected_reason") or "").strip()
         or d.get("error") not in (None, False, "")
         or str(d.get("error_code") or "").strip()
-        or str(d.get('identity_status') or "").strip().lower() in {"unbound", "archived"}
-        or st_l
-        in {"error", "failed", "refused", "rebind_refused", "duplicate_mint_refused", "rejected"}
+        or str(d.get("identity_status") or "").strip().lower()
+        in {"unbound", "archived", "cancelled", "canceled", "failed", "error"}
+        or st_l in _fail_st
+        or sm_l in _fail_st
         or st_l.endswith("unbound")
         or sm_l.endswith("unbound")
     )
@@ -377,9 +395,11 @@ def unwrap_tool_response(raw: dict) -> dict:
         raw.get("isError") is True
         or raw.get("is_error") is True
         or "Err" in raw
+        or _tool_layer_failed(raw)
         or result.get("isError") is True
         or result.get("is_error") is True
         or "Err" in result
+        or _tool_layer_failed(result)
     )
     env_d: list[dict[str, Any]] = [raw]
     if result is not raw:
@@ -394,7 +414,12 @@ def unwrap_tool_response(raw: dict) -> dict:
         ):
             result = result["Ok"]
             env_d.append(result)
-            if result.get("isError") is True or result.get("is_error") is True or "Err" in result:
+            if (
+                result.get("isError") is True
+                or result.get("is_error") is True
+                or "Err" in result
+                or _tool_layer_failed(result)
+            ):
                 env_failed = True
         else:
             break

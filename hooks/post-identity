@@ -1594,93 +1594,41 @@ fi
 # overwriting uuid/token/etc. from this response.
 SLOT_ARG=()
 if [[ -n "${SLOT}" ]]; then
-  SLOT_ARG=(--slot "${SLOT}")
+  SLOT_ARG=("--slot=${SLOT}")
 fi
 
-# Capture pre-write activity timestamp of the EXISTING binding before `set session`
-# updates `session-<slot>.json`'s mtime whenever `REFRESH_BINDING` is empty
-# (e.g. an unproven UUID-only identity lookup). Do NOT write `.active` before
-# `set session` commits so a rejected cache write leaves `.active` untouched.
-PREV_ACTIVE_TS=""
-if [[ -n "${SLOT}" && -z "${REFRESH_BINDING}" ]]; then
-  PREV_ACTIVE_TS=$(python3 -I -c "$(cat <<'PY'
-import json
-import os
-import sys
-
-sys.path.insert(0, os.path.realpath(sys.argv[1]))
-try:
-    from _session_lookup import resolve_proof_session_file
-    from binding_activity import last_active
-
-    slot_v = sys.argv[2]
-    pp = resolve_proof_session_file(slot_v)
-    if pp is not None and pp.is_file():
-        cur_rec = json.loads(pp.read_text(encoding="utf-8") or "{}")
-        cur_u = str(cur_rec.get("uuid") or "").strip()
-        cur_c = str(cur_rec.get("client_session_id") or "").strip()
-        if cur_u and cur_c:
-            prev_ts = last_active(pp, slot_v, cur_u, cur_c)
-            if prev_ts is not None:
-                print(repr(float(prev_ts)))
-except Exception:
-    pass
-PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" 2>/dev/null || true)
+ACTIVITY_ARG=()
+if [[ -n "${SLOT}" ]]; then
+  if [[ -n "${REFRESH_BINDING}" ]]; then
+    ACTIVITY_ARG=(--touch-activity)
+  else
+    ACTIVITY_ARG=(--preserve-activity)
+  fi
 fi
 
 if python3 -I "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   "${SLOT_ARG[@]}" \
+  "${ACTIVITY_ARG[@]}" \
   --merge \
   --stamp \
   --snapshot-id "${TOOL_USE_ID}" \
   --json "${PAYLOAD}" >/dev/null 2>&1; then
-  if [[ -n "${SLOT}" ]]; then
-    printf '%s' "${REFRESH_BINDING}" | python3 -I -c "$(cat <<'PY'
-import json
+  if [[ -n "${SLOT}" && -n "${TOOL_USE_ID}" ]]; then
+    python3 -I -c "$(cat <<'PY'
 import os
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
-slot_val = sys.argv[2]
-event_val = sys.argv[3]
-prev_ts_raw = sys.argv[4]
-raw_refresh = sys.stdin.read()
-r_uuid, _, r_csid = raw_refresh.partition("\t")
+try:
+    from stale_binding import discard_call_generation
 
-if r_uuid and r_csid:
-    try:
-        from binding_activity import touch
-
-        touch(slot_val, r_uuid, r_csid)
-    except Exception:
-        pass
-elif prev_ts_raw:
-    try:
-        from _session_lookup import resolve_proof_session_file
-        from binding_activity import touch
-
-        pp = resolve_proof_session_file(slot_val)
-        if pp is not None and pp.is_file():
-            post_rec = json.loads(pp.read_text(encoding="utf-8") or "{}")
-            post_u = str(post_rec.get("uuid") or "").strip()
-            post_c = str(post_rec.get("client_session_id") or "").strip()
-            if post_u and post_c:
-                touch(slot_val, post_u, post_c, at=float(prev_ts_raw))
-    except Exception:
-        pass
-
-if event_val:
-    try:
-        from stale_binding import discard_call_generation
-
-        discard_call_generation(slot_val, event_val)
-    except Exception:
-        pass
+    discard_call_generation(sys.argv[2], sys.argv[3])
+except Exception:
+    pass
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${PREV_ACTIVE_TS}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
   fi
 fi
 
