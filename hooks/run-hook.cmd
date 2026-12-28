@@ -98,6 +98,15 @@ if [ -z "$BASH_BIN" ]; then
     echo "run-hook.cmd: Bash is required to run UNITARES hooks" >&2
     exit 1
 fi
+# A Codex entry for the server name `unitares` ends in `--server unitares`.
+# Hand that to the hook in the environment, and never inherit it: see
+# CODEX_ENTRY_SERVER_ENV in scripts/governance_tool_name.py.
+unset UNITARES_CODEX_ENTRY_SERVER
+if [ "$#" -eq 4 ] && [ "$1" = "--host" ] && [ "$2" = "codex" ] && [ "$3" = "--server" ]; then
+    UNITARES_CODEX_ENTRY_SERVER="$4"
+    export UNITARES_CODEX_ENTRY_SERVER
+    set -- "$1" "$2"
+fi
 HOOK_HOST=""
 PREVIOUS_ARG=""
 for ARG in "$@"; do

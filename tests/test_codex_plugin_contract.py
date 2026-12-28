@@ -10,11 +10,6 @@ import sys
 
 import pytest
 
-from scripts.governance_tool_name import (
-    CODEX_FIRST_ENTRY_TOOL_BRANCH,
-    codex_first_entry_routes,
-)
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -601,6 +596,7 @@ def _codex_entries(event: str, script: str) -> list[dict]:
     ("event", "script", "digest"),
     [
         ("PreToolUse", "pre-governance-call", "f76247505a279d5a"),
+        ("PostToolUse", "post-checkin", "c8c9575056e5504b"),
         ("PostToolUse", "post-identity", "1d1873e295eb3a60"),
         ("PostToolUse", "post-stale-binding", "8c2b8f59e0cbb321"),
     ],
@@ -621,67 +617,71 @@ def test_codex_approved_entries_are_unchanged(event: str, script: str, digest: s
     )
 
 
-CODEX_SAMPLE_TOOLS = (
-    "sync_state", "start_session", "identity", "use_tool", "file_claim", "skills",
-    "cleanup_stale_locks", "config", "config_extra", "delegate_inference",
-)
-
-
-@pytest.mark.parametrize("tool", CODEX_SAMPLE_TOOLS)
-@pytest.mark.parametrize("script", ["pre-governance-call", "post-identity", "post-stale-binding"])
-def test_codex_hooks_run_once_and_alike_under_both_server_names(script: str, tool: str):
-    event = "PreToolUse" if script == "pre-governance-call" else "PostToolUse"
-
-    def runs(server: str) -> int:
-        name = f"mcp__{server}__{tool}"
-        count = 0
-        for group in _codex_entries(event, script):
-            # Codex searches for the pattern anywhere in the tool name.
-            if not re.search(group["matcher"], name):
-                continue
-            skips = "--skip-if-routed" in group["hooks"][0]["command"]
-            count += not (skips and codex_first_entry_routes(name))
-        return count
-
-    assert runs("unitares") == runs("unitares-governance") == runs("unitares_governance")
-    assert runs("unitares") <= 1
-    if script != "post-identity":
-        assert runs("unitares") == 1
-
-
-def test_codex_skip_list_matches_the_approved_entry():
-    approved, _added = _codex_entries("PreToolUse", "pre-governance-call")
-    assert approved["matcher"].endswith(f"|{CODEX_FIRST_ENTRY_TOOL_BRANCH}")
-
-
 @pytest.mark.parametrize(
-    ("tool", "tool_input", "routed"),
+    ("event", "script"),
     [
-        ("file_claim", {"action": "release", "all": True}, False),
-        (
-            "use_tool",
-            {"tool_name": "file_claim", "arguments": {"action": "release", "all": True}},
-            True,
-        ),
+        ("PreToolUse", "pre-governance-call"),
+        ("PostToolUse", "post-checkin"),
+        ("PostToolUse", "post-identity"),
+        ("PostToolUse", "post-stale-binding"),
     ],
 )
-def test_codex_added_pre_call_entry_leaves_routed_tools_alone(
-    tmp_path: Path, tool: str, tool_input: dict, routed: bool
+def test_codex_entries_cover_the_same_tools_under_either_server_name(event: str, script: str):
+    approved, added = _codex_entries(event, script)
+    assert "--server" not in approved["hooks"][0]["command"]
+    for key in ("command", "commandWindows"):
+        assert added["hooks"][0][key] == f"{approved['hooks'][0][key]} --server unitares"
+    for tool in (
+        "sync_state", "process_agent_update", "start_session", "onboard", "identity",
+        "bind_session", "use_tool", "file_claim", "skills", "cleanup_stale_locks",
+    ):
+        # Codex searches for the pattern anywhere in the tool name.
+        assert bool(re.search(added["matcher"], f"mcp__unitares__{tool}")) == bool(
+            re.search(approved["matcher"], f"mcp__unitares-governance__{tool}")
+        ), tool
+        for other in ("unitares-governance", "unitares_governance", "unitares_shadow"):
+            assert not re.search(added["matcher"], f"mcp__{other}__{tool}")
+
+
+@pytest.mark.parametrize("ambient", [None, "unitares"])
+@pytest.mark.parametrize(
+    ("server", "refused"),
+    [
+        ("unitares-governance", [True, False]),
+        ("unitares", [False, True]),
+        ("unitares_shadow", [False, False]),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("file_claim", {"action": "release", "all": True}),
+        ("use_tool", {"tool_name": "file_claim", "arguments": {"action": "release", "all": True}}),
+    ],
+)
+def test_each_codex_entry_acts_only_on_its_own_server_name(
+    tmp_path: Path, tool: str, tool_input: dict, server: str, refused: list[bool],
+    ambient: str | None,
 ):
-    """Run both entries' own commands on a call the hook refuses."""
+    """Run both entries' own commands on a call the hook refuses.
+
+    An approval of the first entry must not reach a server named ``unitares``,
+    even when the variable that marks the second entry is already set.
+    """
     payload = {"hook_event_name": "PreToolUse", "session_id": "s", "agent_id": "sub-1",
-               "tool_name": f"mcp__unitares__{tool}", "tool_input": tool_input}
-    refused = []
+               "tool_name": f"mcp__{server}__{tool}", "tool_input": tool_input}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PLUGIN_ROOT": str(ROOT)}
+    if ambient:
+        env["UNITARES_CODEX_ENTRY_SERVER"] = ambient
+    acted = []
     for entry in _codex_entries("PreToolUse", "pre-governance-call"):
         result = subprocess.run(
             ["/bin/sh", "-c", entry["hooks"][0]["command"]],
-            input=json.dumps(payload), text=True, capture_output=True, timeout=20,
-            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PLUGIN_ROOT": str(ROOT)},
+            input=json.dumps(payload), text=True, capture_output=True, timeout=20, env=env,
         )
         assert result.returncode == 0, result.stderr
-        refused.append("deny" in result.stdout)
-    # The approved entry's command always refuses; Codex runs it only when routed.
-    assert refused == [True, not routed]
+        acted.append("deny" in result.stdout)
+    assert acted == refused
 
 
 def test_claude_separates_sync_lease_release_from_async_post_hooks():

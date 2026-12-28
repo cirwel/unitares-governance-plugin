@@ -72,14 +72,25 @@ def test_claude_trusts_the_exact_bundled_plugin_server_alias(server: str):
 
 @pytest.mark.parametrize(
     "server",
-    ["unitares-governance", "unitares_governance", "unitares"],
+    ["unitares-governance", "unitares_governance"],
 )
 def test_codex_trusts_exact_native_and_code_mode_server_aliases(server: str):
     assert is_governance_tool(f"mcp__{server}__sync_state", host="codex")
 
 
+def test_codex_trusts_the_short_name_only_in_its_own_hook_entry(monkeypatch):
+    names = ("mcp__unitares__sync_state", "mcp__unitares-governance__sync_state")
+    monkeypatch.delenv("UNITARES_CODEX_ENTRY_SERVER", raising=False)
+    assert [is_governance_tool(n, host="codex") for n in names] == [False, True]
+    monkeypatch.setenv("UNITARES_CODEX_ENTRY_SERVER", "unitares")
+    assert [is_governance_tool(n, host="codex") for n in names] == [True, False]
+    monkeypatch.setenv("UNITARES_CODEX_ENTRY_SERVER", "other")
+    assert [is_governance_tool(n, host="codex") for n in names] == [False, True]
+
+
 def test_codex_rejects_noncanonical_governance_aliases():
     assert not is_governance_tool("mcp__governance__sync_state", host="codex")
+    assert not is_governance_tool("mcp__unitares__sync_state", host="codex")
     assert not is_governance_tool("mcp__unitares_shadow__sync_state", host="codex")
     assert not is_governance_tool(
         "mcp__unitares_governance_shadow__sync_state",
