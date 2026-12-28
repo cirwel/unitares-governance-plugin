@@ -90,8 +90,8 @@ def test_claude_hooks_avoid_codex_default_discovery_path():
 def test_codex_mcp_file_uses_concrete_supported_transport():
     config = _load(".codex-mcp.json")
 
-    assert set(config) == {"unitares-governance"}
-    server = config["unitares-governance"]
+    assert set(config) == {"unitares"}
+    server = config["unitares"]
     assert server["type"] == "http"
     assert server["url"] == "http://localhost:8767/mcp/"
     assert "${" not in server["url"]

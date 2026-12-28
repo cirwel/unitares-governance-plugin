@@ -49,18 +49,18 @@ The bundled Codex `.codex-mcp.json` is deliberately fixed to unauthenticated
 `http://localhost:8767/mcp/` and does not declare a bearer-token environment
 variable. For a hosted or authenticated Codex server, disable that bundled
 transport and register a separate server under the exact
-`unitares-governance` alias:
+`unitares` alias:
 
 ```toml
 # ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
 ```bash
 export UNITARES_SERVER_URL=https://gov.example.org
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
-codex mcp add unitares-governance \
+codex mcp add unitares \
   --url "${UNITARES_SERVER_URL%/}/mcp/" \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
@@ -73,7 +73,7 @@ different servers:
 
 ```bash
 export UNITARES_SERVER_URL=http://127.0.0.1:18767
-codex mcp add unitares-governance --url "${UNITARES_SERVER_URL%/}/mcp/"
+codex mcp add unitares --url "${UNITARES_SERVER_URL%/}/mcp/"
 ```
 
 Codex hooks trust only the exact server names `unitares-governance` and
@@ -83,6 +83,21 @@ Codex hook boundary. The name `unitares` has hook entries of its own, so it
 needs its own approval in `/hooks`. Register UNITARES under one name only: once
 both are approved, the hooks treat them as one server, and a session bound on
 one would be sent to the other.
+
+#### Moving from the old Codex server name
+
+An earlier plugin version may have named the bundled Codex server
+`unitares-governance`. Check with `codex mcp list` after updating. It should
+show UNITARES once:
+
+- Open `/hooks` and approve the entries for `mcp__unitares__`. Until then the
+  hooks do not run for the new name.
+- If you disabled the old bundled server, the setting does not carry over, and
+  the localhost server is on again. Change the end of that table's name from
+  `.mcp_servers.unitares-governance` to `.mcp_servers.unitares`.
+- If you registered your own `unitares-governance` server, rename its
+  `[mcp_servers.unitares-governance]` table to `[mcp_servers.unitares]`.
+  Otherwise both it and the bundled server connect.
 
 ### Tool-call time limits
 
@@ -102,11 +117,11 @@ to match. Claude Code honours a per-server limit over five minutes on
 streamable HTTP from version 2.1.274.
 
 A server you register yourself in place of the bundled one does not inherit its
-limit. In Codex that is an entry named `unitares-governance`; in Claude Code it
+limit. In Codex that is an entry named `unitares`; in Claude Code it
 is any entry with the bundled URL. For Claude Code, add `"timeout": 600000` to
 its entry in `~/.claude.json` or the project
 `.mcp.json`. For Codex, add `tool_timeout_sec = 600` to its
-`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`. When you
+`[mcp_servers.unitares]` table in `~/.codex/config.toml`. When you
 point at a different endpoint, also disable the bundled transport as shown
 above, so the two are not both active. Claude Code's bundled server was
 `plugin:unitares-governance:unitares-governance` through version 0.4.96. If you

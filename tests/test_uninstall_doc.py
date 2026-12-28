@@ -35,10 +35,8 @@ def test_plugin_and_marketplace_ids_match_the_manifests() -> None:
 
 
 def test_codex_transport_table_matches_server_connections() -> None:
-    table = (
-        '[plugins."unitares-governance@unitares-governance".mcp_servers.'
-        "unitares-governance]"
-    )
+    (server,) = json.loads((ROOT / ".codex-mcp.json").read_text(encoding="utf-8"))
+    table = f'[plugins."unitares-governance@unitares-governance".mcp_servers.{server}]'
     assert table in (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
     assert table in _doc()
 

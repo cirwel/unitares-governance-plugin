@@ -109,7 +109,7 @@ def test_builds_direct_oauth_dcr_remote_package(tmp_path: Path):
         str(package),
     )
 
-    server = _load(package / "mcp.json")["mcpServers"]["unitares-governance"]
+    server = _load(package / "mcp.json")["mcpServers"]["unitares"]
     assert server["type"] == "streamable-http"
     assert server["url"] == "https://gov.example.org/mcp/"
     # Agent Plugins 1.0 discovers the server's OAuth protected-resource and
