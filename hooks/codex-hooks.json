@@ -27,7 +27,7 @@
         ]
       },
       {
-        "matcher": "mcp__unitares__.*",
+        "matcher": "^mcp__unitares__.*",
         "hooks": [
           {
             "type": "command",
@@ -179,7 +179,7 @@
         ]
       },
       {
-        "matcher": "mcp__unitares__(process_agent_update|sync_state)",
+        "matcher": "^mcp__unitares__(process_agent_update|sync_state)$",
         "hooks": [
           {
             "type": "command",
@@ -191,7 +191,7 @@
         ]
       },
       {
-        "matcher": "mcp__unitares__(onboard|start_session|identity|bind_session|use_tool)",
+        "matcher": "^mcp__unitares__(onboard|start_session|identity|bind_session|use_tool)$",
         "hooks": [
           {
             "type": "command",
@@ -203,7 +203,7 @@
         ]
       },
       {
-        "matcher": "mcp__unitares__.*",
+        "matcher": "^mcp__unitares__.*",
         "hooks": [
           {
             "type": "command",

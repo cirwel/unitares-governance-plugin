@@ -643,8 +643,11 @@ def test_codex_entries_cover_the_same_tools_under_either_server_name(event: str,
         assert bool(re.search(added["matcher"], f"mcp__unitares__{tool}")) == bool(
             re.search(approved["matcher"], f"mcp__unitares-governance__{tool}")
         ), tool
-        for other in ("unitares-governance", "unitares_governance", "unitares_shadow"):
+        for other in ("unitares-governance", "unitares_governance", "unitares_shadow", "x__mcp__unitares"):
             assert not re.search(added["matcher"], f"mcp__{other}__{tool}")
+    if script in {"post-checkin", "post-identity"}:
+        for longer in ("sync_state_extra", "identity_check", "use_tool_v2"):
+            assert not re.search(added["matcher"], f"mcp__unitares__{longer}")
 
 
 @pytest.mark.parametrize("ambient", [None, "unitares"])
@@ -686,6 +689,46 @@ def test_each_codex_entry_acts_only_on_its_own_server_name(
         assert result.returncode == 0, result.stderr
         acted.append("deny" in result.stdout)
     assert acted == refused
+
+
+@pytest.mark.parametrize(
+    ("server", "cached"),
+    [("unitares-governance", [True, False]), ("unitares", [False, True])],
+)
+def test_each_codex_identity_entry_caches_only_its_own_server(
+    tmp_path: Path, server: str, cached: list[bool]
+):
+    uuid = "beef0000-5555-4666-8777-888888888888"
+    reply = {
+        "success": True, "tool": "start_session", "agent_uuid": uuid,
+        "client_session_id": "agent-beef0000-555-ffffffffffffffffffff", "is_new": True,
+        "raw_governance": {
+            "success": True, "uuid": uuid, "is_new": True,
+            "client_session_id": "agent-beef0000-555-ffffffffffffffffffff",
+        },
+    }
+    payload = {"hook_event_name": "PostToolUse", "session_id": "slot-a", "tool_use_id": "t1",
+               "tool_name": f"mcp__{server}__start_session", "tool_input": {"force_new": True},
+               "tool_response": [{"type": "text", "text": json.dumps(reply)}]}
+    pairs = zip(
+        _codex_entries("PreToolUse", "pre-governance-call"),
+        _codex_entries("PostToolUse", "post-identity"),
+    )
+    wrote = []
+    for i, entries in enumerate(pairs):
+        home = tmp_path / str(i)
+        home.mkdir()
+        # The identity hook needs the snapshot its own pre-call entry took.
+        for entry in entries:
+            result = subprocess.run(
+                ["/bin/sh", "-c", entry["hooks"][0]["command"]],
+                input=json.dumps(payload), text=True, capture_output=True, timeout=20, cwd=home,
+                env={"PATH": os.environ["PATH"], "HOME": str(home), "PLUGIN_ROOT": str(ROOT)},
+            )
+            assert result.returncode == 0, result.stderr
+        cache = home / ".unitares" / "session-slot-a.json"
+        wrote.append(cache.exists() and uuid in cache.read_text())
+    assert wrote == cached
 
 
 def test_added_codex_entry_falls_back_only_to_a_runner_that_knows_its_flag(tmp_path: Path):
