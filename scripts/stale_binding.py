@@ -49,7 +49,7 @@ if _SCRIPTS_DIR not in sys.path:
 
 from _session_cache_io import update_session_cache  # noqa: E402
 from _session_lookup import load_authoritative_session_for_hook  # noqa: E402
-from governance_tool_name import governance_tool_suffix, parse_mcp_tool_name  # noqa: E402
+from governance_tool_name import governance_server_aliases,governance_tool_suffix,parse_mcp_tool_name
 from session_cache import (  # noqa: E402
     CACHE_DIR,
     _cache_path,
@@ -175,9 +175,20 @@ def canonical_inner_tool_name(value: object) -> str:
         raise InvalidCallArgumentsError("tool_name is not a string")
     stripped = value.strip()
     parsed = parse_mcp_tool_name(stripped)
-    name = (parsed[1] if parsed else stripped).casefold()
+    if parsed:
+        name = parsed[1].casefold()
+    else:
+        lower_s = stripped.casefold()
+        name = lower_s
+        if lower_s.startswith("mcp_"):
+            rest = lower_s[4:]
+            for alias in sorted(governance_server_aliases("agy"), key=len, reverse=True):
+                prefix = f"{alias}_"
+                if rest.startswith(prefix) and len(rest) > len(prefix):
+                    name = rest[len(prefix) :]
+                    break
     if name.startswith(UPSTREAM_NAME_PREFIX):
-        name = name[len(UPSTREAM_NAME_PREFIX):]
+        name = name[len(UPSTREAM_NAME_PREFIX) :]
     if not name or name.startswith("mcp_") or name != name.strip() or len(name) > 100:
         raise InvalidCallArgumentsError(f"ambiguous tool_name: {value!r}")
     return name
@@ -233,6 +244,7 @@ def flatten_kwargs(
         if "kwargs" not in layer:
             return flat
         wrapped = layer["kwargs"]
+        if wrapped is None or(isinstance(wrapped,str)and(not wrapped.strip())):return flat
         if isinstance(wrapped, str):
             stripped = wrapped.strip()
             if len(stripped) > MAX_STDIN_BYTES or not stripped.startswith("{"):
@@ -279,16 +291,53 @@ def _parse_dict_or_json_object(value: Any) -> tuple[dict[str, Any] | None, bool]
     return None, False
 
 
+_USE_TOOL_FORWARDED_FIELDS = ("client_session_id", "continuity_token", "agent_id")
+_AGENT_ID_FILTER_OR_TARGET_TOOLS = frozenset(
+    {
+        "bind_session",
+        "search_knowledge_graph",
+        "search_shared_memory",
+        "dialectic",
+        "request_review",
+        "request_dialectic_review",
+        "submit_thesis",
+        "submit_antithesis",
+        "submit_synthesis",
+        "get_dialectic_session",
+        "list_dialectic_sessions",
+        "agent",
+        "archive_agent",
+        "delete_agent",
+        "list_agents",
+        "detect_stuck_agents",
+        "archive_old_test_agents",
+        "operator_resume_agent",
+        "dashboard",
+    }
+)
+_KNOWLEDGE_BROWSE_ACTIONS = frozenset({"search", "list", "stats", "details", "get"})
+
+
+def _target_treats_agent_id_as_filter_or_target(target: str, inner_flat: dict[str, Any]) -> bool:
+    if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:
+        return True
+    if target == "knowledge":
+        return str(inner_flat.get("action") or "").strip().casefold() in _KNOWLEDGE_BROWSE_ACTIONS
+    return False
+
+
 def unwrap_use_tool_arguments(
     outer_flat: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
     """Validate and extract inner ``use_tool(tool_name=..., arguments=...)`` arguments.
 
-    Matches ``unitares/src/tool_registration.py:621``: accepts ``arguments`` as
-    ``None``, ``dict``, or JSON-object ``str``, unwraps up to 2 ``kwargs``
-    levels, rejects cross-layer proof conflicts, and forwards ONLY outer
-    ``client_session_id`` when absent in inner ``arguments`` (never outer
-    ``parent_agent_id``, ``spawn_reason``, or ``force_new``).
+    Matches ``merge_use_tool_outer_identity`` in ``unitares``: accepts
+    ``arguments`` as ``None``, ``dict``, or JSON-object ``str``, unwraps up to
+    2 ``kwargs`` levels, rejects cross-layer proof conflicts, and forwards
+    outer ``client_session_id``, ``continuity_token``, and ``agent_id`` (except
+    when the target tool treats ``agent_id`` as a filter or target parameter)
+    when absent in inner ``arguments`` (never outer ``parent_agent_id``,
+    ``spawn_reason``, or ``force_new``).
     """
     target = canonical_inner_tool_name(outer_flat.get("tool_name"))
     if target == "use_tool":
@@ -311,11 +360,28 @@ def unwrap_use_tool_arguments(
 
     inner_flat = flatten_kwargs(inner_raw, "tool_input.arguments")
     _check_layer_proof_conflicts(outer_flat, inner_flat)
+    skip_agent_id = _target_treats_agent_id_as_filter_or_target(target, inner_flat)
+    if not skip_agent_id:
+        has_oa, val_oa = _non_empty_value(outer_flat, "agent_id")
+        has_ia, val_ia = _non_empty_value(inner_flat, "agent_id")
+        if (
+            has_oa
+            and has_ia
+            and (
+                not isinstance(val_oa, str)
+                or not isinstance(val_ia, str)
+                or val_oa.strip() != val_ia.strip()
+            )
+        ):
+            raise InvalidCallArgumentsError("conflicting agent_id across argument layers")
 
     merged = dict(inner_flat)
-    has_outer_csid, outer_csid = _non_empty_value(outer_flat, "client_session_id")
-    if "client_session_id" not in merged and has_outer_csid:
-        merged["client_session_id"] = outer_csid
+    for fwd_key in _USE_TOOL_FORWARDED_FIELDS:
+        if fwd_key == "agent_id" and skip_agent_id:
+            continue
+        has_outer, outer_val = _non_empty_value(outer_flat, fwd_key)
+        if fwd_key not in merged and has_outer:
+            merged[fwd_key] = outer_val
     return target, merged
 
 
@@ -1038,6 +1104,128 @@ def evict_if_stale(
             input_matches_cached_csid=used_cached_csid,
         )
         if not rejection:
+
+            def _affirmative_ok(val: Any, depth: int = 0) -> bool | None:
+                if depth > 8:
+                    return None
+                if isinstance(val, list):
+                    verdicts = [_affirmative_ok(item, depth + 1) for item in val]
+                    return False if False in verdicts else (True if True in verdicts else None)
+                if not isinstance(val, dict):
+                    return None
+                surf = (
+                    val.get("surface_context")
+                    if isinstance(val.get("surface_context"), dict)
+                    else {}
+                )
+                ubr = (
+                    val.get("unbound_reason") if isinstance(val.get("unbound_reason"), dict) else {}
+                )
+                st_low = str(val.get("status") or "").strip().lower()
+                sm_low = (
+                    str(val["state_summary"].get("status") or "").strip().lower()
+                    if isinstance(val.get("state_summary"), dict)
+                    else ""
+                )
+                bi = (
+                    val.get("bound_identity") if isinstance(val.get("bound_identity"), dict) else {}
+                )
+                resp_u = {
+                    u.strip()
+                    for u in (
+                        val.get("agent_uuid"),
+                        val.get("uuid"),
+                        bi.get("agent_uuid"),
+                        bi.get("uuid"),
+                        surf.get("agent_uuid"),
+                        surf.get("uuid"),
+                        ubr.get("agent_uuid"),
+                        ubr.get("uuid"),
+                    )
+                    if isinstance(u, str) and u.strip()
+                }
+                resp_c = {
+                    c.strip()
+                    for c in (
+                        val.get("client_session_id"),
+                        val.get("session_key"),
+                        bi.get("client_session_id"),
+                        bi.get("session_key"),
+                    )
+                    if isinstance(c, str) and c.strip()
+                }
+                bad_flags = (
+                    val.get("isError") is True
+                    or val.get("is_error") is True
+                    or "Err" in val
+                    or val.get("success") is False
+                    or val.get("refused") is True
+                    or val.get("archived") is True
+                    or val.get("resume_failed") is True
+                    or val.get("bound") is False
+                    or val.get("rebound") is False
+                    or bool(val.get("rebind_refused"))
+                    or bool(val.get("credentials_withheld"))
+                    or bool(val.get("unbound_reason"))
+                    or bool(str(surf.get("resume_rejected_reason") or "").strip())
+                    or val.get("error") not in (None, False, "")
+                    or bool(str(val.get("error_code") or "").strip())
+                    or str(val.get("decision") or "").strip().lower() in {"deny", "block", "reject"}
+                    or str(val.get("identity_status") or "").strip().lower()
+                    in {"unbound", "archived"}
+                    or st_low
+                    in {
+                        "error",
+                        "failed",
+                        "refused",
+                        "rejected",
+                        "rebind_refused",
+                        "duplicate_mint_refused",
+                    }
+                    or st_low.endswith("unbound")
+                    or sm_low.endswith("unbound")
+                    or _is_failure_or_unbound_envelope(val)
+                    or _response_csid_check(val, cached_csid)[0]
+                    or bool(resp_u - {cached_uuid})
+                    or bool(resp_c - {cached_csid})
+                )
+                if bad_flags:
+                    return False
+                nested = [
+                    _affirmative_ok(val[k], depth + 1)
+                    for k in ("structuredContent", "result", "content", "raw_governance", "Ok")
+                    if k in val
+                ]
+                txt = val.get("text")
+                if isinstance(txt, str) and txt.strip().startswith(("{", "[")):
+                    try:
+                        nested.append(_affirmative_ok(json.loads(txt), depth + 1))
+                    except Exception:
+                        pass
+                return (
+                    False
+                    if False in nested
+                    else (True if (val.get("success") is True or True in nested) else None)
+                )
+
+            inner_s = unwrap_use_tool_arguments(outer_flat)[0] if suffix == "use_tool" else suffix
+            is_sub_evt = (
+                bool(str(data.get("agent_id") or "").strip())
+                or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
+            )
+            if (
+                used_cached_csid
+                and not is_sub_evt
+                and inner_s not in {"onboard", "start_session", "identity", "bind_session"}
+                and _identity_binding_digest(session) == expected_cache_digest
+                and _affirmative_ok(raw_response) is True
+            ):
+                try:
+                    from binding_activity import touch
+
+                    touch(slot, cached_uuid, cached_csid)
+                except Exception:
+                    pass
             return "none"
 
         host_proc_anchor = current_host_process_anchor()
@@ -1047,8 +1235,7 @@ def evict_if_stale(
 
         def same_binding(record: dict[str, Any]) -> bool:
             return (
-                record.get("uuid") == cached_uuid
-                and record.get("client_session_id") == cached_csid
+                record.get("uuid") == cached_uuid and record.get("client_session_id") == cached_csid
             )
 
         def mark_stale(current: dict[str, Any]) -> dict[str, Any] | None:
@@ -1067,6 +1254,7 @@ def evict_if_stale(
             current["prior_process_reason"] = "server_rejected"
             current["rejected_binding"] = f"{cached_uuid}:{cached_csid}"
             current["rejected_host_proc"] = host_proc_anchor
+            current["rejected_at"] = datetime.now(timezone.utc).isoformat()
             return current
 
         try:

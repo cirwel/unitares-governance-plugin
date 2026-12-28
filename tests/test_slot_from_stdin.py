@@ -116,7 +116,7 @@ def test_cli_matches_session_lookup_slot_filename():
     assert expected_filename == f"session-{derived}.json"
 
 
-def test_agy_conversation_id_extracts_and_yields_to_session_id():
+def test_agy_conversation_id_extracts_and_rejects_conflicting_vendor_ids():
     assert (
         slot_from_payload('{"conversationId":"6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"}')
         == "6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"
@@ -125,6 +125,8 @@ def test_agy_conversation_id_extracts_and_yields_to_session_id():
         slot_from_payload(
             '{"session_id":"claude-slot","conversationId":"6dafb6a1-3e48-4229-92ce-7b6dc6f5756a"}'
         )
-        == "claude-slot"
+        == ""
     )
+    assert slot_from_payload('{"session_id":"claude-slot","conversationId":"claude-slot"}') == "claude-slot"
+    assert slot_from_payload('{"session_id":"claude-slot","conversationId":""}') == "claude-slot"
     assert slot_from_payload('{"conversationId":"../bad/slot"}') == "___bad_slot"

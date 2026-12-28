@@ -265,7 +265,7 @@ if not isinstance(event, dict) or event.get("source") != "compact":
 
 authoritative = load_authoritative_session_for_hook(".", sys.argv[1])
 cache = load_usable_session_for_hook(".", sys.argv[1])
-path = resolve_proof_session_file(_extract_slot(sys.argv[1]))
+_cs=_extract_slot(sys.argv[1]);path=resolve_proof_session_file(_cs)
 uuid = cache.get("uuid") or cache.get("agent_uuid")
 binding = cache.get("client_session_id")
 inherited = authoritative.get("prior_process") is True
@@ -274,6 +274,12 @@ usable = (
     and re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", uuid)
     and isinstance(binding, str) and binding.strip()
 )
+if usable and path is not None and _cs:
+ try:
+  from binding_activity import is_idle as _cia,touch as _tca
+  if _cia(path,_cs,uuid,binding.strip()):usable,inherited=False,True
+  else:_tca(_cs,uuid,binding.strip())
+ except Exception:pass
 print(f"{sys.argv[3]} reported context compaction for this session. Compaction alone does not "
       "establish a new driver process. Do not mint a new identity or declare lineage "
       "just because this hook ran.")
@@ -704,20 +710,18 @@ _eager_truthy() {
 # Prints "<uuid>\n<client_session_id>" for a usable binding of this slot, from
 # the workspace cache or its HOME mirror (the lookup every other hook uses).
 _eager_binding() {
-  python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
-import re
-import sys
-
-sys.path.insert(0, sys.argv[1])
-from _session_lookup import load_usable_session_for_hook
-
-data = load_usable_session_for_hook(".", sys.argv[2]) or {}
-uuid = str(data.get("uuid") or "")
-csid = str(data.get("client_session_id") or "")
-# Both values land in agent context; refuse anything that is not a plain id.
-if re.fullmatch(r"[0-9a-fA-F-]{36}", uuid) and re.fullmatch(r"[A-Za-z0-9:/._-]{1,200}", csid):
-    print(uuid)
-    print(csid)
+  python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" "${1:-}" <<'PY' 2>/dev/null || true
+import re,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from _session_lookup import _extract_slot,load_usable_session_for_hook,resolve_proof_session_file
+from binding_activity import is_idle
+raw=sys.argv[2];data=load_usable_session_for_hook(".",raw)or{};uuid=str(data.get("uuid")or"");csid=str(data.get("client_session_id")or"");slot=_extract_slot(raw)or""
+if sys.argv[3]!="resume"and uuid and csid and slot and is_idle(resolve_proof_session_file(slot)or Path("."),slot,uuid,csid):
+ if sys.argv[3]!="post_mint":print("IDLE")
+ sys.exit(0)
+if re.fullmatch(r"[0-9a-fA-F-]{36}",uuid)and re.fullmatch(r"[A-Za-z0-9:/._-]{1,200}",csid):
+ print(uuid);print(csid)
 PY
 }
 # Only on a brand-new host session (startup, /clear or fork): no Stop hook can still
@@ -733,7 +737,10 @@ print(event.get("source") or "startup" if isinstance(event, dict) else "startup"
 ' 2>/dev/null || echo startup)
 EAGER_EXISTING=""
 if [[ -n "${HOST_SESSION_ID}" ]]; then
-  EAGER_EXISTING=$(_eager_binding)
+  EAGER_EXISTING=$(_eager_binding "${EAGER_SOURCE}")
+  if [[ "${EAGER_EXISTING}" == "IDLE" ]]; then
+    EAGER_EXISTING=""; COMPACT_MODE=0; NUDGE_ALREADY_SHOWN=0
+  fi
 fi
 # A resumed host session is a new process holding the previous process's
 # cache. Mark that cache as inherited so the pre-governance-call guard does not
@@ -858,10 +865,11 @@ elif [[ -n "${HEALTH_STATUS}" \
     --slot "${HOST_SESSION_ID}" \
     --host-harness "${EAGER_MODEL_TYPE}" \
     --host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --host-session-id 2>/dev/null || true)" \
+    --raw-host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --raw-host-session-id 2>/dev/null || true)" \
     --host-session-dir "${EAGER_WORKSPACE_DIR}" \
     --timeout "${UNITARES_EAGER_BIND_TIMEOUT:-5}" \
     >/dev/null 2>&1 || true
-  EAGER_FIELDS=$(_eager_binding)
+  EAGER_FIELDS=$(_eager_binding "post_mint")
   EAGER_BOUND_UUID=$(printf '%s\n' "${EAGER_FIELDS}" | sed -n 1p)
   EAGER_BOUND_CSID=$(printf '%s\n' "${EAGER_FIELDS}" | sed -n 2p)
 fi

@@ -80,7 +80,8 @@ def test_repeated_compaction_preserves_binding_even_after_cache_prose_ttl(tmp_pa
     if location == "workspace":
         _cache(tmp_path)
     proof_path = tmp_path / ".unitares" / f"session-{SLOT}.json"
-    os.utime(path, (1, 1))  # A prose TTL must not decide identity continuity.
+    past_prose_ttl = int(__import__("time").time()) - 3600
+    os.utime(path, (past_prose_ttl, past_prose_ttl))  # A prose TTL must not decide identity continuity.
     original = path.read_bytes()
     for _ in range(2):
         stdout, calls = _serve_and_run(
