@@ -58,22 +58,21 @@ def test_suffix_filter_is_exact_and_case_normalized():
     assert not is_governance_tool(tool_name, suffixes={"sync_state"})
 
 
-def test_claude_trusts_the_exact_bundled_plugin_server_alias():
-    tool_name = (
-        "mcp__plugin_unitares-governance_unitares-governance__SYNC_STATE"
-    )
+@pytest.mark.parametrize("server", ["unitares-governance", "unitares"])
+def test_claude_trusts_the_exact_bundled_plugin_server_alias(server: str):
+    tool_name = f"mcp__plugin_unitares-governance_{server}__SYNC_STATE"
 
     assert governance_tool_suffix(tool_name, host="claude") == "sync_state"
     assert governance_tool_suffix(tool_name, host="codex") is None
     assert governance_tool_suffix(
-        "mcp__plugin_unitares-governance_unitares-governance-shadow__sync_state",
+        f"mcp__plugin_unitares-governance_{server}-shadow__sync_state",
         host="claude",
     ) is None
 
 
 @pytest.mark.parametrize(
     "server",
-    ["unitares-governance", "unitares_governance"],
+    ["unitares-governance", "unitares_governance", "unitares"],
 )
 def test_codex_trusts_exact_native_and_code_mode_server_aliases(server: str):
     assert is_governance_tool(f"mcp__{server}__sync_state", host="codex")
@@ -81,7 +80,7 @@ def test_codex_trusts_exact_native_and_code_mode_server_aliases(server: str):
 
 def test_codex_rejects_noncanonical_governance_aliases():
     assert not is_governance_tool("mcp__governance__sync_state", host="codex")
-    assert not is_governance_tool("mcp__unitares__sync_state", host="codex")
+    assert not is_governance_tool("mcp__unitares_shadow__sync_state", host="codex")
     assert not is_governance_tool(
         "mcp__unitares_governance_shadow__sync_state",
         host="codex",

@@ -76,9 +76,10 @@ export UNITARES_SERVER_URL=http://127.0.0.1:18767
 codex mcp add unitares-governance --url "${UNITARES_SERVER_URL%/}/mcp/"
 ```
 
-Codex hooks trust only the bare `unitares-governance` server alias. Claude's
-plugin-scoped alias is host-specific and is not accepted at the Codex hook
-boundary.
+Codex hooks trust only the exact server names `unitares-governance` and
+`unitares`, plus `unitares_governance` (Codex can rewrite `-` to `_`).
+Claude's plugin-scoped names are host-specific and are not accepted at the
+Codex hook boundary.
 
 ### Tool-call time limits
 

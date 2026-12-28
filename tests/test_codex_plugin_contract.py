@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -547,6 +549,39 @@ def test_both_hosts_route_identity_calls_through_pretool_generation_guard():
             )
             for tool in ("onboard", "start_session", "identity", "bind_session")
         )
+
+
+@pytest.mark.parametrize(
+    ("relative", "long_name", "short_name"),
+    [
+        ("hooks/claude-hooks.json", "unitares-governance", "unitares"),
+        (
+            "hooks/claude-hooks.json",
+            "plugin_unitares-governance_unitares-governance",
+            "plugin_unitares-governance_unitares",
+        ),
+        ("hooks/codex-hooks.json", "unitares-governance", "unitares"),
+    ],
+)
+def test_every_matcher_treats_both_server_names_alike(
+    relative: str, long_name: str, short_name: str
+):
+    matchers = [
+        group["matcher"]
+        for _event, group, _handler in _handlers(_load(relative))
+        if "mcp__" in group.get("matcher", "")
+    ]
+    assert matchers
+    # ``skills`` is matched only by server name, never by the suffix fallback.
+    for tool in ("skills", "use_tool", "sync_state", "start_session"):
+        for matcher in matchers:
+            assert bool(re.fullmatch(matcher, f"mcp__{long_name}__{tool}")) == bool(
+                re.fullmatch(matcher, f"mcp__{short_name}__{tool}")
+            ), (matcher, tool)
+    assert any(re.fullmatch(m, f"mcp__{short_name}__skills") for m in matchers)
+    assert not any(
+        re.fullmatch(m, f"mcp__{short_name}_shadow__skills") for m in matchers
+    )
 
 
 def test_claude_separates_sync_lease_release_from_async_post_hooks():

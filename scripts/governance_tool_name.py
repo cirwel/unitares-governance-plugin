@@ -18,15 +18,16 @@ GOVERNANCE_SERVER_ALIASES = frozenset(
         # Claude scopes plugin-bundled MCP servers as
         # plugin_<plugin-name>_<server-name> in hook payloads.
         "plugin_unitares-governance_unitares-governance",
+        "plugin_unitares-governance_unitares",
     }
 )
 # Codex exposes the configured MCP server name in two equivalent forms at the
 # hook boundary. Direct/native tool calls retain the TOML alias, while tools
 # invoked through code mode normalize ``-`` to ``_`` in ``tool_name``. Trust
-# both exact spellings; do not broaden this to substring matching or to the
-# generic Claude aliases above.
+# both exact spellings, and the short server name ``unitares``; do not broaden
+# this to substring matching or to the generic Claude aliases above.
 CODEX_GOVERNANCE_SERVER_ALIASES = frozenset(
-    {"unitares-governance", "unitares_governance"}
+    {"unitares-governance", "unitares_governance", "unitares"}
 )
 AGY_GOVERNANCE_SERVER_ALIASES = frozenset(
     {"unitares-governance", "unitares_governance", "governance", "unitares"}

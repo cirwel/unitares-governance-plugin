@@ -511,7 +511,7 @@ def test_a_subagents_other_gateway_calls_are_left_alone():
 def test_codex_covers_file_claim_without_changing_the_approved_entry(tmp_path):
     """Codex approves hooks one by one; an edited matcher is off until re-approved.
 
-    The hook acts only on the two trusted server names, which the first branch
+    The hook acts only on the three trusted server names, which the first branch
     of the matcher covers whole. Naming file_claim there would gain nothing.
     """
     entries = json.loads((ROOT / "hooks" / "codex-hooks.json").read_text())["hooks"]["PreToolUse"]
@@ -519,7 +519,7 @@ def test_codex_covers_file_claim_without_changing_the_approved_entry(tmp_path):
     assert "file_claim" not in "".join(calls)
     for server, refused in (
         ("unitares-governance", True), ("unitares_governance", True),
-        ("unitares", False), ("unitares_gateway", False),
+        ("unitares", True), ("unitares_gateway", False),
     ):
         tool = f"mcp__{server}__file_claim"
         assert sum(bool(re.search(matcher, tool)) for matcher in calls) == int(refused)
