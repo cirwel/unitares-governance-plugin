@@ -13783,7 +13783,7 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
 
     # 1. Claude Medium #1: lone UTF-16 surrogates in Antigravity output hash cleanly, and unexpected per-record exceptions log withheld and advance cursor
     surr_slot = W("agy-surr")
-    _, surr_tx = p(surr_slot, t0)
+    surr_art, surr_tx = p(surr_slot, t0)
     surr_out = (
         f"Created At: {t1}\nCompleted At: {t2}\n"
         "Command exited with code 0.\n\nCommand output:\n"
@@ -13808,7 +13808,8 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
         "\n".join(json.dumps(e, ensure_ascii=True) for e in surr_entries) + "\n",
         encoding="utf-8",
     )
-    sent_surr = Fo(surr_tx, surr_slot)
+    os.chmod(surr_tx, 0o600)
+    sent_surr = Fo(surr_art, surr_slot)
     assert [it["outcome_type"] for it in sent_surr] == ["test_passed"]
 
     # Unexpected per-record exception in classify_test_command logs record_classify_error and advances cursor past the bad record
@@ -13844,9 +13845,9 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
 
     # 3. Codex P1 #1: Antigravity unread turn followed by a Stop-blocked turn containing foreign start_session taints subsequent turns
     blk_slot = W("agy-blk-foreign")
-    _, blk_tx = p(blk_slot, t0)
+    blk_art, blk_tx = p(blk_slot, t0)
     H(blk_tx, "t0-seed")
-    assert ES(blk_tx, blk_slot) == "skip_nothing_new"
+    assert ES(blk_art, blk_slot) == "skip_nothing_new"
     foreign_resp = json.dumps(
         {"success": True, "is_new": True, "agent_uuid": U, "client_session_id": T}
     )
@@ -13893,13 +13894,13 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
     ]
     N(blk_tx, *blk_more)
     captured_blk: list[dict] = []
-    st_blk = ES(blk_tx, blk_slot, i=captured_blk)
+    st_blk = ES(blk_art, blk_slot, i=captured_blk)
     assert captured_blk == []
     assert st_blk in ("withheld", "skip_nothing_new")
 
     # 4. Codex P2 #4: pending deferred retry still excludes unrelated pre-block Antigravity commands
     retry_slot = W("agy-retry-blk")
-    _, retry_tx = p(retry_slot, t0)
+    retry_art, retry_tx = p(retry_slot, t0)
     H(
         retry_tx,
         "turn-def",
@@ -13911,7 +13912,7 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
             f"Created At: {t1}\nCompleted At: {t2}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
         ),
     )
-    assert H1(DB(retry_slot, retry_tx), retry_slot, "agy", J, sender=lambda *_a, **_k: "retryable_failure") == "post_failed"
+    assert H1(DB(retry_slot, retry_art), retry_slot, "agy", J, sender=lambda *_a, **_k: "retryable_failure") == "post_failed"
     N(
         retry_tx,
         {"step_index": 20, "type": "USER_INPUT", "user_input": "blocked turn"},
@@ -13939,7 +13940,7 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
         },
         {"step_index": 24, "type": "PLANNER_RESPONSE", "content": "continuing"},
     )
-    retried_sent = Fo(retry_tx, retry_slot)
+    retried_sent = Fo(retry_art, retry_slot)
     assert [it["detail"]["targets"] for it in retried_sent] == [["tests/test_def_ok.py"]]
 
     # 5. Codex P1 #2: concurrent binding clear during _write_state aborts delivery before POSTing
@@ -13974,7 +13975,7 @@ def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.Monkey
     lit_cursor = Ai(derived_lit_slot, "codex")
     lit_cursor.parent.mkdir(parents=True, exist_ok=True)
     lit_cursor.write_text(json.dumps({"offset": 123, "schema_version": 20}), encoding="utf-8")
-    refused_res = Rn(x, long_collide, _p)
+    refused_res = Rn(R(J), long_collide, EP())
     assert refused_res.returncode == 1
     assert lit_cursor.exists()
 
