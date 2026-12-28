@@ -31,6 +31,7 @@
 
 set -euo pipefail
 
+CALLER_DIR="$PWD"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 PROJECT_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 cd "$PROJECT_ROOT"
@@ -61,6 +62,9 @@ pin_from() {
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/plugin-review.XXXXXX")"
 trap 'rm -rf "$SCRATCH"' EXIT
+# Bash skips the EXIT trap when a signal ends it; exiting from these runs it.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 LAUNCHER="$SCRATCH/plugin_review_gate.py"
 
 if git show "origin/master:$GATE" > "$LAUNCHER" 2>/dev/null; then
@@ -81,8 +85,17 @@ if [[ -z "$COMMIT" ]]; then
     exit 2
 fi
 
+# A path from the environment is taken relative to where the caller stood,
+# and made absolute: git -C would otherwise resolve it a second time.
+absolute() {
+    local path="$1"
+    [[ "$path" == /* ]] || path="$CALLER_DIR/$path"
+    while [[ "$path" == */ && "$path" != / ]]; do path="${path%/}"; done
+    printf '%s\n' "$path"
+}
+
 if [[ -n "${UNITARES_REVIEW_ENGINE_SOURCE:-}" ]]; then
-    ENGINE_SOURCE="$UNITARES_REVIEW_ENGINE_SOURCE"
+    ENGINE_SOURCE="$(absolute "$UNITARES_REVIEW_ENGINE_SOURCE")"
 else
     COMMON_DIR="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
     ENGINE_SOURCE="$(dirname "$(dirname "$COMMON_DIR")")/unitares"
@@ -92,7 +105,7 @@ if ! git -C "$ENGINE_SOURCE" rev-parse --git-dir >/dev/null 2>&1; then
     exit 2
 fi
 # One tree per pin, shared by every run on that pin and never edited.
-ENGINE="${UNITARES_REVIEW_ENGINE_DIR:-$(dirname "$ENGINE_SOURCE")/wt/unitares-governance-plugin-review-engine-${COMMIT:0:12}}"
+ENGINE="$(absolute "${UNITARES_REVIEW_ENGINE_DIR:-$(dirname "$ENGINE_SOURCE")/wt/unitares-governance-plugin-review-engine-${COMMIT:0:12}}")"
 
 # Every run takes this lock for a moment, including one that finds the tree
 # already there: a second run must not read a checkout the first is still

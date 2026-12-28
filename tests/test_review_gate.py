@@ -473,3 +473,17 @@ def test_command_line_runs_the_check_without_local(tmp_path, monkeypatch):
     engine.main.assert_called_once_with(["--pr", "7", "ci", "--repo", "owner/plugin", "--post-status"])
     with pytest.raises(SystemExit):
         gate.main(["--engine-checkout", str(tmp_path)])
+
+
+def test_review_sh_makes_environment_paths_absolute_and_cleans_up_on_signals():
+    text = REVIEW_SH.read_text()
+    helper = text[text.index("absolute() {"):text.index("\n}\n", text.index("absolute() {")) + 3]
+    def run(value):
+        return subprocess.run(["/bin/bash", "-c", f'CALLER_DIR=/work\n{helper}\nabsolute "$1"', "_", value],
+                              text=True, capture_output=True, check=True).stdout.strip()
+    assert run("canonical-projects/unitares") == "/work/canonical-projects/unitares"
+    assert run("/tmp/engine///") == "/tmp/engine"
+    assert run("/") == "/"
+    assert 'ENGINE_SOURCE="$(absolute "$UNITARES_REVIEW_ENGINE_SOURCE")"' in text
+    assert 'ENGINE="$(absolute "${UNITARES_REVIEW_ENGINE_DIR:-' in text
+    assert "trap 'exit 130' INT" in text and "trap 'exit 143' TERM" in text
