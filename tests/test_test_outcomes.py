@@ -13177,7 +13177,7 @@ def test_round106_guards():
         "_post_json_any",
         lambda *a: (
             [
-                Um(1, {"success": A, "session_key": T}),
+                Um(1, {"success": A, "client_session_id": T}),
                 Um(2, {"success": A, "resumed": A, "agent_uuid": C, "client_session_id": F}),
             ],
             200,
@@ -13327,7 +13327,7 @@ def test_round106_guards():
                 "success": A,
                 "agent_uuid": C,
                 "client_session_id": F,
-                "surface_context": {"session_key": T},
+                "surface_context": {"client_session_id": T},
             },
         )
     ):
@@ -13542,7 +13542,7 @@ def test_round106_guards():
             "is_new": A,
             "agent_uuid": C,
             "client_session_id": F,
-            "surface_context": {"session_key": T},
+            "surface_context": {"client_session_id": T},
         },
     ):
         assert (
