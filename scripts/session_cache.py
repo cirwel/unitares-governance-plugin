@@ -800,9 +800,13 @@ def cmd_clear(args: argparse.Namespace) -> int:
                     from _slot_from_stdin import slot_key_for_vendor_id as _sk_vid
                     from test_outcomes import _disabled_sidecar_lock, _state_lock
 
-                    cursor_keys = {
-                        k for k in (raw_slot, _sk_vid(raw_slot, sanitize=False)) if k
-                    }
+                    cursor_keys = (
+                        {raw_slot}
+                        if conflict_owner
+                        else {
+                            k for k in (raw_slot, _sk_vid(raw_slot, sanitize=False)) if k
+                        }
+                    )
                     for host_tag in ("codex", "agy"):
                         for ck_s in cursor_keys:
                             c_digest = hashlib.sha256(
@@ -811,6 +815,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
                             c_path = outcomes_root / f"cursor-{c_digest}.json"
                             m_path = outcomes_root / f"cursor-{c_digest}.json.disabled"
                             with _state_lock(c_path, timeout_s=2.0):
+                                if ck_s != raw_slot and c_path.is_file():
+                                    rec_raw_sid = str(
+                                        _read_json(c_path).get("raw_session_id") or ""
+                                    ).strip()
+                                    if rec_raw_sid and rec_raw_sid != raw_slot:
+                                        continue
                                 c_path.unlink(missing_ok=True)
                                 with _disabled_sidecar_lock(m_path, timeout_s=2.0):
                                     m_path.unlink(missing_ok=True)

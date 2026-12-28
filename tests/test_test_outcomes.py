@@ -7209,7 +7209,7 @@ def test_use_tool_two():
     assert QS(AQ._has_fresh_agy_turn_mint_marker(k)) and Sl(u)
     II(u, {"ts": F7()})
     Am(_J(k, a), k, Df)
-    assert Sl(u)
+    assert Nb(u)
     f = Ai("r53-lock-slot", "codex")
     g = SR(f) / f".{f.stem}.lck"
     Sm(f)
@@ -7671,8 +7671,8 @@ def test_agy_transcript():
     II(e, {"ts": Ej()})
     g = Aq(u, J / "agy-app" / "brain" / u, J)
     Am(g, u, Df)
-    assert Sl(e)
-    Am(g, u, E6)
+    assert Nb(e)
+    Am(g, u, Df)
     Eo(n)
     e = {
         "conversationId": "session_123",
@@ -10287,7 +10287,8 @@ def test_identity_sidecar():
         **y(j=J, o="http://127.0.0.1:9", s="i", q="codex", z="my_slot", C="tk86")
     )
     assert (
-        ST(g, "my_slot") == {}
+        ST(g, "my_slot")["uuid"] == C
+        and Gz(J, AS("my_slot")) == {}
         and ST(g, "myslot86")["uuid"] == C
         and ("host_session_id" not in G7(Ao("myslot86")))
         and (ST(g, "bad85") == {})
@@ -11284,12 +11285,9 @@ def test_round93_preto():
     )
     BI(Ao("amb_slot_93"), RJ(C, F, "amb_slot_93", 2))
     g = HE("amb_slot_93")
-    with LS(LC):
-        g.prepare_tool_arguments(name="sync_state", arguments=RX(), slot="amb_slot_93")
-    k, _ = R2(g, {"name": "sync_state", "arguments": RX()}, headers={})
+    assert Gz(J, AS("amb_slot_93")) == {} and g.read_session("amb_slot_93")["uuid"] == C
     assert (
-        k == 409
-        and Ds("task_one_93", QZ("22222222-2222-4222-8222-222222222222", "agent-task-one-93"))[
+        Ds("task_one_93", QZ("22222222-2222-4222-8222-222222222222", "agent-task-one-93"))[
             "status"
         ]
         == "ok"
@@ -11480,7 +11478,7 @@ def test_round94_sidec():
         )
         and i(b)["uuid"] == C
         and Au(AS(b), "agent-disp-idle94") == "22222222-2222-4222-8222-222222222222"
-        and _Z(GV(b, "mcp__unitares-governance__store_finding", Qt("agent-disp-idle94", "G")))
+        and T2(b, Qt("agent-disp-idle94", "G"))
     )
     d = W("pp94")
     _R(d, l, {"host_session_id": d, "prior_process": A})
@@ -11749,7 +11747,7 @@ def test_round97_idle():
     assert Mz(a, "mcp__unitares-governance__sync_state", R9(), "i") and Na(
         AR("post-checkin", Qn(a, "i", "mcp__unitares-governance__sync_state", R9(), AI(RN())))
     )
-    UA(a, g)
+    Sn(a, (g, g))
     assert QS(Rl(Ao(a), a))
     d = _0(u)
     Rg(Ao(d), 420)
@@ -12604,7 +12602,7 @@ def test_round104_idle():
         Ud(O("or104"), e, _k, "M", "FAILED tests/test_or104.py::test_a\n1 failed in 0.1s\n"),
     )
     assert Ng(a, e)
-    if hasattr(os, "P"):
+    if hasattr(os, "mkfifo"):
         a = J / "fifo104"
         os.mkfifo(So(R(a), "fifo104", "fifo104.clear-generation"))
         assert M0.read_clear_generation_unlocked(a) == 0
@@ -12734,7 +12732,7 @@ def test_round105_guards():
         RV(
             k,
             {
-                "type": "csid-clr80",
+                "type": "item_started",
                 "thread_id": d,
                 "turn_id": "u105",
                 "item": {"id": "inf105", "type": "CommandExecution", "command": O("inf105")},
@@ -12768,7 +12766,12 @@ def test_round105_guards():
         ),
         Ud(O("inf105"), d, n, "u105", "FAILED tests/test_inf105.py::test_a\n1 failed in 0.1s\n"),
     )
-    assert Ng(c, d)
+    sent_inf105 = D4(c, d)
+    assert (
+        H6(sent_inf105) == ["test_failed"]
+        and AQ._parse_iso_timestamp_s(sent_inf105[0]["detail"]["observed_at"])
+        == AQ._parse_iso_timestamp_s(l)
+    )
 
     class r(TA):
         def log_message(s, *_a):
@@ -13771,3 +13774,287 @@ def test_round113_idle_sidecar_and_cold_codex():
         and Uq(g["foreign_tainted"])
         and (g["cold_gap_scan"] is M)
     )
+
+
+def test_stage_a3_round2_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 2 Stage A.3 regressions: surrogates, per-record exception isolation, deep AST, agy blocked turns, post-write clear guard, refused clear cursor safety, foreign-thread apply_patch, and split-scan inflight_start_ts."""
+    B9()
+    _, t0, t1, t2, t3, t4, t5 = _i(60, 50, 40, 30, 20, 10)
+
+    # 1. Claude Medium #1: lone UTF-16 surrogates in Antigravity output hash cleanly, and unexpected per-record exceptions log withheld and advance cursor
+    surr_slot = W("agy-surr")
+    _, surr_tx = p(surr_slot, t0)
+    surr_out = (
+        f"Created At: {t1}\nCompleted At: {t2}\n"
+        "Command exited with code 0.\n\nCommand output:\n"
+        "emoji cut \ud83d mid-char\n1 passed in 0.1s\n"
+    )
+    surr_entries = [
+        {"step_index": 1, "type": "USER_INPUT", "user_input": "run"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "sc1",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_surr.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {"step_index": 3, "type": "GENERIC", "status": "DONE", "content": surr_out},
+    ]
+    surr_tx.write_text(
+        "\n".join(json.dumps(e, ensure_ascii=True) for e in surr_entries) + "\n",
+        encoding="utf-8",
+    )
+    sent_surr = Fo(surr_tx, surr_slot)
+    assert [it["outcome_type"] for it in sent_surr] == ["test_passed"]
+
+    # Unexpected per-record exception in classify_test_command logs record_classify_error and advances cursor past the bad record
+    exc_slot, exc_tx = _3(t0)
+    X(
+        exc_tx,
+        exc_slot,
+        ("turn-exc", t1),
+        Ue("pytest tests/test_bad_rec.py -q", exc_slot, t2, "turn-exc"),
+        Ue("pytest tests/test_good_rec.py -q", exc_slot, t3, "turn-exc"),
+    )
+    orig_classify = to.classify_test_command
+
+    def _boom_once(*args, **kwargs):
+        cmd_m = kwargs.get("command") or (args[0] if args else {})
+        if "tests/test_bad_rec.py" in (cmd_m.get("targets") or ()):
+            raise RuntimeError("synthetic record failure")
+        return orig_classify(*args, **kwargs)
+
+    monkeypatch.setattr(to, "classify_test_command", _boom_once)
+    sent_after_exc = D4(exc_tx, exc_slot)
+    monkeypatch.setattr(to, "classify_test_command", orig_classify)
+    assert [it["outcome_type"] for it in sent_after_exc] == ["test_passed"]
+    assert sent_after_exc[0]["detail"]["targets"] == ["tests/test_good_rec.py"]
+    assert "record_classify_error" in U9()
+    assert D4(exc_tx, exc_slot, "skip_nothing_new") == []
+
+    # 2. Claude Low #2: deeply nested 1,200-term Python expression in python -c does not raise RecursionError
+    deep_expr = " + ".join(["1"] * 1200)
+    deep_code = f"x = {deep_expr}\nfrom pathlib import Path\nPath('tests/test_deep_ast.py').write_text('ok')\n"
+    extracted_deep = to._extract_py_written_paths(deep_code)
+    assert "tests/test_deep_ast.py" in extracted_deep
+
+    # 3. Codex P1 #1: Antigravity unread turn followed by a Stop-blocked turn containing foreign start_session taints subsequent turns
+    blk_slot = W("agy-blk-foreign")
+    _, blk_tx = p(blk_slot, t0)
+    H(blk_tx, "t0-seed")
+    assert ES(blk_tx, blk_slot) == "skip_nothing_new"
+    foreign_resp = json.dumps(
+        {"success": True, "is_new": True, "agent_uuid": U, "client_session_id": T}
+    )
+    blk_more = [
+        {"step_index": 10, "type": "USER_INPUT", "user_input": "unread clean turn"},
+        {"step_index": 11, "type": "PLANNER_RESPONSE", "content": "noted"},
+        {"step_index": 12, "type": "USER_INPUT", "user_input": "blocked turn with foreign mint"},
+        {
+            "step_index": 13,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "fm1",
+                    "name": "mcp_unitares-governance_start_session",
+                    "args": {"force_new": True},
+                }
+            ],
+        },
+        {"step_index": 14, "type": "GENERIC", "status": "DONE", "content": foreign_resp},
+        {
+            "step_index": 15,
+            "type": "SYSTEM_MESSAGE",
+            "content": "The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\nStop hook blocked termination: keep going\n</SYSTEM_MESSAGE>",
+        },
+        {"step_index": 16, "type": "PLANNER_RESPONSE", "content": "done"},
+        {"step_index": 17, "type": "USER_INPUT", "user_input": "later test turn"},
+        {
+            "step_index": 18,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "lt1",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_after_blk_foreign.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 19,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3}\nCompleted At: {t4}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+    ]
+    N(blk_tx, *blk_more)
+    captured_blk: list[dict] = []
+    st_blk = ES(blk_tx, blk_slot, i=captured_blk)
+    assert captured_blk == []
+    assert st_blk in ("withheld", "skip_nothing_new")
+
+    # 4. Codex P2 #4: pending deferred retry still excludes unrelated pre-block Antigravity commands
+    retry_slot = W("agy-retry-blk")
+    _, retry_tx = p(retry_slot, t0)
+    H(
+        retry_tx,
+        "turn-def",
+        *BK(
+            2,
+            "run_command",
+            {"CommandLine": "pytest tests/test_def_ok.py -q", "Cwd": S},
+            "def1",
+            f"Created At: {t1}\nCompleted At: {t2}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        ),
+    )
+    assert H1(DB(retry_slot, retry_tx), retry_slot, "agy", J, sender=lambda *_a, **_k: "retryable_failure") == "post_failed"
+    N(
+        retry_tx,
+        {"step_index": 20, "type": "USER_INPUT", "user_input": "blocked turn"},
+        {
+            "step_index": 21,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "unrel-blk",
+                    "name": "run_command",
+                    "args": {"CommandLine": "pytest tests/test_unrel_blocked.py -q", "Cwd": S},
+                }
+            ],
+        },
+        {
+            "step_index": 22,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": f"Created At: {t3}\nCompleted At: {t4}\nCommand exited with code 0.\n\nCommand output:\n1 passed in 0.1s\n",
+        },
+        {
+            "step_index": 23,
+            "type": "SYSTEM_MESSAGE",
+            "content": "The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\nStop hook blocked termination: retry\n</SYSTEM_MESSAGE>",
+        },
+        {"step_index": 24, "type": "PLANNER_RESPONSE", "content": "continuing"},
+    )
+    retried_sent = Fo(retry_tx, retry_slot)
+    assert [it["detail"]["targets"] for it in retried_sent] == [["tests/test_def_ok.py"]]
+
+    # 5. Codex P1 #2: concurrent binding clear during _write_state aborts delivery before POSTing
+    race_slot, race_tx = _3(t0)
+    X(
+        race_tx,
+        race_slot,
+        ("turn-race", t1),
+        Ue("pytest tests/test_race_clear.py -q", race_slot, t2, "turn-race"),
+    )
+    orig_write_state = to._write_state
+    race_posts: list[dict] = []
+
+    def _clear_during_write(p_arg, st_arg):
+        orig_write_state(p_arg, st_arg)
+        TC(Ao(race_slot), home_path=Ao(race_slot))
+
+    monkeypatch.setattr(to, "_write_state", _clear_during_write)
+    st_race = Ap(
+        race_tx,
+        race_slot,
+        i=race_posts,
+    )
+    monkeypatch.setattr(to, "_write_state", orig_write_state)
+    assert st_race == "skip_stale_binding"
+    assert race_posts == []
+
+    # 6. Codex P2 #3: refused session_cache.py clear preserves another owner's test-outcomes cursor
+    long_collide = "long-owner-" + ("z" * 260)
+    derived_lit_slot = MR.slot_key_for_vendor_id(long_collide, sanitize=False)
+    _R(derived_lit_slot, t0, {"host_session_id": derived_lit_slot})
+    lit_cursor = Ai(derived_lit_slot, "codex")
+    lit_cursor.parent.mkdir(parents=True, exist_ok=True)
+    lit_cursor.write_text(json.dumps({"offset": 123, "schema_version": 20}), encoding="utf-8")
+    refused_res = Rn(x, long_collide, _p)
+    assert refused_res.returncode == 1
+    assert lit_cursor.exists()
+
+    # 7. Codex P2 #5: foreign-thread Codex apply_patch does not suppress current thread's test_failed as red_step
+    fp_slot, fp_tx = _3(t0)
+    foreign_patch_body = "*** Begin Patch\n*** Update File: tests/test_fp_iso.py\n@@\n-assert True\n+assert False\n*** End Patch\n"
+    X(
+        fp_tx,
+        fp_slot,
+        ("turn-fp", t1),
+        {
+            "type": "response_item",
+            "timestamp": t2,
+            "payload": {
+                "type": "custom_tool_call",
+                "thread_id": "foreign-other-thread",
+                "call_id": "ap-foreign-1",
+                "name": "apply_patch",
+                "input": foreign_patch_body,
+            },
+        },
+        {
+            "type": "response_item",
+            "timestamp": t3,
+            "payload": {
+                "type": "custom_tool_call_output",
+                "thread_id": "foreign-other-thread",
+                "call_id": "ap-foreign-1",
+                "output": "Success. Updated the following files:\nM tests/test_fp_iso.py\n",
+            },
+        },
+        Ud(O("fp_iso"), fp_slot, t4, "turn-fp", "FAILED tests/test_fp_iso.py::test_a\n1 failed in 0.1s\n"),
+    )
+    assert Ng(fp_tx, fp_slot)
+
+    # 8. Codex P2 #6: partial Codex cold/gap scan preserves inflight_start_ts when test starts before edit and finishes after
+    sp_slot, sp_tx = _3(t0)
+    X(
+        sp_tx,
+        sp_slot,
+        ("turn-sp", t1),
+        RV(
+            t1,
+            {
+                "type": "item_started",
+                "thread_id": sp_slot,
+                "turn_id": "turn-sp",
+                "item": {"id": "cmd-sp-1", "type": "CommandExecution", "command": O("sp_order")},
+            },
+        ),
+    )
+    pad_line = json.dumps({"type": "event_msg", "payload": {"type": "note", "pad": "p" * 600}})
+    N(sp_tx, *[json.loads(pad_line) for _ in range(8)])
+    _, mid_state = As(sp_tx, sp_slot, J, {}, read_bound=512)
+    assert "cmd-sp-1" in mid_state.get("inflight_start_ts", {})
+    N(
+        sp_tx,
+        RV(
+            t2,
+            {
+                "type": "item_completed",
+                "thread_id": sp_slot,
+                "turn_id": "turn-sp",
+                "item": {
+                    "id": "fc-sp-1",
+                    "type": "FileChange",
+                    "status": "completed",
+                    "path": "tests/test_sp_order.py",
+                },
+            },
+        ),
+        AY(
+            "cmd-sp-1",
+            O("sp_order"),
+            sp_slot,
+            t3,
+            "turn-sp",
+            "FAILED tests/test_sp_order.py::test_a\n1 failed in 0.1s\n",
+        ),
+    )
+    sp_inv, _ = As(sp_tx, sp_slot, J, mid_state)
+    assert len(sp_inv) == 1
+    assert not sp_inv[0]["command"].get("prior_test_edit")

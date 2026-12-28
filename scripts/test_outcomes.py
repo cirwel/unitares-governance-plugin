@@ -119,7 +119,7 @@ def _get_str(mapping, key):
 
 
 def _sha_hex(text, length=64):
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
     return digest[:length] if length < 64 else digest
 
 
@@ -1194,8 +1194,11 @@ def _extract_py_written_paths(code):
     bounded = code[:MAX_COMMAND_SCAN_CHARS]
     try:
         tree = ast.parse(bounded)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return [g for m in _DIRECT_PY_WRITE_RE.finditer(bounded) for g in m.groups() if g]
+    except (RecursionError, MemoryError):
+        fallback = [g for m in _DIRECT_PY_WRITE_RE.finditer(bounded) for g in m.groups() if g]
+        return fallback or ["$*"]
     var_paths = {}
     fh_paths = {}
 
@@ -1530,7 +1533,14 @@ def _extract_py_written_paths(code):
             else:
                 _scan_expr(st)
 
-    _walk_stmts(tree.body)
+    try:
+        _walk_stmts(tree.body)
+    except (SyntaxError, ValueError):
+        fallback = [g for m in _DIRECT_PY_WRITE_RE.finditer(bounded) for g in m.groups() if g]
+        return list(dict.fromkeys([*out_p, *fallback]))
+    except (RecursionError, MemoryError):
+        fallback = [g for m in _DIRECT_PY_WRITE_RE.finditer(bounded) for g in m.groups() if g]
+        return list(dict.fromkeys([*out_p, *(fallback or ["$*"])]))
     return out_p
 
 
@@ -6910,6 +6920,7 @@ def collect_codex_commands(
     cont_cursor = not is_cold_scan
     inc_withheld_n = 0
     cdx_ft_withheld = 0
+    cdx_rec_err_n = 0
     max_cdx_bad_off = start - 1 if gap_corrupt else None
 
     def _taint_inflight(*, cold=False, inv=False, edits=False):
@@ -7605,6 +7616,19 @@ def collect_codex_commands(
                     not skip_watermark_only
                     and _gs >= dis_skip_off
                     and (row.get("type") == "response_item")
+                    and (
+                        not (
+                            (p.get("thread_id") or row.get("thread_id")) is not None
+                            and (
+                                not _is_str(p.get("thread_id") or row.get("thread_id"))
+                                or (
+                                    bool(str(p.get("thread_id") or row.get("thread_id")).strip())
+                                    and str(p.get("thread_id") or row.get("thread_id")).strip()
+                                    != transcript_tid
+                                )
+                            )
+                        )
+                    )
                     and cold_last_turn_id
                     and (not foreign_tainted)
                     and (not scan_incomplete)
@@ -7684,6 +7708,8 @@ def collect_codex_commands(
                             ):
                                 _push_unique(tainted_cids, cid_pre, 128)
                             else:
+                                if s_ts_pre is not None:
+                                    _put_bounded_dict(cdx_start_ts_m, cid_pre, s_ts_pre, 256)
                                 _push_unique(inflight_cids, cid_pre, 64)
                 elif (
                     row.get("type") == "event_msg"
@@ -7868,7 +7894,12 @@ def collect_codex_commands(
             if obs_e_ts is not None:
                 dis_skip_ts = obs_e_ts if dis_skip_ts is None else max(dis_skip_ts, obs_e_ts)
         elif not skip_watermark_only and etype == "response_item":
-            ri_pt = p.get("type")
+            raw_ri_tid = p.get("thread_id") or entry.get("thread_id")
+            ri_foreign_tid = raw_ri_tid is not None and (
+                not _is_str(raw_ri_tid)
+                or (bool(raw_ri_tid.strip()) and raw_ri_tid.strip() != transcript_tid)
+            )
+            ri_pt = "" if ri_foreign_tid else p.get("type")
             ri_cid = _clean_str(p.get("call_id") or p.get("id"))
             bad_t_ap = bool(
                 cur_turn_id
@@ -8303,62 +8334,69 @@ def collect_codex_commands(
             and (eff_codex_ts >= bind_ts)
         ):
             active_on_tgt = True
-        cdx_cmd_meta = extract_command_metadata(
-            raw_cmd, cwd=item_cwd, cwd_unknown=item_cwd_bad, require_cwd_for_scope=True
-        )
-        if (
-            not cdx_cmd_meta["has_test_cmd"]
-            and raw_code == 0
-            or (
-                cdx_cmd_meta["has_test_cmd"]
-                and cdx_cmd_meta["wrote_test"]
-                and (
-                    raw_code == 0
-                    or bool(_SUMMARY.search(output) or _PYTEST_FAILURE_EVIDENCE.search(output))
+        try:
+            cdx_cmd_meta = extract_command_metadata(
+                raw_cmd, cwd=item_cwd, cwd_unknown=item_cwd_bad, require_cwd_for_scope=True
+            )
+            if (
+                not cdx_cmd_meta["has_test_cmd"]
+                and raw_code == 0
+                or (
+                    cdx_cmd_meta["has_test_cmd"]
+                    and cdx_cmd_meta["wrote_test"]
+                    and (
+                        raw_code == 0
+                        or bool(_SUMMARY.search(output) or _PYTEST_FAILURE_EVIDENCE.search(output))
+                    )
                 )
-            )
-        ):
-            pre_sh_c, post_sh_c = _extract_shell_written_test_tokens(
-                raw_cmd,
-                item_cwd if not item_cwd_bad else norm_meta_cwd,
-                partition=True,
-                exit_ok=raw_code == 0,
-                test_failed_ev=bool(raw_code != 0 or _PYTEST_FAILURE_EVIDENCE.search(output)),
-            )
-            if cdx_cmd_meta["has_test_cmd"] and pre_sh_c:
-                _consume_matching_dirty_tests(
-                    pre_sh_c,
-                    {**cdx_cmd_meta, "ambiguous_shell": False},
-                    item_cwd,
-                    outcome_emit="test_passed" if raw_code == 0 else "test_failed",
-                    output=output,
-                )
-            for sh_tok2 in (*pre_sh_c, *post_sh_c):
-                _add_dirty_ed(dirty_t_shas, dirty_edit_ts, sh_tok2, item_done_ts)
-        if cdx_cmd_meta["has_test_cmd"] and dirty_t_shas:
-            cdx_probe = classify_test_command(
-                command=cdx_cmd_meta,
-                output=output,
-                exit_code=exit_code,
-                slot="",
-                home=home,
-                cache_hit=cache_hit,
-                cache_miss=cache_miss,
-                apply_ledger=False,
-            )
-            if cdx_probe.get("emit") in (
-                "test_passed",
-                "test_failed",
-            ) and _consume_matching_dirty_tests(
-                dirty_t_shas,
-                cdx_cmd_meta,
-                item_cwd,
-                outcome_emit=str(cdx_probe.get("emit")),
-                output=output,
-                cmd_start_ts=item_beg_ts,
-                edit_ts_map=dirty_edit_ts,
             ):
-                cdx_cmd_meta["prior_test_edit"] = True
+                pre_sh_c, post_sh_c = _extract_shell_written_test_tokens(
+                    raw_cmd,
+                    item_cwd if not item_cwd_bad else norm_meta_cwd,
+                    partition=True,
+                    exit_ok=raw_code == 0,
+                    test_failed_ev=bool(raw_code != 0 or _PYTEST_FAILURE_EVIDENCE.search(output)),
+                )
+                if cdx_cmd_meta["has_test_cmd"] and pre_sh_c:
+                    _consume_matching_dirty_tests(
+                        pre_sh_c,
+                        {**cdx_cmd_meta, "ambiguous_shell": False},
+                        item_cwd,
+                        outcome_emit="test_passed" if raw_code == 0 else "test_failed",
+                        output=output,
+                    )
+                for sh_tok2 in (*pre_sh_c, *post_sh_c):
+                    _add_dirty_ed(dirty_t_shas, dirty_edit_ts, sh_tok2, item_done_ts)
+            if cdx_cmd_meta["has_test_cmd"] and dirty_t_shas:
+                cdx_probe = classify_test_command(
+                    command=cdx_cmd_meta,
+                    output=output,
+                    exit_code=exit_code,
+                    slot="",
+                    home=home,
+                    cache_hit=cache_hit,
+                    cache_miss=cache_miss,
+                    apply_ledger=False,
+                )
+                if cdx_probe.get("emit") in (
+                    "test_passed",
+                    "test_failed",
+                ) and _consume_matching_dirty_tests(
+                    dirty_t_shas,
+                    cdx_cmd_meta,
+                    item_cwd,
+                    outcome_emit=str(cdx_probe.get("emit")),
+                    output=output,
+                    cmd_start_ts=item_beg_ts,
+                    edit_ts_map=dirty_edit_ts,
+                ):
+                    cdx_cmd_meta["prior_test_edit"] = True
+        except _HelperBudgetTimeout:
+            raise
+        except Exception:
+            if not is_cold_hist:
+                cdx_rec_err_n += 1
+            continue
         if is_cold_hist:
             continue
         invocations.append(
@@ -8421,6 +8459,8 @@ def collect_codex_commands(
         extra_cdx["_scan_incomplete_withheld"] = inc_withheld_n
     if cdx_ft_withheld > 0:
         extra_cdx["_foreign_tainted_withheld"] = cdx_ft_withheld
+    if cdx_rec_err_n > 0:
+        extra_cdx["_record_error_withheld"] = cdx_rec_err_n
     if rem_cold_spans:
         extra_cdx.update(
             cold_last_turn_id=cur_turn_id,
@@ -9484,12 +9524,24 @@ def collect_agy_commands(
                 sl_batch_prev_step = prev_sl_logged
                 sl_batch_planner_step = c_step
                 _clear_agy_slice_batch(reset_seq=True)
+                sl_cid_to_idx = {}
+                sl_dup_cids = set()
+                sl_consumed_slots = set()
                 if stop_when_empty:
                     break
                 ob_map = _agy_driver_onboard_call_meta(s_ent, include_subagents=True)
                 for ob_i, ob_m in ob_map.items():
                     p_ob[str(ob_i)] = ob_m
                 raw_c = s_ent.get("tool_calls")
+                if _is_list(raw_c):
+                    for rc_i, rc_obj in enumerate(raw_c):
+                        if _is_map(rc_obj):
+                            rc_cid = _clean_str(rc_obj.get("id") or rc_obj.get("toolUseId"))
+                            if rc_cid:
+                                if rc_cid in sl_cid_to_idx:
+                                    sl_dup_cids.add(rc_cid)
+                                else:
+                                    sl_cid_to_idx[rc_cid] = str(rc_i)
                 _extract_agy_planner_gov(raw_c, p_gov)
                 if _is_list(raw_c) and (not skip_watermark_only) and (s_start >= dis_skip_off):
                     for g_i, g_c in enumerate(raw_c):
@@ -9519,9 +9571,37 @@ def collect_agy_commands(
                 else:
                     p_step = c_step
             if s_type == "GENERIC":
-                ob_m = p_ob.pop(str(g_idx), None)
-                gov_m = p_gov.pop(str(g_idx), None)
-                ed_m = p_edit.pop(str(g_idx), None)
+                sl_gen_cid = _clean_str(
+                    s_ent.get("tool_call_id")
+                    or s_ent.get("toolCallId")
+                    or s_ent.get("tool_use_id")
+                    or s_ent.get("toolUseId")
+                    or s_ent.get("call_id")
+                )
+                sl_key = str(g_idx)
+                if sl_gen_cid:
+                    if sl_gen_cid in sl_dup_cids:
+                        _clear_agy_slice_batch(reset_seq=True)
+                        sl_key = ""
+                    elif sl_gen_cid in sl_cid_to_idx:
+                        cand_sl_k = sl_cid_to_idx[sl_gen_cid]
+                        if cand_sl_k in sl_consumed_slots:
+                            _clear_agy_slice_batch(reset_seq=True)
+                            sl_key = ""
+                        else:
+                            sl_key = cand_sl_k
+                            sl_consumed_slots.add(sl_key)
+                    elif p_ob or p_gov or p_edit or sl_cid_to_idx:
+                        _clear_agy_slice_batch(reset_seq=True)
+                        sl_key = ""
+                elif sl_key in sl_consumed_slots:
+                    _clear_agy_slice_batch(reset_seq=True)
+                    sl_key = ""
+                else:
+                    sl_consumed_slots.add(sl_key)
+                ob_m = p_ob.pop(sl_key, None) if sl_key else None
+                gov_m = p_gov.pop(sl_key, None) if sl_key else None
+                ed_m = p_edit.pop(sl_key, None) if sl_key else None
                 g_idx += 1
                 if (
                     ed_m is not None
@@ -9732,6 +9812,12 @@ def collect_agy_commands(
                 agy_cold_spans=next_cold_spans,
             ),
         )
+    prev_def_keys = (
+        {str(x) for x in previous.get("deferred_call_keys", ()) if _is_str(x) and x}
+        if _is_map(previous) and _is_list(previous.get("deferred_call_keys"))
+        else set()
+    )
+    pre_blk_Ranges = []
     if partial_agy_gap and estab_cursor:
         end = agy_gap_end
         span_entries = [
@@ -9878,6 +9964,13 @@ def collect_agy_commands(
                     return ([], _agy_state(end))
                 return None
         elif last_block_pos is not None:
+            if not estab_cursor and ignore_pre_turn_binds and last_block_pos > 0:
+                in_turn_pre_blk_ob, _ip1, _ip2, _ip3 = _scan_agy_binding_slice(
+                    list(span_entries[:last_block_pos])
+                )
+                if in_turn_pre_blk_ob:
+                    foreign_tainted = True
+                    pending_tasks.clear()
             span_entries = span_entries[last_block_pos + 1 :]
         elif found_start and (not corrupt_or_gapped):
             wakeup_sys = []
@@ -9903,21 +9996,19 @@ def collect_agy_commands(
                 if win_start > prev_offset
                 else list(all_span_rows)
             )
-            pre_blk_Ranges = []
-            if not previous.get("deferred_call_keys"):
-                cur_t_s = 0
-                cur_blk_e = -1
-                for cs_i, ce_i, ce_ent in combined_for_carry:
-                    ct_i = ce_ent.get("type")
-                    if ct_i == "USER_INPUT":
-                        if cur_blk_e > cur_t_s:
-                            pre_blk_Ranges.append((cur_t_s, cur_blk_e))
-                        cur_t_s = cs_i
-                        cur_blk_e = -1
-                    elif ct_i == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(ce_ent):
-                        cur_blk_e = ce_i
-                if cur_blk_e > cur_t_s:
-                    pre_blk_Ranges.append((cur_t_s, cur_blk_e))
+            cur_t_s = 0
+            cur_blk_e = -1
+            for cs_i, ce_i, ce_ent in combined_for_carry:
+                ct_i = ce_ent.get("type")
+                if ct_i == "USER_INPUT":
+                    if cur_blk_e > cur_t_s:
+                        pre_blk_Ranges.append((cur_t_s, cur_blk_e))
+                    cur_t_s = cs_i
+                    cur_blk_e = -1
+                elif ct_i == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(ce_ent):
+                    cur_blk_e = ce_i
+            if cur_blk_e > cur_t_s:
+                pre_blk_Ranges.append((cur_t_s, cur_blk_e))
             carryover = [
                 item
                 for item in combined_for_carry
@@ -9928,7 +10019,6 @@ def collect_agy_commands(
                         item[2].get("type") == "SYSTEM_MESSAGE" and _is_agy_stop_hook_block(item[2])
                     )
                 )
-                and (not any((bs <= item[0] < be for bs, be in pre_blk_Ranges)))
             ]
             if carryover:
                 span_entries = carryover + span_entries
@@ -10039,6 +10129,10 @@ def collect_agy_commands(
     processed_end = init_cursor_floor
     broke_on_dl = False
     rem_agy_cold_spans = []
+    agy_rec_err_n = 0
+
+    def _in_agy_pre_blocked(off_val):
+        return any((bs <= off_val < be for bs, be in pre_blk_Ranges))
 
     def _clear_agy_main_batch(*, taint_on_ob=True, check_cursor=False, cur_end=0):
         nonlocal \
@@ -10110,6 +10204,9 @@ def collect_agy_commands(
             generic_idx = 0
             prev_batch_step = None
             expect_stepless_batch = False
+            main_cid_to_idx = {}
+            main_dup_cids = set()
+            main_consumed_slots = set()
             if estab_cursor and abs_end <= prev_offset:
                 continue
             batch_planner_start = abs_start
@@ -10120,6 +10217,15 @@ def collect_agy_commands(
             for ob_idx, ob_meta in onboard_map.items():
                 pend_ob_batch[str(ob_idx)] = ob_meta
             raw_calls = entry.get("tool_calls")
+            if _is_list(raw_calls):
+                for mc_i, mc_obj in enumerate(raw_calls):
+                    if _is_map(mc_obj):
+                        mc_cid = _clean_str(mc_obj.get("id") or mc_obj.get("toolUseId"))
+                        if mc_cid:
+                            if mc_cid in main_cid_to_idx:
+                                main_dup_cids.add(mc_cid)
+                            else:
+                                main_cid_to_idx[mc_cid] = str(mc_i)
             _extract_agy_planner_gov(raw_calls, pending_gov_batch)
             has_tracked_call = bool(pend_ob_batch or pending_gov_batch)
             if _is_list(raw_calls):
@@ -10141,33 +10247,43 @@ def collect_agy_commands(
                         has_tracked_call = True
                         cmd_cwd, cmd_cwd_bad = _agy_cmd_cwd(args, agy_cwd, agy_cwd_bad)
                         if _TEST_PREFILTER.search(cmd_val[:MAX_HEREDOC_INPUT_CHARS]):
-                            extracted_meta = extract_command_metadata(
-                                cmd_val,
-                                cwd=cmd_cwd,
-                                cwd_unknown=cmd_cwd_bad,
-                                require_cwd_for_scope=True,
-                            )
-                            if not extracted_meta["has_test_cmd"] or extracted_meta["wrote_test"]:
-                                pr_m, po_m = _extract_shell_written_test_tokens(
-                                    cmd_val, cmd_cwd if not cmd_cwd_bad else None, partition=True
+                            try:
+                                extracted_meta = extract_command_metadata(
+                                    cmd_val,
+                                    cwd=cmd_cwd,
+                                    cwd_unknown=cmd_cwd_bad,
+                                    require_cwd_for_scope=True,
                                 )
-                                if pr_m or po_m:
-                                    pending_edit_batch[str(idx)] = (
-                                        (
-                                            "shell_cmp",
-                                            cmd_val,
-                                            extracted_meta,
-                                            cmd_cwd if not cmd_cwd_bad else None,
-                                        )
-                                        if extracted_meta["has_test_cmd"]
-                                        else ("shell", [*pr_m, *po_m])
+                                if (
+                                    not extracted_meta["has_test_cmd"]
+                                    or extracted_meta["wrote_test"]
+                                ):
+                                    pr_m, po_m = _extract_shell_written_test_tokens(
+                                        cmd_val,
+                                        cmd_cwd if not cmd_cwd_bad else None,
+                                        partition=True,
                                     )
-                            extracted_meta["_eff_cwd"] = cmd_cwd or ""
-                            extracted_meta["_raw_cmd_sig"] = _sha_hex(cmd_val, 16)
-                            cmd_call_id = _clean_str(call.get("id") or call.get("toolUseId"))
-                            if cmd_call_id:
-                                extracted_meta["_call_id"] = cmd_call_id
-                            pending_batch[str(idx)] = extracted_meta
+                                    if pr_m or po_m:
+                                        pending_edit_batch[str(idx)] = (
+                                            (
+                                                "shell_cmp",
+                                                cmd_val,
+                                                extracted_meta,
+                                                cmd_cwd if not cmd_cwd_bad else None,
+                                            )
+                                            if extracted_meta["has_test_cmd"]
+                                            else ("shell", [*pr_m, *po_m])
+                                        )
+                                extracted_meta["_eff_cwd"] = cmd_cwd or ""
+                                extracted_meta["_raw_cmd_sig"] = _sha_hex(cmd_val, 16)
+                                cmd_call_id = _clean_str(call.get("id") or call.get("toolUseId"))
+                                if cmd_call_id:
+                                    extracted_meta["_call_id"] = cmd_call_id
+                                pending_batch[str(idx)] = extracted_meta
+                            except _HelperBudgetTimeout:
+                                raise
+                            except Exception:
+                                agy_rec_err_n += 1
                         else:
                             ed_sh = _agy_tool_edit_tokens(call)
                             if ed_sh is not None:
@@ -10199,11 +10315,48 @@ def collect_agy_commands(
             else:
                 prev_batch_step = curr_step
         if step_type == "GENERIC":
+            main_gen_cid = _clean_str(
+                entry.get("tool_call_id")
+                or entry.get("toolCallId")
+                or entry.get("tool_use_id")
+                or entry.get("toolUseId")
+                or entry.get("call_id")
+            )
             slot_key_str = str(generic_idx)
-            onboard_meta = pend_ob_batch.pop(slot_key_str, None)
-            gov_meta = pending_gov_batch.pop(slot_key_str, None)
-            edit_tok = pending_edit_batch.pop(slot_key_str, None)
-            cmd_meta = pending_batch.pop(slot_key_str, None)
+            if main_gen_cid:
+                if main_gen_cid in main_dup_cids:
+                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                    prev_batch_step = None
+                    slot_key_str = ""
+                elif main_gen_cid in main_cid_to_idx:
+                    cand_main_k = main_cid_to_idx[main_gen_cid]
+                    if cand_main_k in main_consumed_slots:
+                        _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                        prev_batch_step = None
+                        slot_key_str = ""
+                    else:
+                        slot_key_str = cand_main_k
+                        main_consumed_slots.add(slot_key_str)
+                elif (
+                    pending_batch
+                    or pending_edit_batch
+                    or pend_ob_batch
+                    or pending_gov_batch
+                    or main_cid_to_idx
+                ):
+                    _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                    prev_batch_step = None
+                    slot_key_str = ""
+            elif slot_key_str in main_consumed_slots:
+                _clear_agy_main_batch(check_cursor=True, cur_end=abs_end)
+                prev_batch_step = None
+                slot_key_str = ""
+            else:
+                main_consumed_slots.add(slot_key_str)
+            onboard_meta = pend_ob_batch.pop(slot_key_str, None) if slot_key_str else None
+            gov_meta = pending_gov_batch.pop(slot_key_str, None) if slot_key_str else None
+            edit_tok = pending_edit_batch.pop(slot_key_str, None) if slot_key_str else None
+            cmd_meta = pending_batch.pop(slot_key_str, None) if slot_key_str else None
             generic_idx += 1
             if (
                 edit_tok
@@ -10332,6 +10485,8 @@ def collect_agy_commands(
                     and task_id.startswith(f"{raw_session_id}/task-")
                 ):
                     bg_meta = dict(cmd_meta)
+                    if _in_agy_pre_blocked(batch_planner_start) or _in_agy_pre_blocked(abs_start):
+                        bg_meta["_pre_blocked"] = True
                     if step_start_ts is not None:
                         bg_meta["launch_ts"] = step_start_ts
                     elif dispatched_after_in_tx_bind and effective_cutoff is not None:
@@ -10383,10 +10538,14 @@ def collect_agy_commands(
                         seen.add(ak_s)
                         completed.append(ak_s)
 
+            is_pre_blk_cmd = (
+                _in_agy_pre_blocked(batch_planner_start) or _in_agy_pre_blocked(abs_start)
+            ) and not (key in prev_def_keys or (bool(extra_key) and extra_key in prev_def_keys))
             if key in seen or (extra_key and extra_key in seen):
                 _mark_agy_keys()
                 if (
-                    agy_dirty_shas
+                    not is_pre_blk_cmd
+                    and agy_dirty_shas
                     and (not skip_watermark_only)
                     and (batch_planner_start >= dis_skip_off)
                     and (abs_start >= dis_skip_off)
@@ -10408,7 +10567,15 @@ def collect_agy_commands(
                         )
                 _advance_agy_end(abs_end)
                 continue
-            parsed = _parse_agy_out(entry, content, transcript_path)
+            try:
+                parsed = _parse_agy_out(entry, content, transcript_path)
+            except _HelperBudgetTimeout:
+                raise
+            except Exception:
+                _mark_agy_keys()
+                _advance_agy_end(abs_end)
+                agy_rec_err_n += 1
+                continue
             if parsed is None:
                 _advance_agy_end(abs_end)
                 continue
@@ -10416,7 +10583,8 @@ def collect_agy_commands(
             output, exit_code, cache_hit, cache_miss = parsed
             _advance_agy_end(abs_end)
             if (
-                skip_watermark_only
+                is_pre_blk_cmd
+                or skip_watermark_only
                 or batch_planner_start < dis_skip_off
                 or abs_start < dis_skip_off
                 or foreign_tainted
@@ -10480,9 +10648,14 @@ def collect_agy_commands(
                 _advance_agy_end(abs_end)
                 continue
             key = _sha_hex(f"bg:{task_id}")
+            is_pre_blk_bg = (
+                _in_agy_pre_blocked(abs_start) or bool(cmd_meta.get("_pre_blocked"))
+            ) and (key not in prev_def_keys)
+            cmd_meta.pop("_pre_blocked", None)
             if key in seen:
                 if (
-                    agy_dirty_shas
+                    not is_pre_blk_bg
+                    and agy_dirty_shas
                     and (not skip_watermark_only)
                     and (abs_start >= dis_skip_off)
                     and (not foreign_tainted)
@@ -10523,7 +10696,8 @@ def collect_agy_commands(
                 bind_ts is not None and msg_ts is not None and (msg_ts >= bind_ts)
             )
             if (
-                skip_watermark_only
+                is_pre_blk_bg
+                or skip_watermark_only
                 or abs_start < dis_skip_off
                 or foreign_tainted
                 or scan_incomplete
@@ -10607,6 +10781,8 @@ def collect_agy_commands(
     }
     if agy_inc_drop > 0:
         extra_agy["_scan_incomplete_withheld"] = agy_inc_drop
+    if agy_rec_err_n > 0:
+        extra_agy["_record_error_withheld"] = agy_rec_err_n
     if rem_agy_cold_spans:
         extra_agy.update(
             agy_cold_saw_boundary=agy_cold_saw_boundary, agy_cold_spans=rem_agy_cold_spans[-256:]
@@ -10933,6 +11109,7 @@ def _collect_and_classify_unlocked(
     invocations, next_state = collected
     scan_inc_withheld = int(next_state.pop("_scan_incomplete_withheld", 0) or 0)
     ft_withheld = int(next_state.pop("_foreign_tainted_withheld", 0) or 0)
+    rec_err_withheld = int(next_state.pop("_record_error_withheld", 0) or 0)
     if bind_ts is not None:
         next_state["bind_ts"] = bind_ts
     if skip_watermark_only:
@@ -10976,17 +11153,37 @@ def _collect_and_classify_unlocked(
             if _is_int(inv.get("cursor_end")):
                 last_classified_end = max(last_classified_end, int(inv["cursor_end"]))
             continue
-        verdict = classify_test_command(
-            command=inv["command"],
-            output=inv["output"],
-            exit_code=inv["exit_code"],
-            slot=ledger_scope,
-            home=home,
-            now=inv_ts,
-            cache_hit=bool(inv.get("cache_hit")),
-            cache_miss=inv.get("cache_miss"),
-            apply_ledger=apply_ledger_immediately,
-        )
+        try:
+            verdict = classify_test_command(
+                command=inv["command"],
+                output=inv["output"],
+                exit_code=inv["exit_code"],
+                slot=ledger_scope,
+                home=home,
+                now=inv_ts,
+                cache_hit=bool(inv.get("cache_hit")),
+                cache_miss=inv.get("cache_miss"),
+                apply_ledger=apply_ledger_immediately,
+            )
+        except _HelperBudgetTimeout:
+            raise
+        except Exception as exc:
+            if _is_int(inv.get("cursor_end")):
+                last_classified_end = max(last_classified_end, int(inv["cursor_end"]))
+            withheld += 1
+            _append_withheld_ledger(
+                home=home,
+                agent_uuid=agent_uuid,
+                host=host,
+                verdict={
+                    "emit": "none",
+                    "kind": "record_classify_error",
+                    "suppress_reason": "unexpected_record_exception",
+                    "error_type": type(exc).__name__,
+                },
+                now=inv_ts,
+            )
+            continue
         if _is_int(inv.get("cursor_end")):
             last_classified_end = max(last_classified_end, int(inv["cursor_end"]))
         emit_type = verdict.get("emit")
@@ -10998,6 +11195,19 @@ def _collect_and_classify_unlocked(
             _append_withheld_ledger(
                 home=home, agent_uuid=agent_uuid, host=host, verdict=verdict, now=inv_ts
             )
+    if rec_err_withheld > 0:
+        withheld += rec_err_withheld
+        _append_withheld_ledger(
+            home=home,
+            agent_uuid=agent_uuid,
+            host=host,
+            verdict={
+                "emit": "none",
+                "kind": "record_classify_error",
+                "suppress_reason": "unexpected_record_exception",
+                "dropped_commands": rec_err_withheld,
+            },
+        )
     if scan_inc_withheld > 0:
         withheld += scan_inc_withheld
         _append_withheld_ledger(
@@ -12402,6 +12612,24 @@ def _run_inner(
                         with _pause_itimer():
                             _write_state(path, _mk_cur_state(next_rb_idx, logged_fails))
                             pre_post_wrote = True
+                        post_write_ok, _pw_bts, post_write_btag, post_write_gen = _slot_bind_meta(
+                            home=res_home_dir,
+                            slot=slot,
+                            agent_uuid=agent_uuid,
+                            client_session_id=client_session_id,
+                            expected_raw_session_id=str(plan.get("raw_expected_sid") or ""),
+                            host=host,
+                        )
+                        if (
+                            not post_write_ok
+                            or post_write_btag != plan["bind_tag"]
+                            or post_write_gen != plan["home_cache_gen"]
+                        ):
+                            stale_mid_del = True
+                            rb_from_idx = idx
+                            if emitted > 0:
+                                failed_post_n += len(to_post) - idx
+                            break
                         rb_from_idx = next_rb_idx
                         global _LAST_OUTCOME_HTTP_STATUS
                         _LAST_OUTCOME_HTTP_STATUS = 0
