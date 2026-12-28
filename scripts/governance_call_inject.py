@@ -1368,10 +1368,7 @@ def _agy_duplicate_mint_reason(
     if eff is None:
         return "Refusing start_session/onboard call with unparseable or conflicting kwargs."
     reason = str(eff.get("spawn_reason") or "").strip().lower()
-    if reason == "subagent" or (
-        reason in ("dispatch", "dialectic_reviewer")
-        and not str(eff.get("parent_agent_id") or "").strip()
-    ):
+    if reason == "subagent":
         return ""
     if binding_unresolved and evicted_binding is not None:
         rej_u = str(evicted_binding.get("uuid") or "").strip() or "current"
@@ -1482,7 +1479,9 @@ def _agy_duplicate_mint_reason(
                         return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented mint would not be cached for this Antigravity slot. Pass explicit lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit").'
                 if reason not in ("", "new_session"):
                     return f'Unparented recovery on server_rejected slot {rej_uuid} does not accept spawn_reason="{reason}" without parent_agent_id (Stop recovery would refuse to cache it). Omit spawn_reason (or pass spawn_reason="new_session"), or declare lineage with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit").'
-    if has_parent and has_deliberate_reason:
+    if (has_parent and has_deliberate_reason) or (
+        not has_parent and reason in ("dispatch", "dialectic_reviewer")
+    ):
         return ""
     return _agy_claim_turn_mint_guard(data, raw, kind=kind)
 
