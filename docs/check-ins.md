@@ -113,10 +113,10 @@ Identity-bearing emissions share one helper (`scripts/checkin.py`) that:
 - Logs one status line per attempt to `~/.unitares/checkins.log`
 - Returns fire-and-forget: never raises or makes hook failure user-visible
 
-Codex identity tools may arrive at the hook boundary with either
-`mcp__unitares-governance__...` (native alias) or
-`mcp__unitares_governance__...` (code-mode-normalized alias). Both exact names
-are captured into the same slot-scoped cache, so a later Stop hook reuses the
+Codex identity tools may arrive at the hook boundary as `mcp__unitares__...`,
+`mcp__unitares-governance__...` or `mcp__unitares_governance__...` (Codex can
+rewrite `-` to `_`), depending on the configured server name. All three exact
+names are captured into the same slot-scoped cache, so a later Stop hook reuses the
 explicit identity instead of lazily minting a second one.
 
 `session-end` is deliberately not a third check-in trigger. Claude gives
