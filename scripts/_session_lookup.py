@@ -1465,8 +1465,8 @@ def check_subagent_session_proof_entry(
             for (k, v) in all_entries.items()
             if str(v.get("owner_uuid") or "") == active_owner
         }
-        if digest:
-            matched_key = digest if digest in cur else ""
+        if digest and digest in cur:
+            matched_key = digest
         elif uuid_clean:
             matched_key = ""
             for k_u, rec_u in cur.items():

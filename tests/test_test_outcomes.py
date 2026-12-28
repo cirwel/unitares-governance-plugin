@@ -8869,8 +8869,8 @@ def test_agy_pretool_3():
     assert (
         Au(g, "csid-sub-0") == Nh(f"{0:08x}")
         and EO(a, "csid-sub-64", Nh(f"{64:08x}"))
-        and (Au(g, "csid-sub-0") == Nh(f"{0:08x}"))
-        and Su(g, "csid-sub-1")
+        and Su(g, "csid-sub-0")
+        and (Au(g, "csid-sub-1") == Nh(f"{1:08x}"))
         and EO(d, "csid-old", U)
     )
     b = IC(d, home=J)
@@ -11847,7 +11847,8 @@ def test_round98_idle():
     H(b, "go")
     UA(a, g)
     assert (
-        _Z(QC(Ni(a, "mcp__unitares-governance__store_finding", {"summary": "s"}), a))
+        w(QC(Ni(a, "mcp__unitares-governance__store_finding", {"summary": "s"}), a))
+        and _Z(QC(Ni(a, "mcp__unitares-governance__sync_state", {"response_text": "s"}), a))
         and _Z(SA(Ni(a, "mcp__unitares-governance__use_tool", At("sync_state", RX())), AS(a)))
         and Cg(Ac(a, d, "mcp_unitares-governance_sync_state", RX()))
         and Cg(Ac(a, d, "mcp_unitares-governance_search_shared_memory", {"query": "q"}))
@@ -13404,9 +13405,8 @@ def test_round106_guards():
         assert (
             UW(b, a, "mcp__unitares-governance__start_session", d, "a9")
             and UX(b, a, "a9", "mcp__unitares-governance__start_session", d, R0(u, k))
-            and (i(a)["uuid"] == u)
-            and (i(a)["client_session_id"] == k)
-            and w(Au(AS(a), k))
+            and T5(a)
+            and (Au(AS(a), k) == u)
             and UW(b, c, "mcp__unitares-governance__start_session", d, "a8")
             and UX(b, c, "a8", "mcp__unitares-governance__start_session", d, R0(u, k))
             and (i(c)["uuid"] == C)
