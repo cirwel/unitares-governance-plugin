@@ -928,7 +928,7 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
         and (_slot_idle_post or _slot_marked_idle or not _cached_csid)
         and _positive_mint
         and not _exp_lin_rej
-        and _spawn_reason != "subagent"
+        and _spawn_reason not in {"subagent", "dispatch", "dialectic_reviewer"}
         and not _host_subagent_event
     )
     _evicted_owner_fresh_mint = (
@@ -948,7 +948,11 @@ elif suffix in ("onboard", "start_session") and _cached_uuid != str(uuid_val):
             or (_existing.get("prior_process") is not True and (not _slot_idle_post))
         ) and (_spawn_reason in {"explicit", "compaction"} or _is_child_reason or bool(_parent))
         if not _colliding_owner and (
-            _is_live_deliberate or (_existing.get("prior_process") is True and _is_child_reason)
+            _is_live_deliberate
+            or (
+                (_existing.get("prior_process") is True or _slot_idle_post or _slot_marked_idle)
+                and _is_child_reason
+            )
         ):
             try:
                 from _session_lookup import (
@@ -1427,12 +1431,17 @@ _idle_same_u_proven = bool(
 )
 if _slot_marked_idle and _idle_same_u_proven and _eff_cs:
     payload["prior_process"] = False
-if (
-    (_slot_idle_post or _slot_marked_idle)
-    and not _refresh_binding
-    and _eff_cs
-    and (payload.get("prior_process") is False or _idle_same_u_proven)
-):
+_should_touch_active = bool(
+    _eff_cs
+    and (
+        payload.get("prior_process") is False
+        or (
+            _existing.get("prior_process") is not True
+            and (not (_slot_idle_post or _slot_marked_idle) or _idle_same_u_proven)
+        )
+    )
+)
+if _should_touch_active and not _refresh_binding:
     _refresh_binding = f"{uuid_val}\t{_eff_cs}"
 
 # Only wipe rejection metadata when `prior_process` transitions to False;

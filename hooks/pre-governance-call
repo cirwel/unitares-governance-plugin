@@ -624,7 +624,7 @@ if (
         kind == "identity"
         and bool(cached_uuid)
         and (
-            ((not slot_idle) and spawn_reason_pre in ("dispatch", "dialectic_reviewer"))
+            spawn_reason_pre in ("dispatch", "dialectic_reviewer")
             or (
                 existing.get("prior_process") is not True
                 and (not slot_idle)

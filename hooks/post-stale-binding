@@ -73,20 +73,17 @@ case "${HOOK_INPUT}" in
     shopt -u nocasematch
     [[ "${HOOK_INPUT}" == *'"tool_use_id"'* || "${HOOK_INPUT}" == *'"tool_call_id"'* ]] || exit 0
     compgen -G "${HOME}/.unitares/call-generations/*.json" >/dev/null 2>&1 || exit 0
-    _CG_RE='"tool_(use|call)_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
-    if [[ "${HOOK_INPUT}" =~ ${_CG_RE} ]]; then
-      _CG_EVID="${BASH_REMATCH[2]}"
-      _CG_MATCH=0
-      for _cg_f in "${HOME}/.unitares/call-generations/"*.json; do
-        [[ -f "${_cg_f}" ]] || continue
-        _cg_body="$(< "${_cg_f}")" 2>/dev/null || continue
-        if [[ "${_cg_body}" == *"\"event_id\":\"${_CG_EVID}\""* || "${_cg_body}" == *"\"event_id\": \"${_CG_EVID}\""* ]]; then
-          _CG_MATCH=1
-          break
-        fi
-      done
-      [[ "${_CG_MATCH}" -eq 1 ]] || exit 0
-    fi
+    _CG_EV_RE='"event_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+    _CG_MATCH=0
+    for _cg_f in "${HOME}/.unitares/call-generations/"*.json; do
+      [[ -f "${_cg_f}" ]] || continue
+      _cg_body="$(< "${_cg_f}")" 2>/dev/null || { _CG_MATCH=1; break; }
+      if [[ ! "${_cg_body}" =~ ${_CG_EV_RE} || "${HOOK_INPUT}" == *"\"${BASH_REMATCH[1]}\""* ]]; then
+        _CG_MATCH=1
+        break
+      fi
+    done
+    [[ "${_CG_MATCH}" -eq 1 ]] || exit 0
     ;;
 esac
 

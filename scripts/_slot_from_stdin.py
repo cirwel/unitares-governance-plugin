@@ -54,6 +54,12 @@ def slot_key_for_vendor_id(raw: str, *, sanitize: bool = True) -> str:
     clean = (raw or "").strip()
     if not clean or len(clean) > 16384 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
         return ""
+    if (
+        len(clean) == 71
+        and clean.startswith("sha256:")
+        and all(c in "0123456789abcdef" for c in clean[7:])
+    ):
+        return f"sid-{clean[7:23]}"
     if len(clean) > 256:
         return _hash_slot("sid", clean)
     return _safe_slot(clean) if sanitize else clean
