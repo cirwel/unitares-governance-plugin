@@ -2806,13 +2806,8 @@ def test_secrets_file_resolution_order(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LEASE_PLANE_BASE_URL", "https://lease.example.com")
     neutral = tmp_path / ".config" / "unitares" / "secrets.env"
-    legacy = tmp_path / ".config" / "cirwel" / "secrets.env"
 
     assert file_lease_hook._secrets_env_path() == neutral
-
-    _write_secret(legacy, "legacy-token")
-    assert file_lease_hook._secrets_env_path() == legacy
-    assert file_lease_hook._configured_bearer_token() == "legacy-token"
 
     monkeypatch.delenv("LEASE_PLANE_BEARER_TOKEN", raising=False)
     _write_secret(neutral, "neutral-token")

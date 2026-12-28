@@ -86,8 +86,8 @@ def _configured_timeout(root: Path, hook: str) -> float | None:
         for group in groups:
             for handler in group.get("hooks", []):
                 command = handler.get("command", "")
-                # Match the executable argument, not e.g. --event session-start
-                # in the watcher-context command.
+                # Match the executable argument, not an option value such as
+                # --event <name>.
                 if (not isinstance(command, str)
                         or f'"$_unitares_runner" {hook} ' not in command
                         or " --host codex" not in command):

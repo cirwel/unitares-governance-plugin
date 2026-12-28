@@ -26,9 +26,8 @@ REPO = "cirwel/unitares-governance-plugin"
 BRANCH = "auto/plugin-release-prep"
 MIRROR_BRANCH = "auto/plugin-skill-sync"
 HOLD_LABELS = ("automerge-hold", "do-not-merge", "governance-sensitive")
-# Paths no host loads, so a change there needs no bump. Keep equal to fleet-ops
-# unitares-local/deploy/gov-plugin-hosts.py CACHE_EXCLUDED_PREFIXES, which the
-# local deploy uses for the same decision.
+# Paths no host loads, so a change there needs no bump. Keep aligned with
+# any downstream host-sync cache exclusion list.
 EXCLUDED_PREFIXES = ("skills/.attestations/",)
 MANIFEST = ".claude-plugin/plugin.json"
 # A mirror PR that is open, ready, unheld and not red usually lands within an

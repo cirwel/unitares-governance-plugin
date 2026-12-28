@@ -114,13 +114,10 @@ def test_defaults_preserve_explicit_operator_environment():
         "UNITARES_CODEX_RUNTIME_IDLE_EXIT_S": "7200",
         "UNITARES_FILE_LEASES_ENABLED": "0",
         "UNITARES_FILE_LEASES_REQUIRED": "1",
-        "UNITARES_WATCHER_AGENT": "/trusted/watcher/agent.py",
-        "UNITARES_WATCHER_HOOK": "/trusted/watcher/hook",
         "LEASE_PLANE_BASE_URL": "https://leases.example.test",
     }
     env.pop("UNITARES_FILE_LEASE_TTL_S", None)
     env.pop("UNITARES_AUTO_CHECKIN_CLAIM_TTL_S", None)
-    env.pop("UNITARES_WATCHER_ENABLED", None)
     env.pop("UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S", None)
     script = r"""
 source "$1"
@@ -136,9 +133,6 @@ source "$1"
     os.environ["UNITARES_FILE_LEASES_REQUIRED"],
     os.environ["UNITARES_FILE_LEASE_TTL_S"],
     os.environ["UNITARES_AUTO_CHECKIN_CLAIM_TTL_S"],
-    os.environ["UNITARES_WATCHER_ENABLED"],
-    os.environ["UNITARES_WATCHER_AGENT"],
-    os.environ["UNITARES_WATCHER_HOOK"],
     os.environ["LEASE_PLANE_BASE_URL"],
 ]))'
 """
@@ -164,9 +158,6 @@ source "$1"
         "1",
         "30",
         "30",
-        "0",
-        "/trusted/watcher/agent.py",
-        "/trusted/watcher/hook",
         "https://leases.example.test",
     ]
 
@@ -210,7 +201,6 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         "PostToolUse",
         "SessionStart",
         "SessionEnd",
-        "UserPromptSubmit",
         "Stop",
     } <= set(
         config["hooks"]
@@ -233,12 +223,11 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     assert any(
         _invokes(handler, "session-start", host="codex") for _, _, handler in handlers
     )
-    assert any(
-        event == "UserPromptSubmit"
-        and " watcher-context --event user-prompt-submit --host codex"
-        in handler["command"]
-        for event, _, handler in handlers
+    assert not any(
+        "watcher-context" in handler["command"] for _event, _, handler in handlers
     )
+    assert not (ROOT / "hooks" / "watcher-context").exists()
+    assert not (ROOT / "scripts" / "watcher_fanout.py").exists()
     assert not any(
         event == "SessionStart" and _invokes(handler, "runtime-start", host="codex")
         for event, _, handler in handlers

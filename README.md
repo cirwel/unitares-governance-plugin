@@ -274,9 +274,8 @@ unbound session can produce identity-free observations.
 
 Edit leases default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
-lease can deny an edit. Optional Watcher integration is off by default and
-requires explicit trusted paths. These settings and the full environment
-table live in [Configuration](docs/configuration.md).
+lease can deny an edit. These settings and the full environment table live in
+[Configuration](docs/configuration.md).
 
 ## Other clients
 

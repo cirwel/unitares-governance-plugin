@@ -603,17 +603,12 @@ def _debug(message: str) -> None:
 
 
 def _secrets_env_path() -> Path:
-    """The secrets file the server's tooling also reads, in the same order:
-    UNITARES_SECRETS_ENV, then ~/.config/unitares/secrets.env, then the older
-    ~/.config/cirwel/secrets.env when only that one exists."""
+    """The secrets file the server's tooling also reads:
+    UNITARES_SECRETS_ENV, then ~/.config/unitares/secrets.env."""
     override = os.environ.get("UNITARES_SECRETS_ENV")
     if override:
         return Path(os.path.expanduser(override))
-    neutral = Path(os.path.expanduser("~/.config/unitares/secrets.env"))
-    legacy = Path(os.path.expanduser("~/.config/cirwel/secrets.env"))
-    if not neutral.exists() and legacy.exists():
-        return legacy
-    return neutral
+    return Path(os.path.expanduser("~/.config/unitares/secrets.env"))
 
 
 def _load_env_file() -> None:
