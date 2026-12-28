@@ -740,6 +740,14 @@ def cmd_clear(args: argparse.Namespace) -> int:
                 (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
             except OSError:
                 pass
+            try:
+                (
+                    home_dir
+                    / CACHE_DIR
+                    / Path(_slot_filename(safe_slot)).with_suffix(".active").name
+                ).unlink(missing_ok=True)
+            except OSError:
+                pass
         inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
         raw_safe64 = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slot))[:64]
         for agy_pfx in dict.fromkeys((p for p in (safe_slot, raw_safe64) if p)):

@@ -476,3 +476,222 @@ def test_subagent_snapshot_clear_guard_cache_clear_authority_and_stale_binding_f
     )
     assert res.returncode == 0
     assert res.stderr == ""
+
+
+def test_round2_clear_active_stamp_nested_event_id_idle_child_sidecar_failures_and_digest_slot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify all 6 Round-1 review fixes across slot clear, stale-binding, idle child, sidecar, and sha256: slot."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    # 1. Claude Medium #1: clear removes .active stamp AND empty-cache resume refreshes stale .active stamp
+    clear_slot = "slot-clear-resume"
+    slot_path = _seed_slot(home, clear_slot, prior_process=False)
+    stale_ts = time.time() - 172800.0
+    binding_activity.touch(clear_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    assert binding_activity.activity_path(clear_slot).is_file()
+    clear_res = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "session_cache.py"),
+            "clear",
+            "session",
+            "--workspace",
+            str(workspace),
+            "--slot",
+            clear_slot,
+        ],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert clear_res.returncode == 0
+    assert not binding_activity.activity_path(clear_slot).exists()
+
+    # Even if an old .active stamp still existed on an empty cache, resuming refreshes it
+    binding_activity.touch(clear_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    resume_event = {
+        "session_id": clear_slot,
+        "tool_use_id": "call-empty-resume",
+        "tool_name": "mcp__unitares-governance__identity",
+        "tool_input": {"client_session_id": OLD_CSID, "resume": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "resumed": True,
+                            "agent_uuid": OLD_UUID,
+                            "client_session_id": OLD_CSID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", resume_event, home=home, workspace=workspace)
+    _run_hook("post-identity", resume_event, home=home, workspace=workspace)
+    assert not binding_activity.is_idle(slot_path, clear_slot, OLD_UUID, OLD_CSID)
+    pre_sync = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": clear_slot,
+            "tool_use_id": "call-after-clear-resume",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"response_text": "fresh"},
+        },
+        home=home,
+        workspace=workspace,
+    )
+    assert json.loads(pre_sync.stdout)["hookSpecificOutput"]["updatedInput"]["client_session_id"] == OLD_CSID
+
+    # 2. Claude Low #2: post-stale-binding matches envelope event_id even when tool_input has nested tool_use_id first
+    nested_slot = "slot-nested-evid"
+    nested_path = _seed_slot(home, nested_slot, prior_process=False)
+    old_act = time.time() - 3600.0
+    binding_activity.touch(nested_slot, OLD_UUID, OLD_CSID, at=old_act)
+    stale_binding.record_call_generation(
+        workspace,
+        nested_slot,
+        "real-outer-event",
+        used_cached_csid=True,
+        session_record={"uuid": OLD_UUID, "client_session_id": OLD_CSID, "prior_process": False},
+    )
+    nested_payload = {
+        "session_id": nested_slot,
+        "tool_input": {"tool_use_id": "nested-inner-id", "client_session_id": OLD_CSID},
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_response": {"content": [{"type": "text", "text": json.dumps({"success": True})}]},
+        "tool_use_id": "real-outer-event",
+    }
+    _run_hook("post-stale-binding", nested_payload, home=home, workspace=workspace)
+    assert (binding_activity.last_active(nested_path, nested_slot, OLD_UUID, OLD_CSID) or 0.0) > old_act + 1000.0
+
+    # 3. Codex P1 #1: dispatch and dialectic_reviewer child mints never overwrite an idle driver
+    for child_reason in ("dispatch", "dialectic_reviewer"):
+        idle_slot = f"slot-idle-{child_reason[:4]}"
+        idle_path = _seed_slot(home, idle_slot, prior_process=False)
+        binding_activity.touch(idle_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+        child_csid = f"agent-child-{child_reason[:4]}"
+        child_ev = {
+            "session_id": idle_slot,
+            "tool_use_id": f"call-idle-{child_reason}",
+            "tool_name": "mcp__unitares-governance__start_session",
+            "tool_input": {"force_new": True, "spawn_reason": child_reason},
+            "tool_response": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "success": True,
+                                "is_new": True,
+                                "agent_uuid": SUB_UUID,
+                                "client_session_id": child_csid,
+                            }
+                        ),
+                    }
+                ]
+            },
+        }
+        _run_hook("pre-governance-call", child_ev, home=home, workspace=workspace)
+        _run_hook("post-identity", child_ev, home=home, workspace=workspace)
+        assert json.loads(idle_path.read_text(encoding="utf-8"))["uuid"] == OLD_UUID
+        assert (
+            session_lookup.lookup_subagent_session_proof(json.dumps({"session_id": idle_slot}), child_csid)
+            == SUB_UUID
+        )
+
+    # 4. Codex P1 #2 & P2 #3: sidecar failed ensure_session blocks proofless writes, and failed response doesn't reactivate idle
+    sc_slot = "slot-sidecar-fail-guards"
+    sc_ws = tmp_path / "ws-sc-guards"
+    sc_ws.mkdir()
+    forwarded: list[object] = []
+    sidecar = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=sc_ws,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=sc_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda _u, pl, *_r: (forwarded.append(pl), ({"result": {"success": True}}, 1, ""))[1],
+    )
+    for err_status, expected_http in (
+        ("cache_lock_timeout", 503),
+        ("onboard_in_progress", 503),
+        ("slot_collision", 409),
+        ("onboard_superseded", 409),
+        ("onboard_failed", 409),
+    ):
+        monkeypatch.setattr(sidecar, "ensure_session", lambda _s, st=err_status: {"status": st})
+        code, _ = sidecar.tool_call({"name": "sync_state", "arguments": {"response_text": "x"}}, {})
+        assert code == expected_http
+    assert forwarded == []
+
+    # Failed response returning {} from unwrap_tool_response must not touch idle binding
+    idle_sc_slot = "slot-sc-fail-resp"
+    idle_sc_path = _seed_slot(home, idle_sc_slot, prior_process=False)
+    binding_activity.touch(idle_sc_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    sidecar_idle = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=sc_ws,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=idle_sc_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda _u, pl, *_r: (
+            forwarded.append(pl),
+            ({"result": {"success": False, "content": [{"type": "text", "text": "failed"}]}}, 1, ""),
+        )[1],
+    )
+    code_fail, _ = sidecar_idle.tool_call(
+        {"name": "store_finding", "arguments": {"summary": "s", "client_session_id": OLD_CSID}},
+        {},
+    )
+    assert code_fail == 200
+    assert binding_activity.is_idle(idle_sc_path, idle_sc_slot, OLD_UUID, OLD_CSID)
+
+    # 5. Codex P2 #4: literal vendor session_id matching sha256:<64 lowercase hex> round-trips consistently
+    digest_sid = "sha256:" + ("a1b2c3d4" * 8)
+    digest_event = {
+        "session_id": digest_sid,
+        "tool_use_id": "call-digest-sid",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": NEW_UUID,
+                            "client_session_id": NEW_CSID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", digest_event, home=home, workspace=workspace)
+    _run_hook("post-identity", digest_event, home=home, workspace=workspace)
+    usable = session_lookup.load_usable_session_for_hook(
+        str(workspace), json.dumps({"session_id": digest_sid})
+    )
+    assert usable["uuid"] == NEW_UUID
+    assert usable["client_session_id"] == NEW_CSID

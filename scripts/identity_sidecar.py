@@ -80,6 +80,7 @@ from onboard_helper import (  # noqa: E402
     _peek_cache_snapshot,
     _read_cache,
     _read_cache_snapshot,
+    _tool_layer_failed,
     _update_cache,
     _update_cache_transaction,
     _write_cache,
@@ -993,11 +994,13 @@ class IdentitySidecar:
             str(arguments.get("tool_name") or "").strip() if name in GATEWAY_SUFFIXES else name
         )
         if not sent_csid and not prep_c:
-            if ens_status == "inherited_binding" and not _is_unbound_safe_read(
+            if ens_status not in {"cached", "ok"} and not _is_unbound_safe_read(
                 target_tool, nested if name in GATEWAY_SUFFIXES else arguments
             ):
+                if ens_status in {"cache_lock_timeout", "onboard_in_progress"}:
+                    raise TimeoutError(ens_status)
                 raise ForeignSlotProofError(
-                    f"sidecar refuses proofless {target_tool or name} call while slot binding is inherited or idle"
+                    f"sidecar refuses proofless {target_tool or name} call while slot binding is unavailable ({ens_status or 'unbound'})"
                 )
             if not (name in CHECKIN_TOOL_NAMES and ens_status in {"cached", "ok"}):
                 return None
@@ -2163,12 +2166,13 @@ class IdentitySidecar:
                     decision = decision or "cache_lock_timeout"
         elif name in INJECT_SUFFIXES and identity_generation not in (None, ...):
             unwrapped = unwrap_tool_response(raw)
+            res_d = raw.get("result") if isinstance(raw.get("result"), dict) else {}
             if (
-                raw.get("error") in (None, False, "")
-                and raw.get("isError") is not True
-                and raw.get("is_error") is not True
-                and "Err" not in raw
-                and (not unwrapped or unwrapped.get("success") is not False)
+                bool(unwrapped)
+                and unwrapped.get("success") is not False
+                and not _tool_layer_failed(raw)
+                and not _tool_layer_failed(res_d)
+                and not _tool_layer_failed(unwrapped)
             ):
                 try:
                     c_sl, hs_t = self._cache_slot_and_owner(slot)
