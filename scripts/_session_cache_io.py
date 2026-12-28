@@ -1028,10 +1028,33 @@ def run_under_owner_clear_guard(
         current = _read_transaction_current_unlocked(
             path, authority_path=authority_path, home_is_primary=home_is_primary
         )
+        cur_u = str(current.get("uuid") or "").strip()
+        cur_c = str(current.get("client_session_id") or "").strip()
+        cur_is_idle = False
+        if cur_u and cur_c and current.get("prior_process") is not True:
+            proof_cand = path if home_is_primary else home_path
+            if proof_cand is not None:
+                try:
+                    from binding_activity import _incarnation, idle_hours
+
+                    act_p = proof_cand.with_suffix(".active")
+                    seen_ts: float | None = None
+                    try:
+                        if act_p.read_text(encoding="ascii").strip() == _incarnation(cur_u, cur_c):
+                            seen_ts = act_p.stat().st_mtime
+                    except (OSError, UnicodeDecodeError):
+                        pass
+                    if seen_ts is None:
+                        try:
+                            seen_ts = proof_cand.stat().st_mtime
+                        except OSError:
+                            seen_ts = None
+                    if seen_ts is not None and (time.time() - seen_ts > idle_hours() * 3600):
+                        cur_is_idle = True
+                except Exception:
+                    cur_is_idle = False
         cur_active_uuid = (
-            str(current.get("uuid") or "").strip()
-            if current.get("prior_process") is not True
-            else ""
+            cur_u if current.get("prior_process") is not True and not cur_is_idle else ""
         )
         if expected_owner_uuid is not None and cur_active_uuid != expected_owner_uuid:
             return False

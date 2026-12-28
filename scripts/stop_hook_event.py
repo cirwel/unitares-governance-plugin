@@ -5260,6 +5260,18 @@ def resolve_agy_turn_candidates(
             _commit_agy_cand(keep_origin=keep_rej_origin)
             continue
         if not state_uuid or not state_csid or state_inherited:
+            if (
+                (state_uuid or state_inherited)
+                and meta.get("spawn_reason") in ("subagent", "dispatch", "dialectic_reviewer")
+                and not (
+                    bool(state_uuid)
+                    and tool_name in ("onboard", "start_session")
+                    and (is_new is not False)
+                    and (not lineage_rejected)
+                    and (meta.get("parent_agent_id") == state_uuid)
+                )
+            ):
+                continue
             if candidate.get("_explicitly_unproven") or (
                 tool_name == "bind_session" and candidate.get("_bound_ok") is not True
             ):
@@ -5378,7 +5390,19 @@ def _snapshot_agy_clear_guard(workspace, raw_slot):
         p_ws = _cache_path("session", ws_p, safe_s)
         p_hm = _cache_path("session", Path.home(), safe_s)
         cur, _g, _ag, cg1, cg2 = peek_session_cache_snapshot(p_ws, home_path=p_hm)
-        act_u = _strict_str_id(cur.get("uuid")) if cur.get('prior_process') is not True else ""
+        cur_u = _strict_str_id(cur.get("uuid"))
+        cur_c = _strict_str_id(cur.get("client_session_id"))
+        cur_idle = False
+        if cur_u and cur_c and cur.get("prior_process") is not True:
+            try:
+                try:
+                    from binding_activity import is_idle as _snap_is_idle
+                except ModuleNotFoundError:
+                    from scripts.binding_activity import is_idle as _snap_is_idle
+                cur_idle = bool(_snap_is_idle(p_hm, safe_s, cur_u, cur_c))
+            except Exception:
+                cur_idle = False
+        act_u = cur_u if (cur.get('prior_process') is not True and not cur_idle) else ""
         return (p_ws, p_hm, cg1, cg2, act_u)
     except Exception:
         return None
@@ -5409,8 +5433,19 @@ def _persist_agy_subagent_proofs_guarded(
 
         def _commit_sub(current):
             cur_u = _strict_str_id(current.get("uuid"))
-            cur_act_u = cur_u if current.get('prior_process') is not True else ""
             cur_c = _strict_str_id(current.get('client_session_id'))
+            cur_idle = False
+            if cur_u and cur_c and current.get('prior_process') is not True:
+                try:
+                    try:
+                        from binding_activity import is_idle as _sub_is_idle
+                    except ModuleNotFoundError:
+                        from scripts.binding_activity import is_idle as _sub_is_idle
+                    cur_idle = bool(_sub_is_idle(p_hm, clean_slot, cur_u, cur_c))
+                except Exception:
+                    cur_idle = False
+            is_inact = bool(current.get('prior_process') is True or cur_idle)
+            cur_act_u = "" if is_inact else cur_u
             if cur_act_u != exp_u:
                 return False
             cur_hsid = _strict_str_id(current.get('host_session_id'))
@@ -5425,8 +5460,6 @@ def _persist_agy_subagent_proofs_guarded(
                 and (not (cur_u and _has_matching_agy_pending_notice(clean_slot, cur_s, cur_u)))
                 and (_slot_filename(cur_s) == _slot_filename(clean_slot))
             ):
-                return False
-            if current.get('prior_process') is True:
                 return False
             wrote = False
             for psc, psu in pairs:
@@ -5522,8 +5555,6 @@ def _recover_agy_identity_with_status(
     corrupt_or_gapped = info.corrupt_or_gapped or info.has_partial_eof_write
     marker_key = raw_conv_id or slot_clean
     if corrupt_or_gapped:
-        if info.unreadable_tail:
-            clear_agy_turn_mint_marker(marker_key)
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
         if truncated_without_start or info.has_untrusted_onboard:
@@ -5722,6 +5753,13 @@ def _recover_agy_identity_with_status(
                 _touch_binding_activity(slot_clean, touch_u, touch_c)
             except Exception:
                 pass
+            if rec_clear_guard is not None and not rec_clear_guard[4]:
+                try:
+                    from _session_lookup import adopt_unbound_subagent_proofs
+
+                    adopt_unbound_subagent_proofs(guard_slot_key, touch_u)
+                except Exception:
+                    pass
     if (
         committed
         and chosen is not None

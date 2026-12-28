@@ -328,7 +328,12 @@ def _has_matching_agy_pending_notice(raw_cid, data_slot, uuid_str):
         return False
     return True
 _CODEX_HASHED_FALLBACK_SLOT_RE=re.compile('^codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}$')
-def _legacy_owner_ambiguous(data, stdin_payload):
+def _legacy_owner_ambiguous(
+    data: dict[str, Any],
+    stdin_payload: str,
+    *,
+    allow_exact_legacy_slot: bool = False,
+) -> bool:
     cached_hsid = str(data.get('host_session_id') or "").strip()
     if cached_hsid:
         return False
@@ -337,8 +342,8 @@ def _legacy_owner_ambiguous(data, stdin_payload):
     if not raw_in_sid or not data_slot:
         return False
     if raw_in_sid == data_slot and (
-        "_" not in data_slot
-        and len(data_slot) < 64
+        allow_exact_legacy_slot
+        or ("_" not in data_slot and len(data_slot) < 64)
         or bool(_CODEX_HASHED_FALLBACK_SLOT_RE.fullmatch(data_slot))
     ):
         return False
@@ -431,6 +436,8 @@ def load_session_for_hook(workspace: str | Path, stdin_payload: str) -> dict[str
 def load_authoritative_session_for_hook(
     workspace: str | Path,
     stdin_payload: str,
+    *,
+    allow_exact_legacy_slot: bool = False,
 ) -> dict[str, Any]:
     """Return the protected binding for this exact slot, including lineage state.
 
@@ -464,7 +471,9 @@ def load_authoritative_session_for_hook(
     if not slot_matches or data.get('schema_version') != 2:
         return {}
     if _has_host_session_id_mismatch(data, stdin_payload) or _legacy_owner_ambiguous(
-        data, stdin_payload
+        data,
+        stdin_payload,
+        allow_exact_legacy_slot=allow_exact_legacy_slot,
     ):
         return {}
     return data
@@ -816,7 +825,28 @@ def _active_slot_driver_uuid(raw_slot, *, home=None):
         )
     ):
         return '__inactive__'
-    return "" if data.get("prior_process") is True else u_str
+    if data.get("prior_process") is True:
+        return ""
+    try:
+        from binding_activity import _incarnation, idle_hours
+
+        act_p = cand.with_suffix(".active")
+        seen_ts: Optional[float] = None
+        try:
+            if act_p.read_text(encoding="ascii").strip() == _incarnation(u_str, c_str):
+                seen_ts = act_p.stat().st_mtime
+        except (OSError, UnicodeDecodeError):
+            pass
+        if seen_ts is None:
+            try:
+                seen_ts = cand.stat().st_mtime
+            except OSError:
+                seen_ts = None
+        if seen_ts is not None and (time.time() - seen_ts > idle_hours() * 3600):
+            return ""
+    except Exception:
+        pass
+    return u_str
 def _subagent_lock_path(path):
     shard = hashlib.sha256(path.name.encode("utf-8")).hexdigest()[0]
     return path.parent / f".shard-{shard}.lock"
@@ -1026,7 +1056,7 @@ def check_subagent_session_proof_entry(
         return ("absent", None, "")
     active_owner = (
         expected_owner_uuid.strip()
-        if isinstance(expected_owner_uuid, str) and expected_owner_uuid.strip()
+        if isinstance(expected_owner_uuid, str)
         else _active_slot_driver_uuid(raw_slot)
     )
     if active_owner == '__inactive__':
@@ -1066,9 +1096,10 @@ def check_subagent_session_proof_entry(
         if not isinstance(loaded_chk, dict) or not isinstance(loaded_chk.get("entries"), dict):
             return ('unavailable', None, "")
         now = time.time()
+        all_entries = _load_subagent_proof_entries(path, now)
         cur = {
             k: v
-            for (k, v) in _load_subagent_proof_entries(path, now).items()
+            for (k, v) in all_entries.items()
             if str(v.get('owner_uuid') or "") == active_owner
         }
         matched_key = digest if digest and digest in cur else ""
@@ -1084,13 +1115,15 @@ def check_subagent_session_proof_entry(
         if not found_uuid:
             return ("absent", None, "")
         found_kind = 'co_resident' if rec.get("kind") == 'co_resident' else "child"
-        cur[matched_key] = {
+        updated_entry = {
             "ts": now,
             "uuid": found_uuid,
             "kind": found_kind,
             'owner_uuid': active_owner,
         }
-        _write_subagent_proof_entries_unlocked(path, cur)
+        write_entries = dict(all_entries) if not active_owner else cur
+        write_entries[matched_key] = updated_entry
+        _write_subagent_proof_entries_unlocked(path, write_entries)
         return ("present", found_uuid, found_kind)
     except OSError:
         return ('unavailable', None, "")
@@ -1148,7 +1181,7 @@ def has_any_subagent_session_proofs(
         return False
     active_owner = (
         expected_owner_uuid.strip()
-        if isinstance(expected_owner_uuid, str) and expected_owner_uuid.strip()
+        if isinstance(expected_owner_uuid, str)
         else _active_slot_driver_uuid(raw_slot)
     )
     if active_owner == '__inactive__':

@@ -2313,7 +2313,6 @@ def _foreign_slot_proof_reason(
             if (
                 field == "client_session_id"
                 and allow_subagent_proof
-                and (not binding_idle)
                 and isinstance(value, str)
                 and value.strip()
             ):
@@ -2328,7 +2327,9 @@ def _foreign_slot_proof_reason(
                         from _session_lookup import lookup_subagent_session_proof
 
                         rec_sub_uuid = lookup_subagent_session_proof(
-                            raw, value.strip(), expected_owner_uuid=uuid
+                            raw,
+                            value.strip(),
+                            expected_owner_uuid="" if binding_idle else uuid,
                         )
                     except Exception:
                         rec_sub_uuid = None

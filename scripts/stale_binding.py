@@ -1221,9 +1221,19 @@ def evict_if_stale(
                 and _affirmative_ok(raw_response) is True
             ):
                 try:
-                    from binding_activity import touch
+                    from binding_activity import is_idle, touch
 
+                    home_slot_p = _cache_path("session", Path.home(), slot)
+                    was_idle = bool(is_idle(home_slot_p, slot, cached_uuid, cached_csid))
                     touch(slot, cached_uuid, cached_csid)
+                    if was_idle:
+                        from _session_lookup import (
+                            _raw_nonconflicting_hook_slot,
+                            adopt_unbound_subagent_proofs,
+                        )
+
+                        raw_s = _raw_nonconflicting_hook_slot(stdin_payload) or slot
+                        adopt_unbound_subagent_proofs(raw_s, cached_uuid)
                 except Exception:
                     pass
             return "none"
