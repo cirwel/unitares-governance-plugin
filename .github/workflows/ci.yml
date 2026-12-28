@@ -94,6 +94,10 @@ jobs:
           PY
 
       - name: Run tests
+        env:
+          # The review gate's tests read the pinned engine commit from this
+          # full-history checkout; no code from it is installed.
+          UNITARES_REVIEW_ENGINE_REPO: ${{ github.workspace }}/canonical-projects/unitares
         run: python -m pytest
 
   scope:

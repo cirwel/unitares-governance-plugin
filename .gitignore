@@ -17,3 +17,6 @@ docs/superpowers/
 
 # claude plugin eval run output (reports, traces, JSON)
 evals/results/
+
+# Local state of scripts/dev/review.sh
+.review-cache/
