@@ -361,11 +361,38 @@ def _raw_nonconflicting_hook_slot(stdin_payload):
  if sid_s or cid_s:chosen_s=sid_s or cid_s;return chosen_s if canonical_vendor_owner_id(chosen_s)else''
  return str(_extract_slot(stdin_payload)or'').strip()
 def _envelope_dict_failed(d):
- surf=d.get('surface_context')if isinstance(d.get('surface_context'),dict)else{};st_l=str(d.get('status')or'').strip().lower();sm_l=str(d['state_summary'].get('status')or'').strip().lower()if isinstance(d.get('state_summary'),dict)else''
- if d.get('isError')is True or d.get('is_error')is True or d.get('success')is False or(d.get('refused')is True)or(d.get('resume_failed')is True)or('Err'in d)or d.get('credentials_withheld')or d.get('archived')or(d.get('bound')is False)or(d.get('rebound')is False)or d.get('rebind_refused')or bool(d.get('unbound_reason'))or bool(str(surf.get('resume_rejected_reason')or'').strip()):return True
- if str(d.get('identity_status')or'').strip().lower()in('unbound','archived'):return True
- if st_l in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected')or st_l.endswith('unbound')or sm_l.endswith('unbound'):return True
- return bool(str(d.get('error')or d.get('error_code')or d.get('lineage_error')or'').strip())
+    surf = d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
+    st_l = str(d.get("status") or "").strip().lower()
+    sm_l = (
+        str(d["state_summary"].get("status") or "").strip().lower()
+        if isinstance(d.get("state_summary"), dict)
+        else ""
+    )
+    if (
+        d.get("isError") is True
+        or d.get("is_error") is True
+        or d.get("success") is False
+        or d.get("refused") is True
+        or d.get("resume_failed") is True
+        or "Err" in d
+        or d.get("credentials_withheld")
+        or d.get("archived")
+        or d.get("bound") is False
+        or d.get("rebound") is False
+        or d.get("rebind_refused")
+        or bool(d.get("unbound_reason"))
+        or bool(str(surf.get("resume_rejected_reason") or "").strip())
+    ):
+        return True
+    if str(d.get("identity_status") or "").strip().lower() in ("unbound", "archived"):
+        return True
+    if (
+        st_l in ("rebind_refused", "duplicate_mint_refused", "refused", "error", "failed", "rejected")
+        or st_l.endswith("unbound")
+        or sm_l.endswith("unbound")
+    ):
+        return True
+    return bool(str(d.get("error") or d.get("error_code") or d.get("lineage_error") or "").strip())
 def extract_subagent_mint_proof(tool_response:Any)->Optional[tuple[str,str]]:
  resp=tool_response;env_uuids:set[str]=set();env_csids:set[str]=set()
  def _inspect_mint_obj(d_obj:dict[str,Any])->Optional[tuple[set[str],set[str],str,dict[str,Any]]]:

@@ -494,7 +494,9 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     )
 
 
-UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','get_server_info','get_connection_status','skills','list_inference_hosts','describe_inference_host','search_shared_memory','search_knowledge_graph','check_working_state','get_governance_metrics','detect_stuck_agents'});_UNBOUND_READ_ACTIONS={'knowledge':{'search','get','list','details','stats'},'dialectic':{'get','list'},'agent':{'get','list'},'observe':{'agent','compare','similar','anomalies','aggregate'},'calibration':{'check'},'admin':{'server_info','connections'}};_UNBOUND_DEFAULT_ACTION={'dialectic':'list','calibration':'check','config':'get'}
+UNBOUND_READ_SUFFIXES=frozenset({'list_tools','describe_tool','health_check','get_server_info','get_connection_status','skills','list_inference_hosts','describe_inference_host','search_shared_memory','search_knowledge_graph','check_working_state','get_governance_metrics','detect_stuck_agents'})
+_UNBOUND_READ_ACTIONS={'knowledge':{'search','get','list','details','stats'},'dialectic':{'get','list'},'agent':{'get','list'},'observe':{'agent','compare','similar','anomalies','aggregate'},'calibration':{'check'},'admin':{'server_info','connections'}}
+_UNBOUND_DEFAULT_ACTION={'dialectic':'list','calibration':'check','config':'get'}
 def _is_unbound_safe_read(target,args):
  if target in UNBOUND_READ_SUFFIXES:return True
  fl=_flatten_proof_input(args)if isinstance(args,dict)else None;m=fl if isinstance(fl,dict)else(args if isinstance(args,dict)else{});act=m.get('action');act_s=act.strip().casefold()if isinstance(act,str)and act.strip()else _UNBOUND_DEFAULT_ACTION.get(target,'')
@@ -1097,7 +1099,9 @@ def _handle_agy_mint_call(
     return None, None
 
 
-_SERVER_FORWARDED_USE_TOOL_FIELDS=(K_CSID,"continuity_token","agent_id");_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"});_KNOWLEDGE_BROWSE_ACTIONS=frozenset({"search","list","stats","details","get"})
+_SERVER_FORWARDED_USE_TOOL_FIELDS=(K_CSID,"continuity_token","agent_id")
+_AGENT_ID_FILTER_OR_TARGET_TOOLS=frozenset({"bind_session","search_knowledge_graph","search_shared_memory","dialectic","request_review","request_dialectic_review","submit_thesis","submit_antithesis","submit_synthesis","get_dialectic_session","list_dialectic_sessions","agent","archive_agent","delete_agent","list_agents","detect_stuck_agents","archive_old_test_agents","operator_resume_agent","dashboard"})
+_KNOWLEDGE_BROWSE_ACTIONS=frozenset({"search","list","stats","details","get"})
 def _gateway_target_treats_agent_id_as_filter_or_target(outer_input,inner_flat):
  target=_extract_agy_gateway_inner_tool(outer_input)
  if target in _AGENT_ID_FILTER_OR_TARGET_TOOLS:return True
@@ -1281,73 +1285,191 @@ def _agy_unreadable_identity_reason(data: dict) -> str | None:
 
 
 def _agy_effective_binding(data: dict, raw: str) -> tuple[dict, str]:
- binding,state,_evicted=_agy_effective_binding_with_eviction(data,raw)
- if K_INTURS in binding:binding={k:v for k,v in binding.items()if k!=K_INTURS}
- return binding,state
+    """Resolve the effective binding for this Antigravity slot once.
+
+    Evaluates the slot cache together with any verified slot-bound current-turn
+    transcript using Stop's chronological selection rules so PreToolUse and
+    Stop agree on Turn-1 mints, idle-slot replacements, same-turn declared
+    handoffs, and same-UUID resumes.
+
+    Returns ``(binding, state)`` where ``state`` is:
+    - ``"live"``: live (non-idle, non-prior_process) slot cache binding with no
+      in-turn replacement; used for validation, guards, and auto-injection.
+    - ``"turn_transcript"``: binding established or advanced in the current
+      turn (Turn 1 before Stop persists the slot file, resumed turn after an
+      idle/prior_process cache, or same-turn declared handoff / UUID resume);
+      used for validation, guards, and auto-injection.
+    - ``"idle"``: slot cache exists and is not marked ``prior_process``, but is
+      idle past the session TTL with no current-turn replacement; still guards
+      against foreign proof and bare identity(), but is NOT auto-injected.
+    - ``"truncated"``: the current turn exceeded the 2 MiB transcript scan
+      window without reaching its boundary (and without a visible live-slot
+      match or lineage switch) or hit a corrupt/gapped transcript; withholds
+      auto-injection, refuses explicit slot-bound proofs while ownership is
+      unresolved, and retains any live cached binding for bare-identity and
+      duplicate-mint guards.
+    - ``"truncated_idle"``: same incomplete-turn safeguard over an idle cache;
+      withholds auto-injection, refuses explicit slot-bound proofs while
+      ownership is unresolved, and retains bare-identity protection.
+    - ``"conflicting_slot"``: payload carries disagreeing ``conversationId`` and
+      ``session_id`` values; withholds auto-injection and refuses identity
+      mints, assertions, or explicit slot-bound proofs.
+    - ``"none"``: no usable or idle binding found.
+    """
+    binding, state, _evicted = _agy_effective_binding_with_eviction(data, raw)
+    if K_INTURS in binding:
+        binding = {k: v for k, v in binding.items() if k != K_INTURS}
+    return binding, state
 def _agy_effective_binding_with_eviction(data,raw,*,in_flight_tool_suffix=''):binding,state,evicted,_slot,_cid,_lstep,_tfp=_agy_effective_binding_with_meta(data,raw,in_flight_tool_suffix=in_flight_tool_suffix);return(binding,state,evicted)
 def _agy_effective_binding_with_meta(data,raw,*,in_flight_tool_suffix=""):
- try:
-  from stop_hook_event import _has_conflicting_agy_slot_ids
- except ModuleNotFoundError:from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
- if _has_conflicting_agy_slot_ids(data):return({},'conflicting_slot',None,'','',None,'')
- raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{};raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or'';in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else'';last_step=None;turn_fp='';slot_str=''
- def _ret_ag(b_d,st_s,ev_d=None):return(b_d,st_s,ev_d,slot_str,in_flight_call_id,last_step,turn_fp)
- cached={};prior_cached={};is_live_cache=False;is_idle_cache=False;slot=None
- try:
-  from _session_lookup import _extract_slot,colliding_slot_owner_for_hook,load_authoritative_session_for_hook,resolve_proof_session_file;slot=_extract_slot(raw);colliding_owner=colliding_slot_owner_for_hook(raw)
-  if colliding_owner:return({},f'colliding_slot:{colliding_owner}',None,'','',None,'')
-  auth_cached=load_authoritative_session_for_hook(Path.cwd(),raw)or{};raw_uuid=auth_cached.get('uuid');raw_csid=auth_cached.get(K_CSID);uuid=raw_uuid.strip()if isinstance(raw_uuid,str)else'';csid=raw_csid.strip()if isinstance(raw_csid,str)else''
-  if auth_cached.get(K_PPROC)is True:prior_cached=auth_cached if uuid and csid else{}
-  elif uuid and csid:
-   cached=auth_cached
-   try:
-    from binding_activity import is_idle;proof_path=resolve_proof_session_file(slot)if slot else None
-    if proof_path is not None and is_idle(proof_path,slot,uuid,csid):is_idle_cache=True
-   except Exception:pass
-   is_live_cache=not is_idle_cache
- except Exception:cached={};prior_cached={};is_live_cache=False;is_idle_cache=False;slot=None
- slot_str=str(data.get(K_CONVID)or data.get('session_id')or(slot or'')).strip()
- if slot:
-  try:
-   try:
-    from stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
-   except ModuleNotFoundError:from scripts.stop_hook_event import _inspect_current_turn_agy_onboards_internal,resolve_agy_turn_candidates
-   inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False);last_step=inspection.last_step;turn_fp=inspection.turn_fp;in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
-   def _attach_sub(b_rec):
-    if not b_rec or not in_turn_sub_pairs:return b_rec
-    bu=str(b_rec.get('uuid')or'').strip();bc=str(b_rec.get(K_CSID)or'').strip();smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)};return{**b_rec,K_INTURS:smap}if smap else b_rec
-   prior_is_rejected=bool(prior_cached.get(K_PPROC)is True and str(prior_cached.get(K_PPRSN)or'').strip()==K_SEREJ)
-   if inspection.corrupt_or_gapped:
-    if is_live_cache and cached:return _ret_ag(cached,'truncated')
-    if is_idle_cache and cached:return _ret_ag(cached,'truncated_idle')
-    return _ret_ag({},'truncated',prior_cached if prior_is_rejected else None)
-   candidates=inspection.candidates;refusal_steps=inspection.refusal_steps
-   if inspection.truncated_without_start:
-    if(is_live_cache or is_idle_cache)and cached and(candidates or refusal_steps):
-     (chosen,matched)=resolve_agy_turn_candidates(candidates,current=cached,inherited=not is_live_cache,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=not is_live_cache)
-     if chosen and chosen.get(K_PPROC)is True:return _ret_ag({},'truncated',chosen)
-     if chosen and str(chosen.get('uuid')or'').strip()and str(chosen.get(K_CSID)or'').strip():return _ret_ag(_attach_sub(chosen),'turn_transcript')
-     if matched:return _ret_ag(_attach_sub(cached),'live'if is_live_cache else'turn_transcript')
-    elif not is_live_cache and(not is_idle_cache)and(candidates or refusal_steps):
-     (chosen_tr,_)=resolve_agy_turn_candidates(candidates,current=prior_cached or None,inherited=True,slot=slot,truncated_without_start=True,refusal_steps=refusal_steps,return_in_turn_eviction=True)
-     if chosen_tr and chosen_tr.get(K_PPROC)is True:return _ret_ag({},'truncated',chosen_tr)
-    if is_live_cache and cached:return _ret_ag(_attach_sub(cached),'truncated')
-    if is_idle_cache and cached:return _ret_ag(_attach_sub(cached),'truncated_idle')
-    return _ret_ag({},'truncated',prior_cached if prior_is_rejected else None)
-   if candidates or((is_live_cache or is_idle_cache)and refusal_steps):
-    (chosen,matched)=resolve_agy_turn_candidates(candidates,current=cached if is_live_cache or is_idle_cache else prior_cached or None,inherited=not is_live_cache,slot=slot,refusal_steps=refusal_steps,return_in_turn_eviction=True)
-    if chosen and chosen.get(K_PPROC)is True:return _ret_ag({},'none',chosen)
-    if chosen and str(chosen.get('uuid')or'').strip()and str(chosen.get(K_CSID)or'').strip():return _ret_ag(_attach_sub(chosen),'turn_transcript')
-    if matched and(is_live_cache or is_idle_cache)and cached:return _ret_ag(_attach_sub(cached),'live'if is_live_cache else'turn_transcript')
-   if is_live_cache and cached:return _ret_ag(_attach_sub(cached),'live')
-   if is_idle_cache and cached:return _ret_ag(_attach_sub(cached),'idle')
-  except Exception:
-   if is_live_cache and cached:return _ret_ag(cached,'truncated')
-   if is_idle_cache and cached:return _ret_ag(cached,'truncated_idle')
-   return _ret_ag({},'truncated')
- if is_live_cache and cached:return _ret_ag(cached,'live')
- if is_idle_cache and cached:return _ret_ag(cached,'idle')
- return _ret_ag({},'none')
+    try:
+        from stop_hook_event import _has_conflicting_agy_slot_ids
+    except ModuleNotFoundError:
+        from scripts.stop_hook_event import _has_conflicting_agy_slot_ids
+    if _has_conflicting_agy_slot_ids(data):
+        return {}, "conflicting_slot", None, "", "", None, ""
+    raw_tc=data.get('toolCall')if isinstance(data.get('toolCall'),dict)else{};raw_if_id=raw_tc.get('id')or raw_tc.get('toolUseId')or data.get('tool_use_id')or data.get('toolUseId')or'';in_flight_call_id=raw_if_id.strip()if isinstance(raw_if_id,str)else'';last_step=None;turn_fp='';slot_str=''
+    def _ret_ag(b_d,st_s,ev_d=None):return(b_d,st_s,ev_d,slot_str,in_flight_call_id,last_step,turn_fp)
+    cached: dict = {}
+    prior_cached: dict = {}
+    is_live_cache = False
+    is_idle_cache = False
+    slot: str | None = None
+    try:
+        from _session_lookup import (
+            _extract_slot,
+            colliding_slot_owner_for_hook,
+            load_authoritative_session_for_hook,
+            resolve_proof_session_file,
+        )
+
+        slot = _extract_slot(raw)
+        colliding_owner = colliding_slot_owner_for_hook(raw)
+        if colliding_owner:
+            return {}, f"colliding_slot:{colliding_owner}", None, "", "", None, ""
+        auth_cached = load_authoritative_session_for_hook(Path.cwd(), raw) or {}
+        raw_uuid, raw_csid = auth_cached.get("uuid"), auth_cached.get(K_CSID)
+        uuid = raw_uuid.strip() if isinstance(raw_uuid, str) else ""
+        csid = raw_csid.strip() if isinstance(raw_csid, str) else ""
+        if auth_cached.get(K_PPROC) is True:
+            prior_cached = auth_cached if uuid and csid else {}
+        elif uuid and csid:
+            cached = auth_cached
+            try:
+                from binding_activity import is_idle
+
+                proof_path = resolve_proof_session_file(slot) if slot else None
+                if proof_path is not None and is_idle(proof_path, slot, uuid, csid):
+                    is_idle_cache = True
+            except Exception:
+                pass
+            if not is_idle_cache:
+                is_live_cache = True
+    except Exception:
+        cached = {}
+        prior_cached = {}
+        is_live_cache = False
+        is_idle_cache = False
+        slot = None
+
+    slot_str = str(data.get(K_CONVID) or data.get("session_id") or (slot or "")).strip()
+    if slot:
+        try:
+            try:
+                from stop_hook_event import (
+                    _inspect_current_turn_agy_onboards_internal,
+                    resolve_agy_turn_candidates,
+                )
+            except ModuleNotFoundError:
+                from scripts.stop_hook_event import (
+                    _inspect_current_turn_agy_onboards_internal,
+                    resolve_agy_turn_candidates,
+                )
+
+            inspection=_inspect_current_turn_agy_onboards_internal(data,require_slot_bound=True,slot_already_live=is_live_cache,in_flight_call_id=in_flight_call_id,in_flight_tool_suffix=in_flight_tool_suffix,include_turn_mint_marker=False);last_step=inspection.last_step;turn_fp=inspection.turn_fp;in_turn_sub_pairs=tuple(getattr(inspection,'subagent_proofs',())or())
+            def _attach_sub(b_rec):
+             if not b_rec or not in_turn_sub_pairs:return b_rec
+             bu=str(b_rec.get('uuid')or'').strip();bc=str(b_rec.get(K_CSID)or'').strip();smap={sc:su for(sc,su)in in_turn_sub_pairs if sc and su and(sc!=bc)and(su!=bu)};return{**b_rec,K_INTURS:smap}if smap else b_rec
+            prior_is_rejected=bool(prior_cached.get(K_PPROC)is True and str(prior_cached.get(K_PPRSN)or'').strip()==K_SEREJ)
+            if inspection.corrupt_or_gapped:
+                if is_live_cache and cached:
+                    return _ret_ag(cached, "truncated")
+                if is_idle_cache and cached:
+                    return _ret_ag(cached, "truncated_idle")
+                return _ret_ag({}, "truncated", prior_cached if prior_is_rejected else None)
+            candidates = inspection.candidates
+            refusal_steps = inspection.refusal_steps
+            if inspection.truncated_without_start:
+                # On a live slot, a declared lineage switch, same-UUID CSID
+                # rotation, or exact cache match visible inside the 2 MiB tail
+                # window is authoritative (matching Stop's recovery rules).
+                if (is_live_cache or is_idle_cache) and cached and (candidates or refusal_steps):
+                    chosen, matched = resolve_agy_turn_candidates(
+                        candidates,
+                        current=cached,
+                        inherited=not is_live_cache,
+                        slot=slot,
+                        truncated_without_start=True,
+                        refusal_steps=refusal_steps,
+                        return_in_turn_eviction=not is_live_cache,
+                    )
+                    if chosen and chosen.get(K_PPROC) is True:
+                        return _ret_ag({}, "truncated", chosen)
+                    if (
+                        chosen
+                        and str(chosen.get("uuid") or "").strip()
+                        and str(chosen.get("client_session_id") or "").strip()
+                    ):
+                        return _ret_ag(_attach_sub(chosen), "turn_transcript")
+                    if matched:
+                        return _ret_ag(_attach_sub(cached), "live" if is_live_cache else "turn_transcript")
+                elif not is_live_cache and not is_idle_cache and (candidates or refusal_steps):
+                    chosen_tr, _ = resolve_agy_turn_candidates(
+                        candidates, current=prior_cached or None, inherited=True, slot=slot,
+                        truncated_without_start=True, refusal_steps=refusal_steps, return_in_turn_eviction=True,
+                    )
+                    if chosen_tr and chosen_tr.get(K_PPROC) is True:
+                        return _ret_ag({}, "truncated", chosen_tr)
+                if is_live_cache and cached:
+                    return _ret_ag(_attach_sub(cached), "truncated")
+                if is_idle_cache and cached:
+                    return _ret_ag(_attach_sub(cached), "truncated_idle")
+                return _ret_ag({}, "truncated", prior_cached if prior_is_rejected else None)
+            if candidates or ((is_live_cache or is_idle_cache) and refusal_steps):
+                chosen, matched = resolve_agy_turn_candidates(
+                    candidates,
+                    current=cached if (is_live_cache or is_idle_cache) else (prior_cached or None),
+                    inherited=not is_live_cache,
+                    slot=slot,
+                    refusal_steps=refusal_steps,
+                    return_in_turn_eviction=True,
+                )
+                if chosen and chosen.get(K_PPROC) is True:
+                    return _ret_ag({}, "none", chosen)
+                if (
+                    chosen
+                    and str(chosen.get("uuid") or "").strip()
+                    and str(chosen.get("client_session_id") or "").strip()
+                ):
+                    return _ret_ag(_attach_sub(chosen), "turn_transcript")
+                if matched and (is_live_cache or is_idle_cache) and cached:
+                    return _ret_ag(_attach_sub(cached), "live" if is_live_cache else "turn_transcript")
+            if is_live_cache and cached:
+                return _ret_ag(_attach_sub(cached), "live")
+            if is_idle_cache and cached:
+                return _ret_ag(_attach_sub(cached), "idle")
+        except Exception:
+            if is_live_cache and cached:
+                return _ret_ag(cached, "truncated")
+            if is_idle_cache and cached:
+                return _ret_ag(cached, "truncated_idle")
+            return _ret_ag({}, "truncated")
+
+    if is_live_cache and cached:
+        return _ret_ag(cached, "live")
+    if is_idle_cache and cached:
+        return _ret_ag(cached, "idle")
+    return _ret_ag({}, "none")
 
 
 def _truncated_proof_reason(tool_input: dict, *, binding: dict) -> str | None:

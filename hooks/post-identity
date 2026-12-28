@@ -267,13 +267,28 @@ _host_subagent_event = (
 )
 if _host_subagent_event:
     try:
-     _ev_suf=_unwrap_use_tool_fn(_flatten_fn(data.get('tool_input')or{}))[0]if raw_suffix=='use_tool'else raw_suffix
-     if _ev_suf in('onboard','start_session','identity'):
-      from _session_lookup import _raw_nonconflicting_hook_slot,colliding_slot_owner_for_hook,extract_subagent_mint_proof,record_subagent_session_proof;_sub_ev_slot=_raw_nonconflicting_hook_slot(raw_stdin)
-      if _sub_ev_slot and not str(colliding_slot_owner_for_hook(raw_stdin)or'').strip():
-       _ev_pr=extract_subagent_mint_proof(data.get('tool_response'))
-       if _ev_pr and _ev_pr[0]:record_subagent_session_proof(_sub_ev_slot,_ev_pr[0],_ev_pr[1],kind='child')
-    except Exception:pass
+        _ev_suf = (
+            _unwrap_use_tool_fn(_flatten_fn(data.get("tool_input") or {}))[0]
+            if raw_suffix == "use_tool"
+            else raw_suffix
+        )
+        if _ev_suf in ("onboard", "start_session", "identity", "bind_session"):
+            from _session_lookup import (
+                _raw_nonconflicting_hook_slot,
+                colliding_slot_owner_for_hook,
+                extract_subagent_mint_proof,
+            )
+            from session_cache import consume_snapshot_and_record_subagent_proof
+
+            _sub_ev_slot = _raw_nonconflicting_hook_slot(raw_stdin)
+            if _sub_ev_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
+                _ev_pr = extract_subagent_mint_proof(data.get("tool_response"))
+                _ev_c, _ev_u = _ev_pr if (_ev_pr and _ev_pr[0]) else ("", "")
+                consume_snapshot_and_record_subagent_proof(
+                    os.getcwd(), _sub_ev_slot, _tool_event_id, _ev_c, _ev_u, kind="child"
+                )
+    except Exception:
+        pass
     print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
     sys.exit(0)
 
@@ -337,17 +352,24 @@ resp = data.get("tool_response")
 _outer_uuids=set();_outer_csids=set();_outer_created=False;_outer_not_new=False;_outer_weak_assurance=False;_outer_resumed_false=False
 
 
+def _env_dict_failed(m,surf,st_low,sm_dict):
+ sm_st=str(sm_dict.get('status')or'').strip().lower()
+ if m.get('isError')is True or m.get('is_error')is True or m.get('refused')is True or m.get('success')is False or m.get('resume_failed')is True or'Err'in m or bool(m.get('credentials_withheld'))or bool(m.get('archived'))or m.get('bound')is False or m.get('rebound')is False or bool(m.get('rebind_refused'))or bool(m.get('unbound_reason'))or bool(str(surf.get('resume_rejected_reason')or'').strip()):return True
+ st_val=str(m.get('status')or'').strip().lower()
+ return st_low in('unbound','archived')or st_val in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected')or st_val.endswith('unbound')or sm_st.endswith('unbound')or bool(str(m.get('error')or m.get('error_code')or'').strip())
+
+
 def _scan_outer_env(d_env):
  global _outer_created,_outer_not_new,_outer_weak_assurance,_outer_resumed_false
- if not isinstance(d_env,dict):return(set(),set())
+ if not isinstance(d_env,dict):return set(),set()
  c_env=d_env.get('raw_governance')if isinstance(d_env.get('raw_governance'),dict)else{}
  for sub_k in('bound_identity','surface_context'):
   for env_m in(d_env,c_env):
    if sub_k in env_m and env_m[sub_k]is not None and not isinstance(env_m[sub_k],dict):_skip('malformed_outer_identity_type')
  bi_e=d_env.get('bound_identity')if isinstance(d_env.get('bound_identity'),dict)else{};cbi_e=c_env.get('bound_identity')if isinstance(c_env.get('bound_identity'),dict)else{};surf_e=d_env.get('surface_context')if isinstance(d_env.get('surface_context'),dict)else{};csurf_e=c_env.get('surface_context')if isinstance(c_env.get('surface_context'),dict)else{};st_eo=str(d_env.get('identity_status')or'').strip().lower();st_ec=str(c_env.get('identity_status')or'').strip().lower()
- if st_eo and st_ec and(st_eo!=st_ec):_skip('conflicting_identity_status')
+ if st_eo and st_ec and st_eo!=st_ec:_skip('conflicting_identity_status')
  st_o=st_eo or st_ec;sm_eo=d_env.get('state_summary')if isinstance(d_env.get('state_summary'),dict)else{};sm_ec=c_env.get('state_summary')if isinstance(c_env.get('state_summary'),dict)else{}
- if d_env.get('isError')is True or d_env.get('is_error')is True or c_env.get('isError')is True or(c_env.get('is_error')is True)or(d_env.get('refused')is True)or(c_env.get('refused')is True)or(d_env.get('success')is False)or(c_env.get('success')is False)or(d_env.get('resume_failed')is True)or(c_env.get('resume_failed')is True)or('Err'in d_env)or('Err'in c_env)or bool(d_env.get('credentials_withheld')or c_env.get('credentials_withheld'))or bool(d_env.get('archived')or c_env.get('archived'))or(d_env.get('bound')is False)or(c_env.get('bound')is False)or(d_env.get('rebound')is False)or(c_env.get('rebound')is False)or bool(d_env.get('rebind_refused')or c_env.get('rebind_refused'))or bool(d_env.get('unbound_reason')or c_env.get('unbound_reason'))or bool(str(surf_e.get('resume_rejected_reason')or'').strip())or bool(str(csurf_e.get('resume_rejected_reason')or'').strip())or(st_eo in('unbound','archived'))or(st_ec in('unbound','archived'))or(str(d_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or(str(c_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or str(d_env.get('status')or'').strip().lower().endswith('unbound')or str(c_env.get('status')or'').strip().lower().endswith('unbound')or str(sm_eo.get('status')or'').strip().lower().endswith('unbound')or str(sm_ec.get('status')or'').strip().lower().endswith('unbound')or any((bool(str(v or'').strip())for v in(d_env.get('error'),c_env.get('error'),d_env.get('error_code'),c_env.get('error_code')))):_skip('outer_envelope_failed')
+ if _env_dict_failed(d_env,surf_e,st_eo,sm_eo)or _env_dict_failed(c_env,csurf_e,st_ec,sm_ec):_skip('outer_envelope_failed')
  loc_u=set();loc_c=set()
  for src_m in(d_env,c_env,bi_e,cbi_e,surf_e,csurf_e):
   for uk in('agent_uuid','uuid'):
@@ -359,12 +381,12 @@ def _scan_outer_env(d_env):
    if cv is not None and not isinstance(cv,str):_skip('malformed_outer_identity_type')
    if isinstance(cv,str)and cv.strip():_outer_csids.add(cv.strip());loc_c.add(cv.strip())
  if d_env.get('is_new')is True or c_env.get('is_new')is True or st_o=='created':_outer_created=True
- if d_env.get('is_new')is False or c_env.get('is_new')is False or d_env.get('resumed')is True or(c_env.get('resumed')is True)or(st_o=='resumed'):_outer_not_new=True
+ if d_env.get('is_new')is False or c_env.get('is_new')is False or d_env.get('resumed')is True or c_env.get('resumed')is True or st_o=='resumed':_outer_not_new=True
  if d_env.get('resumed')is False or c_env.get('resumed')is False:_outer_resumed_false=True
  id_ctx_e=d_env.get('identity_context')if isinstance(d_env.get('identity_context'),dict)else{};cid_ctx_e=c_env.get('identity_context')if isinstance(c_env.get('identity_context'),dict)else{}
  for a_e in(d_env.get('identity_assurance'),c_env.get('identity_assurance'),id_ctx_e.get('identity_assurance'),cid_ctx_e.get('identity_assurance')):
   if isinstance(a_e,dict)and(a_e.get('caller_proven')is False or str(a_e.get('proof_origin')or'').strip().lower()=='server_inferred'or str(a_e.get('tier')or'').strip().lower()=='weak'):_outer_weak_assurance=True
- return(loc_u,loc_c)
+ return loc_u,loc_c
 
 
 for _ in range(3):
@@ -374,9 +396,14 @@ for _ in range(3):
  if'Ok'in resp and'success'not in resp and isinstance(resp.get('Ok'),(dict,list)):resp=resp.get('Ok');continue
  break
 if isinstance(resp,dict):_scan_outer_env(resp)
+_cand_dicts=[resp['structuredContent']]if isinstance(resp,dict)and isinstance(resp.get('structuredContent'),dict)else[]
 
-_cand_dicts=[]
-if isinstance(resp,dict)and isinstance(resp.get('structuredContent'),dict):_cand_dicts.append(resp['structuredContent'])
+# Claude Code delivers MCP tool responses in two observed shapes:
+#   1. dict wrapping `content`: {"content": [{"type": "text", "text": "<json>"}]}
+#   2. bare list of content parts: [{"type": "text", "text": "<json>"}]
+# Accept either (plus `tool_response.result` wrappers). Empirically (2026-04-19)
+# Claude Code sends shape 2 for MCP tools; the previous dict-only check bailed
+# silently on every onboard and never wrote the session cache.
 parts = None
 if isinstance(resp, list):
     parts = resp

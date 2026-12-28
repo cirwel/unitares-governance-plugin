@@ -319,7 +319,10 @@ def _update_cache(
 # --- Response unwrap -------------------------------------------------------
 
 def _tool_layer_failed(d:dict[str,Any])->bool:
- surf=d.get("surface_context")if isinstance(d.get("surface_context"),dict)else{};st_l=str(d.get("status")or"").strip().lower();sm_l=str(d["state_summary"].get("status")or"").strip().lower()if isinstance(d.get("state_summary"),dict)else"";return bool(d.get("success")is False or d.get("isError")is True or d.get("is_error")is True or"Err"in d or d.get("refused")is True or d.get("resume_failed")is True or d.get("rebound")is False or d.get("bound")is False or d.get("rebind_refused")or d.get("credentials_withheld")or d.get("archived")or d.get("unbound_reason")or str(surf.get("resume_rejected_reason")or"").strip()or d.get("error")not in(None,False,"")or str(d.get("error_code")or"").strip()or str(d.get(K_IDESTA)or"").strip().lower()in{"unbound","archived"}or st_l in{"error","failed","refused","rebind_refused","duplicate_mint_refused","rejected"}or st_l.endswith("unbound")or sm_l.endswith("unbound"))
+ surf=d.get("surface_context")if isinstance(d.get("surface_context"),dict)else{}
+ st_l=str(d.get("status")or"").strip().lower()
+ sm_l=str(d["state_summary"].get("status")or"").strip().lower()if isinstance(d.get("state_summary"),dict)else""
+ return bool(d.get("success")is False or d.get("isError")is True or d.get("is_error")is True or"Err"in d or d.get("refused")is True or d.get("resume_failed")is True or d.get("rebound")is False or d.get("bound")is False or d.get("rebind_refused")or d.get("credentials_withheld")or d.get("archived")or d.get("unbound_reason")or str(surf.get("resume_rejected_reason")or"").strip()or d.get("error")not in(None,False,"")or str(d.get("error_code")or"").strip()or str(d.get(K_IDESTA)or"").strip().lower()in{"unbound","archived"}or st_l in{"error","failed","refused","rebind_refused","duplicate_mint_refused","rejected"}or st_l.endswith("unbound")or sm_l.endswith("unbound"))
 def unwrap_tool_response(raw: dict) -> dict:
     """Unwrap the REST ``/v1/tools/call`` envelope.
 
@@ -395,7 +398,13 @@ def unwrap_tool_response(raw: dict) -> dict:
      if merged_d.get(pk)in(None,"")and pk in rg_m and rg_m.get(pk)not in(None,""):merged_d[pk]=rg_m[pk]
     any_new=any(d.get("is_new")is True or str(d.get(K_IDESTA)or"").strip().lower()=="created"for d in all_d);any_res=any(d.get("is_new")is False or d.get("resumed")is True or str(d.get(K_IDESTA)or"").strip().lower()=="resumed"for d in all_d);exp_res=any(d.get("resumed")is True or str(d.get(K_IDESTA)or"").strip().lower()=="resumed"for d in all_d);res_false=any(d.get("resumed")is False for d in all_d)
     if(any_new and any_res)or(exp_res and res_false)or(res_false and not any_new):return{}
-    assur_l=[da for dl in all_d for da in(dl.get(K_IDEASS),(dl.get(K_IDCO)if isinstance(dl.get(K_IDCO),dict)else{}).get(K_IDEASS))if isinstance(da,dict)];weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in assur_l);creates_new=bool(any_new and not any_res);pos_bind=any(d.get("is_new")is True or d.get("resumed")is True or d.get("rebound")is True or(d.get("bound")is True and not bool(d.get("rebind_refused")))or str(d.get(K_IDESTA)or"").strip().lower()in("created","resumed")for d in all_d);norm_layers=id_layers if(pos_bind and not weak_a)else all_d;norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()];norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
+    assur_l=[da for dl in all_d for da in(dl.get(K_IDEASS),(dl.get(K_IDCO)if isinstance(dl.get(K_IDCO),dict)else{}).get(K_IDEASS))if isinstance(da,dict)]
+    weak_a=any(da.get("caller_proven")is False or str(da.get("proof_origin")or"").strip().lower()=="server_inferred"or str(da.get("tier")or"").strip().lower()=="weak"for da in assur_l)
+    creates_new=bool(any_new and not any_res)
+    pos_bind=any(d.get("is_new")is True or d.get("resumed")is True or d.get("rebound")is True or(d.get("bound")is True and not bool(d.get("rebind_refused")))or str(d.get(K_IDESTA)or"").strip().lower()in("created","resumed")for d in all_d)
+    norm_layers=id_layers if(pos_bind and not weak_a)else all_d
+    norm_u=[v.strip()for ld in norm_layers for v in(ld.get("uuid"),ld.get(K_AUUID))if isinstance(v,str)and v.strip()]
+    norm_c=[v.strip()for ld in norm_layers for v in(ld.get(K_CSID),)if isinstance(v,str)and v.strip()]
     if norm_u and not(isinstance(merged_d.get("uuid"),str)and merged_d["uuid"].strip()):merged_d["uuid"]=norm_u[0]
     if norm_c and not(isinstance(merged_d.get(K_CSID),str)and merged_d[K_CSID].strip()):merged_d[K_CSID]=norm_c[0]
     if weak_a and not creates_new:merged_d["_weak_non_mint"]=True

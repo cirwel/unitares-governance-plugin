@@ -2,13 +2,15 @@
 # UNITARES Governance Plugin — PostToolUse hook (stale binding self-eviction)
 #
 # Runs synchronously after governance MCP calls so eviction completes before
-# the model's next recovery tool call starts. Healthy responses exit in bash
-# after a buffered `head -c` read and `LC_ALL=C` case-insensitive pattern check
-# without starting `stale_binding.py` unless a pre-call observation `.json` is
-# pending in `~/.unitares/call-generations` to refresh binding activity (note:
-# on Codex, `run-hook.cmd` still wraps hook entry in `hook_invocations.py`).
-# When a refusal or unbound token is present, `stale_binding.py` verifies the
-# envelope and marks `~/.unitares/session-<slot>.json` `prior_process=true`
+# the model's next recovery tool call starts. Unbound calls and calls without
+# their own pre-call observation `.json` in `~/.unitares/call-generations` exit
+# in bash after a buffered `head -c` read and `LC_ALL=C` pattern check without
+# starting `stale_binding.py`; bound calls with their own pending observation
+# run `stale_binding.py` to consume that observation and refresh binding
+# activity (note: on Codex, `run-hook.cmd` still wraps hook entry in
+# `hook_invocations.py`). When a refusal or unbound token is present,
+# `stale_binding.py` verifies the envelope and marks
+# `~/.unitares/session-<slot>.json` `prior_process=true`
 # (`prior_process_reason=server_rejected`, scoped to binding + verified host proc).
 #
 # Never blocks or produces output on failure (always exits 0).
@@ -61,7 +63,7 @@ if [[ -z "${HOOK_INPUT}" ]]; then
 fi
 
 # Case-insensitive byte-wise ASCII match skips starting `stale_binding.py` on
-# healthy responses unless a recorded pre-call observation `.json` is waiting.
+# healthy responses unless this call's own pre-call observation `.json` exists.
 shopt -s nocasematch
 case "${HOOK_INPUT}" in
   *stable_session_id_rejected*|*session_resolve_miss*|*session_id_names_no_identity*|*"names no identity on this server"*|*resume_failed*|*unbound_reason*|*'"identity_status"'*|*unbound*|*"no active agent owns"*|*"not valid for any agent"*|*"names was deleted"*|*"no longer accepts agent-"*|*"matches more than one agent"*)
@@ -69,7 +71,22 @@ case "${HOOK_INPUT}" in
     ;;
   *)
     shopt -u nocasematch
+    [[ "${HOOK_INPUT}" == *'"tool_use_id"'* || "${HOOK_INPUT}" == *'"tool_call_id"'* ]] || exit 0
     compgen -G "${HOME}/.unitares/call-generations/*.json" >/dev/null 2>&1 || exit 0
+    _CG_RE='"tool_(use|call)_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+    if [[ "${HOOK_INPUT}" =~ ${_CG_RE} ]]; then
+      _CG_EVID="${BASH_REMATCH[2]}"
+      _CG_MATCH=0
+      for _cg_f in "${HOME}/.unitares/call-generations/"*.json; do
+        [[ -f "${_cg_f}" ]] || continue
+        _cg_body="$(< "${_cg_f}")" 2>/dev/null || continue
+        if [[ "${_cg_body}" == *"\"event_id\":\"${_CG_EVID}\""* || "${_cg_body}" == *"\"event_id\": \"${_CG_EVID}\""* ]]; then
+          _CG_MATCH=1
+          break
+        fi
+      done
+      [[ "${_CG_MATCH}" -eq 1 ]] || exit 0
+    fi
     ;;
 esac
 

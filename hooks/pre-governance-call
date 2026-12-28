@@ -55,8 +55,16 @@ fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 [[ -f "${HELPER}" ]] || exit 0
 
-# Single-process PreToolUse classification + injection: exits before reserving
-# snapshots on any deny and synchronizes injected CSID with record_call_generation.
+# Classify the governance call FIRST via stdin (never passing HOOK_INPUT on argv,
+# and before `governance_call_inject.py` runs, matching `origin/master`):
+# - reads the authoritative HOME slot cache ONCE and passes `session_record`
+#   directly into `record_call_generation` so the pre-call digest and
+#   `used_cached_csid` always come from the exact same atomic read;
+# - reserves `session_cache.py` snapshots BEFORE `governance_call_inject.py`;
+# - reserves read-only `kind = "subagent_identity"` snapshots on subagents
+#   (`agent_id` or `UNITARES_ORCHESTRATED_SUBAGENT=1`) while keeping `kind = "checkin"`;
+# - enforces progressive `use_tool` -> `onboard|start_session` duplicate-mint
+#   and `server_rejected` unparented `force_new` / `spawn_reason` guards.
 PRE_META=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
@@ -298,7 +306,8 @@ kind = ""
 if suffix in ("process_agent_update", "sync_state"):
     kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
- if not is_subagent:kind='subagent_identity'if effective_suffix in('onboard','start_session')and spawn_reason_pre=='subagent'else'identity'
+ if not has_conflicting_sids:
+  kind='subagent_identity'if(is_subagent or(effective_suffix in('onboard','start_session')and spawn_reason_pre=='subagent'))else'identity'
 
 # Single authoritative read of the protected HOME slot binding.
 existing = {}
@@ -346,7 +355,8 @@ if existing_usable and proof_path is not None and slot:
 # pass through with empty stdout (`test_gateway_never_carries_the_session_to_an_excluded_target`),
 # so disarm `kind` (reserve no session snapshot) rather than emitting a PreToolUse deny.
 if (
-    suffix == "use_tool"
+    not is_subagent
+    and suffix == "use_tool"
     and effective_suffix == "identity"
     and isinstance(effective_args, dict)
     and existing_usable

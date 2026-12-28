@@ -1050,7 +1050,10 @@ def _replace_locked(
             write_json_dict_unlocked(home_path, payload)
             mirror_written = True
         except Exception as exc:
-            home_path.unlink(missing_ok=True)
+            try:
+                home_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             if on_mirror_error is not None:
                 on_mirror_error(home_path, exc)
 
@@ -1188,8 +1191,10 @@ def clear_session_cache(
          pp_c=_peek_order_path(path);pst_c=read_json_dict_unlocked(pp_c)
          if pst_c:iss_c=max(int(pst_c.get('issued')or 0),int(pst_c.get('committed_seq')or 0));write_json_dict_unlocked(pp_c,{'issued':iss_c,'committed_seq':iss_c})
         except OSError:pass
+        prev_mirror_valid=True
         authority_generation=None
         if authority_path is not None and home_cache_path is not None:
+            prev_mirror_valid=bool(_read_authority_unlocked(authority_path,home_cache_path).get('mirror_valid'))
             authority_generation=_advance_authority_unlocked(
                 authority_path,
                 home_cache_path,
@@ -1208,7 +1213,7 @@ def clear_session_cache(
            except OSError:pass
            mirror_cleared=not locked_home.exists()
         except BaseException:
-         if authority_path is not None and authority_generation is not None and home_cache_path is not None and home_cache_path.exists():
+         if authority_path is not None and authority_generation is not None and home_cache_path is not None and prev_mirror_valid and home_cache_path.exists():
           try:_write_authority_unlocked(authority_path,generation=authority_generation,mirror_valid=True)
           except OSError:pass
          raise
