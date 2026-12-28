@@ -7481,7 +7481,7 @@ def test_agy_transcript():
     E = Nh()
     g, f = q(E)
     H(f, 0, "hi", *_X(1, RC(), "kfe", Z(), _c))
-    Rg(f, 436)
+    Rg(f, 0o666)
     e = Aq(E, g, J)
     Am(e, E, Df)
     Am(e, E, Df)
