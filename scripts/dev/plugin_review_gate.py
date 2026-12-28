@@ -81,8 +81,7 @@ def policy_paths(text: str) -> list[str]:
     return paths
 
 
-def install_policy(engine, root: Path) -> None:
-    """Validate the default-branch policy and make every later read strict."""
+def _require_engine_names(engine) -> None:
     # Setting a name the engine no longer reads would change nothing and say
     # nothing. A pin whose engine renamed one of these is refused instead.
     missing = [name for name in ("POLICY_FILE", "base_policy_paths", "second_family_check", "WAIVER_NEVER",
@@ -90,26 +89,10 @@ def install_policy(engine, root: Path) -> None:
                if not hasattr(engine, name)]
     if missing:
         raise PolicyError(f"pinned review engine has no {', '.join(missing)}")
-    trusted_path = root / POLICY_PATH
-    try:
-        default_text = engine.git("show", f"HEAD:{POLICY_PATH}")
-        if trusted_path.read_text() != default_text:
-            raise PolicyError("checked-out policy differs from its commit")
-    except (OSError, SystemExit):
-        raise PolicyError("default-branch review policy is missing or unreadable") from None
-    policy_paths(default_text)
-    # The engine's last fallback is the policy beside its own source, which
-    # describes another repository. Point it at this repository's copy.
-    engine.POLICY_FILE = trusted_path
 
-    def trusted_base_paths(base: str) -> list[str]:
-        try:
-            text = engine.git("show", f"{base}:{POLICY_PATH}")
-        except SystemExit:
-            raise PolicyError("review policy is missing or unreadable on the pull request's base") from None
-        return policy_paths(text)
 
-    engine.base_policy_paths = trusted_base_paths
+def _install_rules(engine) -> None:
+    """What this repository changes in the engine besides where the policy is read."""
     # An unreviewed ordinary change stays neutral: a visible warning. An
     # unreviewed change to a listed path must not read as passing, and GitHub
     # counts neutral as passing for a required check.
@@ -133,6 +116,63 @@ def install_policy(engine, root: Path) -> None:
         return publish(repo, pr, head, conclusion, description, url)
 
     engine.post_check = post_check
+
+
+def install_policy(engine, root: Path) -> None:
+    """For the check: validate the default-branch policy and make every later read strict."""
+    _require_engine_names(engine)
+    trusted_path = root / POLICY_PATH
+    try:
+        default_text = engine.git("show", f"HEAD:{POLICY_PATH}")
+        if trusted_path.read_text() != default_text:
+            raise PolicyError("checked-out policy differs from its commit")
+    except (OSError, SystemExit):
+        raise PolicyError("default-branch review policy is missing or unreadable") from None
+    policy_paths(default_text)
+    # The engine's last fallback is the policy beside its own source, which
+    # describes another repository. Point it at this repository's copy.
+    engine.POLICY_FILE = trusted_path
+
+    def trusted_base_paths(base: str) -> list[str]:
+        try:
+            text = engine.git("show", f"{base}:{POLICY_PATH}")
+        except SystemExit:
+            raise PolicyError("review policy is missing or unreadable on the pull request's base") from None
+        return policy_paths(text)
+
+    engine.base_policy_paths = trusted_base_paths
+    _install_rules(engine)
+
+
+def install_local_policy(engine, root: Path, scratch: Path) -> None:
+    """For review.sh: the same rules on an author's machine.
+
+    The policy is origin/master's, as the check will read it. Only when
+    origin/master has none yet (the change adding the gate is still open) is
+    this checkout's copy used. Either way the engine's own repository's
+    policy, which sits beside its source, is never the fallback."""
+    _require_engine_names(engine)
+    try:
+        text = engine.git("show", f"origin/master:{POLICY_PATH}")
+    except SystemExit:
+        try:
+            text = (root / POLICY_PATH).read_text()
+        except OSError:
+            raise PolicyError("no review policy on origin/master or in this checkout") from None
+        print(f"[review] origin/master has no {POLICY_PATH}; using this checkout's", file=sys.stderr)
+    default_paths = policy_paths(text)
+    copy = scratch / "review_policy.json"
+    copy.write_text(text)
+    engine.POLICY_FILE = copy
+
+    def base_paths(base: str) -> list[str]:
+        try:
+            return policy_paths(engine.git("show", f"{base}:{POLICY_PATH}"))
+        except SystemExit:
+            return default_paths
+
+    engine.base_policy_paths = base_paths
+    _install_rules(engine)
 
 
 def load_engine(checkout: Path):
@@ -170,13 +210,30 @@ def run_gate(engine, *, root: Path, repo: str, pr: int) -> int:
         return 1
 
 
+def run_local(engine, *, root: Path, argv: list[str]) -> int:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="plugin-review-policy-") as scratch:
+        try:
+            install_local_policy(engine, root, Path(scratch))
+        except PolicyError as exc:
+            print(f"plugin review gate: {exc}", file=sys.stderr)
+            return 2
+        return engine.main(argv)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-checkout", type=Path, required=True)
-    parser.add_argument("--repo", required=True)
-    parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--repo")
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--local", nargs=argparse.REMAINDER, metavar="ENGINE_ARGS",
+                        help="run an engine command from review.sh with this repository's rules")
     args = parser.parse_args()
     engine = load_engine(args.engine_checkout.resolve())
+    if args.local is not None:
+        return run_local(engine, root=Path.cwd(), argv=args.local)
+    if not args.repo or args.pr is None:
+        parser.error("--repo and --pr are required for the check")
     return run_gate(engine, root=Path.cwd(), repo=args.repo, pr=args.pr)
 
 

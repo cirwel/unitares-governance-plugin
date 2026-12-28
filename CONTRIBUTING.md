@@ -115,8 +115,8 @@ family that did not write the change:
 Reviewers are `claude`, `codex` and `antigravity`. The script runs the reviewer
 read-only and posts its result as a comment bound to the diff. A later push
 that changes the diff needs a new review. `record` posts a review done
-elsewhere and `dispose` answers findings; `--help` lists the rest. Two things
-it needs:
+elsewhere and `dispose` answers findings; `--help` lists the other commands.
+Local runs apply the same policy and rules as the check. Two things it needs:
 
 - A `cirwel/unitares` checkout beside this repository, or
   `UNITARES_REVIEW_ENGINE_SOURCE` pointing at one.

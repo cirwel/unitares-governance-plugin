@@ -200,7 +200,11 @@ def test_review_sh_help_and_background_refusal_need_no_engine(tmp_path):
 
 def test_review_sh_reads_its_pin_from_the_launcher_and_refuses_a_missing_engine(tmp_path):
     text = REVIEW_SH.read_text()
-    assert 'git show "origin/master:$GATE"' in text
+    assert 'git show "origin/master:$GATE" > "$LAUNCHER"' in text
+    # The engine is reached only through the launcher, never run bare.
+    assert 'python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local' in text
+    assert "review_gate.py" not in text.split("set -euo pipefail")[1].replace("plugin_review_gate.py", "").replace(
+        '-L "$ENGINE/scripts/dev/review_gate.py"', "")
     assert "GATE=scripts/dev/plugin_review_gate.py" in text
     env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(tmp_path),
            "UNITARES_REVIEW_ENGINE_SOURCE": str(tmp_path / "absent")}
@@ -369,3 +373,76 @@ def test_every_script_a_hook_runs_is_listed_or_deliberately_left_out():
     listed = {n for n in named if any(fnmatch.fnmatchcase(f"scripts/{n}", p) for p in paths)}
     assert named - listed == HOOK_SCRIPTS_NOT_LISTED
     assert len(named) > 20
+
+
+# --- review.sh's path through the launcher --------------------------------------
+
+
+def _local_engine(tmp_path, *, master: str | None = POLICY, base: str | None = POLICY):
+    engine = _fake_engine(tmp_path)
+
+    def git(*args):
+        text = master if args[1].startswith("origin/master:") else base
+        if text is None:
+            raise SystemExit("missing object")
+        return text
+    engine.git = Mock(side_effect=git)
+    return engine
+
+
+def test_local_run_uses_origin_masters_policy_and_the_same_rules(tmp_path):
+    engine = _local_engine(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    gate.install_local_policy(engine, tmp_path, scratch)
+    assert engine.POLICY_FILE.read_text() == POLICY and engine.POLICY_FILE.parent == scratch
+    assert engine.base_policy_paths("origin/master") == json.loads(POLICY)["second_family_paths"]
+    assert engine.second_family_check("neutral", "UNREVIEWED", ["hooks/x"], set())[0] == "action_required"
+    assert "scripts/dev/plugin_review_gate.py" in engine.WAIVER_NEVER
+
+
+def test_local_run_falls_back_to_the_checkout_only_when_master_has_no_policy(tmp_path, capsys):
+    (tmp_path / "scripts/dev").mkdir(parents=True)
+    (tmp_path / gate.POLICY_PATH).write_text(POLICY)
+    engine = _local_engine(tmp_path, master=None, base=None)
+    gate.install_local_policy(engine, tmp_path, tmp_path)
+    assert "using this checkout's" in capsys.readouterr().err
+    # A base without a policy gets this repository's, never the engine's own.
+    assert engine.base_policy_paths("origin/old-base") == json.loads(POLICY)["second_family_paths"]
+
+
+def test_local_run_refuses_a_bad_policy_and_passes_arguments_through(tmp_path):
+    bad = _local_engine(tmp_path, master='{"second_family_paths": ["*"]}')
+    assert gate.run_local(bad, root=tmp_path, argv=["key"]) == 2
+    bad.main.assert_not_called()
+    good = _local_engine(tmp_path)
+    assert gate.run_local(good, root=tmp_path, argv=["--pr", "7", "review", "--reviewer", "codex"]) == 0
+    good.main.assert_called_once_with(["--pr", "7", "review", "--reviewer", "codex"])
+
+
+@pytest.mark.parametrize("given, sent", [
+    ("--reviewer codex", "review --reviewer codex"),
+    ("review --reviewer codex", "review --reviewer codex"),
+    ("key", "key"),
+    ("--pr 42 record notes.md", "--pr 42 record notes.md"),
+    ("--pr 42 --reviewer codex", "--pr 42 review --reviewer codex"),
+    ("--base origin/x --pr=42 dispose", "--base origin/x --pr=42 dispose"),
+])
+def test_review_sh_puts_engine_options_before_the_command(given, sent, tmp_path):
+    """Run the script's own routing lines with a stand-in for the launcher."""
+    text = REVIEW_SH.read_text()
+    routing = text[text.index("# --pr and --base belong to the engine itself"):]
+    script = tmp_path / "route.sh"
+    script.write_text("set -euo pipefail\nLAUNCHER=l ENGINE=e\npython3() { shift 5; echo \"$@\"; }\n" + routing)
+    out = subprocess.run(["/bin/bash", str(script), *given.split()], text=True, capture_output=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == sent
+
+
+def test_pinned_engine_takes_the_local_rules_too(engine, tmp_path):
+    scratch = tmp_path / "local"
+    scratch.mkdir()
+    # No origin/master in the temporary repository: the checkout's copy is used.
+    gate.install_local_policy(engine, Path.cwd(), scratch)
+    assert engine.sensitive_paths(["hooks/post-stop", "README.md"], engine.base_policy_paths("HEAD")) == ["hooks/post-stop"]
+    assert engine.second_family_paths() == json.loads(POLICY)["second_family_paths"]

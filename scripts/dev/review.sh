@@ -7,18 +7,24 @@
 #
 #   ./scripts/dev/review.sh --reviewer codex          # review and post a record
 #   ./scripts/dev/review.sh --fresh --reviewer antigravity
-#   ./scripts/dev/review.sh record ...                # a review done elsewhere
+#   ./scripts/dev/review.sh record FILE --reviewer-name NAME   # a review done elsewhere
+#   ./scripts/dev/review.sh record --emit ...         # print the record, post nothing
 #   ./scripts/dev/review.sh dispose ...               # answer recorded findings
+#   ./scripts/dev/review.sh waive ...                 # maintainer only
 #   ./scripts/dev/review.sh key                       # this diff's key
+#   ./scripts/dev/review.sh sweep ...                 # a review host's loop
+#   ./scripts/dev/review.sh --pr N <any of the above> # --pr and --base go first
 #
 # Reviewers: claude, codex, antigravity. Use one from a model family that did
 # not write the change. Exit codes are the engine's: 0 complete, 1 findings,
-# 2 unreviewed, 3 a second model family is still needed.
+# 2 unreviewed, 3 a second model family is still needed. For a command's own
+# options, give it --help (for example: record --help).
 #
-# The writer and the reader stay on one engine version. The pin is
-# ENGINE_COMMIT in plugin_review_gate.py, read from origin/master and never
-# from the working tree, so a branch cannot choose the engine its own review
-# runs. Changing the pin is a reviewed change to that file.
+# The writer and the reader stay on one engine version and one set of rules.
+# The engine pin (ENGINE_COMMIT) and the launcher that applies this
+# repository's policy, plugin_review_gate.py, are both read from origin/master
+# and never from the working tree, so a branch cannot choose what its own
+# review runs. Changing either is a reviewed change to that file.
 #
 # No --background: a caller that lends this script a short-lived GitHub token
 # revokes it when the script returns. Background the caller instead.
@@ -32,7 +38,7 @@ cd "$PROJECT_ROOT"
 GATE=scripts/dev/plugin_review_gate.py
 
 usage() {
-    sed -n '2,24p' "$SELF" | sed -E 's/^# ?//'
+    sed -n '2,30p' "$SELF" | sed -E 's/^# ?//'
     echo
     echo "The engine source is a cirwel/unitares checkout: UNITARES_REVIEW_ENGINE_SOURCE,"
     echo "or the unitares directory beside this repository's main checkout."
@@ -53,18 +59,25 @@ pin_from() {
     sed -nE 's/^ENGINE_COMMIT = "([0-9a-f]{40})"$/\1/p'
 }
 
-COMMIT="$(git show "origin/master:$GATE" 2>/dev/null | pin_from || true)"
-if [[ -z "$COMMIT" ]]; then
-    if git rev-parse --verify --quiet origin/master >/dev/null 2>&1 \
-            && ! git cat-file -e "origin/master:$GATE" 2>/dev/null; then
-        # origin/master has no gate at all (the change that adds it is still
-        # open), so there is no reviewed pin to protect yet.
-        COMMIT="$(pin_from < "$GATE" || true)"
-        echo "[review] origin/master has no $GATE; using this checkout's engine pin" >&2
-    fi
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/plugin-review.XXXXXX")"
+trap 'rm -rf "$SCRATCH"' EXIT
+LAUNCHER="$SCRATCH/plugin_review_gate.py"
+
+if git show "origin/master:$GATE" > "$LAUNCHER" 2>/dev/null; then
+    :
+elif git rev-parse --verify --quiet origin/master >/dev/null 2>&1 \
+        && ! git cat-file -e "origin/master:$GATE" 2>/dev/null; then
+    # origin/master has no gate at all (the change that adds it is still
+    # open), so there is no reviewed launcher or pin to protect yet.
+    cp "$GATE" "$LAUNCHER"
+    echo "[review] origin/master has no $GATE; using this checkout's launcher and engine pin" >&2
+else
+    echo "[review] cannot read origin/master:$GATE; fetch origin first" >&2
+    exit 2
 fi
+COMMIT="$(pin_from < "$LAUNCHER" || true)"
 if [[ -z "$COMMIT" ]]; then
-    echo "[review] cannot read ENGINE_COMMIT from origin/master:$GATE; fetch origin first" >&2
+    echo "[review] no ENGINE_COMMIT in $GATE as read from origin/master" >&2
     exit 2
 fi
 
@@ -78,7 +91,7 @@ if ! git -C "$ENGINE_SOURCE" rev-parse --git-dir >/dev/null 2>&1; then
     echo "[review] no cirwel/unitares checkout at $ENGINE_SOURCE; set UNITARES_REVIEW_ENGINE_SOURCE" >&2
     exit 2
 fi
-# One tree per pin, so two runs or two pins never share one.
+# One tree per pin, shared by every run on that pin and never edited.
 ENGINE="${UNITARES_REVIEW_ENGINE_DIR:-$(dirname "$ENGINE_SOURCE")/wt/unitares-governance-plugin-review-engine-${COMMIT:0:12}}"
 
 if [[ ! -d "$ENGINE" ]]; then
@@ -89,8 +102,22 @@ if [[ ! -d "$ENGINE" ]]; then
         }
     fi
     mkdir -p "$(dirname "$ENGINE")"
-    # A concurrent run may have created it first; the checks below decide.
-    git -C "$ENGINE_SOURCE" worktree add --quiet --detach "$ENGINE" "$COMMIT" 2>/dev/null || true
+    # Two first runs on a new pin: one creates the tree, the other waits for
+    # it instead of reading a half-written checkout.
+    CREATING="$ENGINE.creating"
+    waited=0
+    until mkdir "$CREATING" 2>/dev/null; do
+        if (( waited >= 120 )); then
+            echo "[review] $CREATING has been held for two minutes; if no review is starting, remove it" >&2
+            exit 2
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [[ ! -d "$ENGINE" ]]; then
+        git -C "$ENGINE_SOURCE" worktree add --quiet --detach "$ENGINE" "$COMMIT" || true
+    fi
+    rmdir "$CREATING" 2>/dev/null || true
 fi
 # Locked so worktree cleanup leaves it alone; already-locked is fine.
 git -C "$ENGINE_SOURCE" worktree lock --reason \
@@ -100,12 +127,26 @@ if [[ "$(git -C "$ENGINE" rev-parse HEAD 2>/dev/null)" != "$COMMIT" \
       || -L "$ENGINE/scripts/dev/review_gate.py" \
       || -n "$(git -C "$ENGINE" status --porcelain --untracked-files=no 2>/dev/null || echo unreadable)" ]]; then
     echo "[review] $ENGINE is not an unchanged checkout of $COMMIT; refusing to run it" >&2
+    echo "[review] if an interrupted run left it half-made: git -C $ENGINE_SOURCE worktree remove --force $ENGINE" >&2
     exit 2
 fi
 
+# --pr and --base belong to the engine itself and come before its command.
+GLOBALS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --pr|--base)
+            [[ $# -ge 2 ]] || { echo "[review] $1 needs a value" >&2; exit 2; }
+            GLOBALS+=("$1" "$2"); shift 2 ;;
+        --pr=*|--base=*) GLOBALS+=("$1"); shift ;;
+        *) break ;;
+    esac
+done
 case "${1:-}" in
-    record|dispose|waive|key|sweep) CMD=("$@") ;;
+    review|record|dispose|waive|key|sweep) CMD=("$@") ;;
     *) CMD=(review "$@") ;;
 esac
 
-exec python3 "$ENGINE/scripts/dev/review_gate.py" "${CMD[@]}"
+# Not exec: the scratch copy of the launcher is removed on exit.
+python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local \
+    ${GLOBALS[@]+"${GLOBALS[@]}"} "${CMD[@]}"
