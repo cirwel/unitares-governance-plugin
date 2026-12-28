@@ -305,12 +305,25 @@ def check_agy_hooks(
                     "keep_plugin_root_var": keep_var,
                 },
             )
+    has_pre_edit = any(
+        isinstance(h, dict)
+        and isinstance(h.get("command"), str)
+        and " pre-edit " in f"{h['command']} "
+        for g in (current.get("PreToolUse") or [])
+        if isinstance(g, dict)
+        for h in (g.get("hooks") or [])
+    )
+    inferred_flag = (
+        " --profile thin"
+        if (not has_pre_edit and not install_agy_hooks._file_leases_required())
+        else ""
+    )
     return _check(
         "agy_hooks",
         "warn",
         f"{target} differs from this checkout's hooks/agy-hooks.json",
         detail={"path": str(target)},
-        fix="Run `python3 scripts/install_agy_hooks.py` (or `--auto-onboard`) to resync.",
+        fix=f"Run `python3 scripts/install_agy_hooks.py{inferred_flag}` (add `--auto-onboard` if enabled) to resync.",
     )
 
 

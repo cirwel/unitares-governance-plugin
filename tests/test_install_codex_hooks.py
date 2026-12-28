@@ -16,6 +16,12 @@ import install_agy_hooks  # noqa: E402
 import install_codex_hooks  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch):
+    monkeypatch.delenv("UNITARES_FILE_LEASES_REQUIRED", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+
 def _all_commands(doc: dict) -> list[str]:
     cmds: list[str] = []
     for groups in (doc.get("hooks") or {}).values():
@@ -121,8 +127,10 @@ def test_codex_does_not_delete_unrelated_plugin_root_placeholder_and_handles_mov
         (r / "hooks").mkdir(parents=True)
         (r / "hooks" / "codex-hooks.json").write_text(manifest_text, encoding="utf-8")
 
-    # An unrelated plugin hook using generic ${PLUGIN_ROOT} must NEVER be treated as UNITARES.
+    # An unrelated plugin hook using generic ${PLUGIN_ROOT} or a path merely containing
+    # "unitares-governance" must NEVER be treated as UNITARES.
     unrelated_placeholder = 'exec "${PLUGIN_ROOT}/hooks/run-hook.cmd" session-start --host codex'
+    unrelated_substring = "/opt/unitares-governance-audit/run-hook.cmd post-stop --host codex"
     target = tmp_path / "hooks.json"
     target.write_text(
         json.dumps(
@@ -130,7 +138,10 @@ def test_codex_does_not_delete_unrelated_plugin_root_placeholder_and_handles_mov
                 "hooks": {
                     "SessionStart": [
                         {"matcher": "startup", "hooks": [{"type": "command", "command": unrelated_placeholder}]}
-                    ]
+                    ],
+                    "Stop": [
+                        {"hooks": [{"type": "command", "command": unrelated_substring}]}
+                    ],
                 }
             },
             indent=2,
@@ -144,15 +155,31 @@ def test_codex_does_not_delete_unrelated_plugin_root_placeholder_and_handles_mov
     assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "thin"]) == 0
     data = json.loads(target.read_text(encoding="utf-8"))
     stop_cmds = [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]]
-    assert len(stop_cmds) == 1
-    assert str(root_b.resolve()) in stop_cmds[0]
-    assert str(root_a.resolve()) not in stop_cmds[0]
+    assert stop_cmds[0] == unrelated_substring
+    assert len(stop_cmds) == 2
+    assert str(root_b.resolve()) in stop_cmds[1]
+    assert str(root_a.resolve()) not in stop_cmds[1]
     assert unrelated_placeholder in _all_commands(data)
 
-    # Profile off from root_b removes root_b entries AND keeps unrelated ${PLUGIN_ROOT} hook.
+    # Add a retired UNITARES-marked handler (subcommand not in current manifest):
+    # --check must flag drift and --profile off must remove it cleanly.
+    data["hooks"]["Stop"].append(
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "UNITARES_HOOK_MANAGED=1 exec /old/checkout/hooks/run-hook.cmd runtime-start --host codex",
+                }
+            ]
+        }
+    )
+    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "thin", "--check"]) == 1
+
+    # Profile off from root_b removes root_b AND retired marked entries, keeping unrelated hooks.
     assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "off"]) == 0
     after_off = json.loads(target.read_text(encoding="utf-8"))
-    assert _all_commands(after_off) == [unrelated_placeholder]
+    assert _all_commands(after_off) == [unrelated_placeholder, unrelated_substring]
     assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "off", "--check"]) == 0
 
 
@@ -199,6 +226,48 @@ def test_codex_preserves_user_indices_empty_entries_and_warns_on_shift(tmp_path:
     d_off = json.loads(target.read_text(encoding="utf-8"))
     assert d_off["hooks"]["PostToolUse"] == [user_group, empty_user_group, trailing_user]
     assert d_off["hooks"]["CustomEmptyEvent"] == []
+
+    # Mixed group with UNITARES handler BEFORE user handler: removing UNITARES shifts
+    # handler index 1 -> 0 and must warn on stderr.
+    mixed_target = tmp_path / "mixed-hooks.json"
+    mixed_target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "^apply_patch$",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "UNITARES_HOOK_MANAGED=1 exec /old/hooks/run-hook.cmd pre-edit --host codex",
+                                },
+                                {"type": "command", "command": "/usr/local/bin/user-patch-guard"},
+                            ],
+                        }
+                    ]
+                }
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert install_codex_hooks.main(["--target", str(mixed_target), "--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    assert "PreToolUse" in capsys.readouterr().err
+
+
+def test_codex_required_leases_rejects_manifest_missing_pre_edit(tmp_path: Path, monkeypatch):
+    empty_root = tmp_path / "empty-plugin"
+    (empty_root / "hooks").mkdir(parents=True)
+    (empty_root / "hooks" / "codex-hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    target = tmp_path / "hooks.json"
+
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(empty_root), "--profile", "thin"]) == 2
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(empty_root), "--profile", "thin", "--check"]) == 1
+    assert not target.exists()
 
 
 def test_codex_home_env_noop_off_and_lease_guard(tmp_path: Path, monkeypatch, capsys):
@@ -285,6 +354,15 @@ def test_agy_installer_thin_off_lease_guard_and_doctor_compat(tmp_path: Path, mo
     doc_check = doctor.check_agy_hooks(ROOT, host="agy", target_path=target)
     assert doc_check["status"] == "ok"
     assert doc_check["detail"]["profile"] == "thin"
+
+    # Drifted thin install should recommend --profile thin rather than silently switching to full.
+    drifted = json.loads(target.read_text(encoding="utf-8"))
+    drifted["unitares-governance"]["Stop"][0]["command"] += " --stale"
+    drifted_target = tmp_path / "drifted-agy-hooks.json"
+    drifted_target.write_text(json.dumps(drifted, indent=2) + "\n", encoding="utf-8")
+    doc_drifted = doctor.check_agy_hooks(ROOT, host="agy", target_path=drifted_target)
+    assert doc_drifted["status"] == "warn"
+    assert "--profile thin" in doc_drifted["fix"]
 
     # If UNITARES_FILE_LEASES_REQUIRED=1 is later enabled on an existing thin install,
     # both --check and doctor must fail.

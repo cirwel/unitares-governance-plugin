@@ -99,15 +99,15 @@ def _extract_exec_tail(command: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def _has_unitares_provenance(command: str, *, plugin_root: Path) -> bool:
-    """Require explicit UNITARES marker/path provenance so unrelated run-hook.cmd entries are untouched."""
-    root_str = str(plugin_root.resolve())
+def _has_legacy_unitares_provenance(command: str, *, plugin_root: Path) -> bool:
+    """Fallback provenance for pre-marker UNITARES entries without matching unrelated paths."""
+    runner_posix = str((plugin_root.resolve() / "hooks" / "run-hook.cmd"))
+    runner_win = str(plugin_root.resolve()) + "\\hooks\\run-hook.cmd"
     return (
-        MANAGED_ENV_MARKER in command
-        or "UNITARES_ORCHESTRATED_OWNER_PID" in command
+        "UNITARES_ORCHESTRATED_OWNER_PID" in command
         or "UNITARES_CODEX_ENTRY_SERVER" in command
-        or "unitares-governance" in command
-        or root_str in command
+        or runner_posix in command
+        or runner_win in command
     )
 
 
@@ -126,11 +126,30 @@ def _is_unitares_handler(
         tail = _extract_exec_tail(val)
         if not tail:
             continue
+        # Explicit installer marker is authoritative even if a subcommand is later retired.
+        if MANAGED_ENV_MARKER in val:
+            return True
         sub_m = _SUBCMD_RE.match(tail)
         if not sub_m or sub_m.group(1) not in known_subcommands:
             continue
-        if _has_unitares_provenance(val, plugin_root=plugin_root):
+        if _has_legacy_unitares_provenance(val, plugin_root=plugin_root):
             return True
+    return False
+
+
+def _has_pre_edit_handler(rendered: dict[str, list[dict[str, Any]]]) -> bool:
+    for group in rendered.get("PreToolUse") or []:
+        if not isinstance(group, dict):
+            continue
+        for handler in group.get("hooks") or []:
+            if not isinstance(handler, dict):
+                continue
+            cmd = handler.get("command")
+            if isinstance(cmd, str):
+                tail = _extract_exec_tail(cmd)
+                sub_m = _SUBCMD_RE.match(tail) if tail else None
+                if sub_m and sub_m.group(1) == "pre-edit":
+                    return True
     return False
 
 
@@ -313,13 +332,14 @@ def _merge_codex_hooks_with_report(
 
         kept: list[Any] = []
         removed_any_u = False
-        user_positions_before: list[tuple[int, str]] = []
-        user_positions_after: list[tuple[int, str]] = []
+        user_positions_before: list[tuple[int, int, str]] = []
+        user_positions_after: list[tuple[int, int, str]] = []
 
         for orig_idx, group in enumerate(current_groups):
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                user_positions_before.append((orig_idx, json.dumps(group, sort_keys=True)))
-                user_positions_after.append((len(kept), json.dumps(group, sort_keys=True)))
+                sig = json.dumps(group, sort_keys=True)
+                user_positions_before.append((orig_idx, -1, sig))
+                user_positions_after.append((len(kept), -1, sig))
                 kept.append(group)
                 continue
 
@@ -329,27 +349,39 @@ def _merge_codex_hooks_with_report(
             )
             if not has_u:
                 # Preserve unrelated user groups verbatim, even if hooks == [].
-                sig = json.dumps(group, sort_keys=True)
-                user_positions_before.append((orig_idx, sig))
-                user_positions_after.append((len(kept), sig))
+                new_g_idx = len(kept)
+                if not group["hooks"]:
+                    sig = json.dumps(group, sort_keys=True)
+                    user_positions_before.append((orig_idx, -1, sig))
+                    user_positions_after.append((new_g_idx, -1, sig))
+                else:
+                    for h_idx, h in enumerate(group["hooks"]):
+                        sig = json.dumps(h, sort_keys=True)
+                        user_positions_before.append((orig_idx, h_idx, sig))
+                        user_positions_after.append((new_g_idx, h_idx, sig))
                 kept.append(copy.deepcopy(group))
                 continue
 
             removed_any_u = True
-            non_u = [
-                h
-                for h in group["hooks"]
+            non_u_indexed = [
+                (h_idx, h)
+                for h_idx, h in enumerate(group["hooks"])
                 if not _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
             ]
             mkey = _group_match_key(group)
             bucket = new_by_matcher.get(mkey)
-            if non_u:
-                # Mixed group: preserve user handlers in place; append UNITARES separately.
+            if non_u_indexed:
+                # Mixed group: preserve user handlers in place; record exact (group, handler)
+                # indices before & after so removing a preceding UNITARES handler triggers a warning.
+                new_g_idx = len(kept)
+                non_u: list[Any] = []
+                for new_h_idx, (orig_h_idx, h) in enumerate(non_u_indexed):
+                    sig = json.dumps(h, sort_keys=True)
+                    user_positions_before.append((orig_idx, orig_h_idx, sig))
+                    user_positions_after.append((new_g_idx, new_h_idx, sig))
+                    non_u.append(h)
                 g_copy = copy.deepcopy(group)
                 g_copy["hooks"] = non_u
-                sig = json.dumps(g_copy, sort_keys=True)
-                user_positions_before.append((orig_idx, sig))
-                user_positions_after.append((len(kept), sig))
                 kept.append(g_copy)
             elif bucket:
                 # Pure UNITARES group with matching replacement: replace in place so
@@ -528,6 +560,20 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if args.profile != "off" and _file_leases_required():
+        try:
+            rendered_check = render_codex_hooks(plugin_root, profile=args.profile)
+        except Exception as exc:
+            print(f"install_codex_hooks.py: {exc}", file=sys.stderr)
+            return 2
+        if not _has_pre_edit_handler(rendered_check):
+            print(
+                f"install_codex_hooks.py: refusing --profile {args.profile} while "
+                "UNITARES_FILE_LEASES_REQUIRED=1 (rendered hooks contain no pre-edit lease enforcement handler).",
+                file=sys.stderr,
+            )
+            return 1 if args.check else 2
 
     if args.check or args.dry_run:
         try:
