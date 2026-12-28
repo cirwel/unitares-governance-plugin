@@ -31,7 +31,10 @@ from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _slot_from_stdin import slot_from_payload  # noqa: E402
+try:
+    from _slot_from_stdin import raw_vendor_session_id_from_payload, slot_from_payload  # noqa: E402
+except ModuleNotFoundError:
+    from scripts._slot_from_stdin import raw_vendor_session_id_from_payload, slot_from_payload  # noqa: E402
 
 
 SCHEMA_VERSION = 2
@@ -88,7 +91,7 @@ def slot_from_activity_payload(payload_text: str) -> str | None:
     raw_slot = payload.get("session_id")
     if isinstance(raw_slot, str) and raw_slot.strip():
         return raw_slot.strip()
-    return slot_from_payload(payload_text)
+    return raw_vendor_session_id_from_payload(payload_text) or slot_from_payload(payload_text)
 
 
 def _read_state(path: Path) -> dict[str, Any]:

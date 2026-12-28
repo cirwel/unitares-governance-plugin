@@ -184,6 +184,7 @@ def mark(workspace: str, stdin_payload: str, *, now: float | None = None) -> str
         if current.get("continuity_token"):
             current["continuity_token"] = ""
         current["prior_process"] = True
+        current["prior_process_reason"] = "idle"
         return current
 
     # HOME is authoritative; the workspace copy is repaired as a mirror.

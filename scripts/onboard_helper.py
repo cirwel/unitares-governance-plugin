@@ -32,12 +32,15 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
 from _http_auth import authorization_safe_urlopen, read_limited_response
 from _session_cache_io import (
     home_session_mirror_is_valid,
+    peek_session_cache_snapshot,
     replace_session_cache,
     reserve_session_cache_snapshot,
     update_session_cache,
@@ -253,6 +256,15 @@ def _mirror_error(path: Path, exc: Exception) -> None:
     )
 
 
+def _peek_cache_snapshot(
+    workspace: Path, slot: str | None = None
+) -> tuple[dict[str, Any], CacheGenerationToken]:
+    payload, generation, authority_generation, _c1, _c2 = peek_session_cache_snapshot(
+        _cache_path(workspace, slot), home_path=_home_cache_path(slot)
+    )
+    return payload, (generation, authority_generation)
+
+
 def _read_cache_snapshot(
     workspace: Path,
     slot: str | None = None,
@@ -312,6 +324,54 @@ def _update_cache(
 
 # --- Response unwrap -------------------------------------------------------
 
+def _tool_layer_failed(d: dict[str, Any]) -> bool:
+    surf = d.get("surface_context") if isinstance(d.get("surface_context"), dict) else {}
+    st_l = str(d.get("status") or "").strip().lower()
+    sm_l = (
+        str(d["state_summary"].get("status") or "").strip().lower()
+        if isinstance(d.get("state_summary"), dict)
+        else ""
+    )
+    _fail_st = {
+        "error",
+        "failed",
+        "refused",
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "rejected",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
+    }
+    return bool(
+        d.get("success") is False
+        or d.get("isError") is True
+        or d.get("is_error") is True
+        or "Err" in d
+        or d.get("refused") is True
+        or d.get("resume_failed") is True
+        or d.get("cancelled") is True
+        or d.get("canceled") is True
+        or d.get("timed_out") is True
+        or d.get("rebound") is False
+        or d.get("bound") is False
+        or d.get("rebind_refused")
+        or d.get("credentials_withheld")
+        or d.get("archived")
+        or d.get("unbound_reason")
+        or str(surf.get("resume_rejected_reason") or "").strip()
+        or d.get("error") not in (None, False, "")
+        or str(d.get("error_code") or "").strip()
+        or str(d.get("identity_status") or "").strip().lower()
+        in {"unbound", "archived", "cancelled", "canceled", "failed", "error"}
+        or st_l in _fail_st
+        or sm_l in _fail_st
+        or st_l.endswith("unbound")
+        or sm_l.endswith("unbound")
+    )
 def unwrap_tool_response(raw: dict) -> dict:
     """Unwrap the REST ``/v1/tools/call`` envelope.
 
@@ -320,31 +380,349 @@ def unwrap_tool_response(raw: dict) -> dict:
     * Native MCP: ``{"result": {"content": [{"text": "<json>"}]}}``
     * REST-direct: ``{"result": {...fields...}}``
 
-    Returns the inner dict, or ``{}`` if unrecognizable.
+    Returns the inner dict, or ``{}`` if unrecognizable or contradictory.
     """
     if not isinstance(raw, dict):
         return {}
-    result = raw.get("result", raw)
+    result = (
+        raw.get("Err")
+        if "result" not in raw and isinstance(raw.get("Err"), dict)
+        else raw.get("result", raw)
+    )
     if not isinstance(result, dict):
         return {}
-    content = result.get("content")
-    if isinstance(content, list) and content:
-        item = content[0]
-        if isinstance(item, dict) and "text" in item:
-            try:
-                return json.loads(item["text"])
-            except (json.JSONDecodeError, TypeError):
+    env_failed = bool(
+        raw.get("isError") is True
+        or raw.get("is_error") is True
+        or "Err" in raw
+        or _tool_layer_failed(raw)
+        or result.get("isError") is True
+        or result.get("is_error") is True
+        or "Err" in result
+        or _tool_layer_failed(result)
+    )
+    env_d: list[dict[str, Any]] = [raw]
+    if result is not raw:
+        env_d.append(result)
+    for _ in range(2):
+        if (
+            isinstance(result, dict)
+            and "Ok" in result
+            and "Err" not in result
+            and "success" not in result
+            and isinstance(result.get("Ok"), dict)
+        ):
+            result = result["Ok"]
+            env_d.append(result)
+            if (
+                result.get("isError") is True
+                or result.get("is_error") is True
+                or "Err" in result
+                or _tool_layer_failed(result)
+            ):
+                env_failed = True
+        else:
+            break
+    has_sc = "structuredContent" in result and result.get("structuredContent") is not None
+    has_cnt = "content" in result and result.get("content") is not None
+    cands: list[dict[str, Any]] = []
+    has_direct = any(
+        k in result
+        for k in (
+            "uuid",
+            "agent_uuid",
+            "client_session_id",
+            "bound_identity",
+            "raw_governance",
+            "verdict",
+            "metrics",
+            "recovery",
+            "error",
+        )
+    ) or (
+        "success" in result
+        and (
+            not has_cnt or not isinstance(result.get("content"), list) or not result.get("content")
+        )
+    )
+    if has_sc or has_cnt:
+        if has_sc:
+            sc = result.get("structuredContent")
+            if not isinstance(sc, dict):
                 return {}
-    return result
+            cands.append(sc)
+        if has_cnt:
+            content = result.get("content")
+            if not isinstance(content, list) or not content:
+                if not cands and not has_direct:
+                    return {}
+            else:
+                for item in content:
+                    if not isinstance(item, dict):
+                        if not has_direct:
+                            return {}
+                        continue
+                    if item.get("isError") is True or item.get("is_error") is True:
+                        env_failed = True
+                    txt = item.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        s = txt.strip()
+                        if s.startswith("{") and s.endswith("}"):
+                            try:
+                                dec = json.loads(s)
+                            except (json.JSONDecodeError, TypeError):
+                                return {}
+                            if not isinstance(dec, dict):
+                                return {}
+                            cands.append(dec)
+                        elif ("{" in s or not cands) and not has_direct:
+                            return {}
+        if not cands and not has_direct:
+            return {}
+    base_d = cands[0] if cands else result
+    all_d: list[dict[str, Any]] = []
+    id_layers: list[dict[str, Any]] = []
+    chk_layers: list[dict[str, Any]] = []
+    cand_groups: list[list[dict[str, Any]]] = []
+    env_id_layers: list[dict[str, Any]] = []
+    for idx_l, layer in enumerate((*env_d, *cands)):
+        is_cand_l = idx_l >= len(env_d)
+        rg = layer.get("raw_governance")
+        if rg is not None and not isinstance(rg, dict):
+            return {}
+        bi = layer.get("bound_identity")
+        rbi = rg.get("bound_identity") if isinstance(rg, dict) else None
+        sf = layer.get("surface_context")
+        rsf = rg.get("surface_context") if isinstance(rg, dict) else None
+        if any(x is not None and not isinstance(x, dict) for x in (bi, rbi, sf, rsf)):
+            return {}
+        grp = [layer]
+        all_d.append(layer)
+        id_layers.append(layer)
+        chk_layers.append(layer)
+        if isinstance(bi, dict):
+            id_layers.append(bi)
+            chk_layers.append(bi)
+            grp.append(bi)
+        if isinstance(sf, dict):
+            chk_layers.append(sf)
+        if isinstance(rg, dict):
+            all_d.append(rg)
+            id_layers.append(rg)
+            chk_layers.append(rg)
+            grp.append(rg)
+            if isinstance(rbi, dict):
+                id_layers.append(rbi)
+                chk_layers.append(rbi)
+                grp.append(rbi)
+            if isinstance(rsf, dict):
+                chk_layers.append(rsf)
+        if is_cand_l:
+            cand_groups.append(grp)
+        elif layer not in cands:
+            env_id_layers.extend(grp)
+    for id_d in chk_layers:
+        for id_k in ("uuid", "agent_uuid", "client_session_id", "session_key"):
+            if id_k in id_d and id_d[id_k] is not None and not isinstance(id_d[id_k], str):
+                return {}
+    u_set = {
+        v.strip()
+        for id_d in chk_layers
+        for v in (id_d.get("uuid"), id_d.get("agent_uuid"))
+        if isinstance(v, str) and v.strip()
+    }
+    c_set = {
+        v.strip()
+        for id_d in chk_layers
+        for v in (id_d.get("client_session_id"),)
+        if isinstance(v, str) and v.strip()
+    }
+    if len(u_set) > 1 or len(c_set) > 1:
+        return {}
+    if cand_groups:
+        rep_u = {
+            tuple(
+                sorted(
+                    {
+                        v.strip()
+                        for g_d in grp
+                        for v in (g_d.get("uuid"), g_d.get("agent_uuid"))
+                        if isinstance(v, str) and v.strip()
+                    }
+                )
+            )
+            for grp in cand_groups
+        }
+        rep_c = {
+            tuple(
+                sorted(
+                    {
+                        v.strip()
+                        for g_d in grp
+                        for v in (g_d.get("client_session_id"),)
+                        if isinstance(v, str) and v.strip()
+                    }
+                )
+            )
+            for grp in cand_groups
+        }
+        if len(rep_u) > 1 or len(rep_c) > 1:
+            return {}
+        env_u = {
+            v.strip()
+            for g_d in env_id_layers
+            for v in (g_d.get("uuid"), g_d.get("agent_uuid"))
+            if isinstance(v, str) and v.strip()
+        }
+        env_c = {
+            v.strip()
+            for g_d in env_id_layers
+            for v in (g_d.get("client_session_id"),)
+            if isinstance(v, str) and v.strip()
+        }
+        if (env_u and not any(rep_u)) or (env_c and not any(rep_c)):
+            return {}
+    merged_d: dict[str, Any] = {}
+    for cd in reversed(cands) if cands else (result,):
+        merged_d.update(cd)
+    rg_m = (
+        merged_d.get("raw_governance") if isinstance(merged_d.get("raw_governance"), dict) else {}
+    )
+    for pk in (
+        "agent_id",
+        "resolved_agent_id",
+        "session_resolution_source",
+        "display_name",
+        "continuity_token",
+        "continuity_token_supported",
+        "onboard_origin",
+        "onboard_origin_basis",
+        "is_new",
+    ):
+        if merged_d.get(pk) in (None, "") and pk in rg_m and rg_m.get(pk) not in (None, ""):
+            merged_d[pk] = rg_m[pk]
+    any_new = any(
+        d.get("is_new") is True or str(d.get("identity_status") or "").strip().lower() == "created"
+        for d in all_d
+    )
+    any_res = any(
+        d.get("is_new") is False
+        or d.get("resumed") is True
+        or str(d.get("identity_status") or "").strip().lower() == "resumed"
+        for d in all_d
+    )
+    exp_res = any(
+        d.get("resumed") is True or str(d.get("identity_status") or "").strip().lower() == "resumed"
+        for d in all_d
+    )
+    res_false = any(d.get("resumed") is False for d in all_d)
+    if (any_new and any_res) or (exp_res and res_false) or (res_false and not any_new):
+        return {}
+    assur_l = [
+        da
+        for dl in all_d
+        for da in (
+            dl.get("identity_assurance"),
+            (
+                dl.get("identity_context") if isinstance(dl.get("identity_context"), dict) else {}
+            ).get("identity_assurance"),
+        )
+        if isinstance(da, dict)
+    ]
+    weak_a = any(
+        da.get("caller_proven") is False
+        or str(da.get("proof_origin") or "").strip().lower() == "server_inferred"
+        or str(da.get("tier") or "").strip().lower() == "weak"
+        for da in assur_l
+    )
+    creates_new = bool(any_new and not any_res)
+    pos_bind = any(
+        d.get("is_new") is True
+        or d.get("resumed") is True
+        or d.get("rebound") is True
+        or (d.get("bound") is True and not bool(d.get("rebind_refused")))
+        or str(d.get("identity_status") or "").strip().lower() in ("created", "resumed")
+        for d in all_d
+    )
+    norm_layers = id_layers if (pos_bind and not weak_a) else all_d
+    norm_u = [
+        v.strip()
+        for ld in norm_layers
+        for v in (ld.get("uuid"), ld.get("agent_uuid"))
+        if isinstance(v, str) and v.strip()
+    ]
+    norm_c = [
+        v.strip()
+        for ld in norm_layers
+        for v in (ld.get("client_session_id"),)
+        if isinstance(v, str) and v.strip()
+    ]
+    if norm_u and not (isinstance(merged_d.get("uuid"), str) and merged_d["uuid"].strip()):
+        merged_d["uuid"] = norm_u[0]
+    if norm_c and not (
+        isinstance(merged_d.get("client_session_id"), str) and merged_d["client_session_id"].strip()
+    ):
+        merged_d["client_session_id"] = norm_c[0]
+    if weak_a and not creates_new:
+        merged_d["_weak_non_mint"] = True
+    if env_failed or any(_tool_layer_failed(d) for d in all_d):
+        merged_err: dict[str, Any] = {}
+        for d in (*all_d, merged_d):
+            for ek in ("error", "error_code", "recovery", "status"):
+                if d.get(ek) not in (None, False, ""):
+                    merged_err[ek] = d[ek]
+        return {**merged_d, **merged_err, "success": False}
+    return merged_d
 
 
 def is_successful_onboard(parsed: dict) -> bool:
-    """Onboard is successful iff the response has ``success != False`` and a uuid."""
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) or parsed.get("_weak_non_mint") is True:
         return False
-    if parsed.get("success") is False:
+    rg = parsed.get("raw_governance")
+    if rg is not None and not isinstance(rg, dict):
         return False
-    return bool(parsed.get("uuid"))
+    layers = (parsed, rg) if isinstance(rg, dict) else (parsed,)
+    p_new = any(
+        d.get("is_new") is True or str(d.get("identity_status") or "").strip().lower() == "created"
+        for d in layers
+    )
+    p_res = any(
+        d.get("is_new") is False
+        or d.get("resumed") is True
+        or str(d.get("identity_status") or "").strip().lower() == "resumed"
+        for d in layers
+    )
+    p_rf = any(d.get("resumed") is False for d in layers)
+    if (p_new and p_res) or (p_rf and not p_new):
+        return False
+    p_assur = [
+        da
+        for dl in layers
+        for da in (
+            dl.get("identity_assurance"),
+            (
+                dl.get("identity_context") if isinstance(dl.get("identity_context"), dict) else {}
+            ).get("identity_assurance"),
+        )
+        if isinstance(da, dict)
+    ]
+    if not (p_new and not p_res) and any(
+        da.get("caller_proven") is False
+        or str(da.get("proof_origin") or "").strip().lower() == "server_inferred"
+        or str(da.get("tier") or "").strip().lower() == "weak"
+        for da in p_assur
+    ):
+        return False
+    if _tool_layer_failed(parsed) or (isinstance(rg, dict) and _tool_layer_failed(rg)):
+        return False
+    u_val = parsed.get("uuid")
+    c_val = parsed.get("client_session_id")
+    return (
+        isinstance(u_val, str)
+        and bool(u_val.strip())
+        and isinstance(c_val, str)
+        and bool(c_val.strip())
+    )
 
 
 def trajectory_required(parsed: dict) -> bool:
@@ -413,6 +791,7 @@ def run_onboard(
     bootstrap: bool = False,
     host_harness: str | None = None,
     host_session_id: str | None = None,
+    raw_host_session_id: str | None = None,
     host_session_dir: Path | None = None,
     post_json: Callable[[str, dict, float, str | None], dict] = _post_json,
     read_cache: Callable[..., dict] = _read_cache,
@@ -445,12 +824,165 @@ def run_onboard(
     """
     url = f"{server_url.rstrip('/')}/v1/tools/call"
     native_cache_io = read_cache is _read_cache and write_cache is _write_cache
+    raw_req_candidate = (raw_host_session_id or host_session_id or "").strip()
+    has_hook_harness = bool((host_harness or "").strip())
+    raw_slot_str = (slot or "").strip()
+    try:
+        from _slot_from_stdin import (
+            canonical_vendor_owner_id as _canon_owner_id,
+            slot_key_for_vendor_id as _slot_key_vid,
+        )
+
+        clean_req_hsid = _canon_owner_id(raw_req_candidate)
+        standalone_hsid = (
+            _canon_owner_id(raw_slot_str)
+            if (
+                not has_hook_harness
+                and not clean_req_hsid
+                and raw_host_session_id is None
+                and raw_slot_str
+            )
+            else ""
+        )
+        if not has_hook_harness and raw_slot_str:
+            slot = _slot_key_vid(raw_slot_str, sanitize=False) or slot
+    except Exception:
+        clean_req_hsid = (
+            ""
+            if (
+                len(raw_req_candidate) > 256
+                or any((ord(ch) < 32 or ord(ch) == 127 for ch in raw_req_candidate))
+            )
+            else raw_req_candidate
+        )
+        standalone_hsid = (
+            ""
+            if (
+                not raw_slot_str
+                or has_hook_harness
+                or clean_req_hsid
+                or raw_host_session_id is not None
+                or len(raw_slot_str) > 256
+                or any((ord(ch) < 32 or ord(ch) == 127 for ch in raw_slot_str))
+            )
+            else raw_slot_str
+        )
+    eff_req_hsid = clean_req_hsid or standalone_hsid
+
+    def _is_active_slot_collision(cur_cache: Any) -> str:
+        if not isinstance(cur_cache, dict):
+            return ""
+        if (
+            cur_cache.get("prior_process") is True
+            or not str(cur_cache.get("uuid") or "").strip()
+            or (not str(cur_cache.get('client_session_id') or "").strip())
+        ):
+            return ""
+        cur_hsid = str(cur_cache.get('host_session_id') or "").strip()
+        cur_slot = str(cur_cache.get("slot") or "").strip()
+        req_slot = (slot or "").strip()
+        is_agy_harness = (host_harness or "").strip().casefold() in ("antigravity", "agy")
+        is_codex_fallback_slot = bool(
+            re.fullmatch(
+                "codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}", cur_slot
+            )
+        )
+        agy_pending_notice_ok = False
+        if is_agy_harness and clean_req_hsid and cur_slot:
+            try:
+                from _session_lookup import _has_matching_agy_pending_notice
+
+                agy_pending_notice_ok = bool(
+                    _has_matching_agy_pending_notice(
+                        clean_req_hsid, cur_slot, str(cur_cache.get("uuid") or "").strip()
+                    )
+                )
+            except Exception:
+                agy_pending_notice_ok = False
+        if cur_hsid:
+            if eff_req_hsid:
+                if cur_hsid == eff_req_hsid:
+                    return ""
+            elif not (has_hook_harness and (not force_new)) and req_slot == cur_hsid:
+                return ""
+            owner_id = cur_hsid
+        elif (
+            cur_slot
+            and (not agy_pending_notice_ok)
+            and (not req_slot or _slot_filename(cur_slot) == _slot_filename(req_slot))
+            and (
+                clean_req_hsid
+                and cur_slot != clean_req_hsid
+                or (
+                    has_hook_harness
+                    and (not is_codex_fallback_slot)
+                    and ("_" in cur_slot or len(cur_slot) >= 64)
+                )
+                or (
+                    not clean_req_hsid
+                    and (not is_codex_fallback_slot)
+                    and has_hook_harness
+                    and (not force_new)
+                )
+                or (req_slot and cur_slot != req_slot)
+            )
+        ):
+            owner_id = cur_slot
+        else:
+            return ""
+        check_slot = cur_slot or req_slot
+        if check_slot:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle
+
+                proof_p = resolve_proof_session_file(check_slot)
+                if proof_p is not None and is_idle(
+                    proof_p,
+                    check_slot,
+                    str(cur_cache.get("uuid") or "").strip(),
+                    str(cur_cache.get('client_session_id') or "").strip(),
+                ):
+                    return ""
+            except Exception:
+                pass
+        return owner_id
+
+    if native_cache_io and (eff_req_hsid or (has_hook_harness and (not force_new))):
+        peek_cache, _ = _update_cache_transaction(workspace, lambda _cur: None, slot)
+        colliding_hsid = _is_active_slot_collision(peek_cache)
+        if colliding_hsid:
+            return {
+                "status": "slot_collision",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
+            }
     initial_generation: CacheGenerationToken | None = None
     if native_cache_io:
         cache, initial_generation = _read_cache_snapshot(workspace, slot)
     else:
         cache = read_cache(workspace, slot)
 
+    colliding_hsid = _is_active_slot_collision(cache)
+    if colliding_hsid:
+        return {
+            "status": "slot_collision",
+            "error": f"sanitized slot {slot!r} is owned by active conversation {colliding_hsid!r}",
+        }
+    req_is_codex_fallback = bool(
+        re.fullmatch(
+            "codex-(?:thread_id|conversation_id|transcript_path)-[0-9a-f]{16}", (slot or "").strip()
+        )
+    )
+    if (
+        has_hook_harness
+        and raw_host_session_id is not None
+        and (not clean_req_hsid)
+        and (not req_is_codex_fallback)
+    ):
+        return {
+            "status": "invalid_host_session_id",
+            "error": "hook onboarding requires a valid non-conflicting host session id",
+        }
     # Resume-by-anchor vs. fresh-mint. Resume is continuity, NOT lineage: the
     # turns are the *same* agent resumed, so we send ``client_session_id``, OMIT
     # ``force_new``, and declare no parent. ``force_new`` (explicit operator
@@ -505,7 +1037,12 @@ def run_onboard(
         recovery = parsed.get("recovery") or {}
         return {
             "status": "trajectory_required" if trajectory_required(parsed) else "onboard_failed",
-            "error": parsed.get("error", "onboard returned no uuid"),
+            "error": parsed.get("error")
+            or (
+                "onboard returned no uuid"
+                if not str(parsed.get("uuid") or "").strip()
+                else "onboard returned no client_session_id"
+            ),
             "recovery_reason": recovery.get("reason", ""),
             "recovery_hint": recovery.get("hint", ""),
         }
@@ -517,6 +1054,9 @@ def run_onboard(
     # cached token. The fields stay in the in-process return value so a
     # caller can use them transiently within the same process if needed.
     # S20.3 — mirrors the v2 cache schema enforced by session_cache.py.
+    reported_origin = parsed.get('onboard_origin')
+    origin_str = reported_origin.strip() if isinstance(reported_origin, str) else ""
+    effective_origin = origin_str or str(arguments.get('onboard_origin') or "").strip()
     new_cache = {
         "server_url": server_url,
         "agent_name": agent_name,
@@ -529,11 +1069,20 @@ def run_onboard(
         "session_resolution_source": parsed.get("session_resolution_source", ""),
         "display_name": parsed.get("display_name", ""),
     }
-    reported_origin = parsed.get("onboard_origin")
-    if isinstance(reported_origin, str) and reported_origin.strip():
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_cache["cache_bound_at"] = now_iso
+    eff_cache_hsid = clean_req_hsid or standalone_hsid
+    if eff_cache_hsid:
+        new_cache['host_session_id'] = eff_cache_hsid
+    if parsed.get("is_new") is not False and effective_origin not in {
+        HARNESS_BACKSTOP_ORIGIN,
+        ORCHESTRATED_RESUME_ORIGIN,
+    }:
+        new_cache["bound_at"] = now_iso
+    if origin_str:
         # Cache only what the server reports, not what this helper requested.
         # The marker is descriptive observability, never an identity proof.
-        new_cache["onboard_origin"] = reported_origin.strip()
+        new_cache['onboard_origin'] = origin_str
         reported_origin_basis = parsed.get("onboard_origin_basis")
         if isinstance(reported_origin_basis, str) and reported_origin_basis.strip():
             new_cache["onboard_origin_basis"] = reported_origin_basis.strip()
@@ -556,6 +1105,30 @@ def run_onboard(
             expected_generation=initial_generation,
         )
         new_cache = authoritative
+        if committed_fresh_identity:
+            c_u, c_c, t_slot = (
+                str(new_cache.get("uuid") or "").strip(),
+                str(new_cache.get('client_session_id') or "").strip(),
+                (slot or "").strip(),
+            )
+            if t_slot and c_u and c_c:
+                try:
+                    from binding_activity import touch
+
+                    touch(t_slot, c_u, c_c)
+                except Exception:
+                    pass
+        if committed_fresh_identity and (
+            not str(cache.get("uuid") or "").strip() or cache.get("prior_process") is True
+        ):
+            try:
+                from _session_lookup import adopt_unbound_subagent_proofs
+
+                adopt_s = raw_req_candidate or (slot or "").strip()
+                if adopt_s:
+                    adopt_unbound_subagent_proofs(adopt_s, str(new_cache.get("uuid") or ""))
+            except Exception:
+                pass
     else:
         # Preserve the injectable IO contract used by tests and embedders.
         write_cache(workspace, new_cache, slot)
@@ -565,6 +1138,74 @@ def run_onboard(
             "status": "onboard_superseded",
             "error": "session cache changed while onboarding; newer local state preserved",
         }
+    if not committed_fresh_identity:
+        post_tx_collision = _is_active_slot_collision(new_cache)
+        if post_tx_collision:
+            return {
+                "status": "slot_collision",
+                "error": f"sanitized slot {slot!r} is owned by active conversation {post_tx_collision!r}",
+            }
+        if new_cache.get("prior_process") is True:
+            return {
+                "status": 'onboard_superseded',
+                "error": "session cache changed while onboarding; newer local state preserved",
+            }
+        sup_hsid = str(new_cache.get('host_session_id') or "").strip()
+        sup_slot = str(new_cache.get("slot") or "").strip()
+        req_slot_s = (slot or "").strip()
+        if eff_req_hsid:
+            lossless_req = (
+                "_" not in eff_req_hsid
+                and len(eff_req_hsid) < 64
+                and (not eff_req_hsid.startswith(("sha256:", "long-sha256:", "lit:")))
+                and (not req_slot_s or req_slot_s == eff_req_hsid)
+            )
+            same_owner = (
+                sup_hsid == eff_req_hsid
+                if sup_hsid
+                else (lossless_req and (not sup_slot or sup_slot == eff_req_hsid))
+            )
+        else:
+            lossless_slot = not req_slot_s or ("_" not in req_slot_s and len(req_slot_s) < 64)
+            same_owner = (
+                (
+                    not sup_hsid
+                    or (sup_hsid == req_slot_s and (not has_hook_harness or lossless_slot))
+                )
+                and (not sup_slot or not req_slot_s or sup_slot == req_slot_s)
+                and (
+                    not has_hook_harness
+                    or req_is_codex_fallback
+                    or (
+                        lossless_slot
+                        and (not sup_slot or ("_" not in sup_slot and len(sup_slot) < 64))
+                    )
+                )
+            )
+        if not same_owner:
+            return {
+                "status": 'onboard_superseded',
+                "error": "session cache changed while onboarding; newer local state preserved",
+            }
+        sup_chk_slot = sup_slot or req_slot_s
+        if has_hook_harness and sup_chk_slot:
+            try:
+                from _session_lookup import resolve_proof_session_file
+                from binding_activity import is_idle
+
+                sup_p = resolve_proof_session_file(sup_chk_slot)
+                if sup_p is not None and is_idle(
+                    sup_p,
+                    sup_chk_slot,
+                    str(new_cache.get("uuid") or "").strip(),
+                    str(new_cache.get('client_session_id') or "").strip(),
+                ):
+                    return {
+                        "status": 'onboard_superseded',
+                        "error": "session cache changed while onboarding; newer local state preserved",
+                    }
+            except Exception:
+                pass
 
     result = {
         "status": "ok",
@@ -576,9 +1217,7 @@ def run_onboard(
         ),
         "session_resolution_source": new_cache.get("session_resolution_source", ""),
         "continuity_token_supported": (
-            parsed.get("continuity_token_supported", False)
-            if committed_fresh_identity
-            else False
+            parsed.get("continuity_token_supported", False) if committed_fresh_identity else False
         ),
         "display_name": new_cache.get("display_name", ""),
     }
@@ -590,10 +1229,7 @@ def run_onboard(
     if isinstance(authoritative_origin, str) and authoritative_origin.strip():
         result["onboard_origin"] = authoritative_origin.strip()
         authoritative_origin_basis = new_cache.get("onboard_origin_basis")
-        if (
-            isinstance(authoritative_origin_basis, str)
-            and authoritative_origin_basis.strip()
-        ):
+        if isinstance(authoritative_origin_basis, str) and authoritative_origin_basis.strip():
             result["onboard_origin_basis"] = authoritative_origin_basis.strip()
     return result
 
@@ -602,61 +1238,74 @@ def run_onboard(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--server-url", default=os.environ.get("UNITARES_SERVER_URL", DEFAULT_SERVER_URL))
+    parser.add_argument(
+        "--server-url", default=os.environ.get("UNITARES_SERVER_URL", DEFAULT_SERVER_URL)
+    )
     parser.add_argument("--name", required=True, help="Agent display name")
     parser.add_argument("--model-type", default="claude-code")
     parser.add_argument("--workspace", default=os.getcwd())
-    parser.add_argument("--force-new", action="store_true",
-                        help="Create a fresh identity even with an orchestrated resume anchor")
-    parser.add_argument("--bootstrap", action="store_true",
-                        help="Attach an optional trajectory genesis seed "
-                             "(initial_state) at onboard. OFF by default. This "
-                             "does NOT clear an 'uninitialized / 0 real updates' "
-                             "status — bootstrap rows are excluded from "
-                             "real-check-in counts; only a real sync_state does. "
-                             "Its only benefit is giving the first real check-in "
-                             "a trajectory baseline. UNITARES_ONBOARD_BOOTSTRAP=1 "
-                             "enables it globally.")
+    parser.add_argument(
+        "--force-new",
+        action="store_true",
+        help="Create a fresh identity even with an orchestrated resume anchor",
+    )
+    parser.add_argument(
+        "--bootstrap",
+        action="store_true",
+        help="Attach an optional trajectory genesis seed "
+        "(initial_state) at onboard. OFF by default. This "
+        "does NOT clear an 'uninitialized / 0 real updates' "
+        "status — bootstrap rows are excluded from "
+        "real-check-in counts; only a real sync_state does. "
+        "Its only benefit is giving the first real check-in "
+        "a trajectory baseline. UNITARES_ONBOARD_BOOTSTRAP=1 "
+        "enables it globally.",
+    )
     parser.add_argument(
         "--slot",
         default=os.environ.get("UNITARES_SESSION_SLOT", ""),
         help="Per-process slot key (typically Claude Code session_id) so "
-             "parallel processes in the same workspace don't collide on "
-             "the same cache file.",
+        "parallel processes in the same workspace don't collide on "
+        "the same cache file.",
     )
     parser.add_argument(
         "--client-session-id",
         default=os.environ.get("UNITARES_CLIENT_SESSION_ID", ""),
         help="Stable per-conversation resume anchor (e.g. 'agent:/thread-<id>'). "
-             "Honored only with --orchestrated / UNITARES_ORCHESTRATED=1, so a "
-             "leaked anchor in an interactive shell cannot resume-share. Empty "
-             "= legacy fresh-mint; --force-new overrides (clean break).",
+        "Honored only with --orchestrated / UNITARES_ORCHESTRATED=1, so a "
+        "leaked anchor in an interactive shell cannot resume-share. Empty "
+        "= legacy fresh-mint; --force-new overrides (clean break).",
     )
     parser.add_argument(
         "--orchestrated",
         action="store_true",
         default=_env_truthy(os.environ.get("UNITARES_ORCHESTRATED")),
         help="Declare this process as an orchestrated headless turn-child. "
-             "Required for --client-session-id to trigger resume; without it "
-             "the anchor is ignored and onboarding mints normally.",
+        "Required for --client-session-id to trigger resume; without it "
+        "the anchor is ignored and onboarding mints normally.",
     )
     parser.add_argument(
         "--host-harness",
         default="",
         help="Host name to declare with the slot as this identity's vendor "
-             "session (claude-code, codex, ...). Fresh mints only.",
+        "session (claude-code, codex, ...). Fresh mints only.",
     )
     parser.add_argument(
         "--host-session-id",
         default="",
         help="The host's own session id, unsanitized (not the cache slot). "
-             "Declared with --host-harness.",
+        "Declared with --host-harness.",
     )
     parser.add_argument(
         "--host-session-dir",
         default="",
         help="Directory the host session resumes from (the vendor's project "
-             "directory). Declared with --host-harness.",
+        "directory). Declared with --host-harness.",
+    )
+    parser.add_argument(
+        "--raw-host-session-id",
+        default=None,
+        help="Unsanitized raw vendor session ID for local slot-collision isolation.",
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
@@ -688,6 +1337,9 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap=args.bootstrap,
         host_harness=(args.host_harness or "").strip() or None,
         host_session_id=(args.host_session_id or "").strip() or None,
+        raw_host_session_id=args.raw_host_session_id.strip()
+        if args.raw_host_session_id is not None
+        else None,
         host_session_dir=_optional_dir(args.host_session_dir),
     )
     print(json.dumps(result))
