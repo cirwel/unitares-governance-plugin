@@ -320,12 +320,236 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     assert onboard_match and checkin_match
     assert 'TOOL_OUTCOMES_LOCK_TIMEOUT="$(_timeout_at_most "${TOOL_OUTCOMES_LOCK_TIMEOUT}" "0.5")"' in hook_text
     assert 'python3 -I "${PLUGIN_ROOT}/scripts/run_test_outcomes.py"' in hook_text
-    p = subprocess.run(["bash", "-c", 'source config/defaults.env; UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S=4.0; eval "$(sed -n \'/_timeout_at_most()/,/^}/p\' hooks/post-stop)"; _timeout_at_most "${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S}" "0.5"'], cwd=str(ROOT), text=True, capture_output=True, check=True)
-    lk, t0 = float(p.stdout.strip()), time.monotonic()
-    lp = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "run_test_outcomes.py"), "--host", "codex"], input="{}", text=True, capture_output=True, timeout=5, check=True)
-    assert "_TOTAL_BUDGET_S = 2.0" in (ROOT / "scripts" / "run_test_outcomes.py").read_text(encoding="utf-8")
-    assert lp.stdout.strip() in {"skip_disabled", "skip_unbound"} and (time.monotonic() - t0) < 5.0
-    assert lk <= 0.5 and int(onboard_match.group(1)) + int(checkin_match.group(1)) + 3.0 + (2.0 + lk) + 2.0 <= stop_handler["timeout"] - 4
+    import ast
+    import hashlib
+    import socket
+    import tempfile
+    import threading
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import continuity_probe
+    import stop_hook_event
+    import test_outcomes
+
+    launcher_tree = ast.parse(
+        (ROOT / "scripts" / "run_test_outcomes.py").read_text(encoding="utf-8")
+    )
+    launcher_budgets = [
+        float(node.value.value)
+        for node in launcher_tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "_TOTAL_BUDGET_S" for t in node.targets)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, (int, float))
+    ]
+    assert launcher_budgets == [float(test_outcomes.TOTAL_HELPER_BUDGET_S)]
+    assert 0 < test_outcomes.COOPERATIVE_DEADLINE_S < test_outcomes.TOTAL_HELPER_BUDGET_S
+
+    tool_tree = ast.parse((ROOT / "scripts" / "tool_outcomes.py").read_text(encoding="utf-8"))
+    codex_tool_http_timeouts = [
+        float(node.value.body.value)
+        for node in ast.walk(tool_tree)
+        if isinstance(node, ast.keyword)
+        and node.arg == "timeout"
+        and isinstance(node.value, ast.IfExp)
+        and isinstance(node.value.body, ast.Constant)
+        and isinstance(node.value.body.value, (int, float))
+    ]
+    assert len(codex_tool_http_timeouts) == 1
+    tool_http_budget_s = codex_tool_http_timeouts[0]
+
+    p = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source config/defaults.env; UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S=4.0; '
+            'eval "$(sed -n \'/_timeout_at_most()/,/^}/p\' hooks/post-stop)"; '
+            '_timeout_at_most "${UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S}" "0.5"',
+        ],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    lk = float(p.stdout.strip())
+    assert lk <= 0.5
+    total_stop_budget = (
+        int(onboard_match.group(1))
+        + int(checkin_match.group(1))
+        + float(continuity_probe.WALL_CLOCK_LIMIT_S)
+        + (tool_http_budget_s + lk)
+        + float(test_outcomes.TOTAL_HELPER_BUDGET_S)
+    )
+    assert total_stop_budget <= stop_handler["timeout"] - 4
+    agy_config = _load("hooks/agy-hooks.json")
+    agy_stop_handler = next(
+        handler
+        for handler in agy_config["unitares-governance"]["Stop"]
+        if "post-stop" in handler.get("command", "")
+    )
+    assert (
+        int(onboard_match.group(1))
+        + int(checkin_match.group(1))
+        + float(continuity_probe.WALL_CLOCK_LIMIT_S)
+        + float(test_outcomes.TOTAL_HELPER_BUDGET_S)
+        <= agy_stop_handler["timeout"] - 4
+    )
+
+    # End-to-end wall-clock bound across real transcript scan + hanging HTTP POST,
+    # plus distinct cmd_clear diagnostics for Antigravity pretool vs outcome cursor locks.
+    with tempfile.TemporaryDirectory() as td:
+        thome = Path(td) / "home"
+        thome.mkdir(mode=0o700)
+        tws = thome / "ws"
+        tws.mkdir(mode=0o700)
+        slot_id = "019a0000-1111-7222-8333-444444444444"
+        agent_u = "11111111-1111-4111-8111-111111111111"
+        agent_c = "agent-11111111-111"
+        hcache = thome / ".unitares"
+        hcache.mkdir(mode=0o700)
+        (hcache / f"session-{slot_id}.json").write_text(
+            json.dumps(
+                {
+                    "uuid": agent_u,
+                    "client_session_id": agent_c,
+                    "slot": slot_id,
+                    "host_session_id": slot_id,
+                    "bound_at": "2026-12-28T00:00:00Z",
+                    "schema_version": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (hcache / f"session-{slot_id}.json").chmod(0o600)
+        tx_dir = thome / ".codex" / "sessions" / "2026" / "12" / "28"
+        tx_dir.mkdir(parents=True, mode=0o700)
+        tx_file = tx_dir / f"rollout-2026-12-28T00-00-01-{slot_id}.jsonl"
+        tx_file.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-28T00:00:01Z",
+                            "type": "session_meta",
+                            "payload": {"id": slot_id, "cwd": str(ROOT)},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-28T00:00:01Z",
+                            "type": "event_msg",
+                            "payload": {"type": "task_started"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "timestamp": "2026-12-28T00:00:02Z",
+                            "type": "event_msg",
+                            "payload": {
+                                "type": "item_completed",
+                                "thread_id": slot_id,
+                                "item": {
+                                    "id": "call-1",
+                                    "type": "CommandExecution",
+                                    "status": "completed",
+                                    "command": "pytest -q",
+                                    "cwd": str(ROOT),
+                                    "exit_code": 0,
+                                    "aggregated_output": "1 passed in 0.01s\n",
+                                },
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tx_file.chmod(0o600)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(2)
+        port = srv.getsockname()[1]
+        accepted = threading.Event()
+        release = threading.Event()
+
+        def _hang_peer() -> None:
+            try:
+                conn, _ = srv.accept()
+                accepted.set()
+                release.wait(timeout=5.0)
+                conn.close()
+            except OSError:
+                pass
+
+        th = threading.Thread(target=_hang_peer, daemon=True)
+        th.start()
+        try:
+            t0 = time.monotonic()
+            lp = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "scripts" / "run_test_outcomes.py"),
+                    "--host",
+                    "codex",
+                    "--uuid",
+                    agent_u,
+                    f"--client-session-id={agent_c}",
+                    f"--slot={slot_id}",
+                    "--server-url",
+                    f"http://127.0.0.1:{port}",
+                ],
+                input=json.dumps(
+                    {"session_id": slot_id, "cwd": str(ROOT), "transcript_path": str(tx_file)}
+                ),
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": str(thome),
+                    "UNITARES_OUTCOME_TOKEN": "tok-budget-test",
+                },
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=True,
+            )
+            elapsed = time.monotonic() - t0
+            assert accepted.is_set(), f"helper never reached POST: {lp.stdout!r} {lp.stderr!r}"
+            assert elapsed < float(test_outcomes.TOTAL_HELPER_BUDGET_S) + 1.0
+        finally:
+            release.set()
+            srv.close()
+
+        # Verify distinct error messages when Antigravity pretool lock vs outcome cursor lock is held
+        inj_dir = hcache / "agy-pretool-inject"
+        inj_dir.mkdir(mode=0o700, exist_ok=True)
+        inj_dig = hashlib.sha256(slot_id.encode("utf-8")).hexdigest()[:16]
+        inj_p = inj_dir / f"inj-{slot_id}-{inj_dig}.json"
+        inj_p.write_text("{}", encoding="utf-8")
+        held_fd = stop_hook_event._open_agy_pretool_lock_fd(inj_p, timeout_s=0.5)
+        assert held_fd is not None
+        try:
+            res_inj = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(ROOT / "scripts" / "session_cache.py"),
+                    "clear",
+                    "session",
+                    "--workspace",
+                    str(tws),
+                    f"--slot={slot_id}",
+                ],
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(thome)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            assert res_inj.returncode == 1
+            assert "failed to clear Antigravity pretool state" in res_inj.stderr
+            assert "outcome cursor" not in res_inj.stderr
+        finally:
+            stop_hook_event._close_agy_pretool_lock_fd(held_fd)
 
 
 def test_windows_hook_wrapper_propagates_exit_codes_and_fails_required_edits_closed():

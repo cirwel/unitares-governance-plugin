@@ -467,6 +467,13 @@ def test_subagent_snapshot_clear_guard_cache_clear_authority_and_stale_binding_f
         found_bin = shutil.which(tool_bin)
         assert found_bin is not None
         os.symlink(found_bin, no_python_bin / tool_bin)
+    python_sentinel = tmp_path / "python3-was-invoked.sentinel"
+    fake_py = no_python_bin / "python3"
+    fake_py.write_text(
+        f"#!/bin/sh\n: > '{python_sentinel}'\nexit 1\n",
+        encoding="utf-8",
+    )
+    fake_py.chmod(0o755)
 
     healthy_event = {
         "session_id": fast_slot,
@@ -484,6 +491,16 @@ def test_subagent_snapshot_clear_guard_cache_clear_authority_and_stale_binding_f
     )
     assert res.returncode == 0
     assert res.stderr == ""
+    assert not python_sentinel.exists()
+    # Sanity-check the sentinel: when tool_use_id matches the recorded observation, python3 IS invoked.
+    _run_hook(
+        "post-stale-binding",
+        {**healthy_event, "tool_use_id": "other-event-id"},
+        home=home,
+        workspace=workspace,
+        extra_env={"PATH": str(no_python_bin)},
+    )
+    assert python_sentinel.exists()
 
 
 def test_round2_clear_active_stamp_nested_event_id_idle_child_sidecar_failures_and_digest_slot(
@@ -2913,3 +2930,47 @@ def test_round9_eviction_replacement_cancelled_envelopes_atomic_preserve_and_enc
             )
             == SUB_UUID
         )
+
+    # 7. Round-10 Anthropic review: refused clear session preserves .agy-turn-mint-* and agy-pretool-inject state
+    import argparse
+    import hashlib
+
+    import agy_pre_invocation
+    import session_cache
+
+    leg_cache = home / ".unitares" / "session-a_b.json"
+    leg_cache.write_text(
+        json.dumps(
+            {
+                "uuid": OLD_UUID,
+                "client_session_id": OLD_CSID,
+                "slot": "a_b",
+                "host_session_id": "a:b",
+                "schema_version": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    leg_cache.chmod(0o600)
+    other_raw = "a.b"
+    other_dig = hashlib.sha256(other_raw.encode("utf-8")).hexdigest()[:16]
+    mint_keep = home / ".unitares" / f".agy-turn-mint-a_b-{other_dig}.json"
+    inj_keep_dir = home / ".unitares" / "agy-pretool-inject"
+    inj_keep_dir.mkdir(parents=True, exist_ok=True)
+    inj_keep = inj_keep_dir / f"inj-a_b-{other_dig}.json"
+    mint_keep.write_text("{}", encoding="utf-8")
+    inj_keep.write_text("{}", encoding="utf-8")
+    rc_refused = session_cache.cmd_clear(
+        argparse.Namespace(kind="session", workspace=str(workspace), slot=other_raw)
+    )
+    assert rc_refused == 1
+    assert mint_keep.exists()
+    assert inj_keep.exists()
+
+    # And _claim_and_read_notice honors Windows os.name == "nt" mode exemption
+    win_notice_dir = home / ".unitares"
+    win_notice = win_notice_dir / ".agy-pending-notice-win-test.json"
+    win_notice.write_text(json.dumps({"uuid": OLD_UUID}), encoding="utf-8")
+    win_notice.chmod(0o666)
+    monkeypatch.setattr(agy_pre_invocation.os, "name", "nt")
+    assert agy_pre_invocation._claim_and_read_notice(win_notice) == {"uuid": OLD_UUID}

@@ -858,20 +858,20 @@ def cmd_clear(args: argparse.Namespace) -> int:
         owner_guard=_locked_owner_guard if raw_slot and safe_slot else None,
         on_cleared_locked=_clear_sub_proofs_locked if raw_slot and safe_slot else None,
     )
-    if raw_slot and safe_slot:
-        if not conflict_owner:
-            try:
-                (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
-            except OSError:
-                pass
-            try:
-                (
-                    home_dir
-                    / CACHE_DIR
-                    / Path(_slot_filename(safe_slot)).with_suffix(".active").name
-                ).unlink(missing_ok=True)
-            except OSError:
-                pass
+    agy_pretool_cleared = True
+    if raw_slot and safe_slot and not conflict_owner:
+        try:
+            (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            (
+                home_dir
+                / CACHE_DIR
+                / Path(_slot_filename(safe_slot)).with_suffix(".active").name
+            ).unlink(missing_ok=True)
+        except OSError:
+            pass
         inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
         raw_safe64 = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slot))[:64]
         for agy_pfx in dict.fromkeys((p for p in (safe_slot, raw_safe64) if p)):
@@ -898,12 +898,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
                         finally:
                             _close_agy_pretool_lock_fd(inj_lfd)
                     else:
-                        outcomes_cleared = False
+                        agy_pretool_cleared = False
                 except Exception:
                     try:
                         inj_path.unlink(missing_ok=True)
                     except OSError:
-                        outcomes_cleared = False
+                        agy_pretool_cleared = False
     if conflict_owner:
         safe_owner = "".join(
             (ch if 32 <= ord(ch) < 127 else "?" for ch in str(conflict_owner)[:128])
@@ -922,6 +922,12 @@ def cmd_clear(args: argparse.Namespace) -> int:
     if not outcomes_cleared:
         print(
             f"session_cache.py: failed to clear outcome cursor state for slot '{raw_slot}'",
+            file=sys.stderr,
+        )
+        return 1
+    if not agy_pretool_cleared:
+        print(
+            f"session_cache.py: failed to clear Antigravity pretool state for slot '{raw_slot}'",
             file=sys.stderr,
         )
         return 1
