@@ -43,8 +43,17 @@ def _file_leases_required() -> bool:
     }
 
 
+AGY_EDIT_TOOLS = (
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+)
+
+
 def _has_pre_edit_handler(entry: Any) -> bool:
-    """Return True if an Antigravity unitares-governance entry enforces pre-edit on edit tools."""
+    """Return True if an Antigravity unitares-governance entry enforces pre-edit on all edit tools."""
     if not isinstance(entry, dict):
         return False
     pre_tool_use = entry.get("PreToolUse")
@@ -57,21 +66,32 @@ def _has_pre_edit_handler(entry: Any) -> bool:
         if not isinstance(matcher, str):
             continue
         try:
-            if not (re.search(matcher, "edit_file") and re.search(matcher, "write_file")):
+            if not all(re.search(matcher, tool) for tool in AGY_EDIT_TOOLS):
                 continue
-        except re.error:
+        except (re.error, OverflowError):
             continue
         handlers = group.get("hooks")
         if not isinstance(handlers, list):
             continue
         for handler in handlers:
+            if not isinstance(handler, dict):
+                continue
+            cmd = handler.get("command")
             if (
-                isinstance(handler, dict)
-                and isinstance(handler.get("command"), str)
-                and " pre-edit " in f"{handler['command']} "
+                isinstance(cmd, str)
+                and "run-hook.cmd" in cmd
+                and " pre-edit " in f"{cmd} "
             ):
                 return True
     return False
+
+
+def _validate_runner_exists(plugin_root: Path) -> None:
+    runner = plugin_root.resolve() / "hooks" / "run-hook.cmd"
+    if not runner.is_file():
+        raise FileNotFoundError(
+            f"plugin runner not found at {runner} (pass a complete --plugin-root checkout)"
+        )
 
 
 def _render_command(
@@ -306,6 +326,13 @@ def main(argv: list[str] | None = None) -> int:
     target = args.target.expanduser()
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
+
+    if args.profile != "off" and not args.keep_plugin_root_var:
+        try:
+            _validate_runner_exists(plugin_root)
+        except Exception as exc:
+            print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
+            return 1 if args.check else 2
 
     if args.profile != "off" and _file_leases_required():
         try:

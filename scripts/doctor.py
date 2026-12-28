@@ -322,17 +322,15 @@ def check_agy_hooks(
             detail={"path": str(target)},
             fix="Run `python3 scripts/install_agy_hooks.py --profile full` or unset UNITARES_FILE_LEASES_REQUIRED.",
         )
-    inferred_flag = (
-        " --profile thin"
-        if (not has_pre_edit and not install_agy_hooks._file_leases_required())
-        else ""
-    )
     return _check(
         "agy_hooks",
         "warn",
         f"{target} differs from this checkout's hooks/agy-hooks.json",
         detail={"path": str(target)},
-        fix=f"Run `python3 scripts/install_agy_hooks.py{inferred_flag}` (add `--auto-onboard` if enabled) to resync.",
+        fix=(
+            "Run `python3 scripts/install_agy_hooks.py` (pass `--profile thin` only if you "
+            "deliberately opted out of per-edit hooks, and `--auto-onboard` if enabled) to resync."
+        ),
     )
 
 

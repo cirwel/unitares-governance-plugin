@@ -100,10 +100,12 @@ def _extract_exec_tail(command: str) -> str | None:
 
 
 def _runner_is_unitares_checkout(runner_path: Path, *, plugin_root: Path) -> bool:
-    """Verify ``runner_path`` is this checkout's runner or another real UNITARES run-hook.cmd."""
+    """Verify an absolute ``runner_path`` is this checkout's runner or another real UNITARES run-hook.cmd."""
+    if not runner_path.is_absolute():
+        return False
     expected_runner = (plugin_root.resolve() / "hooks" / "run-hook.cmd")
     try:
-        resolved = runner_path.expanduser().resolve()
+        resolved = runner_path.resolve()
     except OSError:
         resolved = runner_path
     if resolved == expected_runner:
@@ -219,7 +221,7 @@ def _has_pre_edit_handler(rendered: dict[str, list[dict[str, Any]]]) -> bool:
         try:
             if not re.search(matcher, "apply_patch"):
                 continue
-        except re.error:
+        except (re.error, OverflowError):
             continue
         for handler in group.get("hooks") or []:
             if not isinstance(handler, dict):
@@ -231,6 +233,14 @@ def _has_pre_edit_handler(rendered: dict[str, list[dict[str, Any]]]) -> bool:
                 if sub_m and sub_m.group(1) == "pre-edit":
                     return True
     return False
+
+
+def _validate_runner_exists(plugin_root: Path) -> None:
+    runner = plugin_root.resolve() / "hooks" / "run-hook.cmd"
+    if not runner.is_file():
+        raise FileNotFoundError(
+            f"plugin runner not found at {runner} (pass a complete --plugin-root checkout)"
+        )
 
 
 def _render_unix_command(command: str, *, plugin_root: Path) -> str:
@@ -516,7 +526,8 @@ def _plugin_bundle_appears_enabled(config_path: Path | None = None) -> bool:
     )
     if not m:
         return False
-    return bool(re.search(r"^\s*enabled\s*=\s*true\b", m.group(1), re.MULTILINE))
+    # Codex treats a plugin table without explicit `enabled = false` as enabled.
+    return not bool(re.search(r"^\s*enabled\s*=\s*false\b", m.group(1), re.MULTILINE))
 
 
 def _load_target(target: Path) -> dict[str, Any]:
@@ -640,6 +651,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if args.profile != "off":
+        try:
+            _validate_runner_exists(plugin_root)
+        except Exception as exc:
+            print(f"install_codex_hooks.py: {exc}", file=sys.stderr)
+            return 1 if args.check else 2
 
     if args.profile != "off" and _file_leases_required():
         try:
