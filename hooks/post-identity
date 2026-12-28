@@ -360,23 +360,33 @@ if _host_subagent_event:
                         tool_name=_ev_suf,
                         requested_csid=_ev_req_c,
                     )
+                    _ev_kind = "child"
                     if _rb_pr is not None and _rb_pr[1]:
-                        _st_by_c, _u_by_c, _ = check_subagent_session_proof_entry(
+                        _st_by_c, _u_by_c, _k_by_c = check_subagent_session_proof_entry(
                             raw_stdin, _ev_req_c
                         )
                         if _st_by_c == "present":
                             if _u_by_c == _rb_pr[1]:
                                 _ev_pr = _rb_pr
+                                _ev_kind = _k_by_c or "child"
                         elif _st_by_c == "absent":
-                            _st_by_u, _u_by_u, _ = check_subagent_session_proof_entry(
+                            _st_by_u, _u_by_u, _k_by_u = check_subagent_session_proof_entry(
                                 raw_stdin, "", agent_uuid=_rb_pr[1]
                             )
                             if _st_by_u == "present" and _u_by_u == _rb_pr[1]:
                                 _ev_pr = _rb_pr
+                                _ev_kind = _k_by_u or "child"
+                else:
+                    _ev_kind = "child"
                 _ev_c, _ev_u = _ev_pr if (_ev_pr and _ev_pr[0]) else ("", "")
                 _sub_consumed_snap = bool(
                     consume_snapshot_and_record_subagent_proof(
-                        os.getcwd(), _sub_ev_slot, _tool_event_id, _ev_c, _ev_u, kind="child"
+                        os.getcwd(),
+                        _sub_ev_slot,
+                        _tool_event_id,
+                        _ev_c,
+                        _ev_u,
+                        kind=_ev_kind,
                     )
                 )
     except Exception:
@@ -486,10 +496,27 @@ def _env_dict_failed(m, surf, st_low, sm_dict):
     ):
         return True
     st_val = str(m.get("status") or "").strip().lower()
+    _fail_statuses = (
+        "rebind_refused",
+        "duplicate_mint_refused",
+        "refused",
+        "error",
+        "failed",
+        "rejected",
+        "cancelled",
+        "canceled",
+        "timed_out",
+        "timeout",
+        "aborted",
+        "denied",
+    )
     return (
-        st_low in ("unbound", "archived")
-        or st_val
-        in ("rebind_refused", "duplicate_mint_refused", "refused", "error", "failed", "rejected")
+        m.get("cancelled") is True
+        or m.get("canceled") is True
+        or m.get("timed_out") is True
+        or st_low in ("unbound", "archived", "cancelled", "canceled", "failed", "error")
+        or st_val in _fail_statuses
+        or sm_st in _fail_statuses
         or st_val.endswith("unbound")
         or sm_st.endswith("unbound")
         or bool(str(m.get("error") or m.get("error_code") or "").strip())
@@ -530,7 +557,7 @@ def _scan_outer_env(d_env):
             if isinstance(uv, str) and uv.strip():
                 _outer_uuids.add(uv.strip())
                 loc_u.add(uv.strip())
-        for ck in ("client_session_id", "session_key"):
+        for ck in ("client_session_id",):
             cv = src_m.get(ck)
             if cv is not None and not isinstance(cv, str):
                 _skip("malformed_outer_identity_type")
@@ -784,16 +811,19 @@ if not (
 _existing = {}
 _colliding_owner = ""
 _raw_vendor_sid = ""
+_canon_vendor_sid = ""
 try:
     from _session_lookup import colliding_slot_owner_for_hook, load_authoritative_session_for_hook
-    from _slot_from_stdin import raw_vendor_session_id_from_payload
+    from _slot_from_stdin import canonical_vendor_owner_id, raw_vendor_session_id_from_payload
 
     _colliding_owner = str(colliding_slot_owner_for_hook(raw_stdin) or "").strip()
     _raw_vendor_sid = str(raw_vendor_session_id_from_payload(raw_stdin) or "").strip()
+    _canon_vendor_sid = canonical_vendor_owner_id(_raw_vendor_sid) if _raw_vendor_sid else ""
     _existing = load_authoritative_session_for_hook(os.getcwd(), raw_stdin) or {}
 except Exception:
     _colliding_owner = ""
     _raw_vendor_sid = ""
+    _canon_vendor_sid = ""
     _existing = {}
 if _colliding_owner:
     _skip("slot_collision_active_owner")
@@ -1351,6 +1381,29 @@ if (
 ):
     _skip("unproven_rebind_on_server_rejected_slot")
 
+_idle_same_u_proven_pre = bool(
+    str(uuid_val) == _cached_uuid
+    and (
+        bool(
+            (not _assurance_explicitly_weak)
+            and (resp.get("bound") is True or canonical.get("bound") is True)
+            and not bool(resp.get("rebind_refused") or canonical.get("rebind_refused"))
+        )
+        if suffix == "bind_session"
+        else _server_proven_identity
+    )
+)
+if (
+    (_slot_idle_post or _slot_marked_idle)
+    and str(uuid_val) == _cached_uuid
+    and not _creates_new_identity
+    and not _idle_same_u_proven_pre
+    and _resolved_csid
+    and _cached_csid
+    and _resolved_csid != _cached_csid
+):
+    _skip("unproven_rebind_on_idle_slot")
+
 # Identity ontology (, §S11): the
 # workspace cache is a lineage anchor, not a resume credential. We stamp
 # identifying fields (UUID, agent_id, display_name) so the next process-
@@ -1382,8 +1435,8 @@ payload = {
     "slot": session_id,
     "schema_version": 2,
 }
-if _raw_vendor_sid:
-    payload["host_session_id"] = _raw_vendor_sid
+if _canon_vendor_sid:
+    payload["host_session_id"] = _canon_vendor_sid
 if _resolved_csid or not (
     not _creates_new_identity and _cached_uuid and str(uuid_val) == _cached_uuid and _cached_csid
 ):
@@ -1544,12 +1597,13 @@ if [[ -n "${SLOT}" ]]; then
   SLOT_ARG=(--slot "${SLOT}")
 fi
 
-# Preserve pre-write activity timestamp in `.active` before `set session`
+# Capture pre-write activity timestamp of the EXISTING binding before `set session`
 # updates `session-<slot>.json`'s mtime whenever `REFRESH_BINDING` is empty
-# (e.g. an unproven UUID-only identity lookup), so rewriting the cache file
-# cannot reactivate an `.active`-less idle binding.
+# (e.g. an unproven UUID-only identity lookup). Do NOT write `.active` before
+# `set session` commits so a rejected cache write leaves `.active` untouched.
+PREV_ACTIVE_TS=""
 if [[ -n "${SLOT}" && -z "${REFRESH_BINDING}" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 -I -c "$(cat <<'PY'
+  PREV_ACTIVE_TS=$(python3 -I -c "$(cat <<'PY'
 import json
 import os
 import sys
@@ -1557,23 +1611,22 @@ import sys
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
 try:
     from _session_lookup import resolve_proof_session_file
-    from binding_activity import last_active, touch
+    from binding_activity import last_active
 
     slot_v = sys.argv[2]
     pp = resolve_proof_session_file(slot_v)
     if pp is not None and pp.is_file():
         cur_rec = json.loads(pp.read_text(encoding="utf-8") or "{}")
-        new_rec = json.loads(sys.stdin.read() or "{}")
-        u_v = str(new_rec.get("uuid") or cur_rec.get("uuid") or "").strip()
-        c_v = str(new_rec.get("client_session_id") or cur_rec.get("client_session_id") or "").strip()
-        if u_v and c_v:
-            prev_ts = last_active(pp, slot_v, u_v, c_v)
+        cur_u = str(cur_rec.get("uuid") or "").strip()
+        cur_c = str(cur_rec.get("client_session_id") or "").strip()
+        if cur_u and cur_c:
+            prev_ts = last_active(pp, slot_v, cur_u, cur_c)
             if prev_ts is not None:
-                touch(slot_v, u_v, c_v, at=prev_ts)
+                print(repr(float(prev_ts)))
 except Exception:
     pass
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" 2>/dev/null || true)
 fi
 
 if python3 -I "${SESSION_CACHE_HELPER}" \
@@ -1584,16 +1637,16 @@ if python3 -I "${SESSION_CACHE_HELPER}" \
   --stamp \
   --snapshot-id "${TOOL_USE_ID}" \
   --json "${PAYLOAD}" >/dev/null 2>&1; then
-  REFRESH_UUID="${REFRESH_BINDING%%$'\t'*}"
-  REFRESH_CSID="${REFRESH_BINDING#*$'\t'}"
   if [[ -n "${SLOT}" ]]; then
     printf '%s' "${REFRESH_BINDING}" | python3 -I -c "$(cat <<'PY'
+import json
 import os
 import sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
 slot_val = sys.argv[2]
 event_val = sys.argv[3]
+prev_ts_raw = sys.argv[4]
 raw_refresh = sys.stdin.read()
 r_uuid, _, r_csid = raw_refresh.partition("\t")
 
@@ -1602,6 +1655,20 @@ if r_uuid and r_csid:
         from binding_activity import touch
 
         touch(slot_val, r_uuid, r_csid)
+    except Exception:
+        pass
+elif prev_ts_raw:
+    try:
+        from _session_lookup import resolve_proof_session_file
+        from binding_activity import touch
+
+        pp = resolve_proof_session_file(slot_val)
+        if pp is not None and pp.is_file():
+            post_rec = json.loads(pp.read_text(encoding="utf-8") or "{}")
+            post_u = str(post_rec.get("uuid") or "").strip()
+            post_c = str(post_rec.get("client_session_id") or "").strip()
+            if post_u and post_c:
+                touch(slot_val, post_u, post_c, at=float(prev_ts_raw))
     except Exception:
         pass
 
@@ -1613,7 +1680,7 @@ if event_val:
     except Exception:
         pass
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${PREV_ACTIVE_TS}" >/dev/null 2>&1 || true
   fi
 fi
 

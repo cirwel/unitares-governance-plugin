@@ -291,13 +291,9 @@ def _response_conflicts_slot(val, exp_uuid, exp_csid, depth=0):
             return True
     for c_cand in (
         val.get("client_session_id"),
-        val.get("session_key"),
         bi.get("client_session_id"),
-        bi.get("session_key"),
         surf.get("client_session_id"),
-        surf.get("session_key"),
         ubr.get("client_session_id"),
-        ubr.get("session_key"),
     ):
         if isinstance(c_cand, str) and c_cand.strip() and c_cand.strip() != exp_csid:
             return True
@@ -383,11 +379,8 @@ def _response_positively_matches_slot(val, exp_uuid, exp_csid, depth=0):
             return True
     for c_cand in (
         val.get("client_session_id"),
-        val.get("session_key"),
         bi.get("client_session_id"),
-        bi.get("session_key"),
         surf.get("client_session_id"),
-        surf.get("session_key"),
     ):
         if isinstance(c_cand, str) and c_cand.strip() == exp_csid:
             return True
@@ -416,11 +409,8 @@ def _response_positively_matches_csid(val, exp_csid, depth=0):
     surf = val.get("surface_context") if isinstance(val.get("surface_context"), dict) else {}
     for c_cand in (
         val.get("client_session_id"),
-        val.get("session_key"),
         bi.get("client_session_id"),
-        bi.get("session_key"),
         surf.get("client_session_id"),
-        surf.get("session_key"),
     ):
         if isinstance(c_cand, str) and c_cand.strip() == exp_csid:
             return True
@@ -564,10 +554,10 @@ if [[ -z "${NOW_EPOCH}" || "${STAMP_PAYLOAD}" == "{}" ]]; then
   exit 0
 fi
 
-# Preserve pre-write activity timestamp in `.active` before `set session`
-# updates `session-<slot>.json`'s mtime whenever `touch_activity` is False,
-# so a UUID-only or proofless check-in cannot revive an `.active`-less idle slot.
-printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
+# Capture pre-write activity timestamp before `set session` updates
+# `session-<slot>.json`'s mtime whenever `touch_activity` is False, and write
+# it only after `set session` commits so rejected writes leave `.active` untouched.
+PREV_CHECKIN_ACTIVE_TS=$(printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
 import json
 import os
 import sys
@@ -577,7 +567,7 @@ try:
     record = json.loads(sys.stdin.read() or "{}")
     if record.get("touch_activity") is False and sys.argv[2]:
         from _session_lookup import resolve_proof_session_file
-        from binding_activity import last_active, touch
+        from binding_activity import last_active
 
         u_v = str(record.get("uuid") or "").strip()
         c_v = str(record.get("client_session_id") or "").strip()
@@ -585,11 +575,11 @@ try:
         if pp is not None and u_v and c_v:
             prev_ts = last_active(pp, sys.argv[2], u_v, c_v)
             if prev_ts is not None:
-                touch(sys.argv[2], u_v, c_v, at=prev_ts)
+                print(repr(float(prev_ts)))
 except Exception:
     pass
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" 2>/dev/null || true)
 
 # The pre-tool session snapshot carries both cache and authority generations.
 # If the slot owner changed while the call was in flight, this CAS fails and
@@ -625,14 +615,17 @@ try:
     record = json.loads(sys.stdin.read() or "{}")
     uuid_val = str(record.get("uuid") or "").strip()
     csid_val = str(record.get("client_session_id") or "").strip()
-    if sys.argv[2] and uuid_val and csid_val and record.get("touch_activity") is not False:
-        touch(sys.argv[2], uuid_val, csid_val)
+    if sys.argv[2] and uuid_val and csid_val:
+        if record.get("touch_activity") is not False:
+            touch(sys.argv[2], uuid_val, csid_val)
+        elif sys.argv[4]:
+            touch(sys.argv[2], uuid_val, csid_val, at=float(sys.argv[4]))
 except Exception:
     pass
 from stale_binding import discard_call_generation
 
 discard_call_generation(sys.argv[2], sys.argv[3])
 PY
-)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" >/dev/null 2>&1 || true
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" "${TOOL_USE_ID}" "${PREV_CHECKIN_ACTIVE_TS}" >/dev/null 2>&1 || true
 
 exit 0

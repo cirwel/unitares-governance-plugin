@@ -47,7 +47,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from _session_cache_io import home_session_mirror_is_valid
-from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id
+from _slot_from_stdin import (
+    canonical_vendor_owner_id,
+    slot_key_for_canonical_owner_id,
+    slot_key_for_vendor_id,
+)
 
 CACHE_FILE = "session.json"
 
@@ -707,7 +711,7 @@ def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]
         ac = {
             v.strip()
             for lr in chk_l
-            for v in (lr.get("client_session_id"), lr.get("session_key"))
+            for v in (lr.get("client_session_id"),)
             if isinstance(v, str) and v.strip()
         }
         if len(au) > 1 or len(ac) > 1 or (au and au != us) or (ac and ac != cs):
@@ -932,7 +936,7 @@ def extract_subagent_rebind_proof(
         ac = {
             v.strip()
             for lr in chk_l
-            for v in (lr.get("client_session_id"), lr.get("session_key"))
+            for v in (lr.get("client_session_id"),)
             if isinstance(v, str) and v.strip()
         }
         if len(au) > 1 or len(ac) > 1 or (au and au != us) or (ac and ac != cs):
@@ -1127,16 +1131,8 @@ def _active_slot_driver_uuid(raw_slot, *, home=None):
     canon_owner = canonical_vendor_owner_id(raw_slot)
     data_slot = str(data.get("slot") or "").strip()
     if cached_hsid:
-        hsid_hashed_slot = (
-            f"sid-{cached_hsid[7:23]}"
-            if len(cached_hsid) == 71 and cached_hsid.startswith("sha256:")
-            else ""
-        )
-        if (
-            canon_owner
-            and cached_hsid != canon_owner
-            and (canon_owner != hsid_hashed_slot)
-        ):
+        hsid_slot = slot_key_for_canonical_owner_id(cached_hsid, sanitize=True)
+        if canon_owner and cached_hsid != canon_owner and (canon_owner != hsid_slot):
             return "__inactive__"
     elif data_slot and _slot_filename(data_slot) != _slot_filename(slot_key):
         return "__inactive__"
@@ -1378,7 +1374,9 @@ def record_subagent_session_proof(
         entries = {
             k: v
             for (k, v) in _load_subagent_proof_entries(path, now).items()
-            if not eff_owner or str(v.get("owner_uuid") or "") == eff_owner
+            if not eff_owner
+            or not str(v.get("owner_uuid") or "")
+            or str(v.get("owner_uuid") or "") == eff_owner
         }
         entries[csid_sha] = {
             "ts": now,

@@ -2303,3 +2303,309 @@ def test_round7_ambiguous_agy_refusal_rollback_parented_dispatch_and_proofless_i
     assert st_cc == 200
     assert binding_activity.is_idle(sc_chk_p, sc_chk_slot, OLD_UUID, OLD_CSID)
     assert "last_checkin_ts" not in json.loads(sc_chk_p.read_text(encoding="utf-8"))
+
+
+def test_round8_same_turn_child_resume_idle_unproven_vendor_domain_sep_and_sidecar(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-7 review fixes: same-turn child resume, idle unproven rebind, vendor ID domain separation, sidecar cancelled identity & matching agent_id, and session_key."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    stale_ts = time.time() - (binding_activity.idle_hours() * 3600 + 600)
+
+    # 1. Codex P1 #1: unparented dispatch / dialectic_reviewer mint followed by same-turn identity resume never becomes driver
+    for idx_sr, sr_child in enumerate(("dispatch", "dialectic_reviewer")):
+        child_cid = f"cccc888{idx_sr}-1111-4222-8333-444444444444"
+        child_tx = (
+            home
+            / ".gemini"
+            / "antigravity"
+            / "brain"
+            / child_cid
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        _write_agy_tx(
+            child_tx,
+            [
+                {"step_index": 0, "type": "USER_INPUT", "user_input": "spawn child then resume"},
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "id": "c-mint",
+                            "name": "mcp_unitares-governance_start_session",
+                            "args": {"force_new": True, "spawn_reason": sr_child},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "tool_call_id": "c-mint",
+                    "content": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": SUB_UUID,
+                            "client_session_id": SUB_CSID,
+                        }
+                    ),
+                },
+                {
+                    "step_index": 3,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "id": "c-res",
+                            "name": "mcp_unitares-governance_identity",
+                            "args": {"client_session_id": SUB_CSID, "resume": True},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 4,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "tool_call_id": "c-res",
+                    "content": json.dumps(
+                        {
+                            "success": True,
+                            "resumed": True,
+                            "identity_status": "resumed",
+                            "agent_uuid": SUB_UUID,
+                            "client_session_id": SUB_CSID,
+                            "session_resolution_source": "explicit_client_session_id",
+                        }
+                    ),
+                },
+            ],
+        )
+        rec_st = stop_hook_event._recover_agy_identity_with_status(
+            {
+                "conversationId": child_cid,
+                "transcriptPath": str(child_tx),
+                "workspacePaths": [str(workspace)],
+            },
+            workspace=workspace,
+            slot=child_cid,
+        )
+        assert rec_st == stop_hook_event._RECOVER_NONE
+        assert (
+            session_lookup.load_usable_session_for_hook(
+                workspace, json.dumps({"conversationId": child_cid})
+            )
+            == {}
+        )
+        assert (
+            session_lookup.lookup_subagent_session_proof(
+                json.dumps({"conversationId": child_cid}),
+                SUB_CSID,
+                expected_owner_uuid="",
+            )
+            == SUB_UUID
+        )
+
+    # 2. Codex P1 #2: unproven rebind with differing CSID on idle slot (even with recent cache file mtime or superseded snapshot) never revives idle binding
+    idle_unp_slot = "slot-idle-unproven-diff-csid-r8"
+    idle_unp_p = _seed_slot(home, idle_unp_slot, prior_process=False)
+    binding_activity.touch(idle_unp_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    # Cache file mtime is recent, while `.active` for (OLD_UUID, OLD_CSID) is stale/idle!
+    now_recent = time.time()
+    os.utime(idle_unp_p, (now_recent, now_recent))
+    diff_csid_ev = {
+        "session_id": idle_unp_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-unp-diff-csid",
+        "tool_name": "mcp__unitares-governance__identity",
+        "tool_input": {"agent_uuid": OLD_UUID},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "resumed": True,
+                            "agent_uuid": OLD_UUID,
+                            "client_session_id": "agent-unproven-rotated-csid",
+                            "identity_assurance": {"caller_proven": False, "tier": "weak"},
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", diff_csid_ev, home=home, workspace=workspace, host="codex")
+    _run_hook("post-identity", diff_csid_ev, home=home, workspace=workspace, host="codex")
+    assert binding_activity.is_idle(idle_unp_p, idle_unp_slot, OLD_UUID, OLD_CSID)
+    assert json.loads(idle_unp_p.read_text(encoding="utf-8"))["client_session_id"] == OLD_CSID
+
+    # 3. Codex P1 #3 & Claude Low #13: long >256-char vendor ID and literal sha256:/long-sha256: vendor IDs are strictly isolated
+    import hashlib
+    from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id
+
+    long_v = "vendor-r8-long-" + ("z" * 280)
+    lit_sha_raw = f"sha256:{hashlib.sha256(long_v.encode('utf-8')).hexdigest()}"
+    lit_sha_long = f"sha256:{hashlib.sha256(b'long:' + long_v.encode('utf-8')).hexdigest()}"
+    lit_long_tag = f"long-sha256:{hashlib.sha256(b'long:' + long_v.encode('utf-8')).hexdigest()}"
+    canon_ids = {
+        canonical_vendor_owner_id(v)
+        for v in (long_v, lit_sha_raw, lit_sha_long, lit_long_tag)
+    }
+    assert len(canon_ids) == 4
+    long_ev = {
+        "session_id": long_v,
+        "cwd": str(workspace),
+        "tool_use_id": "call-long-v-r8",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": NEW_UUID,
+                            "client_session_id": NEW_CSID,
+                            "state_summary": {"session_key": "mcp:transport-session-1"},
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", long_ev, home=home, workspace=workspace, host="codex")
+    _run_hook("post-identity", long_ev, home=home, workspace=workspace, host="codex")
+    assert (
+        session_lookup.load_usable_session_for_hook(
+            workspace, json.dumps({"session_id": long_v})
+        )["uuid"]
+        == NEW_UUID
+    )
+    for other_vid in (lit_sha_raw, lit_sha_long, lit_long_tag):
+        assert (
+            session_lookup.load_usable_session_for_hook(
+                workspace, json.dumps({"session_id": other_vid})
+            )
+            == {}
+        )
+        assert (
+            session_lookup._subagent_proof_ledger_path(other_vid)
+            != session_lookup._subagent_proof_ledger_path(long_v)
+        )
+    assert slot_key_for_vendor_id("bad\x07control") == ""
+
+    # 4. Codex P2 #4 & P2 #5 + Claude Medium #2: sidecar cancelled identity rejected; matching agent_id succeeds on active bound slot; bind_session truncated session_key succeeds
+    sc_r8_slot = "slot-sc-r8"
+    sc_r8_p = _seed_slot(home, sc_r8_slot, prior_process=False)
+    sc_rec = json.loads(sc_r8_p.read_text(encoding="utf-8"))
+    sc_rec["agent_id"] = "Bound_Owner"
+    sc_r8_p.write_text(json.dumps(sc_rec), encoding="utf-8")
+    (workspace / ".unitares").mkdir(parents=True, exist_ok=True)
+    (workspace / ".unitares" / f"session-{sc_r8_slot}.json").write_text(
+        json.dumps(sc_rec), encoding="utf-8"
+    )
+    binding_activity.touch(sc_r8_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    sc_r8 = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=workspace,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=sc_r8_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda *_a, **_k: ({"result": {"status": "cancelled", "agent_uuid": OLD_UUID}}, 1, ""),
+    )
+    st_cid, body_cid = sc_r8.tool_call(
+        {"name": "identity", "arguments": {"client_session_id": OLD_CSID, "resume": True}},
+        {},
+    )
+    assert st_cid == 200
+    assert body_cid["sidecar"]["identity_cache_update"] == "refused_failed_response"
+    assert binding_activity.is_idle(sc_r8_p, sc_r8_slot, OLD_UUID, OLD_CSID)
+
+    # Now activate binding and test matching agent_id on sync_state & store_finding + bind_session with truncated session_key
+    binding_activity.touch(sc_r8_slot, OLD_UUID, OLD_CSID)
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda *_a, **_k: (
+            {
+                "result": {
+                    "success": True,
+                    "verdict": "proceed",
+                    "session_key": OLD_CSID[:20] + "...",
+                }
+            },
+            1,
+            "",
+        ),
+    )
+    for t_nm, t_args in (
+        ("sync_state", {"agent_id": "Bound_Owner", "response_text": "ok"}),
+        ("store_finding", {"agent_id": "Bound_Owner", "summary": "ok"}),
+    ):
+        st_aid, _ = sc_r8.tool_call({"name": t_nm, "arguments": dict(t_args)}, {})
+        assert st_aid == 200
+
+    # 5. Claude Low #4 & #5: unadopted owner_uuid="" subagent entries survive driver proof write, and co_resident kind survives host-subagent rebind
+    unadopted_slot = "slot-unadopted-and-coresident-r8"
+    assert session_lookup.record_subagent_session_proof(
+        unadopted_slot, "agent-unadopted-1", SUB_UUID, kind="child", owner_uuid=""
+    )
+    _seed_slot(home, unadopted_slot, prior_process=False)
+    binding_activity.touch(unadopted_slot, OLD_UUID, OLD_CSID)
+    assert session_lookup.record_subagent_session_proof(
+        unadopted_slot,
+        "agent-coresident-1",
+        NEW_UUID,
+        kind="co_resident",
+        owner_uuid=OLD_UUID,
+    )
+    session_lookup.adopt_unbound_subagent_proofs(unadopted_slot, OLD_UUID)
+    entries_after = session_lookup.load_all_subagent_proof_entries(unadopted_slot)
+    assert len(entries_after) == 2
+    sub_rb_ev = {
+        "session_id": unadopted_slot,
+        "cwd": str(workspace),
+        "agent_id": "claude-sub-r8",
+        "tool_use_id": "call-sub-cores-rb",
+        "tool_name": "mcp__unitares-governance__bind_session",
+        "tool_input": {"client_session_id": "agent-coresident-2", "strict": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "bound": True,
+                            "agent_uuid": NEW_UUID,
+                            "session_key": "agent-coresident-2..."[:23],
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", sub_rb_ev, home=home, workspace=workspace, host="claude")
+    _run_hook("post-identity", sub_rb_ev, home=home, workspace=workspace, host="claude")
+    st_cr, u_cr, k_cr = session_lookup.check_subagent_session_proof_entry(
+        json.dumps({"session_id": unadopted_slot}),
+        "agent-coresident-2",
+        expected_owner_uuid=OLD_UUID,
+    )
+    assert (st_cr, u_cr, k_cr) == ("present", NEW_UUID, "co_resident")

@@ -623,10 +623,10 @@ _UNBOUND_READ_ACTIONS = {
 _UNBOUND_DEFAULT_ACTION = {"dialectic": "list", "calibration": "check", "config": "get"}
 
 
-def _is_unbound_safe_read(target, args):
+def _is_unbound_safe_read(target, args, *, host: str = "agy"):
     if target in UNBOUND_READ_SUFFIXES:
         return True
-    fl = _flatten_proof_input(args) if isinstance(args, dict) else None
+    fl = _flatten_proof_input(args, host=host) if isinstance(args, dict) else None
     m = fl if isinstance(fl, dict) else (args if isinstance(args, dict) else {})
     act = m.get("action")
     act_s = (
@@ -2733,7 +2733,7 @@ def _foreign_slot_proof_reason(
     return None
 
 
-def _gateway_target_injectable(tool_input: dict) -> bool:
+def _gateway_target_injectable(tool_input: dict, *, host: str = "agy") -> bool:
     """Whether a use_tool call may carry the cached session to its target.
 
     Only when the target is itself injectable (never identity, onboard,
@@ -2743,7 +2743,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
     """
     if "kwargs" in tool_input or "args" in tool_input:
         return False
-    if _has_flattened_proof_field(tool_input):
+    if _has_flattened_proof_field(tool_input, host=host):
         return False
     target_raw = tool_input.get("tool_name")
     if not isinstance(target_raw, str):
@@ -2756,7 +2756,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    nested_flat = _flatten_proof_input(nested, host="claude")
+    nested_flat = _flatten_proof_input(nested, host=host)
     if nested_flat is None:
         return False
     if (
@@ -3108,7 +3108,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 or _bundled_transport_is_secure()
             )
             and gw_target_c in (INJECT_SUFFIXES - GATEWAY_SUFFIXES)
-            and (not _is_unbound_safe_read(gw_target_c, gw_fwd_c))
+            and (not _is_unbound_safe_read(gw_target_c, gw_fwd_c, host=host))
             and (not _has_caller_identity_proof(gw_target_c, gw_fwd_c, host=host))
         ):
             if _idl_u := _idle_slot_uuid(raw):
@@ -3224,7 +3224,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             or not _is_bundled_claude_tool(data.get("tool_name"))
             or _bundled_transport_is_secure()
         )
-        and (not _is_unbound_safe_read(suffix, tool_input))
+        and (not _is_unbound_safe_read(suffix, tool_input, host=host))
         and (not _has_caller_identity_proof(suffix, tool_input, host=host))
     ):
         if _idl_u2 := _idle_slot_uuid(raw):
@@ -3259,9 +3259,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     # honor any tag normalization above.
     if (
         can_auto_inject
-        and not _blocks_auto_injection(tool_input)
-        and not (is_sub_evt and _declares_any_non_null_proof_key(tool_input))
-        and (suffix not in GATEWAY_SUFFIXES or _gateway_target_injectable(tool_input))
+        and not _blocks_auto_injection(tool_input, host=host)
+        and not (
+            is_sub_evt and _declares_any_non_null_proof_key(tool_input, host=host)
+        )
+        and (
+            suffix not in GATEWAY_SUFFIXES
+            or _gateway_target_injectable(tool_input, host=host)
+        )
     ):
         try:
             from _session_lookup import (

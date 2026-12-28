@@ -59,7 +59,10 @@ avoid minting a duplicate identity over an unreadable transcript) and records a
 diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
 non-UUID custom hook caches containing `_` or 64+ characters without a stamped
 `host_session_id` also fail closed until an operator inspects or clears the
-legacy slot cache (`session_cache.py clear session --slot <id>`).
+legacy slot cache (`session_cache.py clear session --slot <id>`). Vendor
+session IDs longer than 256 characters map deterministically to `sid-<hash>`
+(`host_session_id` `long-sha256:<hash>`), and IDs containing ASCII control
+characters are rejected.
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a
