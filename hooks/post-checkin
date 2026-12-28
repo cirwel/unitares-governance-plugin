@@ -491,7 +491,7 @@ if proof_ok:
             )
         elif not matched_tok_only:
             try:
-                from _session_lookup import resolve_proof_session_file
+                from _session_lookup import _extract_slot, resolve_proof_session_file
                 from binding_activity import is_idle as _chk_is_idle
 
                 _chk_slot = _extract_slot(raw_stdin)

@@ -1544,6 +1544,38 @@ if [[ -n "${SLOT}" ]]; then
   SLOT_ARG=(--slot "${SLOT}")
 fi
 
+# Preserve pre-write activity timestamp in `.active` before `set session`
+# updates `session-<slot>.json`'s mtime whenever `REFRESH_BINDING` is empty
+# (e.g. an unproven UUID-only identity lookup), so rewriting the cache file
+# cannot reactivate an `.active`-less idle binding.
+if [[ -n "${SLOT}" && -z "${REFRESH_BINDING}" ]]; then
+  printf '%s' "${PAYLOAD}" | python3 -I -c "$(cat <<'PY'
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.realpath(sys.argv[1]))
+try:
+    from _session_lookup import resolve_proof_session_file
+    from binding_activity import last_active, touch
+
+    slot_v = sys.argv[2]
+    pp = resolve_proof_session_file(slot_v)
+    if pp is not None and pp.is_file():
+        cur_rec = json.loads(pp.read_text(encoding="utf-8") or "{}")
+        new_rec = json.loads(sys.stdin.read() or "{}")
+        u_v = str(new_rec.get("uuid") or cur_rec.get("uuid") or "").strip()
+        c_v = str(new_rec.get("client_session_id") or cur_rec.get("client_session_id") or "").strip()
+        if u_v and c_v:
+            prev_ts = last_active(pp, slot_v, u_v, c_v)
+            if prev_ts is not None:
+                touch(slot_v, u_v, c_v, at=prev_ts)
+except Exception:
+    pass
+PY
+)" "${PLUGIN_ROOT}/scripts" "${SLOT}" >/dev/null 2>&1 || true
+fi
+
 if python3 -I "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \

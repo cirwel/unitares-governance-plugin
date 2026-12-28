@@ -2212,14 +2212,43 @@ class IdentitySidecar:
                 decision = "cache_lock_timeout"
         if name in CHECKIN_TOOL_NAMES and identity_generation is not None:
             unwrapped = unwrap_tool_response(raw)
+            res_chk = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+            ok_chk_layers: list[dict[str, Any]] = []
+            cur_chk_src = res_chk if res_chk else raw
+            for _ in range(2):
+                if isinstance(cur_chk_src, dict) and isinstance(cur_chk_src.get("Ok"), dict):
+                    cur_chk_src = cur_chk_src["Ok"]
+                    ok_chk_layers.append(cur_chk_src)
+                else:
+                    break
+            st_chk = (
+                str(unwrapped.get("status") or "").strip().lower()
+                if isinstance(unwrapped, dict)
+                else ""
+            )
             if (
-                unwrapped
+                isinstance(unwrapped, dict)
+                and unwrapped
                 and unwrapped.get("success") is not False
+                and st_chk
+                not in {
+                    "cancelled",
+                    "canceled",
+                    "failed",
+                    "error",
+                    "refused",
+                    "denied",
+                    "timeout",
+                    "timed_out",
+                }
+                and not _tool_layer_failed(raw)
+                and not _tool_layer_failed(res_chk)
+                and not any(_tool_layer_failed(od) for od in ok_chk_layers)
+                and not _tool_layer_failed(unwrapped)
                 and (
                     unwrapped.get("success") is True
                     or any(k in unwrapped for k in ("verdict", "metrics", "coherence", "guidance"))
-                    or str(unwrapped.get("status") or "").strip().lower()
-                    in {"ok", "proceed", "guide", "pause", "recorded"}
+                    or st_chk in {"ok", "proceed", "guide", "pause", "recorded"}
                 )
             ):
                 try:

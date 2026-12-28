@@ -4497,6 +4497,16 @@ def _inspect_current_turn_agy_onboards_internal(
     batch_dup_call_ids: set[str] = set()
     consumed_batch_slots: set[int] = set()
     batch_cand_start = 0
+    batch_refusal_start = 0
+    batch_failed_start = 0
+    batch_sub_start = 0
+    batch_sub_uuids_snap: set[str] = set()
+    batch_sub_csids_snap: set[str] = set()
+    batch_sub_orig_snap: dict[str, int] = {}
+    batch_sub_parent_snap: dict[str, str] = {}
+    batch_sub_kind_snap: dict[str, str] = {}
+    batch_evicted_snap: list[bool] = []
+    batch_live_so_far_snap = bool(slot_already_live)
     batch_had_driver_binding = False
     batch_saw_explicit_gen_id = False
     batch_saw_idless_gen = False
@@ -4616,13 +4626,41 @@ def _inspect_current_turn_agy_onboards_internal(
             batch_discontinuity, \
             saw_contradictory_onboard, \
             active_csid_dirty, \
-            prev_batch_step
-        if (
+            prev_batch_step, \
+            has_live_slot_so_far
+        had_batch_effects = (
             batch_had_driver_binding
             or _has_binding_pending(pending_meta, include_named_lookup=True)
             or len(candidates) > batch_cand_start
-        ):
-            del candidates[batch_cand_start:]
+            or len(refusal_steps) > batch_refusal_start
+            or len(turn_subagent_pairs) > batch_sub_start
+            or len(failed_attempts) > batch_failed_start
+            or any(
+                bool(c.get("_superseded_by_in_turn_eviction")) != was_ev
+                for (c, _), was_ev in zip(candidates[:batch_cand_start], batch_evicted_snap)
+            )
+        )
+        del candidates[batch_cand_start:]
+        for (prev_c, _), was_ev in zip(candidates, batch_evicted_snap):
+            if was_ev:
+                prev_c["_superseded_by_in_turn_eviction"] = True
+            else:
+                prev_c.pop("_superseded_by_in_turn_eviction", None)
+        del refusal_steps[batch_refusal_start:]
+        del failed_attempts[batch_failed_start:]
+        del turn_subagent_pairs[batch_sub_start:]
+        turn_subagent_uuids.clear()
+        turn_subagent_uuids.update(batch_sub_uuids_snap)
+        turn_subagent_csids.clear()
+        turn_subagent_csids.update(batch_sub_csids_snap)
+        turn_subagent_origin_seq.clear()
+        turn_subagent_origin_seq.update(batch_sub_orig_snap)
+        turn_subagent_parent.clear()
+        turn_subagent_parent.update(batch_sub_parent_snap)
+        turn_subagent_kind.clear()
+        turn_subagent_kind.update(batch_sub_kind_snap)
+        has_live_slot_so_far = batch_live_so_far_snap
+        if had_batch_effects:
             batch_discontinuity = True
             saw_contradictory_onboard = True
             active_csid_dirty = True
@@ -4682,6 +4720,19 @@ def _inspect_current_turn_agy_onboards_internal(
             batch_planner_step = entry_step_int
             _reset_agy_turn_batch()
             batch_cand_start = len(candidates)
+            batch_refusal_start = len(refusal_steps)
+            batch_failed_start = len(failed_attempts)
+            batch_sub_start = len(turn_subagent_pairs)
+            batch_sub_uuids_snap = set(turn_subagent_uuids)
+            batch_sub_csids_snap = set(turn_subagent_csids)
+            batch_sub_orig_snap = dict(turn_subagent_origin_seq)
+            batch_sub_parent_snap = dict(turn_subagent_parent)
+            batch_sub_kind_snap = dict(turn_subagent_kind)
+            batch_evicted_snap = [
+                bool(c_prev.get("_superseded_by_in_turn_eviction"))
+                for (c_prev, _) in candidates
+            ]
+            batch_live_so_far_snap = has_live_slot_so_far
             pending_meta = _agy_driver_onboard_call_meta(entry, include_subagents=True)
             batch_had_driver_binding = _has_binding_pending(
                 pending_meta, include_named_lookup=True
@@ -6029,11 +6080,17 @@ def resolve_agy_turn_candidates(
                 "dispatch",
                 "dialectic_reviewer",
             ) and not (
-                bool(state_uuid)
-                and tool_name in ("onboard", "start_session")
+                tool_name in ("onboard", "start_session")
                 and (is_new is not False)
                 and (not lineage_rejected)
-                and (meta.get("parent_agent_id") == state_uuid)
+                and (
+                    (bool(state_uuid) and meta.get("parent_agent_id") == state_uuid)
+                    or (
+                        not state_uuid
+                        and meta.get("spawn_reason") in ("dispatch", "dialectic_reviewer")
+                        and bool(_strict_str_id(meta.get("parent_agent_id")))
+                    )
+                )
             ):
                 continue
             if candidate.get("_explicitly_unproven") or (

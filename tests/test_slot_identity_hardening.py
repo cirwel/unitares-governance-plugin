@@ -2071,3 +2071,235 @@ def test_round6_idle_checkin_mtime_sidecar_503_agy_children_and_digest_onboard(
         json.dumps({"session_id": sha_slot}), SUB_CSID
     )[0] == "absent"
     assert not corrupt_ledger.exists()
+
+
+def test_round7_ambiguous_agy_refusal_rollback_parented_dispatch_and_proofless_idle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-6 review fixes: ambiguous batch refusal rollback, agy empty-slot parented dispatch, .active-less post-identity/proofless post-checkin, and sidecar cancelled check-in."""
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir()
+    workspace.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity"))
+    stale_ts = time.time() - 100000.0
+
+    # 1. Codex P1 #1: mixed ID-less and explicit-ID GENERIC batch rolls back refusal_steps and subagent proofs
+    amb_cid = "aaaa7777-1111-4222-8333-444444444444"
+    amb_slot_p = _seed_slot(home, amb_cid, prior_process=False)
+    binding_activity.touch(amb_cid, OLD_UUID, OLD_CSID)
+    amb_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / amb_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        amb_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "go"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "c-drv-sync",
+                        "name": "mcp_unitares-governance_sync_state",
+                        "args": {"client_session_id": OLD_CSID, "response_text": "ok"},
+                    },
+                    {
+                        "id": "c-sub-bad",
+                        "name": "mcp_unitares-governance_sync_state",
+                        "args": {"client_session_id": SUB_CSID, "response_text": "sub"},
+                    },
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "refused": True,
+                        "reason": "no_such_agent",
+                        "surface_context": {"resume_rejected_reason": "stable_session_id_rejected"},
+                    }
+                ),
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "c-drv-sync",
+                "content": json.dumps({"success": True, "verdict": "proceed"}),
+            },
+        ],
+    )
+    amb_info = stop_hook_event._inspect_current_turn_agy_onboards_internal(
+        {"conversationId": amb_cid, "transcriptPath": str(amb_tx), "workspacePaths": [str(workspace)]},
+        workspace=workspace,
+        slot_already_live=True,
+        persist_subagent_proofs=False,
+    )
+    assert amb_info.refusal_steps == ()
+    stop_hook_event._recover_agy_identity_with_status(
+        {"conversationId": amb_cid, "transcriptPath": str(amb_tx), "workspacePaths": [str(workspace)]},
+        workspace=workspace,
+        slot=amb_cid,
+    )
+    assert json.loads(amb_slot_p.read_text(encoding="utf-8")).get("prior_process") is not True
+
+    # 2. Codex P1 #2 & Claude #2: parented dispatch on empty Antigravity slot commits as driver; unparented dispatch allowed on live bound agy slot
+    disp_cid = "bbbb7777-1111-4222-8333-444444444444"
+    disp_tx = (
+        home
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / disp_cid
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    _write_agy_tx(
+        disp_tx,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "user_input": "dispatch"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "d-mint",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {
+                            "force_new": True,
+                            "parent_agent_id": OLD_UUID,
+                            "spawn_reason": "dispatch",
+                        },
+                    }
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "tool_call_id": "d-mint",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(
+            {"conversationId": disp_cid, "transcriptPath": str(disp_tx), "workspacePaths": [str(workspace)]},
+            workspace=workspace,
+            slot=disp_cid,
+        )
+        == stop_hook_event._RECOVER_COMMITTED
+    )
+    assert json.loads(_home_slot_path(home, disp_cid).read_text(encoding="utf-8"))["uuid"] == NEW_UUID
+    binding_activity.touch(disp_cid, NEW_UUID, NEW_CSID)
+    pre_live_disp = _run_hook(
+        "pre-governance-call",
+        {
+            "conversationId": disp_cid,
+            "transcriptPath": str(disp_tx),
+            "workspacePaths": [str(workspace)],
+            "toolCall": {
+                "id": "live-unp-disp",
+                "name": "mcp_unitares-governance_start_session",
+                "args": {"force_new": True, "spawn_reason": "dispatch"},
+            },
+        },
+        home=home,
+        workspace=workspace,
+        host="agy",
+    )
+    assert json.loads(pre_live_disp.stdout)["decision"] == "allow"
+
+    # 3. Codex P1 #3 & P2 #4 / Claude Medium #1: unproven post-identity and proofless post-checkin on .active-less idle slot keep it idle
+    id_idle_slot = "slot-id-unproven-idle"
+    id_idle_p = _seed_slot(home, id_idle_slot, prior_process=False)
+    os.utime(id_idle_p, (stale_ts, stale_ts))
+    unp_id_ev = {
+        "session_id": id_idle_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-id-unp",
+        "tool_name": "mcp__unitares-governance__identity",
+        "tool_input": {"agent_uuid": OLD_UUID, "resume": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "resumed": True,
+                            "agent_uuid": OLD_UUID,
+                            "client_session_id": OLD_CSID,
+                            "identity_assurance": {"caller_proven": False, "tier": "weak"},
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", unp_id_ev, home=home, workspace=workspace, host="codex")
+    _run_hook("post-identity", unp_id_ev, home=home, workspace=workspace, host="codex")
+    assert binding_activity.is_idle(id_idle_p, id_idle_slot, OLD_UUID, OLD_CSID)
+
+    pl_idle_slot = "slot-proofless-chk-idle"
+    pl_idle_p = _seed_slot(home, pl_idle_slot, prior_process=False)
+    binding_activity.touch(pl_idle_slot, OLD_UUID, OLD_CSID)
+    pl_ev = {
+        "session_id": pl_idle_slot,
+        "cwd": str(workspace),
+        "tool_use_id": "call-pl-chk",
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_input": {"response_text": "proofless"},
+        "tool_response": {
+            "content": [{"type": "text", "text": json.dumps({"success": True, "verdict": "proceed"})}]
+        },
+    }
+    _run_hook("pre-governance-call", pl_ev, home=home, workspace=workspace, host="codex")
+    binding_activity.activity_path(pl_idle_slot).unlink(missing_ok=True)
+    os.utime(pl_idle_p, (stale_ts, stale_ts))
+    _run_hook("post-checkin", pl_ev, home=home, workspace=workspace, host="codex")
+    assert binding_activity.is_idle(pl_idle_p, pl_idle_slot, OLD_UUID, OLD_CSID)
+
+    # 4. Codex P2 #5: cancelled sidecar check-in with metrics does not stamp last_checkin_ts or refresh idle activity
+    sc_chk_slot = "slot-sc-cancelled-chk"
+    sc_chk_p = _seed_slot(home, sc_chk_slot, prior_process=False)
+    binding_activity.touch(sc_chk_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    sidecar = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=workspace,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=sc_chk_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda *_a, **_k: ({"result": {"status": "cancelled", "metrics": {}}}, 1, ""),
+    )
+    st_cc, _ = sidecar.tool_call(
+        {"name": "sync_state", "arguments": {"client_session_id": OLD_CSID, "response_text": "x"}},
+        {},
+    )
+    assert st_cc == 200
+    assert binding_activity.is_idle(sc_chk_p, sc_chk_slot, OLD_UUID, OLD_CSID)
+    assert "last_checkin_ts" not in json.loads(sc_chk_p.read_text(encoding="utf-8"))

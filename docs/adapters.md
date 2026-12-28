@@ -56,7 +56,10 @@ owner-only non-group/world-writable (`(mode & 0o022) == 0`) app-data
 transcript files; when a host runs under `umask 002` with a shared primary
 group, recovery fails closed as inconclusive (suppressing auto-onboarding to
 avoid minting a duplicate identity over an unreadable transcript) and records a
-diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`).
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
+non-UUID custom hook caches containing `_` or 64+ characters without a stamped
+`host_session_id` also fail closed until an operator inspects or clears the
+legacy slot cache (`session_cache.py clear session --slot <id>`).
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a
