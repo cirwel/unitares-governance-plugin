@@ -1094,7 +1094,11 @@ U6 = lambda a, b: A8(a, (Az(a) if Nb(a) else "") + b)
 U7 = lambda: {"deadline": D9() - 1.0}
 U8 = lambda a, f: M0.update_session_cache(a, f, home_path=a)
 U9 = lambda: Az(Fi(J) / "outcome-tracker-withheld.jsonl")
-UA = lambda b, a: Sn(b, (a, a))
+def UA(b, a):
+    Sn(b, (a, a))
+    ap = ba.activity_path(b)
+    if ap.exists():
+        Rf(ap, (a, a))
 UW = lambda e, a, b, c, d=I: Na(QT(DQ(a, b, c, d), e))
 UX = lambda f, a, b, c, d, e: Na(QU(AH(a, b, c, d, AI(e)), f))
 Mz = lambda a, b, c, d=I: Na(QT(DQ(a, b, c, d)))
@@ -11476,7 +11480,7 @@ def test_round94_sidec():
         )
         and i(b)["uuid"] == C
         and Au(AS(b), "agent-disp-idle94") == "22222222-2222-4222-8222-222222222222"
-        and T2(b, Qt("agent-disp-idle94", "G"))
+        and _Z(GV(b, "mcp__unitares-governance__store_finding", Qt("agent-disp-idle94", "G")))
     )
     d = W("pp94")
     _R(d, l, {"host_session_id": d, "prior_process": A})
