@@ -119,9 +119,15 @@ continuous agent runtime.
 ### User-Level Hook Profiles (`thin` / `full` / `off`)
 
 Because Codex executes command hooks synchronously, you can install a leaner
-user-level `~/.codex/hooks.json` directly from a checkout of this repository
-**instead of** enabling the marketplace plugin's hook bundle (use only one
-source at a time so hooks do not execute twice):
+user-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) directly
+from a checkout of this repository **instead of** enabling the marketplace
+plugin's hook bundle (use only one hook source at a time so hooks do not
+execute twice). Note that the marketplace bundle also registers the
+`unitares-governance` MCP server: if you disable the marketplace bundle, make
+sure you register a standalone MCP server entry first (for example
+`codex mcp add unitares-governance --url http://localhost:8767/mcp/`, see
+[Server connections](docs/configuration.md#server-connections)) so governance
+tools stay connected:
 
 ```bash
 # Default thin profile: keeps continuity, governance-call injection, edit leases, and Stop;

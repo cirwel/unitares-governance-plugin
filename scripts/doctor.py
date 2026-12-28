@@ -253,6 +253,14 @@ def check_agy_hooks(
             detail={"path": str(target)},
             fix="Run `python3 scripts/install_agy_hooks.py`.",
         )
+    if not isinstance(current, dict):
+        return _check(
+            "agy_hooks",
+            "fail",
+            f"{install_agy_hooks.HOOK_GROUP_KEY!r} entry in {target} is not a JSON object",
+            detail={"path": str(target)},
+            fix="Run `python3 scripts/install_agy_hooks.py` to repair the entry.",
+        )
     try:
         variants = [
             (
@@ -276,16 +284,17 @@ def check_agy_hooks(
             "fail",
             f"failed to render hooks/agy-hooks.json: {type(exc).__name__}",
         )
+    has_pre_edit = install_agy_hooks._has_pre_edit_handler(current)
     for profile, auto_onboard, keep_var, expected in variants:
         if current == expected:
             mode = "auto_onboard=on" if auto_onboard else "auto_onboard=off"
             profile_note = f", profile={profile}" if profile != "full" else ""
             root_note = ", keep_plugin_root_var=true" if keep_var else ""
-            if profile == "thin" and install_agy_hooks._file_leases_required():
+            if install_agy_hooks._file_leases_required() and not has_pre_edit:
                 return _check(
                     "agy_hooks",
                     "fail",
-                    f"{target} uses profile=thin (no pre-edit hook) while UNITARES_FILE_LEASES_REQUIRED=1",
+                    f"{target} uses profile={profile} (no pre-edit hook) while UNITARES_FILE_LEASES_REQUIRED=1",
                     detail={
                         "path": str(target),
                         "profile": profile,
@@ -305,14 +314,14 @@ def check_agy_hooks(
                     "keep_plugin_root_var": keep_var,
                 },
             )
-    has_pre_edit = any(
-        isinstance(h, dict)
-        and isinstance(h.get("command"), str)
-        and " pre-edit " in f"{h['command']} "
-        for g in (current.get("PreToolUse") or [])
-        if isinstance(g, dict)
-        for h in (g.get("hooks") or [])
-    )
+    if install_agy_hooks._file_leases_required() and not has_pre_edit:
+        return _check(
+            "agy_hooks",
+            "fail",
+            f"{target} has no pre-edit lease enforcement hook while UNITARES_FILE_LEASES_REQUIRED=1",
+            detail={"path": str(target)},
+            fix="Run `python3 scripts/install_agy_hooks.py --profile full` or unset UNITARES_FILE_LEASES_REQUIRED.",
+        )
     inferred_flag = (
         " --profile thin"
         if (not has_pre_edit and not install_agy_hooks._file_leases_required())

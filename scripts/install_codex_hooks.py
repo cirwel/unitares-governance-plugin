@@ -99,15 +99,71 @@ def _extract_exec_tail(command: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def _has_legacy_unitares_provenance(command: str, *, plugin_root: Path) -> bool:
-    """Fallback provenance for pre-marker UNITARES entries without matching unrelated paths."""
-    runner_posix = str((plugin_root.resolve() / "hooks" / "run-hook.cmd"))
-    runner_win = str(plugin_root.resolve()) + "\\hooks\\run-hook.cmd"
+def _runner_is_unitares_checkout(runner_path: Path, *, plugin_root: Path) -> bool:
+    """Verify ``runner_path`` is this checkout's runner or another real UNITARES run-hook.cmd."""
+    expected_runner = (plugin_root.resolve() / "hooks" / "run-hook.cmd")
+    try:
+        resolved = runner_path.expanduser().resolve()
+    except OSError:
+        resolved = runner_path
+    if resolved == expected_runner:
+        return True
+    if runner_path.name != "run-hook.cmd":
+        return False
+    try:
+        if not resolved.is_file():
+            return False
+        head = resolved.read_text(encoding="utf-8", errors="ignore")[:8192]
+    except OSError:
+        return False
+    return "UNITARES_ORCHESTRATED_OWNER_PID" in head or "UNITARES_CODEX_ENTRY_SERVER" in head
+
+
+def _is_legacy_marketplace_template(command: str) -> bool:
+    """Recognize the bundled hooks/codex-hooks.json marketplace fallback template."""
     return (
-        "UNITARES_ORCHESTRATED_OWNER_PID" in command
-        or "UNITARES_CODEX_ENTRY_SERVER" in command
-        or runner_posix in command
-        or runner_win in command
+        command.lstrip().startswith('_unitares_runner=')
+        and '/usr/bin/grep -q UNITARES_' in command
+        and 'hooks/run-hook.cmd' in command
+    )
+
+
+def _extract_pinned_unix_runner(command: str) -> tuple[Path, str] | None:
+    """Parse ``exec <runner> <subcmd> ... --host codex`` and return ``(runner_path, subcmd)``."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    if len(tokens) < 4 or tokens[0] != "exec":
+        return None
+    runner = Path(tokens[1])
+    subcmd = tokens[2]
+    has_codex_host = any(
+        tokens[i] == "--host" and i + 1 < len(tokens) and tokens[i + 1] == "codex"
+        for i in range(3, len(tokens))
+    )
+    if not has_codex_host:
+        return None
+    return runner, subcmd
+
+
+def _extract_pinned_windows_runner(command: str) -> tuple[Path, str] | None:
+    """Parse ``"<path>\\hooks\\run-hook.cmd" <subcmd> ... --host codex``."""
+    m = re.match(
+        r'^\s*"([^"]+\\hooks\\run-hook\.cmd)"\s+([a-z0-9-]+)\b.*--host\s+codex(?:\s|$)',
+        command,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    return Path(m.group(1)), m.group(2)
+
+
+def _has_explicit_managed_marker(command: str) -> bool:
+    stripped = command.lstrip()
+    return (
+        stripped.startswith(f"{MANAGED_ENV_MARKER} ")
+        or stripped.startswith(f"set {MANAGED_ENV_MARKER}&&")
     )
 
 
@@ -123,23 +179,47 @@ def _is_unitares_handler(
         val = handler.get(key)
         if not isinstance(val, str):
             continue
-        tail = _extract_exec_tail(val)
-        if not tail:
-            continue
-        # Explicit installer marker is authoritative even if a subcommand is later retired.
-        if MANAGED_ENV_MARKER in val:
+        # Explicit installer marker is authoritative regardless of quoting or retired subcommands.
+        if _has_explicit_managed_marker(val):
             return True
-        sub_m = _SUBCMD_RE.match(tail)
-        if not sub_m or sub_m.group(1) not in known_subcommands:
-            continue
-        if _has_legacy_unitares_provenance(val, plugin_root=plugin_root):
-            return True
+        if key == "command":
+            if _is_legacy_marketplace_template(val):
+                tail = _extract_exec_tail(val)
+                sub_m = _SUBCMD_RE.match(tail) if tail else None
+                if sub_m and sub_m.group(1) in known_subcommands:
+                    return True
+                continue
+            parsed = _extract_pinned_unix_runner(val)
+            if parsed is not None:
+                runner_path, subcmd = parsed
+                if subcmd in known_subcommands and _runner_is_unitares_checkout(
+                    runner_path, plugin_root=plugin_root
+                ):
+                    return True
+        else:
+            parsed_win = _extract_pinned_windows_runner(val)
+            if parsed_win is not None:
+                runner_path, subcmd = parsed_win
+                expected_win = str(plugin_root.resolve()) + "\\hooks\\run-hook.cmd"
+                if subcmd in known_subcommands and (
+                    str(runner_path) == expected_win
+                    or _runner_is_unitares_checkout(runner_path, plugin_root=plugin_root)
+                ):
+                    return True
     return False
 
 
 def _has_pre_edit_handler(rendered: dict[str, list[dict[str, Any]]]) -> bool:
     for group in rendered.get("PreToolUse") or []:
         if not isinstance(group, dict):
+            continue
+        matcher = group.get("matcher")
+        if not isinstance(matcher, str):
+            continue
+        try:
+            if not re.search(matcher, "apply_patch"):
+                continue
+        except re.error:
             continue
         for handler in group.get("hooks") or []:
             if not isinstance(handler, dict):
@@ -648,7 +728,9 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
                 f"{config_path}; disable the plugin bundle or use only one hook source to avoid "
-                "duplicate hook execution.",
+                "duplicate hook execution (note: if you disable the marketplace bundle, ensure a "
+                "standalone unitares-governance MCP server is registered in config.toml so governance "
+                "tools stay connected).",
                 file=sys.stderr,
             )
     return 0

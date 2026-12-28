@@ -20,6 +20,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -40,6 +41,37 @@ def _file_leases_required() -> bool:
         "yes",
         "on",
     }
+
+
+def _has_pre_edit_handler(entry: Any) -> bool:
+    """Return True if an Antigravity unitares-governance entry enforces pre-edit on edit tools."""
+    if not isinstance(entry, dict):
+        return False
+    pre_tool_use = entry.get("PreToolUse")
+    if not isinstance(pre_tool_use, list):
+        return False
+    for group in pre_tool_use:
+        if not isinstance(group, dict):
+            continue
+        matcher = group.get("matcher")
+        if not isinstance(matcher, str):
+            continue
+        try:
+            if not (re.search(matcher, "edit_file") and re.search(matcher, "write_file")):
+                continue
+        except re.error:
+            continue
+        handlers = group.get("hooks")
+        if not isinstance(handlers, list):
+            continue
+        for handler in handlers:
+            if (
+                isinstance(handler, dict)
+                and isinstance(handler.get("command"), str)
+                and " pre-edit " in f"{handler['command']} "
+            ):
+                return True
+    return False
 
 
 def _render_command(
@@ -275,13 +307,24 @@ def main(argv: list[str] | None = None) -> int:
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
 
-    if args.profile == "thin" and _file_leases_required():
-        print(
-            "install_agy_hooks.py: refusing --profile thin while UNITARES_FILE_LEASES_REQUIRED=1 "
-            "(Antigravity thin profile omits pre-edit lease enforcement; use --profile full).",
-            file=sys.stderr,
-        )
-        return 1 if args.check else 2
+    if args.profile != "off" and _file_leases_required():
+        try:
+            rendered_check = render_agy_hook_entry(
+                plugin_root,
+                keep_plugin_root_var=args.keep_plugin_root_var,
+                auto_onboard=args.auto_onboard,
+                profile=args.profile,
+            )
+        except Exception as exc:
+            print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
+            return 2
+        if not _has_pre_edit_handler(rendered_check):
+            print(
+                f"install_agy_hooks.py: refusing --profile {args.profile} while UNITARES_FILE_LEASES_REQUIRED=1 "
+                "(rendered hooks contain no pre-edit lease enforcement for edit tools; use --profile full).",
+                file=sys.stderr,
+            )
+            return 1 if args.check else 2
 
     if not args.check and args.profile == "off" and _file_leases_required() and not args.force:
         print(
