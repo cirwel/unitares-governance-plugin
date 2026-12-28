@@ -17,7 +17,7 @@ EXEMPT_PATHS = {
 
 FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("retired Watcher hook/env", re.compile(r"\b(?:UNITARES_WATCHER_\w+|watcher-context|watcher_fanout)\b")),
-    ("personal config path", re.compile(r"\.config/cirwel|/Users/cirwel\b|/home/cirwel\b", re.I)),
+    ("personal config path", re.compile(r"\.config/cirwel|/(?:Users|home)/cirwel\b", re.I)),
     ("private fleet repo", re.compile(r"\bfleet[-_]ops\b", re.I)),
     ("personal resident name", re.compile(r"\b(?:lumen|anima-mcp|anima)\b", re.I)),
 )
