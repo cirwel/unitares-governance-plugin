@@ -51,7 +51,19 @@ leases are configured as required) and never release session-wide lease state.
 `scripts/stop_hook_event.py` owns Stop summary
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
-older installations.
+older installations. Antigravity Stop identity recovery requires
+owner-owned app-data transcript files that are neither world-writable nor
+group-writable by other users (a `0664` file in a single-member user-private
+group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
+group, recovery fails closed as inconclusive (suppressing auto-onboarding to
+avoid minting a duplicate identity over an unreadable transcript) and records a
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
+non-UUID custom hook caches containing `_` or 64+ characters without a stamped
+`host_session_id` also fail closed until an operator inspects or clears the
+legacy slot cache (`session_cache.py clear session --slot <id>`). Vendor
+session IDs longer than 256 characters map deterministically to `sid-<hash>`
+(`host_session_id` `long-sha256:<hash>`), and IDs containing ASCII control
+characters are rejected.
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a

@@ -62,6 +62,7 @@ def _write_proof_cache(
     prior_process: bool = False,
     embedded_slot: str | None = None,
     schema_version: int = 2,
+    host_session_id: str | None = None,
 ) -> Path:
     cache_dir = home_dir / ".unitares"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -75,6 +76,8 @@ def _write_proof_cache(
         "slot": slot if embedded_slot is None else embedded_slot,
         "schema_version": schema_version,
     }
+    if host_session_id is not None:
+        record["host_session_id"] = host_session_id
     cache_path.write_text(json.dumps(record), encoding="utf-8")
     cache_path.chmod(0o600)
     return cache_path
@@ -288,7 +291,16 @@ def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
 
     _write_proof_cache(home_dir, conv_id, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", conv_id, "--conversation-id", conv_id],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            conv_id,
+            "--conversation-id",
+            conv_id,
+        ],
         env=_base_env(home_dir, ws),
         check=True,
     )
@@ -339,7 +351,9 @@ def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
         assert notice_file.is_file()
 
     # 4) Trusted app-data brain/<child-id> mismatch even before transcript.jsonl exists on disk
-    trusted_child_art = home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-no-transcript-yet"
+    trusted_child_art = (
+        home_dir / ".gemini" / "antigravity-cli" / "brain" / "child-no-transcript-yet"
+    )
     trusted_child_art.mkdir(parents=True)
     res_sub4 = _run_pre_invocation(
         {"conversationId": conv_id, "artifactDirectoryPath": str(trusted_child_art)},
@@ -364,7 +378,10 @@ def test_subagent_invocations_do_not_consume_parent_pending_notice(tmp_path):
         ws=ws,
     )
     assert res_forked_top.returncode == 0
-    assert UUID_A in json.loads(res_forked_top.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert (
+        UUID_A
+        in json.loads(res_forked_top.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    )
     assert not notice_file.exists()
 
 
@@ -379,7 +396,16 @@ def test_conflicting_slot_ids_and_collision_prone_ids_are_isolated(tmp_path):
     cid_a = "conv-conflict-a"
     _write_proof_cache(home_dir, cid_a, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", cid_a, "--conversation-id", cid_a],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            cid_a,
+            "--conversation-id",
+            cid_a,
+        ],
         env=_base_env(home_dir, ws),
         check=True,
     )
@@ -405,9 +431,20 @@ def test_conflicting_slot_ids_and_collision_prone_ids_are_isolated(tmp_path):
     cid_under = "team_1"
     shared_slot = _extract_slot(json.dumps({"conversationId": cid_colon}))
     assert shared_slot == _extract_slot(json.dumps({"conversationId": cid_under})) == "team_1"
-    _write_proof_cache(home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+    _write_proof_cache(
+        home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop"
+    )
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", shared_slot, "--conversation-id", cid_colon],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            shared_slot,
+            "--conversation-id",
+            cid_colon,
+        ],
         env=_base_env(home_dir, ws),
         check=True,
     )
@@ -421,7 +458,9 @@ def test_conflicting_slot_ids_and_collision_prone_ids_are_isolated(tmp_path):
 
     # team:1 receives its own notice.
     res_colon = _run_pre_invocation({"conversationId": cid_colon}, home_dir=home_dir, ws=ws)
-    assert UUID_A in json.loads(res_colon.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert (
+        UUID_A in json.loads(res_colon.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    )
     assert not _pending_path(home_dir, cid_colon).exists()
 
 
@@ -435,7 +474,16 @@ def test_orphan_notice_for_slot_a_does_not_spawn_python_for_slot_b_and_sweeps_st
     # Stage an orphan notice for slot-A.
     _write_proof_cache(home_dir, "conv-orphan-a")
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", "conv-orphan-a", "--conversation-id", "conv-orphan-a"],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            "conv-orphan-a",
+            "--conversation-id",
+            "conv-orphan-a",
+        ],
         env=_base_env(home_dir, ws),
         check=True,
     )
@@ -465,7 +513,16 @@ def test_orphan_notice_for_slot_a_does_not_spawn_python_for_slot_b_and_sweeps_st
     os.utime(orphan, (old_ts, old_ts))
     _write_proof_cache(home_dir, "conv-fresh-c")
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", "conv-fresh-c", "--conversation-id", "conv-fresh-c"],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            "conv-fresh-c",
+            "--conversation-id",
+            "conv-fresh-c",
+        ],
         env=_base_env(home_dir, ws, {"UNITARES_BINDING_IDLE_HOURS": "1"}),
         check=True,
     )
@@ -632,7 +689,16 @@ def test_non_agy_host_and_malformed_stdin_fail_open(tmp_path):
     # Stage an unrelated notice so Python actually runs on malformed inputs.
     _write_proof_cache(home_dir, "conv-other")
     subprocess.run(
-        [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", "conv-other", "--conversation-id", "conv-other"],
+        [
+            sys.executable,
+            "-I",
+            str(HELPER),
+            "--write-pending",
+            "--slot",
+            "conv-other",
+            "--conversation-id",
+            "conv-other",
+        ],
         env=_base_env(home_dir, ws),
         check=True,
     )
@@ -816,15 +882,51 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
     ws.mkdir()
 
     shared_slot = "team_1"
-    _write_proof_cache(home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop")
+    _write_proof_cache(
+        home_dir, shared_slot, uuid_str=UUID_A, csid=CSID_A, origin="harness_backstop"
+    )
 
     for cid in ("team:1", "team/1", "team_1"):
         subprocess.run(
-            [sys.executable, "-I", str(HELPER), "--write-pending", "--slot", shared_slot, "--conversation-id", cid],
+            [
+                sys.executable,
+                "-I",
+                str(HELPER),
+                "--write-pending",
+                "--slot",
+                shared_slot,
+                "--conversation-id",
+                cid,
+            ],
             env=_base_env(home_dir, ws),
             check=True,
         )
         assert _pending_path(home_dir, cid).is_file()
+
+    _ss = lambda cid: subprocess.run(
+        [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
+        input=json.dumps({"conversationId": cid, "workspacePaths": [str(ws)]}),
+        env=_base_env(home_dir, ws),
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    for cid in ("team:1", "team/1"):
+        r_amb = _ss(cid)
+        assert (
+            r_amb.returncode == 0
+            and r_amb.stdout == "{}\n"
+            and _pending_path(home_dir, cid).is_file()
+        )
+    _write_proof_cache(
+        home_dir,
+        shared_slot,
+        uuid_str=UUID_A,
+        csid=CSID_A,
+        origin="harness_backstop",
+        host_session_id="team:1",
+    )
 
     # Subagent SessionStart carrying team:1 + parentConversationId must NOT clear team:1's notice
     # AND must emit neutral {}\n (never leaking the parent's client_session_id proof token).
@@ -898,6 +1000,13 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
             assert res_sub_brain_pre.stdout == "{}\n"
             assert _pending_path(home_dir, "team:1").is_file()
 
+    r_other = _ss("team/1")
+    assert (
+        r_other.returncode == 0
+        and r_other.stdout == "{}\n"
+        and _pending_path(home_dir, "team/1").is_file()
+    )
+
     # Top-level SessionStart for team:1 removes ONLY team:1's notice; team/1 and team_1 remain.
     res_colon_ss = subprocess.run(
         [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
@@ -916,6 +1025,14 @@ def test_session_start_clears_only_exact_conversation_notice_not_sanitized_slot_
     assert _pending_path(home_dir, "team_1").is_file()
 
     # Top-level SessionStart for team/1 (STOP_HOST_SESSION_ID=='') removes ONLY team/1's notice; team_1 remains.
+    _write_proof_cache(
+        home_dir,
+        shared_slot,
+        uuid_str=UUID_A,
+        csid=CSID_A,
+        origin="harness_backstop",
+        host_session_id="team/1",
+    )
     res_slash_ss = subprocess.run(
         [str(POST_STOP_HOOK), "--host", "agy", "--session-start"],
         input=json.dumps({"conversationId": "team/1", "workspacePaths": [str(ws)]}),
