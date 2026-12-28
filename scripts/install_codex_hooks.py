@@ -747,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
                 f"{config_path}; disable the plugin bundle or use only one hook source to avoid "
                 "duplicate hook execution (note: if you disable the marketplace bundle, ensure a "
-                "standalone unitares-governance MCP server is registered in config.toml so governance "
+                "standalone unitares MCP server is registered in config.toml so governance "
                 "tools stay connected).",
                 file=sys.stderr,
             )

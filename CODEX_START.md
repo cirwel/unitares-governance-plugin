@@ -123,9 +123,9 @@ user-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) directly
 from a checkout of this repository **instead of** enabling the marketplace
 plugin's hook bundle (use only one hook source at a time so hooks do not
 execute twice). Note that the marketplace bundle also registers the
-`unitares-governance` MCP server and bundled skills: if you disable the
+`unitares` MCP server and bundled skills: if you disable the
 marketplace bundle, register a standalone MCP server entry first (for example
-`codex mcp add unitares-governance --url http://localhost:8767/mcp/`, see
+`codex mcp add unitares --url http://localhost:8767/mcp/`, see
 [Server connections](docs/configuration.md#server-connections)) and optionally
 set `UNITARES_HOOK_FUNDAMENTALS_EXCERPT=on` so SessionStart still injects the
 core governance summary without bundled skills. Note also that `thin` omits the
