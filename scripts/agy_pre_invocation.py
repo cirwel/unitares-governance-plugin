@@ -835,7 +835,7 @@ def _claim_and_read_notice(target: Path) -> dict[str, Any] | None:
         return None
     if (
         not stat.S_ISREG(info.st_mode)
-        or (info.st_mode & 0o077)
+        or (os.name != "nt" and (info.st_mode & 0o077) != 0)
         or not _is_owned_by_current_uid(info)
     ):
         return None

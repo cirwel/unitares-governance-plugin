@@ -52,8 +52,9 @@ leases are configured as required) and never release session-wide lease state.
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
 older installations. Antigravity Stop identity recovery requires
-owner-only non-group/world-writable (`(mode & 0o022) == 0`) app-data
-transcript files; when a host runs under `umask 002` with a shared primary
+owner-owned app-data transcript files that are neither world-writable nor
+group-writable by other users (a `0664` file in a single-member user-private
+group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
 group, recovery fails closed as inconclusive (suppressing auto-onboarding to
 avoid minting a duplicate identity over an unreadable transcript) and records a
 diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
