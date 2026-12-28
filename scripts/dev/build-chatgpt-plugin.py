@@ -172,7 +172,7 @@ def _write_remote_server(output: Path, server_url: str) -> None:
         {
             "$schema": PORTABLE_MCP_SCHEMA,
             "mcpServers": {
-                "unitares-governance": {
+                "unitares": {
                     "type": "streamable-http",
                     "url": _validate_server_url(server_url),
                 }

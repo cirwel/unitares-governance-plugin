@@ -1,5 +1,5 @@
 {
-  "unitares-governance": {
+  "unitares": {
     "type": "http",
     "url": "http://localhost:8767/mcp/",
     "startup_timeout_sec": 10,
