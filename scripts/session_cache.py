@@ -61,7 +61,12 @@ from _session_cache_io import (  # noqa: E402
     update_session_cache,
 )
 from _session_lookup import _slot_filename
-from _slot_from_stdin import canonical_vendor_owner_id, slot_key_for_vendor_id
+from _slot_from_stdin import (
+    canonical_vendor_owner_id,
+    normalize_stored_owner_id,
+    slot_key_for_canonical_owner_id,
+    slot_key_for_vendor_id,
+)
 
 CACHE_DIR = ".unitares"
 CACHE_FILES = {
@@ -95,20 +100,16 @@ def _slot_suffix(slot: str | None) -> str:
     """Safe-filename slot suffix. Matches onboard_helper/_session_lookup."""
     if not slot or not slot.strip():
         return ""
-    clean = slot.strip()
-    if len(clean) == 71 and clean.startswith("sha256:") and all(c in "0123456789abcdef" for c in clean[7:]):
-        return f"sid-{clean[7:23]}"
-    return slot_key_for_vendor_id(slot,sanitize=True)
+    return slot_key_for_vendor_id(slot, sanitize=True)
+
+
 def _slot_matches_owner_hsid(slot_str: str, hsid_str: str) -> bool:
     if not slot_str or not hsid_str:
         return False
-    if slot_str == _slot_suffix(hsid_str):
-        return True
-    return (
-        len(hsid_str) == 71
-        and hsid_str.startswith("sha256:")
-        and slot_str == f"sid-{hsid_str[7:23]}"
-    )
+    norm_hsid = normalize_stored_owner_id(hsid_str)
+    if not norm_hsid:
+        return False
+    return slot_str == slot_key_for_canonical_owner_id(norm_hsid, sanitize=True)
 
 
 def _cache_path(kind: str, workspace: Path, slot: str | None = None) -> Path:
@@ -361,18 +362,19 @@ def cmd_set(args: argparse.Namespace) -> int:
             )
             return 2
         snapshot_path = _session_snapshot_path(workspace, snapshot_id)
-        raw_env_slot = canonical_vendor_owner_id(
-            os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip()
-        )
-        if raw_env_slot and _slot_suffix(raw_env_slot) != _slot_suffix(slot):
+        raw_env_val = os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip()
+        raw_env_slot = canonical_vendor_owner_id(raw_env_val)
+        if raw_env_slot and slot_key_for_canonical_owner_id(raw_env_slot) != _slot_suffix(slot):
             raw_env_slot = ""
         incoming_snap_hsid = (
-            canonical_vendor_owner_id(str(payload.get("host_session_id") or "").strip())
+            normalize_stored_owner_id(str(payload.get("host_session_id") or "").strip())
             or raw_env_slot
         )
-        snap_lookup_slot = incoming_snap_hsid or slot
-        snapshot = _read_session_snapshot(workspace, snapshot_id, snap_lookup_slot)
-        snap_recorded_hsid = canonical_vendor_owner_id(
+        snap_lookup_slot = incoming_snap_hsid or _snap_slot_key(slot)
+        snapshot = _read_session_snapshot_by_canonical_key(
+            workspace, snapshot_id, snap_lookup_slot
+        )
+        snap_recorded_hsid = normalize_stored_owner_id(
             str(snapshot.get("host_session_id") or "").strip()
         )
         if (
@@ -439,17 +441,20 @@ def cmd_set(args: argparse.Namespace) -> int:
             and _slot_matches_owner_hsid(req_slot, prev_hsid)
             and not changes_identity
         )
-        raw_hook_owner = canonical_vendor_owner_id(
-            os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip()
-        )
-        if raw_hook_owner and _slot_suffix(raw_hook_owner) != _slot_suffix(req_slot):
+        raw_hook_val = os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip()
+        raw_hook_owner = canonical_vendor_owner_id(raw_hook_val)
+        if (
+            raw_hook_owner
+            and slot_key_for_canonical_owner_id(raw_hook_owner) != _slot_suffix(req_slot)
+        ):
             raw_hook_owner = ""
+        norm_incoming_hsid = normalize_stored_owner_id(incoming_hsid)
         eff_incoming_owner = (
             prev_hsid
             if same_owner_sanitized_stamp
-            else incoming_hsid
+            else norm_incoming_hsid
             or raw_hook_owner
-            or (canonical_vendor_owner_id(req_slot) if len(req_slot) > 256 else req_slot)
+            or (canonical_vendor_owner_id(req_slot) or req_slot)
         )
         same_identity_pre_sanitized_upgrade = bool(
             not changes_identity
@@ -651,7 +656,8 @@ def cmd_set(args: argparse.Namespace) -> int:
                 snapshot_path,
                 event_id=snapshot_id,
                 generation=expected_generation,
-                slot=incoming_snap_hsid or slot,
+                slot=slot,
+                canonical_key=incoming_snap_hsid,
             )
     if result_code:
         return result_code
@@ -1065,23 +1071,43 @@ def _prune_session_snapshots(
 def _snap_slot_key(raw_slot: str | None) -> str:
     clean = (raw_slot or "").strip()
     return canonical_vendor_owner_id(clean) or _slot_suffix(clean)
+
+
+def _stored_snap_slot_key(stored_key: str | None) -> str:
+    clean = (stored_key or "").strip()
+    return normalize_stored_owner_id(clean) or _slot_suffix(clean)
+
+
 def _session_snapshot_lock_target(path: Path) -> Path:
     return path.parent.parent / ".session-snapshots"
+
+
 def _extract_snapshot_by_slot(doc: dict[str, Any], event_id: str) -> dict[str, dict[str, Any]]:
     if doc.get("event_id") != event_id:
         return {}
     raw_map = doc.get("by_slot")
     if isinstance(raw_map, dict):
         return {
-            _snap_slot_key(str(k)): dict(v)
+            _stored_snap_slot_key(str(k)): dict(v)
             for k, v in raw_map.items()
-            if _snap_slot_key(str(k)) and isinstance(v, dict) and v.get("event_id") == event_id
+            if _stored_snap_slot_key(str(k))
+            and isinstance(v, dict)
+            and v.get("event_id") == event_id
         }
-    top_key = _snap_slot_key(str(doc.get('host_session_id') or doc.get("slot") or ""))
+    top_hsid = str(doc.get("host_session_id") or "").strip()
+    top_key = (
+        _stored_snap_slot_key(top_hsid)
+        if top_hsid
+        else _snap_slot_key(str(doc.get("slot") or ""))
+    )
     return {top_key: {k: v for k, v in doc.items() if k != "by_slot"}} if top_key else {}
+
+
 def _resolve_snapshot_slot_key(by_slot: dict[str, dict[str, Any]], slot: str) -> str | None:
     key = _snap_slot_key(slot)
     return key if (key and key in by_slot) else None
+
+
 def _write_session_snapshot(
     workspace: Path, event_id: str, slot: str, snapshot: dict[str, Any]
 ) -> None:
@@ -1094,9 +1120,24 @@ def _write_session_snapshot(
     ):
         by_slot = _extract_snapshot_by_slot(_read_json(path), event_id)
         clean = {k: v for k, v in snapshot.items() if k != "by_slot"}
-        clean.setdefault('host_session_id', slot_key)
+        clean["host_session_id"] = slot_key
         by_slot[slot_key] = clean
         _write_json(path, {**clean, "by_slot": by_slot})
+
+
+def _read_session_snapshot_by_canonical_key(
+    workspace: Path, event_id: str, canonical_key: str | None = None
+) -> dict[str, Any]:
+    doc = _read_json(_session_snapshot_path(workspace, event_id))
+    if doc.get("event_id") != event_id:
+        return {}
+    if canonical_key:
+        by_slot = _extract_snapshot_by_slot(doc, event_id)
+        hit = _stored_snap_slot_key(canonical_key)
+        return dict(by_slot[hit]) if (hit and hit in by_slot) else {}
+    return {k: v for k, v in doc.items() if k != "by_slot"}
+
+
 def _read_session_snapshot(
     workspace: Path, event_id: str, slot: str | None = None
 ) -> dict[str, Any]:
@@ -1109,7 +1150,12 @@ def _read_session_snapshot(
         return dict(by_slot[hit]) if hit else {}
     return {k: v for k, v in doc.items() if k != "by_slot"}
 def _discard_session_snapshot_file(
-    path: Path, *, event_id: str, generation: int | None = None, slot: str | None = None
+    path: Path,
+    *,
+    event_id: str,
+    generation: int | None = None,
+    slot: str | None = None,
+    canonical_key: str | None = None,
 ) -> bool:
     if not path.parent.is_dir():
         return False
@@ -1122,8 +1168,13 @@ def _discard_session_snapshot_file(
         if doc.get("event_id") != event_id:
             return False
         by_slot = _extract_snapshot_by_slot(doc, event_id)
-        if slot:
-            hit = _resolve_snapshot_slot_key(by_slot, slot)
+        if canonical_key or slot:
+            cand_k = _stored_snap_slot_key(canonical_key) if canonical_key else ""
+            hit = (
+                cand_k
+                if (cand_k and cand_k in by_slot)
+                else (_resolve_snapshot_slot_key(by_slot, slot) if slot else None)
+            )
             entry = by_slot.get(hit) if hit else None
             if (
                 not entry
@@ -1166,8 +1217,8 @@ def consume_snapshot_and_record_subagent_proof(
         return False
     ws_path = _workspace_path(os.fspath(workspace) if workspace is not None else None)
     snapshot_path = _session_snapshot_path(ws_path, snap_id)
-    snapshot = _read_session_snapshot(ws_path, snap_id, raw_key)
-    rec_hsid = _snap_slot_key(str(snapshot.get('host_session_id') or ""))
+    snapshot = _read_session_snapshot_by_canonical_key(ws_path, snap_id, raw_key)
+    rec_hsid = _stored_snap_slot_key(str(snapshot.get("host_session_id") or ""))
     slot_matched = bool(
         snapshot.get("schema_version") == 1
         and snapshot.get("event_id") == snap_id
@@ -1223,7 +1274,9 @@ def consume_snapshot_and_record_subagent_proof(
             action=_commit_proof,
         )
     finally:
-        _discard_session_snapshot_file(snapshot_path, event_id=snap_id, slot=raw_key)
+        _discard_session_snapshot_file(
+            snapshot_path, event_id=snap_id, canonical_key=raw_key
+        )
 def cmd_snapshot_session(args: argparse.Namespace) -> int:
     """Capture a cache generation before an identity MCP call starts."""
     raw_slot_arg = args.slot.strip()
@@ -1266,7 +1319,7 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
     }
     if peek_seq is not None:
         snapshot["peek_seq"] = peek_seq
-    _write_session_snapshot(workspace, args.event_id, snap_key, snapshot)
+    _write_session_snapshot(workspace, args.event_id, raw_slot_arg, snapshot)
     if args.echo:
         print(json.dumps(snapshot))
     return 0

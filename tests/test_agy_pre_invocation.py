@@ -76,7 +76,8 @@ def _write_proof_cache(
         "slot": slot if embedded_slot is None else embedded_slot,
         "schema_version": schema_version,
     }
-    if host_session_id is not None:record['host_session_id']=host_session_id
+    if host_session_id is not None:
+        record["host_session_id"] = host_session_id
     cache_path.write_text(json.dumps(record), encoding="utf-8")
     cache_path.chmod(0o600)
     return cache_path

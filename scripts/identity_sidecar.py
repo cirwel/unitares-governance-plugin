@@ -901,7 +901,7 @@ class IdentitySidecar:
         if exp_csid and any(
             isinstance(c, str) and c.strip() and c.strip() != exp_csid
             for d in (val, bid, srf)
-            for c in (d.get("client_session_id"), d.get("session_key"))
+            for c in (d.get("client_session_id"),)
         ):
             return True
         return any(
@@ -959,6 +959,7 @@ class IdentitySidecar:
             bool(lifecycle.pop("_idle_resume", False)),
             bool(lifecycle.pop("_idle_explicit_proof", False)),
         )
+        matched_top_proof = bool(lifecycle.pop("_matched_top_proof", False))
         cache_slot, host_sid = self._cache_slot_and_owner(slot)
         if name in IDENTITY_TOOL_NAMES:
             snap_id, gen_id = _read_cache_snapshot(self.workspace, cache_slot)
@@ -1007,7 +1008,12 @@ class IdentitySidecar:
         target_tool = (
             str(arguments.get("tool_name") or "").strip() if name in GATEWAY_SUFFIXES else name
         )
-        if not sent_csid:
+        if not sent_csid and not (
+            matched_top_proof
+            and bool(prep_u)
+            and not idle_exp
+            and ens_status in {"cached", "ok", "onboarded"}
+        ):
             if not _is_unbound_safe_read(
                 target_tool, nested if name in GATEWAY_SUFFIXES else arguments
             ):
@@ -1016,7 +1022,7 @@ class IdentitySidecar:
                 raise ForeignSlotProofError(
                     f"sidecar refuses proofless {target_tool or name} call while slot binding is unavailable ({ens_status or 'unbound'})"
                 )
-            if not (name in CHECKIN_TOOL_NAMES and ens_status in {"cached", "ok"}):
+            if not (name in CHECKIN_TOOL_NAMES and ens_status in {"cached", "ok", "onboarded"}):
                 return None
         return self._verified_active_binding(
             slot, sent_csid, prep_u, allow_idle=idle_exp and bool(sent_csid)
@@ -1465,22 +1471,32 @@ class IdentitySidecar:
                 or bool(resp_d.get("credentials_withheld"))
                 or bool(resp_d.get("archived"))
                 or bool(resp_d.get("unbound_reason"))
+                or resp_d.get("cancelled") is True
+                or resp_d.get("canceled") is True
+                or resp_d.get("timed_out") is True
                 or bool(str(surf_d.get("resume_rejected_reason") or "").strip())
             ):
                 return "refused_failed_response"
+            _fail_st = {
+                "error",
+                "failed",
+                "refused",
+                "rebind_refused",
+                "duplicate_mint_refused",
+                "rejected",
+                "cancelled",
+                "canceled",
+                "timed_out",
+                "timeout",
+                "aborted",
+                "denied",
+            }
             if (
                 resp_d.get("error") not in (None, False, "")
                 or bool(str(resp_d.get("error_code") or "").strip())
-                or id_l in {"unbound", "archived"}
-                or st_l
-                in {
-                    "error",
-                    "failed",
-                    "refused",
-                    "rebind_refused",
-                    "duplicate_mint_refused",
-                    "rejected",
-                }
+                or id_l in {"unbound", "archived", "cancelled", "canceled", "failed", "error"}
+                or st_l in _fail_st
+                or sm_l in _fail_st
                 or st_l.endswith("unbound")
                 or sm_l.endswith("unbound")
             ):
@@ -1500,7 +1516,7 @@ class IdentitySidecar:
         all_c = [
             v.strip()
             for d_l in chk_layers_c
-            for v in (d_l.get("client_session_id"), d_l.get("session_key"))
+            for v in (d_l.get("client_session_id"),)
             if isinstance(v, str) and v.strip()
         ]
         if len(set(all_c)) > 1:
@@ -2181,6 +2197,8 @@ class IdentitySidecar:
                 else:
                     lifecycle["_prep_bind"] = ("", "")
             top_level_provided = any(not prefix for prefix, _field, _value in provided)
+            if top_level_provided and not idle_explicit_ok and isinstance(sid, str) and sid.strip():
+                lifecycle["_matched_top_proof"] = True
             if isinstance(sid, str) and sid.strip() and not top_level_provided:
                 arguments["client_session_id"] = sid.strip()
                 lifecycle["session_proof_injected"] = True
@@ -2212,14 +2230,43 @@ class IdentitySidecar:
                 decision = "cache_lock_timeout"
         if name in CHECKIN_TOOL_NAMES and identity_generation is not None:
             unwrapped = unwrap_tool_response(raw)
+            res_chk = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+            ok_chk_layers: list[dict[str, Any]] = []
+            cur_chk_src = res_chk if res_chk else raw
+            for _ in range(2):
+                if isinstance(cur_chk_src, dict) and isinstance(cur_chk_src.get("Ok"), dict):
+                    cur_chk_src = cur_chk_src["Ok"]
+                    ok_chk_layers.append(cur_chk_src)
+                else:
+                    break
+            st_chk = (
+                str(unwrapped.get("status") or "").strip().lower()
+                if isinstance(unwrapped, dict)
+                else ""
+            )
             if (
-                unwrapped
+                isinstance(unwrapped, dict)
+                and unwrapped
                 and unwrapped.get("success") is not False
+                and st_chk
+                not in {
+                    "cancelled",
+                    "canceled",
+                    "failed",
+                    "error",
+                    "refused",
+                    "denied",
+                    "timeout",
+                    "timed_out",
+                }
+                and not _tool_layer_failed(raw)
+                and not _tool_layer_failed(res_chk)
+                and not any(_tool_layer_failed(od) for od in ok_chk_layers)
+                and not _tool_layer_failed(unwrapped)
                 and (
                     unwrapped.get("success") is True
                     or any(k in unwrapped for k in ("verdict", "metrics", "coherence", "guidance"))
-                    or str(unwrapped.get("status") or "").strip().lower()
-                    in {"ok", "proceed", "guide", "pause", "recorded"}
+                    or st_chk in {"ok", "proceed", "guide", "pause", "recorded"}
                 )
             ):
                 try:

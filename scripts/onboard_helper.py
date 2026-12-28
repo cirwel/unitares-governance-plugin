@@ -509,7 +509,7 @@ def unwrap_tool_response(raw: dict) -> dict:
     c_set = {
         v.strip()
         for id_d in chk_layers
-        for v in (id_d.get("client_session_id"), id_d.get("session_key"))
+        for v in (id_d.get("client_session_id"),)
         if isinstance(v, str) and v.strip()
     }
     if len(u_set) > 1 or len(c_set) > 1:
@@ -1132,7 +1132,7 @@ def run_onboard(
             lossless_req = (
                 "_" not in eff_req_hsid
                 and len(eff_req_hsid) < 64
-                and (not eff_req_hsid.startswith("sha256:"))
+                and (not eff_req_hsid.startswith(("sha256:", "long-sha256:", "lit:")))
                 and (not req_slot_s or req_slot_s == eff_req_hsid)
             )
             same_owner = (

@@ -728,12 +728,14 @@ data = load_usable_session_for_hook(".", raw) or {}
 uuid = str(data.get("uuid") or "")
 csid = str(data.get("client_session_id") or "")
 slot = _extract_slot(raw) or ""
+proof_path = resolve_proof_session_file(slot) if slot else None
 if (
     sys.argv[3] != "resume"
     and uuid
     and csid
     and slot
-    and is_idle(resolve_proof_session_file(slot) or Path("."), slot, uuid, csid)
+    and proof_path is not None
+    and is_idle(proof_path, slot, uuid, csid)
 ):
     if sys.argv[3] != "post_mint":
         print("IDLE")

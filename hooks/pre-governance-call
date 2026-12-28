@@ -71,6 +71,9 @@ import os
 import re
 import sys
 
+_ORIG_STDOUT = sys.stdout
+sys.stdout = sys.stderr
+
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
 host = sys.argv[2]
 
@@ -280,7 +283,7 @@ def _truthy(val):
 def _emit_deny(msg):
     global _meta_flushed
     _meta_flushed = True
-    print("deny")
+    print("deny", file=_ORIG_STDOUT)
     print(
         json.dumps(
             {
@@ -290,8 +293,10 @@ def _emit_deny(msg):
                     "permissionDecisionReason": msg,
                 }
             }
-        )
+        ),
+        file=_ORIG_STDOUT,
     )
+    _ORIG_STDOUT.flush()
     sys.exit(0)
 
 
@@ -352,11 +357,12 @@ def _flush_pre_meta(*, clear_kind: bool = False) -> None:
     _meta_flushed = True
     eff_kind = "" if clear_kind else kind
     out_raw = (raw_slot or slot) if suffix is not None else ""
-    print(_safe_meta_line(eff_kind) if _safe_meta_line(tool_use_id) else "")
-    print(_safe_meta_line(tool_use_id))
-    print(_safe_meta_line(slot))
-    print(_safe_meta_line(out_raw))
-    print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "")
+    print(_safe_meta_line(eff_kind) if _safe_meta_line(tool_use_id) else "", file=_ORIG_STDOUT)
+    print(_safe_meta_line(tool_use_id), file=_ORIG_STDOUT)
+    print(_safe_meta_line(slot), file=_ORIG_STDOUT)
+    print(_safe_meta_line(out_raw), file=_ORIG_STDOUT)
+    print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "", file=_ORIG_STDOUT)
+    _ORIG_STDOUT.flush()
 
 
 import atexit as _atexit
@@ -368,8 +374,9 @@ if (
     and (_inj_out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
 ):
     _meta_flushed = True
-    print("deny")
-    print(json.dumps(_inj_out))
+    print("deny", file=_ORIG_STDOUT)
+    print(json.dumps(_inj_out), file=_ORIG_STDOUT)
+    _ORIG_STDOUT.flush()
     sys.exit(0)
 
 tool_name = str(payload.get("tool_name") or "")
@@ -829,6 +836,22 @@ def _will_auto_inject():
         return False
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return False
+    try:
+        from governance_call_inject import (
+            _blocks_auto_injection,
+            _declares_any_non_null_proof_key,
+            _gateway_target_injectable,
+        )
+
+        if _blocks_auto_injection(raw_dict, host=host):
+            return False
+        if is_subagent and _declares_any_non_null_proof_key(raw_dict, host=host):
+            return False
+        if suffix == "use_tool" and not _gateway_target_injectable(raw_dict, host=host):
+            return False
+        return True
+    except Exception:
+        pass
     if is_subagent and any(
         (
             isinstance(d_m, dict)
@@ -844,12 +867,7 @@ def _will_auto_inject():
     ):
         return False
     if suffix == "use_tool":
-        try:
-            from governance_call_inject import _gateway_target_injectable
-
-            return bool(_gateway_target_injectable(raw_dict))
-        except Exception:
-            return False
+        return False
     return True
 
 
@@ -857,7 +875,7 @@ _auto_inj = _will_auto_inject()
 _active_for_inject = existing_usable and not slot_idle
 
 
-def _apply_injected_csid(target_csid):
+def _apply_injected_csid(target_csid, *, allow_create=False):
     global _inj_out
     if _gci_ho is None or not isinstance(raw_dict, dict):
         return
@@ -866,7 +884,7 @@ def _apply_injected_csid(target_csid):
             (_inj_out.get("hookSpecificOutput") or {}).get("updatedInput"), dict
         ):
             _inj_out["hookSpecificOutput"]["updatedInput"]["client_session_id"] = target_csid
-        elif _inj_out is None:
+        elif _inj_out is None and (allow_create or _gci_d is None):
             _inj_out = _gci_ho({**raw_dict, "client_session_id": target_csid}, host)
         if _gci_ins is not None and (_i_msg2 := _gci_ins(host, payload, _inj_out)):
             _emit_deny(_i_msg2)
@@ -994,7 +1012,7 @@ if kind == "checkin" and tool_use_id and slot:
             if slot_verified and not locked_idle:
                 existing, cached_uuid, cached_csid = auth_cur, locked_u, locked_c
                 existing_usable = used_cached_csid = True
-                _apply_injected_csid(locked_c)
+                _apply_injected_csid(locked_c, allow_create=True)
             else:
                 _apply_injected_csid("")
                 existing_usable = used_cached_csid = False
@@ -1032,7 +1050,7 @@ if kind == "checkin" and tool_use_id and slot:
     except TimeoutError:
         kind = ""
     except Exception:
-        pass
+        kind = ""
 
 if kind in ("identity", "subagent_identity", "peek_identity") and tool_use_id and slot:
     try:
@@ -1053,7 +1071,7 @@ if kind in ("identity", "subagent_identity", "peek_identity") and tool_use_id an
     except TimeoutError:
         kind = ""
     except Exception:
-        pass
+        kind = ""
 
 if existing_usable and suffix is not None and tool_use_id and slot and _record_fn is not None:
     try:
