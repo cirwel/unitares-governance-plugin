@@ -40,10 +40,27 @@ try:
 except ImportError:  # pragma: no cover - native Windows
     fcntl = None  # type: ignore[assignment]
 
-DEFAULT_TARGET = Path.home() / ".codex" / "hooks.json"
-DEFAULT_CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
 PROFILES = ("thin", "full", "off")
 THIN_EXCLUDED_SUBCOMMANDS = frozenset({"post-activity", "watcher-context"})
+MANAGED_ENV_MARKER = "UNITARES_HOOK_MANAGED=1"
+
+
+def _codex_home() -> Path:
+    raw = os.environ.get("CODEX_HOME", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".codex"
+
+
+def _default_target() -> Path:
+    return _codex_home() / "hooks.json"
+
+
+def _file_leases_required() -> bool:
+    return os.environ.get("UNITARES_FILE_LEASES_REQUIRED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 _EXEC_TAIL_RE = re.compile(
     r"(?:run-hook\.cmd|\$_unitares_runner)[\"']?\s+([a-z0-9-]+(?:\s+.*)?--host\s+codex(?:\s+.*)?)$"
@@ -83,14 +100,14 @@ def _extract_exec_tail(command: str) -> str | None:
 
 
 def _has_unitares_provenance(command: str, *, plugin_root: Path) -> bool:
-    """Require explicit UNITARES path/marker provenance so unrelated run-hook.cmd entries are untouched."""
+    """Require explicit UNITARES marker/path provenance so unrelated run-hook.cmd entries are untouched."""
     root_str = str(plugin_root.resolve())
     return (
-        root_str in command
-        or "unitares-governance" in command
+        MANAGED_ENV_MARKER in command
         or "UNITARES_ORCHESTRATED_OWNER_PID" in command
-        or "${PLUGIN_ROOT}" in command
-        or "%PLUGIN_ROOT%" in command
+        or "UNITARES_CODEX_ENTRY_SERVER" in command
+        or "unitares-governance" in command
+        or root_str in command
     )
 
 
@@ -120,19 +137,24 @@ def _is_unitares_handler(
 def _render_unix_command(command: str, *, plugin_root: Path) -> str:
     """Pin directly to the trusted checkout's hooks/run-hook.cmd using shell-safe quoting.
 
-    Drops the marketplace `${PLUGIN_ROOT%/*}` fallback loop, which has no
-    `PLUGIN_ROOT` in user-level `~/.codex/hooks.json`.
+    Drops the marketplace `${PLUGIN_ROOT%/*}` fallback loop (which has no
+    `PLUGIN_ROOT` in user-level `~/.codex/hooks.json`) and prefixes an explicit
+    `UNITARES_HOOK_MANAGED=1` env assignment so ownership survives moving the
+    checkout to any directory name without adding an extra shell process layer.
     """
     tail = _extract_exec_tail(command)
     if not tail:
         raise ValueError(f"cannot extract run-hook.cmd invocation from command: {command!r}")
     runner = str((plugin_root.resolve() / "hooks" / "run-hook.cmd"))
-    return f"exec {shlex.quote(runner)} {tail}"
+    return f"{MANAGED_ENV_MARKER} exec {shlex.quote(runner)} {tail}"
 
 
 def _render_windows_command(command: str, *, plugin_root: Path) -> str:
     root_str = str(plugin_root.resolve())
-    return command.replace("%PLUGIN_ROOT%", root_str)
+    rendered = command.replace("%PLUGIN_ROOT%", root_str)
+    if MANAGED_ENV_MARKER in rendered:
+        return rendered
+    return f"set {MANAGED_ENV_MARKER}&& {rendered}"
 
 
 def render_codex_hooks(
@@ -203,6 +225,17 @@ def _validate_existing_hooks_shape(existing: dict[str, Any]) -> dict[str, list[A
     return raw_hooks
 
 
+def _canonicalize_hooks_for_check(
+    hooks: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[str]]:
+    """Order-independent per-event group signature (preserves intra-group handler order)."""
+    return {
+        event: sorted(json.dumps(g, sort_keys=True) for g in groups)
+        for event, groups in hooks.items()
+        if groups
+    }
+
+
 def extract_unitares_codex_hooks(
     existing: dict[str, Any],
     *,
@@ -233,73 +266,133 @@ def extract_unitares_codex_hooks(
     return extracted
 
 
-def merge_codex_hooks(
+def _group_match_key(group: dict[str, Any]) -> str | None:
+    matcher = group.get("matcher")
+    return matcher if isinstance(matcher, str) else None
+
+
+def _merge_codex_hooks_with_report(
     existing: dict[str, Any],
     *,
     plugin_root: Path,
     profile: str = "thin",
-) -> dict[str, Any]:
-    """Return a copy of ``existing`` with UNITARES Codex hooks set to ``profile``.
+) -> tuple[dict[str, Any], list[str]]:
+    """Return ``(merged, shifted_events)``.
 
-    Replaces UNITARES groups in-place at their first existing position per event
-    when present so unrelated user hook indices stay stable. For ``profile=off``,
-    leaves an empty/absent config untouched.
+    Preserves unrelated user groups verbatim (including empty groups/events),
+    updates matched UNITARES groups in place when possible, appends new
+    UNITARES groups at the end so pre-existing user hook indices never shift,
+    and reports any events where removing a preceding UNITARES group shifted a
+    subsequent user group's index (Codex keys persisted hook trust by index).
     """
     raw_existing = _validate_existing_hooks_shape(existing)
     known = _known_unitares_subcommands(plugin_root)
     rendered = render_codex_hooks(plugin_root, profile=profile)
 
     if profile == "off" and not extract_unitares_codex_hooks(existing, plugin_root=plugin_root):
-        return copy.deepcopy(existing)
+        return copy.deepcopy(existing), []
 
     merged = copy.deepcopy(existing)
     if raw_existing is None:
         merged["hooks"] = {}
     hooks_obj: dict[str, list[Any]] = merged["hooks"]
+    shifted_events: list[str] = []
 
     all_events = list(dict.fromkeys([*hooks_obj.keys(), *rendered.keys()]))
     for event_name in all_events:
         current_groups = hooks_obj.get(event_name, [])
-        new_groups = rendered.get(event_name, [])
+        new_groups = copy.deepcopy(rendered.get(event_name, []))
+        had_event = event_name in hooks_obj
+
+        # Map matcher -> queue of new UNITARES groups for in-place slot replacement.
+        new_by_matcher: dict[str | None, list[dict[str, Any]]] = {}
+        for ng in new_groups:
+            new_by_matcher.setdefault(_group_match_key(ng), []).append(ng)
+        consumed: list[int] = []
+        new_id_to_idx = {id(ng): i for i, ng in enumerate(new_groups)}
 
         kept: list[Any] = []
-        insert_idx: int | None = None
-        for group in current_groups:
+        removed_any_u = False
+        user_positions_before: list[tuple[int, str]] = []
+        user_positions_after: list[tuple[int, str]] = []
+
+        for orig_idx, group in enumerate(current_groups):
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                user_positions_before.append((orig_idx, json.dumps(group, sort_keys=True)))
+                user_positions_after.append((len(kept), json.dumps(group, sort_keys=True)))
                 kept.append(group)
                 continue
+
             has_u = any(
                 _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
                 for h in group["hooks"]
             )
-            if has_u and insert_idx is None:
-                insert_idx = len(kept)
+            if not has_u:
+                # Preserve unrelated user groups verbatim, even if hooks == [].
+                sig = json.dumps(group, sort_keys=True)
+                user_positions_before.append((orig_idx, sig))
+                user_positions_after.append((len(kept), sig))
+                kept.append(copy.deepcopy(group))
+                continue
+
+            removed_any_u = True
             non_u = [
                 h
                 for h in group["hooks"]
                 if not _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
             ]
+            mkey = _group_match_key(group)
+            bucket = new_by_matcher.get(mkey)
             if non_u:
+                # Mixed group: preserve user handlers in place; append UNITARES separately.
                 g_copy = copy.deepcopy(group)
                 g_copy["hooks"] = non_u
+                sig = json.dumps(g_copy, sort_keys=True)
+                user_positions_before.append((orig_idx, sig))
+                user_positions_after.append((len(kept), sig))
                 kept.append(g_copy)
+            elif bucket:
+                # Pure UNITARES group with matching replacement: replace in place so
+                # subsequent user group indices do not shift.
+                replacement = bucket.pop(0)
+                consumed.append(new_id_to_idx[id(replacement)])
+                kept.append(replacement)
 
-        if new_groups:
-            if insert_idx is None:
-                kept.extend(new_groups)
-            else:
-                kept[insert_idx:insert_idx] = new_groups
+        consumed_set = set(consumed)
+        remaining_new = [ng for i, ng in enumerate(new_groups) if i not in consumed_set]
+        if remaining_new:
+            kept.extend(remaining_new)
 
-        if kept:
+        if user_positions_before != user_positions_after:
+            shifted_events.append(event_name)
+
+        if kept or (had_event and not removed_any_u):
             hooks_obj[event_name] = kept
         else:
             hooks_obj.pop(event_name, None)
 
+    return merged, shifted_events
+
+
+def merge_codex_hooks(
+    existing: dict[str, Any],
+    *,
+    plugin_root: Path,
+    profile: str = "thin",
+) -> dict[str, Any]:
+    """Return a copy of ``existing`` with UNITARES Codex hooks set to ``profile``."""
+    merged, _ = _merge_codex_hooks_with_report(
+        existing,
+        plugin_root=plugin_root,
+        profile=profile,
+    )
     return merged
 
 
-def _plugin_bundle_appears_enabled(config_path: Path = DEFAULT_CODEX_CONFIG) -> bool:
+def _plugin_bundle_appears_enabled(config_path: Path | None = None) -> bool:
     """Best-effort check whether the Codex marketplace plugin appears enabled in config.toml."""
+    if config_path is None:
+        config_path = _codex_home() / "config.toml"
     try:
         text = config_path.read_text(encoding="utf-8")
     except OSError:
@@ -387,8 +480,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target",
         type=Path,
-        default=DEFAULT_TARGET,
-        help="Target Codex hooks.json path (default: ~/.codex/hooks.json).",
+        default=None,
+        help="Target Codex hooks.json path (default: $CODEX_HOME/hooks.json or ~/.codex/hooks.json).",
     )
     parser.add_argument(
         "--plugin-root",
@@ -401,6 +494,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=PROFILES,
         default="thin",
         help="Hook profile: thin (default, drops post-activity & watcher-context), full, or off.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --profile off even while UNITARES_FILE_LEASES_REQUIRED=1 is set.",
     )
     parser.add_argument(
         "--check",
@@ -417,9 +515,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    target = args.target.expanduser()
+    target = (args.target.expanduser() if args.target is not None else _default_target())
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
+    config_path = target.parent / "config.toml"
+
+    if not args.check and args.profile == "off" and _file_leases_required() and not args.force:
+        print(
+            "install_codex_hooks.py: refusing --profile off while UNITARES_FILE_LEASES_REQUIRED=1 "
+            "(removing Codex hooks drops pre-edit lease enforcement; unset UNITARES_FILE_LEASES_REQUIRED "
+            "or pass --force to uninstall).",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.check or args.dry_run:
         try:
@@ -427,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.check:
                 actual = extract_unitares_codex_hooks(existing, plugin_root=plugin_root)
                 expected = render_codex_hooks(plugin_root, profile=args.profile)
-                if actual == expected:
+                if _canonicalize_hooks_for_check(actual) == _canonicalize_hooks_for_check(expected):
                     print(f"[codex-hooks] OK — {target} matches profile={args.profile}")
                     return 0
                 print(
@@ -443,30 +551,57 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(merged, indent=2))
         return 0
 
+    if args.profile == "off" and not write_target.exists():
+        print(f"[codex-hooks] no hooks file at {target} (already off)")
+        return 0
+
+    shifted_events: list[str] = []
+    changed = False
     try:
         with _target_lock(write_target):
             existing = _load_target(write_target)
-            merged = merge_codex_hooks(existing, plugin_root=plugin_root, profile=args.profile)
-            _atomic_write_json(write_target, merged)
+            merged, shifted_events = _merge_codex_hooks_with_report(
+                existing,
+                plugin_root=plugin_root,
+                profile=args.profile,
+            )
+            if merged != existing:
+                _atomic_write_json(write_target, merged)
+                changed = True
     except Exception as exc:
         print(f"install_codex_hooks.py: {exc}", file=sys.stderr)
         return 2
 
     if args.profile == "off":
-        print(f"[codex-hooks] removed UNITARES hooks from {target}")
-        if _plugin_bundle_appears_enabled():
+        if changed:
+            print(f"[codex-hooks] removed UNITARES hooks from {target}")
+        else:
+            print(f"[codex-hooks] no UNITARES hooks found in {target} (unchanged)")
+        if shifted_events:
             print(
-                "[codex-hooks] note: the Codex marketplace plugin 'unitares-governance@unitares-governance' "
-                "appears enabled in ~/.codex/config.toml and still ships its own plugin hooks.",
+                f"[codex-hooks] warning: unrelated user hook indices shifted in {', '.join(shifted_events)}; "
+                "open `/hooks` in Codex to verify and re-trust remaining user hooks.",
+                file=sys.stderr,
+            )
+        if _plugin_bundle_appears_enabled(config_path):
+            print(
+                f"[codex-hooks] note: the Codex marketplace plugin 'unitares-governance@unitares-governance' "
+                f"appears enabled in {config_path} and still ships its own plugin hooks.",
                 file=sys.stderr,
             )
     else:
         print(f"[codex-hooks] installed (profile={args.profile}) UNITARES hooks in {target}")
-        print("[codex-hooks] next: open `/hooks` in Codex to review and trust updated hook entries.")
-        if _plugin_bundle_appears_enabled():
+        if shifted_events:
             print(
-                "[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
-                "~/.codex/config.toml; disable the plugin bundle or use only one hook source to avoid "
+                f"[codex-hooks] warning: unrelated user hook indices shifted in {', '.join(shifted_events)}; "
+                "open `/hooks` in Codex to re-trust affected user hooks.",
+                file=sys.stderr,
+            )
+        print("[codex-hooks] next: open `/hooks` in Codex to review and trust updated hook entries.")
+        if _plugin_bundle_appears_enabled(config_path):
+            print(
+                f"[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
+                f"{config_path}; disable the plugin bundle or use only one hook source to avoid "
                 "duplicate hook execution.",
                 file=sys.stderr,
             )

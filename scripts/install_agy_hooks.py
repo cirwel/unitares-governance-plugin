@@ -252,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep ${PLUGIN_ROOT:-.} instead of substituting the absolute plugin root.",
     )
     parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --profile off even while UNITARES_FILE_LEASES_REQUIRED=1 is set.",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Exit 0 if target's unitares-governance entry already matches, else 1.",
@@ -270,10 +275,19 @@ def main(argv: list[str] | None = None) -> int:
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
 
-    if not args.check and args.profile in ("thin", "off") and _file_leases_required():
+    if args.profile == "thin" and _file_leases_required():
         print(
-            f"install_agy_hooks.py: refusing --profile {args.profile} while UNITARES_FILE_LEASES_REQUIRED=1 "
-            "(Antigravity thin/off profiles omit pre-edit lease enforcement; use --profile full).",
+            "install_agy_hooks.py: refusing --profile thin while UNITARES_FILE_LEASES_REQUIRED=1 "
+            "(Antigravity thin profile omits pre-edit lease enforcement; use --profile full).",
+            file=sys.stderr,
+        )
+        return 1 if args.check else 2
+
+    if not args.check and args.profile == "off" and _file_leases_required() and not args.force:
+        print(
+            "install_agy_hooks.py: refusing --profile off while UNITARES_FILE_LEASES_REQUIRED=1 "
+            "(removing Antigravity hooks drops pre-edit lease enforcement; unset "
+            "UNITARES_FILE_LEASES_REQUIRED or pass --force to uninstall).",
             file=sys.stderr,
         )
         return 2
@@ -305,6 +319,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(merged, indent=2))
         return 0
 
+    if args.profile == "off" and not write_target.exists():
+        print(f"[agy-hooks] no hooks file at {target} (already off)")
+        return 0
+
+    changed = False
     try:
         with _target_lock(write_target):
             existing = _load_target(write_target)
@@ -315,13 +334,18 @@ def main(argv: list[str] | None = None) -> int:
                 auto_onboard=args.auto_onboard,
                 profile=args.profile,
             )
-            _atomic_write_json(write_target, merged)
+            if merged != existing:
+                _atomic_write_json(write_target, merged)
+                changed = True
     except Exception as exc:
         print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
         return 2
 
     if args.profile == "off":
-        print(f"[agy-hooks] removed {HOOK_GROUP_KEY} hooks from {target}")
+        if changed:
+            print(f"[agy-hooks] removed {HOOK_GROUP_KEY} hooks from {target}")
+        else:
+            print(f"[agy-hooks] no {HOOK_GROUP_KEY} hooks found in {target} (unchanged)")
     else:
         print(f"[agy-hooks] installed {HOOK_GROUP_KEY} hooks into {target} (profile={args.profile})")
     return 0

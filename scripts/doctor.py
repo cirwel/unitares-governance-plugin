@@ -281,6 +281,19 @@ def check_agy_hooks(
             mode = "auto_onboard=on" if auto_onboard else "auto_onboard=off"
             profile_note = f", profile={profile}" if profile != "full" else ""
             root_note = ", keep_plugin_root_var=true" if keep_var else ""
+            if profile == "thin" and install_agy_hooks._file_leases_required():
+                return _check(
+                    "agy_hooks",
+                    "fail",
+                    f"{target} uses profile=thin (no pre-edit hook) while UNITARES_FILE_LEASES_REQUIRED=1",
+                    detail={
+                        "path": str(target),
+                        "profile": profile,
+                        "auto_onboard": auto_onboard,
+                        "keep_plugin_root_var": keep_var,
+                    },
+                    fix="Run `python3 scripts/install_agy_hooks.py --profile full` or unset UNITARES_FILE_LEASES_REQUIRED.",
+                )
             return _check(
                 "agy_hooks",
                 "ok",

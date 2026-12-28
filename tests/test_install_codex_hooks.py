@@ -97,7 +97,10 @@ def test_codex_preserves_unrelated_run_hook_and_quotes_metacharacter_paths(tmp_p
     full_cmds = _all_commands(json.loads(real_target.read_text(encoding="utf-8")))
     assert unrelated_cmd in full_cmds
     expected_runner = shlex.quote(str((tricky_root.resolve() / "hooks" / "run-hook.cmd")))
-    assert any(c.startswith(f"exec {expected_runner} post-activity --host codex") for c in full_cmds)
+    assert any(
+        c.startswith(f"UNITARES_HOOK_MANAGED=1 exec {expected_runner} post-activity --host codex")
+        for c in full_cmds
+    )
 
     # Profile off removes ONLY UNITARES hooks and keeps unrelated /opt/other/run-hook.cmd untouched.
     assert install_codex_hooks.main(["--target", str(link_target), "--plugin-root", str(tricky_root), "--profile", "off"]) == 0
@@ -105,6 +108,133 @@ def test_codex_preserves_unrelated_run_hook_and_quotes_metacharacter_paths(tmp_p
     off_cmds = _all_commands(json.loads(real_target.read_text(encoding="utf-8")))
     assert off_cmds == [unrelated_cmd]
     assert install_codex_hooks.main(["--target", str(link_target), "--plugin-root", str(tricky_root), "--profile", "off", "--check"]) == 0
+
+
+def test_codex_does_not_delete_unrelated_plugin_root_placeholder_and_handles_moved_checkout(
+    tmp_path: Path,
+):
+    # Neither checkout path contains "unitares-governance".
+    root_a = tmp_path / "src" / "gov-a"
+    root_b = tmp_path / "src" / "gov-b"
+    manifest_text = (ROOT / "hooks" / "codex-hooks.json").read_text(encoding="utf-8")
+    for r in (root_a, root_b):
+        (r / "hooks").mkdir(parents=True)
+        (r / "hooks" / "codex-hooks.json").write_text(manifest_text, encoding="utf-8")
+
+    # An unrelated plugin hook using generic ${PLUGIN_ROOT} must NEVER be treated as UNITARES.
+    unrelated_placeholder = 'exec "${PLUGIN_ROOT}/hooks/run-hook.cmd" session-start --host codex'
+    target = tmp_path / "hooks.json"
+    target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {"matcher": "startup", "hooks": [{"type": "command", "command": unrelated_placeholder}]}
+                    ]
+                }
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Install from root_a, then re-install from root_b (moved checkout): no duplicate Stop handlers!
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_a), "--profile", "thin"]) == 0
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "thin"]) == 0
+    data = json.loads(target.read_text(encoding="utf-8"))
+    stop_cmds = [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]]
+    assert len(stop_cmds) == 1
+    assert str(root_b.resolve()) in stop_cmds[0]
+    assert str(root_a.resolve()) not in stop_cmds[0]
+    assert unrelated_placeholder in _all_commands(data)
+
+    # Profile off from root_b removes root_b entries AND keeps unrelated ${PLUGIN_ROOT} hook.
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "off"]) == 0
+    after_off = json.loads(target.read_text(encoding="utf-8"))
+    assert _all_commands(after_off) == [unrelated_placeholder]
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(root_b), "--profile", "off", "--check"]) == 0
+
+
+def test_codex_preserves_user_indices_empty_entries_and_warns_on_shift(tmp_path: Path, capsys):
+    target = tmp_path / "hooks.json"
+    user_group = {"matcher": "^Bash$", "hooks": [{"type": "command", "command": "/usr/local/bin/user-a"}]}
+    empty_user_group = {"matcher": "^Read$", "hooks": []}
+    target.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [user_group, empty_user_group],
+                    "CustomEmptyEvent": [],
+                }
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Fresh install appends UNITARES after existing user groups -> indices 0 & 1 unchanged.
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "thin"]) == 0
+    d_thin = json.loads(target.read_text(encoding="utf-8"))
+    assert d_thin["hooks"]["PostToolUse"][0] == user_group
+    assert d_thin["hooks"]["PostToolUse"][1] == empty_user_group
+    assert d_thin["hooks"]["CustomEmptyEvent"] == []
+
+    # Switching thin -> full keeps existing slots in place and appends post-activity; --check passes!
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "full"]) == 0
+    d_full = json.loads(target.read_text(encoding="utf-8"))
+    assert d_full["hooks"]["PostToolUse"][0] == user_group
+    assert d_full["hooks"]["PostToolUse"][1] == empty_user_group
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "full", "--check"]) == 0
+
+    # If a user adds a group AFTER UNITARES and then removes UNITARES, warn about shifted index.
+    trailing_user = {"matcher": "^Grep$", "hooks": [{"type": "command", "command": "/usr/local/bin/user-tail"}]}
+    d_full["hooks"]["PostToolUse"].append(trailing_user)
+    target.write_text(json.dumps(d_full, indent=2) + "\n", encoding="utf-8")
+    capsys.readouterr()
+    assert install_codex_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    err = capsys.readouterr().err
+    assert "PostToolUse" in err and "/hooks" in err
+    d_off = json.loads(target.read_text(encoding="utf-8"))
+    assert d_off["hooks"]["PostToolUse"] == [user_group, empty_user_group, trailing_user]
+    assert d_off["hooks"]["CustomEmptyEvent"] == []
+
+
+def test_codex_home_env_noop_off_and_lease_guard(tmp_path: Path, monkeypatch, capsys):
+    custom_home = tmp_path / "custom-codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(custom_home))
+
+    # --profile off on missing CODEX_HOME/hooks.json creates neither dir nor file nor lock.
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    assert not custom_home.exists()
+
+    # Seed config.toml with enabled marketplace plugin and a user-only hooks.json.
+    custom_home.mkdir(parents=True)
+    (custom_home / "config.toml").write_text(
+        '[plugins."unitares-governance@unitares-governance"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    raw_user = '{\n  "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "echo hi" } ] } ] }\n}\n'
+    hooks_file = custom_home / "hooks.json"
+    hooks_file.write_text(raw_user, encoding="utf-8")
+
+    # --profile off with no UNITARES hooks leaves existing formatting untouched.
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    assert hooks_file.read_text(encoding="utf-8") == raw_user
+
+    # Install thin targets $CODEX_HOME/hooks.json and warns about $CODEX_HOME/config.toml.
+    capsys.readouterr()
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "thin"]) == 0
+    err = capsys.readouterr().err
+    assert str(custom_home / "config.toml") in err
+
+    # With UNITARES_FILE_LEASES_REQUIRED=1, Codex thin still succeeds (keeps pre-edit),
+    # while --profile off refuses unless --force is given.
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "thin"]) == 0
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off"]) == 2
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off", "--force"]) == 0
 
 
 def test_codex_off_check_on_missing_or_empty_and_malformed_rejection(tmp_path: Path, capsys):
@@ -133,7 +263,7 @@ def test_agy_installer_thin_off_lease_guard_and_doctor_compat(tmp_path: Path, mo
     target = tmp_path / "agy-hooks.json"
     target.write_text(json.dumps({"custom-group": {"Stop": [{"type": "command", "command": "echo ok"}]}}), encoding="utf-8")
 
-    # UNITARES_FILE_LEASES_REQUIRED=1 must refuse --profile thin and --profile off.
+    # UNITARES_FILE_LEASES_REQUIRED=1 must refuse --profile thin and --profile off (unless --force for off).
     monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
     assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "thin"]) == 2
     assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "off"]) == 2
@@ -156,9 +286,22 @@ def test_agy_installer_thin_off_lease_guard_and_doctor_compat(tmp_path: Path, mo
     assert doc_check["status"] == "ok"
     assert doc_check["detail"]["profile"] == "thin"
 
-    # off profile removes only unitares-governance and keeps custom-group.
-    assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    # If UNITARES_FILE_LEASES_REQUIRED=1 is later enabled on an existing thin install,
+    # both --check and doctor must fail.
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "thin", "--check"]) == 1
+    doc_check_req = doctor.check_agy_hooks(ROOT, host="agy", target_path=target)
+    assert doc_check_req["status"] == "fail"
+    # --profile off --force still allows explicit uninstall.
+    assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "off", "--force"]) == 0
+    monkeypatch.delenv("UNITARES_FILE_LEASES_REQUIRED", raising=False)
+
     off_data = json.loads(target.read_text(encoding="utf-8"))
     assert "unitares-governance" not in off_data
     assert "custom-group" in off_data
     assert install_agy_hooks.main(["--target", str(target), "--plugin-root", str(ROOT), "--profile", "off", "--check"]) == 0
+
+    # --profile off on missing target does not create dir or file.
+    missing_agy = tmp_path / "missing-agy-dir" / "hooks.json"
+    assert install_agy_hooks.main(["--target", str(missing_agy), "--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    assert not missing_agy.parent.exists()

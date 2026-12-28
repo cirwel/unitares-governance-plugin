@@ -38,7 +38,9 @@ codex plugin marketplace remove unitares-governance
 ```
 
 If you installed user-level Codex hooks via `scripts/install_codex_hooks.py`,
-remove them cleanly while leaving unrelated user hooks in `~/.codex/hooks.json`:
+remove them cleanly while leaving unrelated user hooks in `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If `UNITARES_FILE_LEASES_REQUIRED=1` is set in
+your shell, unset it first or pass `--force`:
 
 ```bash
 python3 scripts/install_codex_hooks.py --profile off
@@ -58,9 +60,10 @@ codex mcp remove unitares-governance
 enabled = false
 ```
 
-**Antigravity.** Run `python3 scripts/install_agy_hooks.py --profile off` (or
-manually delete the top-level `"unitares-governance"` entry from
-`~/.gemini/config/hooks.json` and leave the other hook groups in place). Then
+**Antigravity.** Run `python3 scripts/install_agy_hooks.py --profile off` (unset
+`UNITARES_FILE_LEASES_REQUIRED` first or pass `--force` if mandatory leases are
+enabled), or manually delete the top-level `"unitares-governance"` entry from
+`~/.gemini/config/hooks.json` and leave the other hook groups in place. Then
 remove the plugin checkout the entries pointed at, if you no longer need it.
 
 ## Remove local state
