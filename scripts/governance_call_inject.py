@@ -457,6 +457,13 @@ def _current_slot_binding(raw: str, *, idle_is_inherited: bool = False) -> dict:
     return sess
 
 
+def _safe_owner_label(owner: str) -> str:
+    return "".join(
+        ch if (32 <= ord(ch) < 127 and ch not in ("'", '"', "\\", "`", "$")) else "?"
+        for ch in str(owner or "")[:128]
+    )
+
+
 def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") -> str:
     """Why a force_new mint would split an already bound process, or "".
 
@@ -467,7 +474,7 @@ def _duplicate_mint_reason(tool_input: dict, raw: str, *, host: str = "claude") 
     that declares lineage (parent_agent_id) or a deliberate spawn_reason
     passes through: that is the explicit opt-in the identity invariants keep.
     """
-    eff = _flatten_proof_input(tool_input)
+    eff = _flatten_proof_input(tool_input, host=host)
     if eff is None:
         sess_bad = _current_slot_binding(raw, idle_is_inherited=True)
         if str(sess_bad.get("uuid") or "").strip() and str(sess_bad.get('client_session_id') or "").strip():
@@ -582,8 +589,8 @@ def _idle_slot_uuid(raw):
         return u if (pp is not None and is_idle(pp, sl, u, c)) else ""
     except Exception:
         return ""
-def _has_caller_identity_proof(target, args):
-    fl = _flatten_proof_input(args) if isinstance(args, dict) else None
+def _has_caller_identity_proof(target, args, *, host: str = "agy"):
+    fl = _flatten_proof_input(args, host=host) if isinstance(args, dict) else None
     if not isinstance(fl, dict):
         return False
     pfs = (
@@ -603,20 +610,22 @@ def _has_caller_identity_proof(target, args):
             for f in pfs
         )
     )
-def _identity_call_mints_without_proof(tool_input):
-    eff = _flatten_proof_input(tool_input)
+def _identity_call_mints_without_proof(tool_input, *, host: str = "agy"):
+    eff = _flatten_proof_input(tool_input, host=host)
     if eff is None:
         return True
     if str(eff.get('spawn_reason') or "").strip().lower() == "subagent":
         return False
     if _truthy(eff.get("force_new")):
         return True
-    if _has_flattened_proof_field(tool_input):
+    if _has_flattened_proof_field(tool_input, host=host):
         return False
     if _truthy(eff.get("resume")):
         return False
     return True
-def _is_colliding_driver_slot_call(suffix, tool_input, *, inner_tool=None, is_sub_evt=False):
+def _is_colliding_driver_slot_call(
+    suffix, tool_input, *, inner_tool=None, is_sub_evt=False, host: str = "agy"
+):
     if suffix in GATEWAY_SUFFIXES:
         it = _extract_agy_gateway_inner_tool(tool_input) if inner_tool is None else inner_tool
         ia, _, _ = _parse_agy_gateway_args(tool_input)
@@ -630,8 +639,8 @@ def _is_colliding_driver_slot_call(suffix, tool_input, *, inner_tool=None, is_su
                 )
             )
             and isinstance(mg, dict)
-            and (not _has_slot_bound_proof(mg))
-            and (not _has_slot_bound_proof(tool_input))
+            and (not _has_slot_bound_proof(mg, host=host))
+            and (not _has_slot_bound_proof(tool_input, host=host))
         ):
             return False
         return bool(
@@ -640,23 +649,25 @@ def _is_colliding_driver_slot_call(suffix, tool_input, *, inner_tool=None, is_su
             or it in PROOF_GUARD_SUFFIXES
             or (ia is None)
             or (mg is None)
-            or _has_slot_bound_proof(tool_input)
-            or _has_slot_bound_proof(mg)
+            or _has_slot_bound_proof(tool_input, host=host)
+            or _has_slot_bound_proof(mg, host=host)
         )
-    fl = _flatten_proof_input(tool_input)
+    fl = _flatten_proof_input(tool_input, host=host)
     if (
         is_sub_evt
         or (isinstance(fl, dict) and str(fl.get('spawn_reason') or "").strip().casefold() == "subagent")
-    ) and (not _has_slot_bound_proof(tool_input)):
+    ) and (not _has_slot_bound_proof(tool_input, host=host)):
         return False
     return bool(
         suffix in ANCHORED_MINT_SUFFIXES
         or suffix in IDENTITY_ASSERT_SUFFIXES
         or suffix in PROOF_GUARD_SUFFIXES
-        or _has_slot_bound_proof(tool_input)
+        or _has_slot_bound_proof(tool_input, host=host)
     )
-def _agy_rejected_slot_identity_mint_reason(tool_input, raw, *, binding=None, evicted_binding=None):
-    if binding or not _identity_call_mints_without_proof(tool_input):
+def _agy_rejected_slot_identity_mint_reason(
+    tool_input, raw, *, binding=None, evicted_binding=None, host: str = "agy"
+):
+    if binding or not _identity_call_mints_without_proof(tool_input, host=host):
         return ""
     in_turn_evicted = evicted_binding is not None
     if in_turn_evicted:
@@ -677,7 +688,7 @@ def _agy_rejected_slot_identity_mint_reason(tool_input, raw, *, binding=None, ev
         and rej_csid
     ):
         return ""
-    eff_rej = _flatten_proof_input(tool_input)
+    eff_rej = _flatten_proof_input(tool_input, host=host)
     if eff_rej is None:
         return "Refusing identity call with unparseable or conflicting kwargs."
     parent_raw = eff_rej.get("parent_agent_id")
@@ -701,9 +712,11 @@ def _agy_rejected_slot_identity_mint_reason(tool_input, raw, *, binding=None, ev
         if not slot_matches_live_rejection:
             return f'Slot binding {rej_uuid} was marked server_rejected under a prior or unverified host process, so an unparented identity() mint cannot silently replace the slot owner. Recover explicitly with start_session(force_new=true, parent_agent_id="{rej_uuid}", spawn_reason="explicit"), or pass spawn_reason="subagent" only when spawning a separate subagent.'
     return ""
-def _proofless_identity_reason(tool_input: dict, raw: str, *, binding: dict | None = None) -> str:
+def _proofless_identity_reason(
+    tool_input: dict, raw: str, *, binding: dict | None = None, host: str = "agy"
+) -> str:
     """Why bare identity() would silently replace this process's binding."""
-    eff = _flatten_proof_input(tool_input)
+    eff = _flatten_proof_input(tool_input, host=host)
     if eff is None:
         sess_bad = binding if binding is not None else _current_slot_binding(raw)
         if (
@@ -712,7 +725,7 @@ def _proofless_identity_reason(tool_input: dict, raw: str, *, binding: dict | No
         ):
             return "Refusing identity call with unparseable or conflicting kwargs."
         return ""
-    if _has_flattened_proof_field(tool_input):
+    if _has_flattened_proof_field(tool_input, host=host):
         return ""
     name = eff.get("name")
     if isinstance(name, str) and name.strip():
@@ -1939,11 +1952,12 @@ def _decide_agy(data: dict, raw: str) -> dict:
     )
     if binding_state.startswith("colliding_slot:") and (not is_agy_sub_evt):
         owner_cid = binding_state.split(":", 1)[1]
+        safe_owner_cid = _safe_owner_label(owner_cid)
         caller_agy_id = str(data.get("conversationId") or data.get("session_id") or "").strip()
         collide_msg = (
-            f"Refusing driver slot identity or proof call because sanitized slot cache for '{owner_cid}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{owner_cid}')."
+            f"Refusing driver slot identity or proof call because sanitized slot cache for '{safe_owner_cid}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{safe_owner_cid}')."
             if owner_cid == caller_agy_id
-            else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{owner_cid}'."
+            else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{safe_owner_cid}'."
         )
         return (
             _deny_output(collide_msg, host="agy")
@@ -2244,24 +2258,26 @@ def _nested_kwargs_declares_proof_key(tool_input):
             return True
         layer = parsed_kw
     return "kwargs" in layer
-def _has_flattened_proof_field(tool_input):
+def _has_flattened_proof_field(tool_input, *, host: str = "agy"):
     if _has_proof_field(tool_input):
         return True
     if "kwargs" not in tool_input:
         return False
-    flat = _flatten_proof_input(tool_input)
+    flat = _flatten_proof_input(tool_input, host=host)
     if flat is None:
         return True
     return _has_proof_field(flat)
-def _blocks_auto_injection(tool_input):
-    return _has_flattened_proof_field(tool_input) or _nested_kwargs_declares_proof_key(tool_input)
-def _declares_any_non_null_proof_key(tool_input):
+def _blocks_auto_injection(tool_input, *, host: str = "agy"):
+    return _has_flattened_proof_field(tool_input, host=host) or _nested_kwargs_declares_proof_key(
+        tool_input
+    )
+def _declares_any_non_null_proof_key(tool_input, *, host: str = "agy"):
     if any((k in tool_input and tool_input.get(k) is not None for k in PROOF_FIELDS)):
         return True
     if _nested_kwargs_declares_proof_key(tool_input):
         return True
     if "kwargs" in tool_input:
-        flat = _flatten_proof_input(tool_input)
+        flat = _flatten_proof_input(tool_input, host=host)
         if flat is None or any((k in flat and flat.get(k) is not None for k in PROOF_FIELDS)):
             return True
     if "arguments" in tool_input:
@@ -2295,6 +2311,8 @@ def _foreign_slot_proof_reason(
     binding: dict | None = None,
     binding_idle: bool = False,
     allow_subagent_proof: bool = True,
+    allow_child_proof: bool = True,
+    host: str = "agy",
 ) -> str | None:
     """Reject proof that conflicts with this host slot's protected owner."""
     if binding is not None:
@@ -2310,7 +2328,7 @@ def _foreign_slot_proof_reason(
             binding_idle = not bool(_current_slot_binding(raw, idle_is_inherited=True))
     if not session:
         return None
-    flat_input = _flatten_proof_input(tool_input)
+    flat_input = _flatten_proof_input(tool_input, host=host)
     if flat_input is None:
         return "Refusing UNITARES governance call with unparseable or conflicting kwargs on a bound slot."
     inspect_input = flat_input
@@ -2346,6 +2364,7 @@ def _foreign_slot_proof_reason(
                             raw,
                             value.strip(),
                             expected_owner_uuid="" if binding_idle else uuid,
+                            allow_child=allow_child_proof,
                         )
                     except Exception:
                         rec_sub_uuid = None
@@ -2464,7 +2483,7 @@ def _gateway_target_injectable(tool_input: dict) -> bool:
         nested = {}
     if not isinstance(nested, dict):
         return False
-    nested_flat = _flatten_proof_input(nested)
+    nested_flat = _flatten_proof_input(nested, host="claude")
     if nested_flat is None:
         return False
     if (
@@ -2707,16 +2726,17 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             or _bundled_transport_is_secure()
         )
     ):
-        if _is_colliding_driver_slot_call(suffix, tool_input, is_sub_evt=is_sub_evt):
+        if _is_colliding_driver_slot_call(suffix, tool_input, is_sub_evt=is_sub_evt, host=host):
             caller_sid_c = (
                 raw_sid_v.strip()
                 if isinstance(raw_sid_v, str) and raw_sid_v.strip()
                 else (raw_cid_v.strip() if isinstance(raw_cid_v, str) and raw_cid_v.strip() else "")
             )
+            safe_co_c = _safe_owner_label(colliding_owner_c)
             return _deny_output(
-                f"Refusing driver slot identity or proof call because sanitized slot cache for '{colliding_owner_c}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{colliding_owner_c}')."
+                f"Refusing driver slot identity or proof call because sanitized slot cache for '{safe_co_c}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{safe_co_c}')."
                 if colliding_owner_c == caller_sid_c
-                else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner_c}'."
+                else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{safe_co_c}'."
             )
     if suffix in PROOF_GUARD_SUFFIXES:
         if _flatten_proof_input(tool_input, host=host) is None and _current_slot_binding(
@@ -2777,6 +2797,8 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 raw,
                 auto_inject=gw_can_inj and not is_sub_evt,
                 allow_subagent_proof=gw_allow_sub,
+                allow_child_proof=(host != "claude" or is_sub_evt),
+                host=host,
             )
             if gw_mismatch:
                 return _deny_output(gw_mismatch)
@@ -2789,11 +2811,12 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                     or not _is_bundled_claude_tool(data.get("tool_name"))
                     or _bundled_transport_is_secure()
                 )
-                and (_gw_rej_id := _agy_rejected_slot_identity_mint_reason(gw_fwd_c, raw))
+                and (_gw_rej_id := _agy_rejected_slot_identity_mint_reason(gw_fwd_c, raw, host=host))
             ):
                 return _deny_output(_gw_rej_id)
         if (
             not is_sub_evt
+            and (host != "codex" or suffix in CODEX_REWRITE_SUFFIXES)
             and (
                 host != "claude"
                 or not _is_bundled_claude_tool(data.get("tool_name"))
@@ -2801,7 +2824,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             )
             and gw_target_c in (INJECT_SUFFIXES - GATEWAY_SUFFIXES)
             and (not _is_unbound_safe_read(gw_target_c, gw_fwd_c))
-            and (not _has_caller_identity_proof(gw_target_c, gw_fwd_c))
+            and (not _has_caller_identity_proof(gw_target_c, gw_fwd_c, host=host))
         ):
             if _idl_u := _idle_slot_uuid(raw):
                 return _deny_output(_idle_proofless_deny_msg(gw_target_c, _idl_u))
@@ -2821,10 +2844,10 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 or not _is_bundled_claude_tool(data.get("tool_name"))
                 or _bundled_transport_is_secure()
             )
-            and (_rej_id := _agy_rejected_slot_identity_mint_reason(tool_input, raw))
+            and (_rej_id := _agy_rejected_slot_identity_mint_reason(tool_input, raw, host=host))
         ):
             return _deny_output(_rej_id)
-        duplicate = _proofless_identity_reason(tool_input, raw)
+        duplicate = _proofless_identity_reason(tool_input, raw, host=host)
         if duplicate:
             return _deny_output(duplicate)
         return None
@@ -2855,6 +2878,8 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         raw,
         auto_inject=can_auto_inject and not is_sub_evt,
         allow_subagent_proof=direct_allow_sub,
+        allow_child_proof=(host != "claude" or is_sub_evt),
+        host=host,
     )
     if mismatch:
         return _deny_output(mismatch)
@@ -2877,14 +2902,14 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         # onboarding path. The exception is intentionally narrow: if the agent
         # explicitly names force_new or any proof field, pass the call through.
         anchor = "" if is_sub_evt else _env_anchor()
-        if not anchor and not _has_flattened_proof_field(tool_input):
+        if not anchor and not _has_flattened_proof_field(tool_input, host=host):
             duplicate = _duplicate_mint_reason(eff_c_mint, raw, host=host)
             if duplicate:
                 return _deny_output(duplicate)
         if (
             anchor
             and not _truthy(eff_c_mint.get("force_new"))
-            and not _blocks_auto_injection(tool_input)
+            and not _blocks_auto_injection(tool_input, host=host)
             and not eff_c_mint.get("parent_agent_id")
             and not eff_c_mint.get("spawn_reason")
             and "orchestrated" not in eff_c_mint
@@ -2901,6 +2926,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
 
     if (
         not is_sub_evt
+        and can_auto_inject
         and suffix not in GATEWAY_SUFFIXES
         and (
             host != "claude"
@@ -2908,7 +2934,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             or _bundled_transport_is_secure()
         )
         and (not _is_unbound_safe_read(suffix, tool_input))
-        and (not _has_caller_identity_proof(suffix, tool_input))
+        and (not _has_caller_identity_proof(suffix, tool_input, host=host))
     ):
         if _idl_u2 := _idle_slot_uuid(raw):
             return _deny_output(_idle_proofless_deny_msg(suffix, _idl_u2))

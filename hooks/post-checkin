@@ -484,11 +484,6 @@ if proof_ok:
                 or (ha and isinstance(sup_a, str) and sup_a.strip() in accepted_aids)
             )
         )
-        if matched_uuid_only and not (
-            isinstance(hook, dict)
-            and _response_positively_matches_slot(hook.get("tool_response"), exp_u, exp_c)
-        ):
-            proof_ok = False
         if matched_uuid_only and not matched_tok_only:
             touch_activity = bool(
                 isinstance(hook, dict)

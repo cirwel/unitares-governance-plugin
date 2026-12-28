@@ -278,13 +278,10 @@ usable = (
 if usable and path is not None and compact_slot:
     try:
         from binding_activity import is_idle as _compact_is_idle
-        from binding_activity import touch as _compact_touch
 
         if _compact_is_idle(path, compact_slot, uuid, binding.strip()):
             usable = False
             inherited = True
-        else:
-            _compact_touch(compact_slot, uuid, binding.strip())
     except Exception:
         pass
 print(f"{sys.argv[3]} reported context compaction for this session. Compaction alone does not "

@@ -140,7 +140,12 @@ def _pending_notice_lock(parent: Path, *, timeout_s: float = 2.0) -> Iterator[bo
         yield False
         return
     lock_path = parent / PENDING_LOCK_NAME
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_CREAT
+        | os.O_RDWR
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
     fd = -1
     locked = False
     try:
@@ -262,14 +267,12 @@ def _is_pending_notice_artifact_name(name: str) -> bool:
     """Match pending notice ``.json`` files and interrupted ``.claim.*``/``.tmp.*`` sidecars."""
     if not name.startswith(PENDING_PREFIX):
         return False
-    return (
-        name.endswith(".json")
-        or ".json.claim." in name
-        or ".json.tmp." in name
-    )
+    return name.endswith(".json") or ".json.claim." in name or ".json.tmp." in name
 
 
-def _sweep_stale_pending_notices_unlocked(base: Path, *, now: float | None = None) -> int:
+def _sweep_stale_pending_notices_unlocked(
+    base: Path, *, now: float | None = None
+) -> int:
     cutoff = (time.time() if now is None else now) - max(idle_hours() * 3600.0, 60.0)
     removed = 0
     try:
@@ -399,10 +402,10 @@ def write_pending_notice(
         expected_uuid_clean = _canonical_uuid(expected_uuid)
         if not expected_uuid_clean:
             return False
-    binding=_load_active_backstop_binding(slot_clean,expected_conv_id=conv_clean)
+    binding = _load_active_backstop_binding(slot_clean, expected_conv_id=conv_clean)
     if binding is None:
         return False
-    uuid_str,_csid,_cached_hsid=binding
+    uuid_str, _csid, _cached_hsid = binding
     if expected_uuid_clean and uuid_str.lower() != expected_uuid_clean.lower():
         return False
     try:
@@ -410,15 +413,18 @@ def write_pending_notice(
     except ValueError:
         return False
 
-    payload = json.dumps(
-        {
-            "uuid": uuid_str,
-            "onboard_origin": HARNESS_BACKSTOP_ORIGIN,
-            "slot": slot_clean,
-            "conversation_id": conv_clean,
-        },
-        separators=(",", ":"),
-    ) + "\n"
+    payload = (
+        json.dumps(
+            {
+                "uuid": uuid_str,
+                "onboard_origin": HARNESS_BACKSTOP_ORIGIN,
+                "slot": slot_clean,
+                "conversation_id": conv_clean,
+            },
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
     if len(payload.encode("utf-8")) > _MAX_NOTICE_BYTES:
         return False
 
@@ -436,7 +442,9 @@ def write_pending_notice(
         _sweep_stale_pending_notices_unlocked(parent)
         try:
             existing = os.lstat(target)
-            if not stat.S_ISREG(existing.st_mode) or not _is_owned_by_current_uid(existing):
+            if not stat.S_ISREG(existing.st_mode) or not _is_owned_by_current_uid(
+                existing
+            ):
                 return False
         except FileNotFoundError:
             pass
@@ -476,10 +484,15 @@ def _persist_legacy_agy_host_session_id_if_unique(
         return
     try:
         for entry in parent.iterdir():
-            if not entry.name.startswith(PENDING_PREFIX) or not entry.name.endswith(".json"):
+            if not entry.name.startswith(PENDING_PREFIX) or not entry.name.endswith(
+                ".json"
+            ):
                 continue
             rec = _open_read_regular_json(entry, max_bytes=_MAX_NOTICE_BYTES)
-            if isinstance(rec, dict) and str(rec.get("slot") or "").strip() == slot_clean:
+            if (
+                isinstance(rec, dict)
+                and str(rec.get("slot") or "").strip() == slot_clean
+            ):
                 return
     except OSError:
         return
@@ -556,7 +569,9 @@ def clear_pending_notice(
         if isinstance(notice_rec, dict):
             n_slot = str(notice_rec.get("slot") or slot_clean).strip()
             n_uuid = str(notice_rec.get("uuid") or "").strip()
-            _persist_legacy_agy_host_session_id_if_unique(parent, n_slot, conv_clean, n_uuid)
+            _persist_legacy_agy_host_session_id_if_unique(
+                parent, n_slot, conv_clean, n_uuid
+            )
         return True
 
 
@@ -623,7 +638,10 @@ def _has_trusted_brain_session_mismatch(payload: dict[str, Any], conv_id: str) -
         return False
     root_prefixes: list[str] = []
     for brain_root in roots:
-        for variant in (os.path.normpath(str(brain_root)), os.path.realpath(str(brain_root))):
+        for variant in (
+            os.path.normpath(str(brain_root)),
+            os.path.realpath(str(brain_root)),
+        ):
             prefix = variant.rstrip("/") + "/"
             if prefix not in root_prefixes:
                 root_prefixes.append(prefix)
@@ -793,7 +811,9 @@ def session_start_allows_injection(*, slot: str = "", raw_stdin: str = "") -> bo
         return False
 
     conv_raw = payload.get("conversationId")
-    conv_clean = conv_raw.strip() if isinstance(conv_raw, str) and conv_raw.strip() else ""
+    conv_clean = (
+        conv_raw.strip() if isinstance(conv_raw, str) and conv_raw.strip() else ""
+    )
     effective_id = conv_clean or str(payload.get("session_id") or "").strip()
     if not effective_id:
         return False
@@ -813,7 +833,11 @@ def _claim_and_read_notice(target: Path) -> dict[str, Any] | None:
         info = os.lstat(target)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o077) or not _is_owned_by_current_uid(info):
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or (info.st_mode & 0o077)
+        or not _is_owned_by_current_uid(info)
+    ):
         return None
 
     claim_name = f"{target.name}.claim.{os.getpid()}.{uuid_mod.uuid4().hex[:8]}"
@@ -895,14 +919,18 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
         # added or omitted on one invocation changing _extract_slot).
         if peeked.get("conversation_id") != conv_id or peeked.get("slot") != slot:
             return {}
-        pre_binding=_load_active_backstop_binding(slot,expected_conv_id=conv_id)
-        if pre_binding is None:return{}
-        pre_uuid,_pre_csid,pre_hsid=pre_binding
+        pre_binding = _load_active_backstop_binding(slot, expected_conv_id=conv_id)
+        if pre_binding is None:
+            return {}
+        pre_uuid, _pre_csid, pre_hsid = pre_binding
         if not pre_hsid:
-         try:
-          from _session_lookup import _has_matching_agy_pending_notice
-          if not _has_matching_agy_pending_notice(conv_id,slot,pre_uuid):return{}
-         except Exception:return{}
+            try:
+                from _session_lookup import _has_matching_agy_pending_notice
+
+                if not _has_matching_agy_pending_notice(conv_id, slot, pre_uuid):
+                    return {}
+            except Exception:
+                return {}
         notice = _claim_and_read_notice(notice_path)
 
     if not notice:
@@ -916,14 +944,17 @@ def handle_pre_invocation(raw_stdin: str) -> dict[str, Any]:
         return {}
 
     # Re-verify authoritative HOME proof binding & idle expiry before injecting.
-    binding=_load_active_backstop_binding(slot,expected_conv_id=conv_id)
+    binding = _load_active_backstop_binding(slot, expected_conv_id=conv_id)
     if binding is None:
         return {}
-    live_uuid,_live_csid,_live_hsid=binding
+    live_uuid, _live_csid, _live_hsid = binding
     if live_uuid.lower() != notice_uuid.lower():
         return {}
-    with _pending_notice_lock(notice_path.parent)as locked:
-     if locked:_persist_legacy_agy_host_session_id_if_unique(notice_path.parent,slot,conv_id,live_uuid)
+    with _pending_notice_lock(notice_path.parent) as locked:
+        if locked:
+            _persist_legacy_agy_host_session_id_if_unique(
+                notice_path.parent, slot, conv_id, live_uuid
+            )
 
     return {
         "injectSteps": [
@@ -960,7 +991,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 0 iff stdin carries a brain/<id> path mismatched with conversationId.",
     )
     parser.add_argument("--slot", default="", help="Sanitized slot identifier.")
-    parser.add_argument("--conversation-id", default="", help="Raw Antigravity conversationId.")
+    parser.add_argument(
+        "--conversation-id", default="", help="Raw Antigravity conversationId."
+    )
     parser.add_argument(
         "--expected-uuid",
         default="",
@@ -992,7 +1025,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.session_start_guard:
         stdin_text = sys.stdin.read() if args.stdin else ""
-        return 0 if session_start_allows_injection(slot=args.slot, raw_stdin=stdin_text) else 1
+        return (
+            0
+            if session_start_allows_injection(slot=args.slot, raw_stdin=stdin_text)
+            else 1
+        )
     if args.has_brain_mismatch:
         stdin_text = sys.stdin.read() if args.stdin else ""
         return 0 if has_brain_session_mismatch(stdin_text) else 1

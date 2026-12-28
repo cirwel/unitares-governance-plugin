@@ -278,6 +278,8 @@ def _truthy(val):
 
 
 def _emit_deny(msg):
+    global _meta_flushed
+    _meta_flushed = True
     print("deny")
     print(
         json.dumps(
@@ -325,10 +327,47 @@ if _gci_d is not None:
         _inj_out = None
 if _gci_ins is not None and (_i_msg := _gci_ins(host, payload, _inj_out)):
     _emit_deny(_i_msg)
+_meta_flushed = False
+kind = ""
+tool_use_id = ""
+slot = ""
+raw_slot = ""
+suffix = None
+
+
+def _safe_meta_line(val: str) -> str:
+    if "\n" in val or "\r" in val:
+        return ""
+    try:
+        val.encode("utf-8")
+        return val
+    except UnicodeEncodeError:
+        return ""
+
+
+def _flush_pre_meta(*, clear_kind: bool = False) -> None:
+    global _meta_flushed
+    if _meta_flushed:
+        return
+    _meta_flushed = True
+    eff_kind = "" if clear_kind else kind
+    out_raw = (raw_slot or slot) if suffix is not None else ""
+    print(_safe_meta_line(eff_kind) if _safe_meta_line(tool_use_id) else "")
+    print(_safe_meta_line(tool_use_id))
+    print(_safe_meta_line(slot))
+    print(_safe_meta_line(out_raw))
+    print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "")
+
+
+import atexit as _atexit
+
+_atexit.register(_flush_pre_meta, clear_kind=True)
+
 if (
     isinstance(_inj_out, dict)
     and (_inj_out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
 ):
+    _meta_flushed = True
     print("deny")
     print(json.dumps(_inj_out))
     sys.exit(0)
@@ -441,7 +480,7 @@ elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"
                 is_subagent
                 or (
                     effective_suffix in ("onboard", "start_session")
-                    and spawn_reason_pre == "subagent"
+                    and spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
                 )
             )
             else "identity"
@@ -492,12 +531,18 @@ if colliding_owner:
                     else ""
                 )
             )
+            _safe_co = "".join(
+                ch
+                if (32 <= ord(ch) < 127 and ch not in ("'", '"', "\\", chr(96), chr(36)))
+                else "?"
+                for ch in colliding_owner[:128]
+            )
             if colliding_owner == _caller_raw_sid:
                 _emit_deny(
-                    f"Refusing driver slot identity or proof call because sanitized slot cache for '{colliding_owner}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{colliding_owner}')."
+                    f"Refusing driver slot identity or proof call because sanitized slot cache for '{_safe_co}' is an unstamped pre-upgrade binding lacking host_session_id (run: session_cache.py clear session --slot '{_safe_co}')."
                 )
             _emit_deny(
-                f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner}'."
+                f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{_safe_co}'."
             )
 
 cached_uuid = (
@@ -624,11 +669,11 @@ if (
     is_force_new = _truthy(effective_args.get("force_new"))
     if (
         kind == "identity"
-        and bool(cached_uuid)
         and (
-            spawn_reason_pre in ("dispatch", "dialectic_reviewer")
+            spawn_reason_pre in ("subagent", "dispatch", "dialectic_reviewer")
             or (
-                existing.get("prior_process") is not True
+                bool(cached_uuid)
+                and existing.get("prior_process") is not True
                 and (not slot_idle)
                 and is_force_new
                 and (spawn_reason_pre in ("explicit", "compaction") or bool(parent_id))
@@ -1010,12 +1055,7 @@ if existing_usable and suffix is not None and tool_use_id and slot and _record_f
     except Exception:
         pass
 
-_out_raw_slot = (raw_slot or slot) if suffix is not None else ""
-print(kind if ("\n" not in tool_use_id and "\r" not in tool_use_id) else "")
-print(tool_use_id if ("\n" not in tool_use_id and "\r" not in tool_use_id) else "")
-print(slot if ("\n" not in slot and "\r" not in slot) else "")
-print(_out_raw_slot if ("\n" not in _out_raw_slot and "\r" not in _out_raw_slot) else "")
-print(json.dumps(_inj_out) if isinstance(_inj_out, dict) else "")
+_flush_pre_meta(clear_kind=False)
 PY
 )" "${PLUGIN_ROOT}/scripts" "${HOOK_HOST}" 2>/dev/null || true)
 

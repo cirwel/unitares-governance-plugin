@@ -748,6 +748,82 @@ def _has_fresh_agy_turn_mint_marker(session_id):
     return True
 
 
+def _has_unflushed_current_turn_mint_marker(
+    session_id: str,
+    *,
+    turn_boundary_step: int | None = None,
+    failed_attempts: Sequence[Mapping[str, Any]] = (),
+) -> bool:
+    slot_clean = (session_id or "").strip()
+    if not slot_clean:
+        return False
+    marker_path = _agy_turn_mint_marker_path(slot_clean)
+    try:
+        st = os.lstat(marker_path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    now = time.time()
+    parsed: dict[str, Any] | None = None
+    ts_val = None
+    try:
+        raw_txt = marker_path.read_text(encoding="utf-8").strip()
+        if raw_txt:
+            dec = json.loads(raw_txt)
+            if isinstance(dec, dict):
+                parsed = dec
+                raw_ts = dec.get("ts")
+                if isinstance(raw_ts, (int, float)) and (not isinstance(raw_ts, bool)):
+                    ts_val = float(raw_ts)
+    except (OSError, ValueError):
+        parsed = None
+        ts_val = None
+    ref_ts = ts_val if ts_val is not None else float(st.st_mtime)
+    if now - ref_ts >= _AGY_TURN_MINT_MARKER_TTL_S:
+        try:
+            marker_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    if not isinstance(parsed, dict):
+        return True
+    prev_boundary = parsed.get("turn_boundary_step")
+    prev_last_step = parsed.get("last_step")
+    curr_b_is_int = isinstance(turn_boundary_step, int) and not isinstance(turn_boundary_step, bool)
+    if (
+        curr_b_is_int
+        and isinstance(prev_boundary, int)
+        and not isinstance(prev_boundary, bool)
+    ):
+        new_turn = turn_boundary_step > prev_boundary
+    elif (
+        prev_boundary is None
+        and curr_b_is_int
+        and isinstance(prev_last_step, int)
+        and not isinstance(prev_last_step, bool)
+    ):
+        new_turn = turn_boundary_step > prev_last_step
+    else:
+        new_turn = False
+    if new_turn:
+        return False
+    prev_call_id = str(parsed.get("tool_call_id") or "").strip()
+    prev_baseline = parsed.get("baseline_failed_count")
+    if not isinstance(prev_baseline, int) or isinstance(prev_baseline, bool) or prev_baseline < 0:
+        prev_baseline = 0
+    mint_failed = [
+        it for it in failed_attempts if str(it.get("tool") or "").strip() in ("onboard", "start_session")
+    ]
+    if prev_call_id:
+        failed_ids = {str(it.get("call_id") or "").strip() for it in mint_failed if it.get("call_id")}
+        if prev_call_id in failed_ids:
+            return False
+    elif len(mint_failed) > prev_baseline:
+        return False
+    return True
+
+
 def _tail_missing_is_inconclusive(
     payload: Mapping[str, Any],
     session_id: str,
@@ -775,20 +851,31 @@ def _tail_missing_is_inconclusive(
             and (not _mode_and_owner_safe(st, check_write_bits=True))
         ):
             mode_oct = oct(st.st_mode & 511)
-            should_log_unsafe = True
-            rate_stamp = (
-                Path.home()
-                / ".unitares"
-                / f".agy-unsafe-tx-{hashlib.sha256(f'{session_id}:{mode_oct}'.encode('utf-8')).hexdigest()[:16]}.stamp"
+            log_p = Path(
+                os.environ.get("UNITARES_CHECKIN_LOG")
+                or Path.home() / ".unitares" / "checkins.log"
             )
+            should_log_unsafe = True
+            stamp_dir = Path.home() / ".unitares"
+            rate_stamp = (
+                stamp_dir
+                / f".agy-unsafe-tx-{hashlib.sha256(f'{session_id}:{mode_oct}:{log_p}'.encode('utf-8')).hexdigest()[:16]}.stamp"
+            )
+            now_ts = time.time()
             try:
-                if time.time() - rate_stamp.stat().st_mtime < 3600.0:
+                if now_ts - rate_stamp.stat().st_mtime < 3600.0:
                     should_log_unsafe = False
             except OSError:
                 pass
             if should_log_unsafe:
                 try:
-                    rate_stamp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    stamp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    for old_st in stamp_dir.glob(".agy-unsafe-tx-*.stamp"):
+                        try:
+                            if now_ts - old_st.lstat().st_mtime >= 3600.0:
+                                old_st.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     rate_stamp.write_text(mode_oct, encoding="ascii")
                 except OSError:
                     pass
@@ -799,10 +886,6 @@ def _tail_missing_is_inconclusive(
                 try:
                     from safe_append_log import append_bytes
 
-                    log_p = Path(
-                        os.environ.get("UNITARES_CHECKIN_LOG")
-                        or Path.home() / ".unitares" / "checkins.log"
-                    )
                     line = f"[{datetime.now(timezone.utc).isoformat()}] [AGY_RECOVER_UNSAFE_TRANSCRIPT_MODE] slot={session_id} mode={mode_oct}\n".encode(
                         "utf-8"
                     )
@@ -3962,6 +4045,10 @@ def _inspect_current_turn_agy_onboards_internal(
     batch_id_to_idx: dict[str, int] = {}
     batch_dup_call_ids: set[str] = set()
     consumed_batch_slots: set[int] = set()
+    batch_cand_start = 0
+    batch_had_driver_binding = False
+    batch_saw_explicit_gen_id = False
+    batch_saw_idless_gen = False
     pretool_records = load_agy_pretool_injections(session_id) if is_slot_bound_tx else []
     rem_idless_by_tool: dict[str, int] = {}
     if pretool_records:
@@ -4045,7 +4132,7 @@ def _inspect_current_turn_agy_onboards_internal(
         return False
 
     def _reset_agy_turn_batch() -> None:
-        nonlocal batch_discontinuity
+        nonlocal batch_discontinuity, batch_had_driver_binding, batch_saw_explicit_gen_id, batch_saw_idless_gen
         if _has_binding_pending(pending_meta):
             batch_discontinuity = True
         pending_meta.clear()
@@ -4055,6 +4142,23 @@ def _inspect_current_turn_agy_onboards_internal(
         batch_id_to_idx.clear()
         batch_dup_call_ids.clear()
         consumed_batch_slots.clear()
+        batch_had_driver_binding = False
+        batch_saw_explicit_gen_id = False
+        batch_saw_idless_gen = False
+
+    def _abort_agy_batch_on_id_conflict() -> None:
+        nonlocal batch_discontinuity, saw_contradictory_onboard, active_csid_dirty, prev_batch_step
+        if (
+            batch_had_driver_binding
+            or _has_binding_pending(pending_meta, include_named_lookup=True)
+            or len(candidates) > batch_cand_start
+        ):
+            del candidates[batch_cand_start:]
+            batch_discontinuity = True
+            saw_contradictory_onboard = True
+            active_csid_dirty = True
+        _reset_agy_turn_batch()
+        prev_batch_step = None
 
     def _record_turn_sub_pair(
         su: str, sc: str, origin_seq: int, sub_parent: str = "", sub_kind: str = "child"
@@ -4096,10 +4200,9 @@ def _inspect_current_turn_agy_onboards_internal(
             batch_prev_logged_step = prev_logged_for_entry
             batch_planner_step = entry_step_int
             _reset_agy_turn_batch()
-            batch_id_to_idx: dict[str, int] = {}
-            batch_dup_call_ids: set[str] = set()
-            consumed_batch_slots: set[int] = set()
+            batch_cand_start = len(candidates)
             pending_meta = _agy_driver_onboard_call_meta(entry, include_subagents=True)
+            batch_had_driver_binding = _has_binding_pending(pending_meta, include_named_lookup=True)
             raw_calls = entry.get("tool_calls")
             if isinstance(raw_calls, list):
                 for c_i, c_obj in enumerate(raw_calls):
@@ -4152,42 +4255,28 @@ def _inspect_current_turn_agy_onboards_internal(
             )
             slot_idx: int | None = generic_idx
             if gen_call_id:
-                if gen_call_id in batch_dup_call_ids:
-                    if _has_binding_pending(pending_meta, include_named_lookup=True):
-                        batch_discontinuity = True
-                        saw_contradictory_onboard = True
-                    _reset_agy_turn_batch()
-                    prev_batch_step = None
+                if batch_saw_idless_gen or gen_call_id in batch_dup_call_ids:
+                    _abort_agy_batch_on_id_conflict()
                     slot_idx = None
                 elif gen_call_id in batch_id_to_idx:
                     cand_slot_idx = batch_id_to_idx[gen_call_id]
                     if cand_slot_idx in consumed_batch_slots:
-                        if _has_binding_pending(pending_meta, include_named_lookup=True):
-                            batch_discontinuity = True
-                            saw_contradictory_onboard = True
-                        _reset_agy_turn_batch()
-                        prev_batch_step = None
+                        _abort_agy_batch_on_id_conflict()
                         slot_idx = None
                     else:
                         slot_idx = cand_slot_idx
                         consumed_batch_slots.add(slot_idx)
+                        batch_saw_explicit_gen_id = True
                 elif pending_meta or pending_gov_calls or last_batch_call_ids:
-                    if _has_binding_pending(pending_meta, include_named_lookup=True):
-                        batch_discontinuity = True
-                        saw_contradictory_onboard = True
-                    _reset_agy_turn_batch()
-                    prev_batch_step = None
+                    _abort_agy_batch_on_id_conflict()
                     slot_idx = None
             elif slot_idx is not None:
-                if slot_idx in consumed_batch_slots:
-                    if _has_binding_pending(pending_meta, include_named_lookup=True):
-                        batch_discontinuity = True
-                        saw_contradictory_onboard = True
-                    _reset_agy_turn_batch()
-                    prev_batch_step = None
+                if batch_saw_explicit_gen_id or slot_idx in consumed_batch_slots:
+                    _abort_agy_batch_on_id_conflict()
                     slot_idx = None
-                else:
+                elif pending_meta or pending_gov_calls or last_batch_call_ids:
                     consumed_batch_slots.add(slot_idx)
+                    batch_saw_idless_gen = True
             gov_call_info = pending_gov_calls.pop(slot_idx, None) if slot_idx is not None else None
             is_gov_call = gov_call_info is not None
             (explicit_sent_csid, auto_injects_csid, gov_call_id, gov_tool_suf) = (
@@ -5629,7 +5718,15 @@ def _recover_agy_identity_with_status(
     if corrupt_or_gapped:
         return _RECOVER_INCONCLUSIVE
     if not candidates and not refusal_steps:
-        if truncated_without_start or info.has_untrusted_onboard:
+        if (
+            truncated_without_start
+            or info.has_untrusted_onboard
+            or _has_unflushed_current_turn_mint_marker(
+                marker_key,
+                turn_boundary_step=info.turn_boundary_step,
+                failed_attempts=info.failed_attempts,
+            )
+        ):
             return _RECOVER_INCONCLUSIVE
         if info.subagent_proofs:
             _persist_agy_subagent_proofs_guarded(
