@@ -25,13 +25,14 @@
 
 set -euo pipefail
 
-PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+PROJECT_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
 GATE=scripts/dev/plugin_review_gate.py
 
 usage() {
-    sed -n '2,24p' "$0" | sed -E 's/^# ?//'
+    sed -n '2,24p' "$SELF" | sed -E 's/^# ?//'
     echo
     echo "The engine source is a cirwel/unitares checkout: UNITARES_REVIEW_ENGINE_SOURCE,"
     echo "or the unitares directory beside this repository's main checkout."

@@ -1,5 +1,5 @@
 {
-  "_doc": "Review policy for this repository. The pinned UNITARES review engine reads it from the PR's base ref, never from the PR's own files, so a PR cannot change the rules applied to itself. A diff touching any path under second_family_paths needs passing reviews from two model families other than its authors before the review check goes green. Patterns are fnmatch globs and \"*\" also matches \"/\". The list holds what runs inside every agent session or decides an agent's identity, the server address, the privileged delivery workflows, and the gate itself. Keep the files that the automated skill mirror and version bump change out of it (skills/, the plugin manifests, pyproject.toml, README.md, scripts/checkin.py): those pull requests carry no model author and could never pass.",
+  "_doc": "Review policy for this repository. The pinned UNITARES review engine reads it from the PR's base ref, never from the PR's own files, so a PR cannot change the rules applied to itself. A diff touching any path under second_family_paths needs passing reviews from two model families other than its authors before the review check goes green. Patterns are fnmatch globs and \"*\" also matches \"/\". The list is a chosen set: hooks, the helpers that decide an agent's identity or binding, the code that holds or sends the bearer token or strips secrets, the server address, the privileged delivery workflows, and the gate itself. Hook helpers that only report, recall or log are left out; tests/test_review_gate.py names each one, so a new hook script needs a decision. Measured on the 78 hand-written pull requests merged from 2026-11-06 to 2026-12-27, 46 touched this list, 31 of them through hooks/. Keep the files that the automated skill mirror and version bump change out of it (skills/, the plugin manifests, pyproject.toml, README.md, scripts/checkin.py): those pull requests carry no model author and could never pass.",
   "second_family_paths": [
     "hooks/*",
     ".mcp.json",
@@ -20,6 +20,12 @@
     "scripts/agy_pre_invocation.py",
     "scripts/install_agy_hooks.py",
     "scripts/thread-anchor-exec",
+    "scripts/binding_activity.py",
+    "scripts/stop_hook_event.py",
+    "scripts/_redact.py",
+    "scripts/_fetch_skills.py",
+    "scripts/file_lease_hook.py",
+    "scripts/file_claim_notice.py",
     "scripts/dev/merge-skill-mirror.py",
     "scripts/dev/release-prep.py",
     ".github/workflows/mirror-delivery.yml",
@@ -27,7 +33,8 @@
     ".github/workflows/review-gate.yml",
     "scripts/dev/plugin_review_gate.py",
     "scripts/dev/review_policy.json",
-    "scripts/dev/review.sh"
+    "scripts/dev/review.sh",
+    "tests/test_review_gate.py"
   ],
   "proposal_advisory": false,
   "waiver": {

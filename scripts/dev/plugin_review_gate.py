@@ -49,6 +49,13 @@ AUTOMATED_PATHS = (
 )
 
 
+ENGINE_UNREVIEWED_ADVICE = ("add review-requested for shared-host review, "
+                            "or run review.sh --reviewer PROVIDER locally")
+UNREVIEWED_ADVICE = "run scripts/dev/review.sh --reviewer PROVIDER (see CONTRIBUTING.md)"
+ENGINE_GUIDE = "docs/operations/github-workflow-conventions.md#review-workflow"
+GUIDE = "CONTRIBUTING.md#the-review-check"
+
+
 class PolicyError(ValueError):
     """The trusted policy is unavailable or would drop required coverage."""
 
@@ -76,6 +83,13 @@ def policy_paths(text: str) -> list[str]:
 
 def install_policy(engine, root: Path) -> None:
     """Validate the default-branch policy and make every later read strict."""
+    # Setting a name the engine no longer reads would change nothing and say
+    # nothing. A pin whose engine renamed one of these is refused instead.
+    missing = [name for name in ("POLICY_FILE", "base_policy_paths", "second_family_check", "WAIVER_NEVER",
+                                 "post_check")
+               if not hasattr(engine, name)]
+    if missing:
+        raise PolicyError(f"pinned review engine has no {', '.join(missing)}")
     trusted_path = root / POLICY_PATH
     try:
         default_text = engine.git("show", f"HEAD:{POLICY_PATH}")
@@ -108,6 +122,17 @@ def install_policy(engine, root: Path) -> None:
 
     engine.second_family_check = second_family_check
     engine.WAIVER_NEVER = (*engine.WAIVER_NEVER, "scripts/dev/plugin_review_gate.py")
+    # The engine's text for an unreviewed change names a review host and a
+    # document that exist in its own repository, not in this one.
+    publish = engine.post_check
+
+    def post_check(repo, pr, head, conclusion, description, url):
+        description = description.replace(ENGINE_UNREVIEWED_ADVICE, UNREVIEWED_ADVICE)
+        if url.endswith(ENGINE_GUIDE):
+            url = url[:-len(ENGINE_GUIDE)] + GUIDE
+        return publish(repo, pr, head, conclusion, description, url)
+
+    engine.post_check = post_check
 
 
 def load_engine(checkout: Path):

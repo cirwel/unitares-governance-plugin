@@ -1,9 +1,11 @@
 name: Review Gate
 
 # Sets the `review` check on a pull request's head from the review records
-# posted on it. Only default-branch code and a pinned copy of the public
-# UNITARES review engine execute. The pull request's head is fetched as Git
-# objects for hashing; no step may check it out, run it or install from it.
+# posted on it. The steps execute only default-branch code and a pinned copy
+# of the public UNITARES review engine. The pull request's head is fetched as
+# Git objects for hashing; no step may check it out, run it or install from it.
+# (For the two pull_request_review events GitHub takes this file itself from
+# the pull request, which the job limits to branches of this repository.)
 # No model is called here: the review itself runs on the author's side
 # (scripts/dev/review.sh) and arrives as a comment.
 #
@@ -28,12 +30,13 @@ permissions:
   issues: read
   checks: write
 
-concurrency:
-  group: plugin-review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: false
-
 jobs:
   gate:
+    # On the job, not the workflow: a run this job's `if` skips must not take
+    # the group's one waiting slot from a run that would have evaluated.
+    concurrency:
+      group: plugin-review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
     if: >-
       (github.event_name == 'pull_request_target' &&
         ((github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
