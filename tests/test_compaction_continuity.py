@@ -81,7 +81,8 @@ def test_repeated_compaction_preserves_binding_even_after_cache_prose_ttl(tmp_pa
         _cache(tmp_path)
     proof_path = tmp_path / ".unitares" / f"session-{SLOT}.json"
     past_prose_ttl = int(__import__("time").time()) - 3600
-    os.utime(path, (past_prose_ttl, past_prose_ttl))  # A prose TTL must not decide identity continuity.
+    # UNITARES_HOOK_COMPACT_TTL (short prose dedup TTL) must not end continuity while within the 24h session lifetime.
+    os.utime(path, (past_prose_ttl, past_prose_ttl))
     original = path.read_bytes()
     for _ in range(2):
         stdout, calls = _serve_and_run(
@@ -220,4 +221,17 @@ def test_compaction_keeps_orchestrated_anchor_precedence(tmp_path, host):
     assert "ONE identity per conversation" in ctx
     assert UUID not in ctx
     # The anchor, not the slot cache, is the identity in use: no record.
+    assert calls == []
+
+
+@pytest.mark.parametrize("host", sorted(HOSTS))
+def test_compaction_withholds_continuity_once_binding_is_idle(tmp_path, host):
+    path = _cache(tmp_path)
+    past_session_idle = int(__import__("time").time()) - 48 * 3600
+    os.utime(path, (past_session_idle, past_session_idle))
+    stdout, calls = _serve_and_run(tmp_path, host=host, hook_payload=_event())
+    ctx = _context(stdout)
+    assert f"{HOSTS[host]} reported context compaction" in ctx
+    assert "resumed an earlier host process" in ctx
+    assert "Continue using its client_session_id" not in ctx
     assert calls == []

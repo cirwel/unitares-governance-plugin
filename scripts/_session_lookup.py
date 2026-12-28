@@ -30,10 +30,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-try:import fcntl as _fc_sl
-except ImportError:_fc_sl=None
-try:import msvcrt as _ms_sl
-except ImportError:_ms_sl=None
+try:
+    import fcntl as _fc_sl
+except ImportError:
+    _fc_sl = None
+try:
+    import msvcrt as _ms_sl
+except ImportError:
+    _ms_sl = None
 import re
 import stat
 import tempfile
@@ -502,18 +506,12 @@ def _subagent_proof_ledger_path(raw_slot, *, home=None):
     clean = (raw_slot or "").strip()
     if not clean:
         return None
-    if (
-        clean.startswith("sha256:")
-        and len(clean) == 71
-        and all(c in "0123456789abcdef" for c in clean[7:])
-    ):
-        key = f"sid-{clean[7:23]}"
-    else:
-        key = (
-            (slot_key_for_vendor_id(clean, sanitize=False) or clean) if len(clean) > 256 else clean
-        )
-    safe = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in key))[:64]
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    canon_key = canonical_vendor_owner_id(clean)
+    if not canon_key:
+        return None
+    slot_key = slot_key_for_vendor_id(clean, sanitize=False) or clean
+    safe = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in slot_key))[:64]
+    digest = hashlib.sha256(canon_key.encode("utf-8")).hexdigest()[:32]
     return (home or Path.home()) / ".unitares" / "subagent-proofs" / f"sub-{safe}-{digest}.json"
 def _raw_nonconflicting_hook_slot(stdin_payload):
     try:
@@ -718,6 +716,202 @@ def extract_subagent_mint_proof(tool_response: Any) -> Optional[tuple[str, str]]
             or len(u_vals) != 1
             or len(c_vals) != 1
         ):
+            return None
+        cur_pair = (next(iter(c_vals)), next(iter(u_vals)))
+        if pair is not None and cur_pair != pair:
+            return None
+        pair = cur_pair
+    return (
+        None
+        if (
+            pair is None
+            or any((c != pair[0] for c in env_csids))
+            or any((u != pair[1] for u in env_uuids))
+        )
+        else pair
+    )
+
+
+def extract_subagent_rebind_proof(
+    tool_response: Any,
+    *,
+    tool_name: str,
+    requested_csid: str = "",
+) -> Optional[tuple[str, str]]:
+    """Extract ``(client_session_id, agent_uuid)`` from an affirmative subagent rebind response."""
+    resp = tool_response
+    req_c = (requested_csid or "").strip()
+    env_uuids: set[str] = set()
+    env_csids: set[str] = set()
+
+    def _assurance_weak(d_obj: dict[str, Any], c_obj: dict[str, Any]) -> bool:
+        id_ctx = (
+            d_obj.get("identity_context") if isinstance(d_obj.get("identity_context"), dict) else {}
+        )
+        c_ctx = (
+            c_obj.get("identity_context") if isinstance(c_obj.get("identity_context"), dict) else {}
+        )
+        for ad in (
+            d_obj.get("identity_assurance"),
+            c_obj.get("identity_assurance"),
+            id_ctx.get("identity_assurance"),
+            c_ctx.get("identity_assurance"),
+        ):
+            if isinstance(ad, dict) and (
+                ad.get("caller_proven") is False
+                or str(ad.get("proof_origin") or "").strip().lower() == "server_inferred"
+                or str(ad.get("tier") or "").strip().lower() == "weak"
+            ):
+                return True
+        return False
+
+    def _inspect_rebind_obj(
+        d_obj: dict[str, Any],
+    ) -> Optional[tuple[set[str], set[str], dict[str, Any]]]:
+        c_obj = d_obj.get("raw_governance") if isinstance(d_obj.get("raw_governance"), dict) else {}
+        if (
+            _envelope_dict_failed(d_obj)
+            or _envelope_dict_failed(c_obj)
+            or _assurance_weak(d_obj, c_obj)
+        ):
+            return None
+        for b_s in (d_obj, c_obj):
+            for mk_o in ("bound_identity", "surface_context"):
+                if mk_o in b_s and b_s[mk_o] is not None and not isinstance(b_s[mk_o], dict):
+                    return None
+        bi_o = d_obj.get("bound_identity") if isinstance(d_obj.get("bound_identity"), dict) else {}
+        cbi_o = c_obj.get("bound_identity") if isinstance(c_obj.get("bound_identity"), dict) else {}
+        sf_o = (
+            d_obj.get("surface_context") if isinstance(d_obj.get("surface_context"), dict) else {}
+        )
+        csf_o = (
+            c_obj.get("surface_context") if isinstance(c_obj.get("surface_context"), dict) else {}
+        )
+        layers = (d_obj, c_obj, bi_o, cbi_o)
+        chk_l = (*layers, sf_o, csf_o)
+        for src_o in chk_l:
+            for k_o in ("agent_uuid", "uuid", "client_session_id", "session_key"):
+                if k_o in src_o and src_o[k_o] is not None and not isinstance(src_o[k_o], str):
+                    return None
+        us = {
+            v.strip()
+            for lr in layers
+            for v in (lr.get("agent_uuid"), lr.get("uuid"))
+            if isinstance(v, str) and v.strip()
+        }
+        cs = {
+            v.strip()
+            for lr in layers
+            for v in (lr.get("client_session_id"),)
+            if isinstance(v, str) and v.strip()
+        }
+        au = {
+            v.strip()
+            for lr in chk_l
+            for v in (lr.get("agent_uuid"), lr.get("uuid"))
+            if isinstance(v, str) and v.strip()
+        }
+        ac = {
+            v.strip()
+            for lr in chk_l
+            for v in (lr.get("client_session_id"), lr.get("session_key"))
+            if isinstance(v, str) and v.strip()
+        }
+        if len(au) > 1 or len(ac) > 1 or (au and au != us) or (ac and ac != cs):
+            return None
+        return (us, cs, c_obj)
+
+    for _ in range(3):
+        if not isinstance(resp, dict):
+            break
+        insp_e = _inspect_rebind_obj(resp)
+        if insp_e is None:
+            return None
+        env_uuids.update(insp_e[0])
+        env_csids.update(insp_e[1])
+        for wk in ("result", "Ok"):
+            if wk in resp and "success" not in resp and isinstance(resp.get(wk), (dict, list)):
+                resp = resp[wk]
+                break
+        else:
+            break
+    if isinstance(resp, dict):
+        insp_r = _inspect_rebind_obj(resp)
+        if insp_r is None:
+            return None
+        env_uuids.update(insp_r[0])
+        env_csids.update(insp_r[1])
+        if "structuredContent" in resp and resp["structuredContent"] is not None and (
+            not isinstance(resp["structuredContent"], dict)
+        ):
+            return None
+    candidates: list[dict[str, Any]] = (
+        [resp["structuredContent"]]
+        if isinstance(resp, dict) and isinstance(resp.get("structuredContent"), dict)
+        else []
+    )
+    parts = (
+        resp
+        if isinstance(resp, list)
+        else resp.get("content")
+        if isinstance(resp, dict) and isinstance(resp.get("content"), list)
+        else None
+    )
+    if isinstance(parts, list):
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            if part.get("isError") is True or part.get("is_error") is True:
+                return None
+            raw_txt = part.get("text")
+            if isinstance(raw_txt, str) and raw_txt.strip():
+                txt = raw_txt.strip()
+                if not (txt.startswith("{") and txt.endswith("}")):
+                    if "{" in txt or not candidates:
+                        return None
+                    continue
+                try:
+                    dec = json.loads(txt)
+                except Exception:
+                    return None
+                if not isinstance(dec, dict):
+                    return None
+                candidates.append(dec)
+    if (
+        not candidates
+        and isinstance(resp, dict)
+        and (not isinstance(resp.get("structuredContent"), dict))
+        and (not isinstance(resp.get("content"), list))
+    ):
+        candidates.append(resp)
+    if not candidates:
+        return None
+    pair: Optional[tuple[str, str]] = None
+    for obj in candidates:
+        insp_c = _inspect_rebind_obj(obj)
+        if insp_c is None:
+            return None
+        (u_vals, c_vals, canon) = insp_c
+        if tool_name == "bind_session":
+            if not (obj.get("bound") is True or canon.get("bound") is True):
+                return None
+            if not c_vals and req_c:
+                c_vals = {req_c}
+        else:
+            ok = obj.get("success")
+            if (canon.get("success", True) if ok is None else ok) is not True:
+                return None
+            proven = bool(
+                obj.get("resumed") is True
+                or canon.get("resumed") is True
+                or str(obj.get("identity_status") or canon.get("identity_status") or "")
+                .strip()
+                .lower()
+                in ("resumed", "created", "reactivated")
+            )
+            if not proven:
+                return None
+        if len(u_vals) != 1 or len(c_vals) != 1:
             return None
         cur_pair = (next(iter(c_vals)), next(iter(u_vals)))
         if pair is not None and cur_pair != pair:

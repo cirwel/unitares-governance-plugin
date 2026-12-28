@@ -554,7 +554,7 @@ def _idle_proofless_deny_msg(target, uuid):
     if _env_anchor():
         return f"Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; resume this orchestrated thread's anchor first with bare start_session() (never force_new=true on an anchored thread), or pass client_session_id explicitly."
     return f'Refusing proofless {target} call because the slot binding (agent_uuid {uuid}) is idle past the session lifetime and will not be auto-injected; pass client_session_id explicitly (or resume with identity(client_session_id=..., resume=true)), start a new governed session with start_session(force_new=true), or declare a real handoff with start_session(force_new=true, parent_agent_id="{uuid}", spawn_reason="explicit").'
-def _idle_unmarked_slot_uuid(raw):
+def _idle_slot_uuid(raw):
     try:
         from _session_lookup import (
             _extract_slot,
@@ -724,7 +724,7 @@ def _proofless_identity_reason(tool_input: dict, raw: str, *, binding: dict | No
     csid = str(sess.get("client_session_id") or "").strip()
     if not uuid or not csid:
         return ""
-    if binding is None and _idle_unmarked_slot_uuid(raw):
+    if binding is None and _idle_slot_uuid(raw):
         if _env_anchor():
             return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume this orchestrated thread\'s anchor with bare start_session() (never force_new=true on an anchored thread), or inspect with identity(client_session_id="{csid}", resume=true).'
         return f'Slot binding {uuid} is idle past the session lifetime and is no longer auto-injected into check_working_state. Bare identity() would silently mint a replacement identity; resume or inspect the prior binding with identity(client_session_id="{csid}", resume=true), or start a new governed session with start_session(force_new=true).'
@@ -866,9 +866,18 @@ def agy_pre_tool_use_matcher() -> str:
 _AGY_TURN_MINT_TTL_S = 1800.0
 
 
-def _flatten_proof_input(tool_input):
+def _flatten_proof_input(tool_input, *, host: str = "agy"):
     if "kwargs" not in tool_input:
         return tool_input
+    if host in ("claude", "codex"):
+        try:
+            try:
+                from stale_binding import flatten_kwargs
+            except ModuleNotFoundError:
+                from scripts.stale_binding import flatten_kwargs
+            return flatten_kwargs(tool_input, "tool_input")
+        except Exception:
+            return None
     try:
         try:
             from stop_hook_event import _flatten_onboard_tool_args
@@ -877,7 +886,9 @@ def _flatten_proof_input(tool_input):
         return _flatten_onboard_tool_args(tool_input)
     except Exception:
         return None
-def _has_slot_bound_proof(tool_input: dict) -> bool:
+
+
+def _has_slot_bound_proof(tool_input: dict, *, host: str = "agy") -> bool:
     """True if the caller supplied a real session proof (client_session_id/continuity_token)."""
     for field in SLOT_BOUND_PROOF_FIELDS:
         value = tool_input.get(field)
@@ -886,14 +897,17 @@ def _has_slot_bound_proof(tool_input: dict) -> bool:
         if isinstance(value, str) and not value.strip():
             continue
         return True
-    if"kwargs"in tool_input:
-     flat=_flatten_proof_input(tool_input)
-     if flat is None:return True
-     for field in SLOT_BOUND_PROOF_FIELDS:
-      value=flat.get(field)
-      if value is None:continue
-      if isinstance(value,str)and not value.strip():continue
-      return True
+    if "kwargs" in tool_input:
+        flat = _flatten_proof_input(tool_input, host=host)
+        if flat is None:
+            return True
+        for field in SLOT_BOUND_PROOF_FIELDS:
+            value = flat.get(field)
+            if value is None:
+                continue
+            if isinstance(value, str) and not value.strip():
+                continue
+            return True
     return False
 
 
@@ -1452,7 +1466,7 @@ def _merge_agy_gateway_inner_args(
 
 def _peel_kwargs_only(tool_input):
     cur = tool_input
-    for _ in range(10):
+    for _ in range(2):
         if not isinstance(cur, dict):
             return None
         if "arguments" in cur or "args" in cur or "kwargs" not in cur:
@@ -1472,6 +1486,8 @@ def _peel_kwargs_only(tool_input):
             cur = parsed_kw
         else:
             return None
+    if isinstance(cur, dict) and "kwargs" in cur and "arguments" not in cur and "args" not in cur:
+        return None
     return cur if isinstance(cur, dict) else None
 def _extract_agy_gateway_inner_tool(tool_input):
     outer_flat = None
@@ -1559,7 +1575,7 @@ def _parse_agy_gateway_args(tool_input: dict) -> tuple[dict | None, bool, str]:
             return parsed, True, field_key
     return None, pre_was_str, field_key
 def _set_in_kwargs_chain(container, field_key, encoded_inner, *, _depth=0):
-    if _depth > 10:
+    if _depth > 2:
         return None
     updated = dict(container)
     if field_key in container or "kwargs" not in container:
@@ -2209,7 +2225,7 @@ def _has_proof_field(tool_input: dict) -> bool:
 
 def _nested_kwargs_declares_proof_key(tool_input):
     layer = tool_input
-    for _ in range(10):
+    for _ in range(2):
         if not isinstance(layer, dict) or "kwargs" not in layer:
             return False
         raw_kw = layer.get("kwargs")
@@ -2227,7 +2243,7 @@ def _nested_kwargs_declares_proof_key(tool_input):
         if any((field in parsed_kw for field in PROOF_FIELDS)):
             return True
         layer = parsed_kw
-    return True
+    return "kwargs" in layer
 def _has_flattened_proof_field(tool_input):
     if _has_proof_field(tool_input):
         return True
@@ -2703,7 +2719,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
                 else f"Refusing driver slot identity or proof call because sanitized slot cache is currently owned by active conversation '{colliding_owner_c}'."
             )
     if suffix in PROOF_GUARD_SUFFIXES:
-        if _flatten_proof_input(tool_input) is None and _current_slot_binding(
+        if _flatten_proof_input(tool_input, host=host) is None and _current_slot_binding(
             raw, idle_is_inherited=True
         ):
             return _deny_output(
@@ -2787,7 +2803,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
             and (not _is_unbound_safe_read(gw_target_c, gw_fwd_c))
             and (not _has_caller_identity_proof(gw_target_c, gw_fwd_c))
         ):
-            if _idl_u := _idle_unmarked_slot_uuid(raw):
+            if _idl_u := _idle_slot_uuid(raw):
                 return _deny_output(_idle_proofless_deny_msg(gw_target_c, _idl_u))
         if not _gateway_target_injectable(tool_input):
             if host == "claude":
@@ -2819,7 +2835,9 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
     can_auto_inject = suffix in INJECT_SUFFIXES and (
         host != "codex" or suffix in CODEX_REWRITE_SUFFIXES
     )
-    direct_flat_pre = _flatten_proof_input(tool_input) if suffix in ANCHORED_MINT_SUFFIXES else None
+    direct_flat_pre = (
+        _flatten_proof_input(tool_input, host=host) if suffix in ANCHORED_MINT_SUFFIXES else None
+    )
     direct_allow_sub = (
         is_sub_evt
         or suffix not in ANCHORED_MINT_SUFFIXES
@@ -2842,7 +2860,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         return _deny_output(mismatch)
 
     if suffix in ANCHORED_MINT_SUFFIXES:
-        eff_c_mint = _flatten_proof_input(tool_input)
+        eff_c_mint = _flatten_proof_input(tool_input, host=host)
         if eff_c_mint is None:
             if (
                 host != "claude"
@@ -2892,7 +2910,7 @@ def _decide(host: str, data: dict, raw: str) -> dict | None:
         and (not _is_unbound_safe_read(suffix, tool_input))
         and (not _has_caller_identity_proof(suffix, tool_input))
     ):
-        if _idl_u2 := _idle_unmarked_slot_uuid(raw):
+        if _idl_u2 := _idle_slot_uuid(raw):
             return _deny_output(_idle_proofless_deny_msg(suffix, _idl_u2))
     if host == "codex" and suffix not in CODEX_REWRITE_SUFFIXES:
         return None

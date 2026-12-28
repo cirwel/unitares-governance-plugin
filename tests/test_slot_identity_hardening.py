@@ -1031,3 +1031,354 @@ def test_round3_sidecar_legacy_slots_agy_children_markers_and_hashed_caches(
     )
     assert disc_multi.returncode == 1
     assert "shared across multiple slots" in disc_multi.stderr
+
+
+def test_round4_agy_out_of_order_call_ids_empty_slot_children_sidecar_gw_and_subagent_rebinds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 4: out-of-order agy GENERIC tool_call_id, empty agy child mint parity, sidecar gateway idle proof, colliding digest child ledgers, host-subagent CSID rotation, Ok-wrapped failures, and uuid-only post-checkin."""
+    import stop_hook_event
+
+    home = tmp_path / "home"
+    workspace = tmp_path / "ws"
+    home.mkdir(mode=0o700)
+    workspace.mkdir(mode=0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
+    stale_ts = time.time() - 40.0 * 3600.0
+
+    def _mk_agy_tx(conv_id: str, rows: list[dict[str, object]]) -> Path:
+        tx_p = (
+            home
+            / ".gemini"
+            / "antigravity"
+            / "brain"
+            / conv_id
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        tx_p.parent.mkdir(parents=True, exist_ok=True)
+        for anc in (
+            home / ".gemini",
+            home / ".gemini" / "antigravity",
+            home / ".gemini" / "antigravity" / "brain",
+            home / ".gemini" / "antigravity" / "brain" / conv_id,
+            home / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated",
+            tx_p.parent,
+        ):
+            os.chmod(anc, 0o700)
+        tx_p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        os.chmod(tx_p, 0o600)
+        return tx_p
+
+    # 1. Codex P1 #1: out-of-order Antigravity GENERIC results match explicit tool_call_id instead of swapping driver & child
+    ooo_cid = "cccc0001-1111-4111-8111-111111111111"
+    ooo_tx = _mk_agy_tx(
+        ooo_cid,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "content": "parallel mints"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "call-driver",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True},
+                    },
+                    {
+                        "id": "call-child",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "spawn_reason": "subagent"},
+                    },
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "tool_call_id": "call-child",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": SUB_UUID,
+                        "client_session_id": SUB_CSID,
+                    }
+                ),
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "tool_call_id": "call-driver",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    ooo_payload = {
+        "conversationId": ooo_cid,
+        "transcriptPath": str(ooo_tx),
+        "workspacePaths": [str(workspace)],
+    }
+    rec_ooo = stop_hook_event._recover_agy_identity_with_status(
+        ooo_payload, workspace=workspace, slot=ooo_cid
+    )
+    assert rec_ooo == stop_hook_event._RECOVER_COMMITTED
+    assert json.loads(_home_slot_path(home, ooo_cid).read_text(encoding="utf-8"))["uuid"] == NEW_UUID
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"conversationId": ooo_cid}), SUB_CSID
+        )
+        == SUB_UUID
+    )
+
+    # 2. Codex P1 #2: child dispatch/dialectic_reviewer mints on an EMPTY Antigravity slot never claim driver slot; PreToolUse and Stop agree
+    emp_cid = "dddd0001-2222-4222-8222-222222222222"
+    emp_tx = _mk_agy_tx(
+        emp_cid,
+        [
+            {"step_index": 1, "type": "USER_INPUT", "content": "child then driver"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "emp-child",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True, "spawn_reason": "dispatch"},
+                    }
+                ],
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "tool_call_id": "emp-child",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": SUB_UUID,
+                        "client_session_id": SUB_CSID,
+                    }
+                ),
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "id": "emp-drv",
+                        "name": "mcp_unitares-governance_start_session",
+                        "args": {"force_new": True},
+                    }
+                ],
+            },
+            {
+                "step_index": 5,
+                "type": "GENERIC",
+                "tool_call_id": "emp-drv",
+                "status": "DONE",
+                "content": json.dumps(
+                    {
+                        "success": True,
+                        "is_new": True,
+                        "agent_uuid": NEW_UUID,
+                        "client_session_id": NEW_CSID,
+                    }
+                ),
+            },
+        ],
+    )
+    emp_base = {
+        "conversationId": emp_cid,
+        "transcriptPath": str(emp_tx),
+        "workspacePaths": [str(workspace)],
+    }
+    pre_emp = _run_hook(
+        "pre-governance-call",
+        {
+            **emp_base,
+            "toolCall": {
+                "id": "emp-sync",
+                "name": "mcp_unitares-governance_sync_state",
+                "args": {"response_text": "driver call"},
+            },
+        },
+        home=home,
+        workspace=workspace,
+        host="agy",
+    )
+    assert json.loads(pre_emp.stdout)["overwrite"]["client_session_id"] == NEW_CSID
+    assert (
+        stop_hook_event._recover_agy_identity_with_status(
+            emp_base, workspace=workspace, slot=emp_cid
+        )
+        == stop_hook_event._RECOVER_COMMITTED
+    )
+    assert json.loads(_home_slot_path(home, emp_cid).read_text(encoding="utf-8"))["uuid"] == NEW_UUID
+
+    # 3. Codex P1 #3 & P2 #6: sidecar gateway nested null/blank client_session_id on idle slot is refused, and Ok-wrapped failure does not touch idle binding
+    sc_idle_slot = "slot-sc-gw-idle-r4"
+    sc_idle_path = _seed_slot(home, sc_idle_slot, prior_process=False)
+    binding_activity.touch(sc_idle_slot, OLD_UUID, OLD_CSID, at=stale_ts)
+    sc_ws = tmp_path / "ws-sc-r4"
+    sc_ws.mkdir()
+    sidecar = identity_sidecar.IdentitySidecar(
+        server_url="http://127.0.0.1:8767",
+        workspace=sc_ws,
+        agent_name="ag",
+        model_type="codex",
+        default_slot=sc_idle_slot,
+    )
+    monkeypatch.setattr(
+        identity_sidecar,
+        "_post_json",
+        lambda _u, _pl, *_r: ({"result": {"Ok": {"success": False, "error": "bad"}}}, 1, ""),
+    )
+    for bad_inner_csid in ("", None):
+        code_gw, _ = sidecar.tool_call(
+            {
+                "name": "use_tool",
+                "arguments": {
+                    "tool_name": "sync_state",
+                    "client_session_id": OLD_CSID,
+                    "arguments": {"client_session_id": bad_inner_csid, "response_text": "hi"},
+                },
+            },
+            {},
+        )
+        assert code_gw == 409
+    code_ok_fail, _ = sidecar.tool_call(
+        {"name": "store_finding", "arguments": {"client_session_id": OLD_CSID, "summary": "x"}},
+        {},
+    )
+    assert code_ok_fail == 200
+    assert binding_activity.is_idle(sc_idle_path, sc_idle_slot, OLD_UUID, OLD_CSID)
+
+    # 4. Codex P1 #4: colliding sha256:<64 hex> vendor IDs sharing first 16 hex chars keep isolated child-proof ledgers
+    dig_a = "sha256:" + "abcdef0123456789" + ("1111" * 12)
+    dig_b = "sha256:" + "abcdef0123456789" + ("2222" * 12)
+    assert session_lookup.record_subagent_session_proof(
+        dig_a, "agent-sub-dig-a", SUB_UUID, owner_uuid=""
+    )
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": dig_b}), "agent-sub-dig-a", expected_owner_uuid=""
+        )
+        is None
+    )
+    session_lookup.adopt_unbound_subagent_proofs(dig_b, NEW_UUID)
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": dig_a}), "agent-sub-dig-a", expected_owner_uuid=""
+        )
+        == SUB_UUID
+    )
+
+    # 5. Codex P2 #5: host-marked subagent rebind rotates client_session_id in subagent proof ledger
+    host_sub_slot = "slot-host-sub-rebind-r4"
+    _seed_slot(home, host_sub_slot, prior_process=False)
+    sub_mint_ev = {
+        "session_id": host_sub_slot,
+        "agent_id": "claude-sub-1",
+        "tool_use_id": "call-sub-mint-r4",
+        "tool_name": "mcp__unitares-governance__start_session",
+        "tool_input": {"force_new": True, "spawn_reason": "subagent"},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "is_new": True,
+                            "agent_uuid": SUB_UUID,
+                            "client_session_id": SUB_CSID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", sub_mint_ev, home=home, workspace=workspace, host="claude")
+    _run_hook("post-identity", sub_mint_ev, home=home, workspace=workspace, host="claude")
+    rotated_sub_csid = "agent-33333333-rotated"
+    sub_rebind_ev = {
+        "session_id": host_sub_slot,
+        "agent_id": "claude-sub-1",
+        "tool_use_id": "call-sub-rebind-r4",
+        "tool_name": "mcp__unitares-governance__bind_session",
+        "tool_input": {"client_session_id": rotated_sub_csid, "resume": True},
+        "tool_response": {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "success": True,
+                            "bound": True,
+                            "agent_uuid": SUB_UUID,
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    _run_hook("pre-governance-call", sub_rebind_ev, home=home, workspace=workspace, host="claude")
+    _run_hook("post-identity", sub_rebind_ev, home=home, workspace=workspace, host="claude")
+    assert (
+        session_lookup.lookup_subagent_session_proof(
+            json.dumps({"session_id": host_sub_slot}), rotated_sub_csid
+        )
+        == SUB_UUID
+    )
+    pre_rot = _run_hook(
+        "pre-governance-call",
+        {
+            "session_id": host_sub_slot,
+            "agent_id": "claude-sub-1",
+            "tool_use_id": "call-sub-rot-sync",
+            "tool_name": "mcp__unitares-governance__sync_state",
+            "tool_input": {"client_session_id": rotated_sub_csid, "response_text": "rotated ok"},
+        },
+        home=home,
+        workspace=workspace,
+        host="claude",
+    )
+    assert "deny" not in pre_rot.stdout
+
+    # 6. Claude Medium #1 & Low #3: uuid-only post-checkin does not refresh idle activity without CSID proof, and corrupt .peek.json does not brick cache ops
+    uonly_slot = "slot-uuid-only-checkin"
+    uonly_path = _seed_slot(home, uonly_slot, prior_process=False)
+    near_idle_ts = time.time() - 3600.0
+    binding_activity.touch(uonly_slot, OLD_UUID, OLD_CSID, at=near_idle_ts)
+    uonly_ev = {
+        "session_id": uonly_slot,
+        "tool_use_id": "call-uonly-chk",
+        "tool_name": "mcp__unitares-governance__sync_state",
+        "tool_input": {"agent_uuid": OLD_UUID, "response_text": "no csid"},
+        "tool_response": {
+            "content": [{"type": "text", "text": json.dumps({"success": True, "verdict": "proceed"})}]
+        },
+    }
+    _run_hook("pre-governance-call", uonly_ev, home=home, workspace=workspace)
+    _run_hook("post-checkin", uonly_ev, home=home, workspace=workspace)
+    assert (binding_activity.last_active(uonly_path, uonly_slot, OLD_UUID, OLD_CSID) or 0.0) == pytest.approx(
+        near_idle_ts, abs=2.0
+    )
+
+    peek_file = cache_io._peek_order_path(uonly_path)
+    peek_file.write_text(json.dumps({"issued": "not-an-int", "committed_seq": "bad"}), encoding="utf-8")
+    _cur_p, _g_p, _ag_p = cache_io.reserve_session_cache_snapshot(uonly_path, home_path=uonly_path)
+    assert cache_io.clear_session_cache(uonly_path, home_path=uonly_path) is None

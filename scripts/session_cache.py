@@ -670,8 +670,6 @@ def cmd_set(args: argparse.Namespace) -> int:
 
                 new_drv_u = str(authoritative.get("uuid") or "").strip()
                 adopt_s = str(authoritative.get("host_session_id") or "").strip() or slot.strip()
-                if len(adopt_s) == 71 and adopt_s.startswith("sha256:"):
-                    adopt_s = f"sid-{adopt_s[7:23]}"
                 if adopt_s:
                     adopt_unbound_subagent_proofs(adopt_s, new_drv_u)
             except Exception:
@@ -741,19 +739,20 @@ def cmd_clear(args: argparse.Namespace) -> int:
         on_cleared_locked=_clear_sub_proofs_locked if raw_slot and safe_slot else None,
     )
     outcomes_cleared = True
-    if raw_slot and safe_slot and not conflict_owner:
-        try:
-            (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
-        except OSError:
-            pass
-        try:
-            (
-                home_dir
-                / CACHE_DIR
-                / Path(_slot_filename(safe_slot)).with_suffix(".active").name
-            ).unlink(missing_ok=True)
-        except OSError:
-            pass
+    if raw_slot and safe_slot:
+        if not conflict_owner:
+            try:
+                (home_dir / CACHE_DIR / f".agy-turn-mint-{safe_slot}.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                (
+                    home_dir
+                    / CACHE_DIR
+                    / Path(_slot_filename(safe_slot)).with_suffix(".active").name
+                ).unlink(missing_ok=True)
+            except OSError:
+                pass
         inj_digest = hashlib.sha256(raw_slot.encode("utf-8")).hexdigest()[:16]
         raw_safe64 = "".join((c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slot))[:64]
         for agy_pfx in dict.fromkeys((p for p in (safe_slot, raw_safe64) if p)):
@@ -927,7 +926,8 @@ def _milestone_scope(workspace: Path, slot: str) -> str:
 
 def _milestone_path(workspace: Path, slot: str | None = None) -> Path:
     safe_slot = _slot_suffix(slot)
-    if slot is not None and slot!=""and not safe_slot:raise ValueError("invalid --slot identifier")
+    if slot is not None and slot != "" and not safe_slot:
+        raise ValueError("invalid --slot identifier")
     if not safe_slot:
         return _cache_path("milestone", workspace)
     return Path.home() / CACHE_DIR / f"milestone-{_milestone_scope(workspace, safe_slot)}.json"
@@ -1189,17 +1189,9 @@ def cmd_snapshot_session(args: argparse.Namespace) -> int:
         current, generation, authority_generation, clear_gen, mirror_clear_gen = (
             reserve_session_cache_snapshot(path, home_path=home_path, include_clear_counters=True)
         )
-    cur_u = str(current.get("uuid") or "").strip()
-    cur_c = str(current.get("client_session_id") or "").strip()
-    cur_idle = False
-    if cur_u and cur_c and current.get('prior_process') is not True:
-        try:
-            from binding_activity import is_idle as _snap_cur_idle
-
-            cur_idle = bool(_snap_cur_idle(home_path, slot, cur_u, cur_c))
-        except Exception:
-            cur_idle = False
-    owner_uuid = cur_u if (current.get('prior_process') is not True and not cur_idle) else ""
+    owner_uuid = (
+        str(current.get("uuid") or "").strip() if current.get('prior_process') is not True else ""
+    )
     _prune_session_snapshots(workspace)
     snapshot = {
         "schema_version": 1,

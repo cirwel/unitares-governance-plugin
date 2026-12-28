@@ -329,31 +329,56 @@ _host_subagent_event = (
     or os.environ.get("UNITARES_ORCHESTRATED_SUBAGENT") == "1"
 )
 if _host_subagent_event:
+    _sub_consumed_snap = False
     try:
-        _ev_suf = (
-            _unwrap_use_tool_fn(_flatten_fn(data.get("tool_input") or {}))[0]
-            if raw_suffix == "use_tool"
-            else raw_suffix
-        )
+        _ev_flat = _flatten_fn(data.get("tool_input") or {})
+        if raw_suffix == "use_tool":
+            _ev_suf, _ev_args = _unwrap_use_tool_fn(_ev_flat)
+        else:
+            _ev_suf, _ev_args = raw_suffix, _ev_flat
         if _ev_suf in ("onboard", "start_session", "identity", "bind_session"):
             from _session_lookup import (
                 _raw_nonconflicting_hook_slot,
+                check_subagent_session_proof_entry,
                 colliding_slot_owner_for_hook,
                 extract_subagent_mint_proof,
+                extract_subagent_rebind_proof,
             )
             from session_cache import consume_snapshot_and_record_subagent_proof
 
             _sub_ev_slot = _raw_nonconflicting_hook_slot(raw_stdin)
             if _sub_ev_slot and not str(colliding_slot_owner_for_hook(raw_stdin) or "").strip():
                 _ev_pr = extract_subagent_mint_proof(data.get("tool_response"))
+                if _ev_pr is None:
+                    _ev_req_c = (
+                        str(_ev_args.get("client_session_id") or "").strip()
+                        if isinstance(_ev_args, dict)
+                        else ""
+                    )
+                    _rb_pr = extract_subagent_rebind_proof(
+                        data.get("tool_response"),
+                        tool_name=_ev_suf,
+                        requested_csid=_ev_req_c,
+                    )
+                    if (
+                        _rb_pr is not None
+                        and check_subagent_session_proof_entry(
+                            raw_stdin, _ev_req_c, agent_uuid=_rb_pr[1]
+                        )[0]
+                        == "present"
+                    ):
+                        _ev_pr = _rb_pr
                 _ev_c, _ev_u = _ev_pr if (_ev_pr and _ev_pr[0]) else ("", "")
                 consume_snapshot_and_record_subagent_proof(
                     os.getcwd(), _sub_ev_slot, _tool_event_id, _ev_c, _ev_u, kind="child"
                 )
+                _sub_consumed_snap = True
     except Exception:
         pass
-    print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
-    sys.exit(0)
+    if _sub_consumed_snap:
+        print("__SKIP_NO_SNAPSHOT__:subagent_hook_event_not_cached")
+        sys.exit(0)
+    _skip("subagent_hook_event_not_cached")
 
 raw_tool_input = data.get("tool_input")
 if raw_tool_input is None:

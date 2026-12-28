@@ -265,7 +265,8 @@ if not isinstance(event, dict) or event.get("source") != "compact":
 
 authoritative = load_authoritative_session_for_hook(".", sys.argv[1])
 cache = load_usable_session_for_hook(".", sys.argv[1])
-_cs=_extract_slot(sys.argv[1]);path=resolve_proof_session_file(_cs)
+compact_slot = _extract_slot(sys.argv[1])
+path = resolve_proof_session_file(compact_slot)
 uuid = cache.get("uuid") or cache.get("agent_uuid")
 binding = cache.get("client_session_id")
 inherited = authoritative.get("prior_process") is True
@@ -274,12 +275,18 @@ usable = (
     and re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", uuid)
     and isinstance(binding, str) and binding.strip()
 )
-if usable and path is not None and _cs:
- try:
-  from binding_activity import is_idle as _cia,touch as _tca
-  if _cia(path,_cs,uuid,binding.strip()):usable,inherited=False,True
-  else:_tca(_cs,uuid,binding.strip())
- except Exception:pass
+if usable and path is not None and compact_slot:
+    try:
+        from binding_activity import is_idle as _compact_is_idle
+        from binding_activity import touch as _compact_touch
+
+        if _compact_is_idle(path, compact_slot, uuid, binding.strip()):
+            usable = False
+            inherited = True
+        else:
+            _compact_touch(compact_slot, uuid, binding.strip())
+    except Exception:
+        pass
 print(f"{sys.argv[3]} reported context compaction for this session. Compaction alone does not "
       "establish a new driver process. Do not mint a new identity or declare lineage "
       "just because this hook ran.")
@@ -711,17 +718,32 @@ _eager_truthy() {
 # the workspace cache or its HOME mirror (the lookup every other hook uses).
 _eager_binding() {
   python3 - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" "${1:-}" <<'PY' 2>/dev/null || true
-import re,sys
 from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from _session_lookup import _extract_slot,load_usable_session_for_hook,resolve_proof_session_file
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _session_lookup import _extract_slot, load_usable_session_for_hook, resolve_proof_session_file
 from binding_activity import is_idle
-raw=sys.argv[2];data=load_usable_session_for_hook(".",raw)or{};uuid=str(data.get("uuid")or"");csid=str(data.get("client_session_id")or"");slot=_extract_slot(raw)or""
-if sys.argv[3]!="resume"and uuid and csid and slot and is_idle(resolve_proof_session_file(slot)or Path("."),slot,uuid,csid):
- if sys.argv[3]!="post_mint":print("IDLE")
- sys.exit(0)
-if re.fullmatch(r"[0-9a-fA-F-]{36}",uuid)and re.fullmatch(r"[A-Za-z0-9:/._-]{1,200}",csid):
- print(uuid);print(csid)
+
+raw = sys.argv[2]
+data = load_usable_session_for_hook(".", raw) or {}
+uuid = str(data.get("uuid") or "")
+csid = str(data.get("client_session_id") or "")
+slot = _extract_slot(raw) or ""
+if (
+    sys.argv[3] != "resume"
+    and uuid
+    and csid
+    and slot
+    and is_idle(resolve_proof_session_file(slot) or Path("."), slot, uuid, csid)
+):
+    if sys.argv[3] != "post_mint":
+        print("IDLE")
+    sys.exit(0)
+if re.fullmatch(r"[0-9a-fA-F-]{36}", uuid) and re.fullmatch(r"[A-Za-z0-9:/._-]{1,200}", csid):
+    print(uuid)
+    print(csid)
 PY
 }
 # Only on a brand-new host session (startup, /clear or fork): no Stop hook can still

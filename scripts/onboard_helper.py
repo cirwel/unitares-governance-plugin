@@ -381,6 +381,19 @@ def unwrap_tool_response(raw: dict) -> dict:
         or result.get("is_error") is True
         or "Err" in result
     )
+    for _ in range(2):
+        if (
+            isinstance(result, dict)
+            and "Ok" in result
+            and "Err" not in result
+            and "success" not in result
+            and isinstance(result.get("Ok"), dict)
+        ):
+            result = result["Ok"]
+            if result.get("isError") is True or result.get("is_error") is True or "Err" in result:
+                env_failed = True
+        else:
+            break
     has_sc = "structuredContent" in result and result.get("structuredContent") is not None
     has_cnt = "content" in result and result.get("content") is not None
     cands: list[dict[str, Any]] = []
