@@ -4,6 +4,8 @@
 - Never append work to a branch whose pull request is merged or closed.
 - Claim single-writer surfaces with `git surface claim` before editing them.
 - Run the relevant lints and `python3 -m pytest` before delivery.
+- Before merging, record a review of the pull request with
+  `scripts/dev/review.sh` (`CONTRIBUTING.md`, "The `review` check").
 - Commit only intentional files and push the branch with an upstream while any
   owned surface claim remains active.
 - Release owned surface claims after push and before `git prepr`; the local
