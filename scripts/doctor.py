@@ -256,14 +256,17 @@ def check_agy_hooks(
     try:
         variants = [
             (
+                profile,
                 auto_onboard,
                 keep_var,
                 install_agy_hooks.render_agy_hook_entry(
                     plugin_root,
                     auto_onboard=auto_onboard,
                     keep_plugin_root_var=keep_var,
+                    profile=profile,
                 ),
             )
+            for profile in ("full", "thin")
             for auto_onboard in (True, False)
             for keep_var in (False, True)
         ]
@@ -273,16 +276,18 @@ def check_agy_hooks(
             "fail",
             f"failed to render hooks/agy-hooks.json: {type(exc).__name__}",
         )
-    for auto_onboard, keep_var, expected in variants:
+    for profile, auto_onboard, keep_var, expected in variants:
         if current == expected:
             mode = "auto_onboard=on" if auto_onboard else "auto_onboard=off"
+            profile_note = f", profile={profile}" if profile != "full" else ""
             root_note = ", keep_plugin_root_var=true" if keep_var else ""
             return _check(
                 "agy_hooks",
                 "ok",
-                f"synced in {target} ({mode}{root_note})",
+                f"synced in {target} ({mode}{profile_note}{root_note})",
                 detail={
                     "path": str(target),
+                    "profile": profile,
                     "auto_onboard": auto_onboard,
                     "keep_plugin_root_var": keep_var,
                 },

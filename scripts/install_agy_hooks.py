@@ -33,6 +33,15 @@ PROFILES = ("full", "thin", "off")
 THIN_EXCLUDED_SUBCOMMANDS = frozenset({"pre-edit", "post-edit-release"})
 
 
+def _file_leases_required() -> bool:
+    return os.environ.get("UNITARES_FILE_LEASES_REQUIRED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _render_command(
     command: str,
     *,
@@ -260,6 +269,14 @@ def main(argv: list[str] | None = None) -> int:
     target = args.target.expanduser()
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
+
+    if not args.check and args.profile in ("thin", "off") and _file_leases_required():
+        print(
+            f"install_agy_hooks.py: refusing --profile {args.profile} while UNITARES_FILE_LEASES_REQUIRED=1 "
+            "(Antigravity thin/off profiles omit pre-edit lease enforcement; use --profile full).",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.check or args.dry_run:
         try:

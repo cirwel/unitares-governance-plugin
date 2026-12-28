@@ -120,7 +120,8 @@ continuous agent runtime.
 
 Because Codex executes command hooks synchronously, you can install a leaner
 user-level `~/.codex/hooks.json` directly from a checkout of this repository
-without enabling the full plugin hook bundle:
+**instead of** enabling the marketplace plugin's hook bundle (use only one
+source at a time so hooks do not execute twice):
 
 ```bash
 # Default thin profile: keeps continuity, governance-call injection, edit leases, and Stop;
@@ -133,8 +134,13 @@ python3 scripts/install_codex_hooks.py --profile off
 python3 scripts/install_codex_hooks.py --profile thin --check
 ```
 
-Antigravity supports the same `--profile full|thin|off` selector via
-`scripts/install_agy_hooks.py`.
+After installing or switching profiles in `~/.codex/hooks.json`, open `/hooks`
+in Codex to review and trust the updated entries (Codex skips untrusted user
+hooks by design).
+
+Antigravity also supports `--profile full|thin|off` via
+`scripts/install_agy_hooks.py`, where `thin` omits per-edit `pre-edit` /
+`post-edit-release` hooks (refused when `UNITARES_FILE_LEASES_REQUIRED=1`).
 
 This plugin still optimizes for `explicit` agent-authored check-ins. If you
 want adapter-like onboarding/check-in behavior from a client that cannot load

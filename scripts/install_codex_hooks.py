@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Install, slim, verify, or remove UNITARES Codex user hooks in ~/.codex/hooks.json.
 
-Codex runs command hooks synchronously. Outside adopters who want UNITARES
+Codex executes command hooks synchronously. Outside adopters who want UNITARES
 session continuity without high-frequency per-tool/per-prompt synchronous hooks
 can install the ``thin`` profile (default), or choose ``full`` (complete
 ``hooks/codex-hooks.json``) or ``off`` (remove all UNITARES-managed entries
 while preserving non-UNITARES user hooks).
+
+Important: run EITHER the Codex marketplace plugin hooks OR user-level
+``~/.codex/hooks.json``, not both simultaneously, or hooks will fire twice.
 
 Profiles:
   * ``thin`` (default): Drops high-tax synchronous ``post-activity`` (on ``.*``)
@@ -21,10 +24,10 @@ from __future__ import annotations
 
 import argparse
 import copy
-import fcntl
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -32,51 +35,110 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - native Windows
+    fcntl = None  # type: ignore[assignment]
+
 DEFAULT_TARGET = Path.home() / ".codex" / "hooks.json"
+DEFAULT_CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
 PROFILES = ("thin", "full", "off")
 THIN_EXCLUDED_SUBCOMMANDS = frozenset({"post-activity", "watcher-context"})
 
-_RUN_HOOK_RE = re.compile(
-    r"(?:run-hook\.cmd|\$_unitares_runner)[\"']?\s+([a-z0-9-]+)\b.*--host\s+codex\b"
+_EXEC_TAIL_RE = re.compile(
+    r"(?:run-hook\.cmd|\$_unitares_runner)[\"']?\s+([a-z0-9-]+(?:\s+.*)?--host\s+codex(?:\s+.*)?)$"
 )
+_SUBCMD_RE = re.compile(r"^([a-z0-9-]+)\b")
 
 
-def _extract_unitares_subcommand(command: str) -> str | None:
-    match = _RUN_HOOK_RE.search(command)
-    return match.group(1) if match else None
+def _known_unitares_subcommands(plugin_root: Path) -> frozenset[str]:
+    manifest_path = plugin_root / "hooks" / "codex-hooks.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(raw_hooks, dict):
+        return frozenset()
+    found: set[str] = set()
+    for groups in raw_hooks.values():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for handler in group.get("hooks") or []:
+                if not isinstance(handler, dict):
+                    continue
+                cmd = handler.get("command")
+                if isinstance(cmd, str):
+                    tail = _extract_exec_tail(cmd)
+                    if tail:
+                        m = _SUBCMD_RE.match(tail)
+                        if m:
+                            found.add(m.group(1))
+    return frozenset(found)
 
 
-def _is_unitares_handler(handler: Any) -> bool:
+def _extract_exec_tail(command: str) -> str | None:
+    match = _EXEC_TAIL_RE.search(command.strip())
+    return match.group(1).strip() if match else None
+
+
+def _has_unitares_provenance(command: str, *, plugin_root: Path) -> bool:
+    """Require explicit UNITARES path/marker provenance so unrelated run-hook.cmd entries are untouched."""
+    root_str = str(plugin_root.resolve())
+    return (
+        root_str in command
+        or "unitares-governance" in command
+        or "UNITARES_ORCHESTRATED_OWNER_PID" in command
+        or "${PLUGIN_ROOT}" in command
+        or "%PLUGIN_ROOT%" in command
+    )
+
+
+def _is_unitares_handler(
+    handler: Any,
+    *,
+    plugin_root: Path,
+    known_subcommands: frozenset[str],
+) -> bool:
     if not isinstance(handler, dict):
         return False
     for key in ("command", "commandWindows"):
         val = handler.get(key)
-        if isinstance(val, str) and _extract_unitares_subcommand(val) is not None:
+        if not isinstance(val, str):
+            continue
+        tail = _extract_exec_tail(val)
+        if not tail:
+            continue
+        sub_m = _SUBCMD_RE.match(tail)
+        if not sub_m or sub_m.group(1) not in known_subcommands:
+            continue
+        if _has_unitares_provenance(val, plugin_root=plugin_root):
             return True
     return False
 
 
-def _render_command(
-    command: str,
-    *,
-    plugin_root: Path,
-    keep_plugin_root_var: bool,
-) -> str:
-    if keep_plugin_root_var:
-        return command
+def _render_unix_command(command: str, *, plugin_root: Path) -> str:
+    """Pin directly to the trusted checkout's hooks/run-hook.cmd using shell-safe quoting.
+
+    Drops the marketplace `${PLUGIN_ROOT%/*}` fallback loop, which has no
+    `PLUGIN_ROOT` in user-level `~/.codex/hooks.json`.
+    """
+    tail = _extract_exec_tail(command)
+    if not tail:
+        raise ValueError(f"cannot extract run-hook.cmd invocation from command: {command!r}")
+    runner = str((plugin_root.resolve() / "hooks" / "run-hook.cmd"))
+    return f"exec {shlex.quote(runner)} {tail}"
+
+
+def _render_windows_command(command: str, *, plugin_root: Path) -> str:
     root_str = str(plugin_root.resolve())
-    return (
-        command.replace("${PLUGIN_ROOT:-.}", root_str)
-        .replace("${PLUGIN_ROOT}", root_str)
-        .replace("%PLUGIN_ROOT%", root_str)
-    )
+    return command.replace("%PLUGIN_ROOT%", root_str)
 
 
 def render_codex_hooks(
     plugin_root: Path,
     *,
     profile: str = "thin",
-    keep_plugin_root_var: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Load hooks/codex-hooks.json and return rendered event groups for ``profile``."""
     if profile not in PROFILES:
@@ -107,17 +169,18 @@ def render_codex_hooks(
                 if not isinstance(handler, dict):
                     continue
                 cmd = handler.get("command")
-                subcmd = _extract_unitares_subcommand(cmd) if isinstance(cmd, str) else None
+                tail = _extract_exec_tail(cmd) if isinstance(cmd, str) else None
+                sub_m = _SUBCMD_RE.match(tail) if tail else None
+                subcmd = sub_m.group(1) if sub_m else None
                 if subcmd in excluded:
                     continue
                 h_copy = copy.deepcopy(handler)
-                for key in ("command", "commandWindows"):
-                    if isinstance(h_copy.get(key), str):
-                        h_copy[key] = _render_command(
-                            h_copy[key],
-                            plugin_root=plugin_root,
-                            keep_plugin_root_var=keep_plugin_root_var,
-                        )
+                if isinstance(h_copy.get("command"), str):
+                    h_copy["command"] = _render_unix_command(h_copy["command"], plugin_root=plugin_root)
+                if isinstance(h_copy.get("commandWindows"), str):
+                    h_copy["commandWindows"] = _render_windows_command(
+                        h_copy["commandWindows"], plugin_root=plugin_root
+                    )
                 kept_handlers.append(h_copy)
             if kept_handlers:
                 g_copy = copy.deepcopy(group)
@@ -128,32 +191,46 @@ def render_codex_hooks(
     return rendered
 
 
-def strip_unitares_codex_hooks(existing: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of ``existing`` with all UNITARES-managed Codex handlers removed."""
-    cleaned = copy.deepcopy(existing)
-    raw_hooks = cleaned.get("hooks")
+def _validate_existing_hooks_shape(existing: dict[str, Any]) -> dict[str, list[Any]] | None:
+    if "hooks" not in existing:
+        return None
+    raw_hooks = existing["hooks"]
     if not isinstance(raw_hooks, dict):
-        return cleaned
-
-    new_hooks: dict[str, list[dict[str, Any]]] = {}
+        raise ValueError("existing hooks.json field 'hooks' must be a JSON object")
     for event_name, groups in raw_hooks.items():
         if not isinstance(groups, list):
-            new_hooks[event_name] = groups
-            continue
-        kept_groups: list[dict[str, Any]] = []
+            raise ValueError(f"existing hooks.json event {event_name!r} must be a JSON list")
+    return raw_hooks
+
+
+def extract_unitares_codex_hooks(
+    existing: dict[str, Any],
+    *,
+    plugin_root: Path,
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract only UNITARES-managed hook groups from ``existing`` for drift checks."""
+    raw_hooks = _validate_existing_hooks_shape(existing)
+    if not raw_hooks:
+        return {}
+    known = _known_unitares_subcommands(plugin_root)
+    extracted: dict[str, list[dict[str, Any]]] = {}
+    for event_name, groups in raw_hooks.items():
+        event_groups: list[dict[str, Any]] = []
         for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                kept_groups.append(group)
                 continue
-            kept_handlers = [h for h in group["hooks"] if not _is_unitares_handler(h)]
-            if kept_handlers:
+            u_handlers = [
+                copy.deepcopy(h)
+                for h in group["hooks"]
+                if _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+            ]
+            if u_handlers:
                 g_copy = copy.deepcopy(group)
-                g_copy["hooks"] = kept_handlers
-                kept_groups.append(g_copy)
-        if kept_groups:
-            new_hooks[event_name] = kept_groups
-    cleaned["hooks"] = new_hooks
-    return cleaned
+                g_copy["hooks"] = u_handlers
+                event_groups.append(g_copy)
+        if event_groups:
+            extracted[event_name] = event_groups
+    return extracted
 
 
 def merge_codex_hooks(
@@ -161,24 +238,80 @@ def merge_codex_hooks(
     *,
     plugin_root: Path,
     profile: str = "thin",
-    keep_plugin_root_var: bool = False,
 ) -> dict[str, Any]:
-    """Return a copy of ``existing`` with UNITARES Codex hooks set to ``profile``."""
-    base = strip_unitares_codex_hooks(existing)
-    if not isinstance(base.get("hooks"), dict):
-        base["hooks"] = {}
-    rendered = render_codex_hooks(
-        plugin_root,
-        profile=profile,
-        keep_plugin_root_var=keep_plugin_root_var,
-    )
-    for event_name, groups in rendered.items():
-        current = base["hooks"].get(event_name)
-        if not isinstance(current, list):
-            base["hooks"][event_name] = list(groups)
+    """Return a copy of ``existing`` with UNITARES Codex hooks set to ``profile``.
+
+    Replaces UNITARES groups in-place at their first existing position per event
+    when present so unrelated user hook indices stay stable. For ``profile=off``,
+    leaves an empty/absent config untouched.
+    """
+    raw_existing = _validate_existing_hooks_shape(existing)
+    known = _known_unitares_subcommands(plugin_root)
+    rendered = render_codex_hooks(plugin_root, profile=profile)
+
+    if profile == "off" and not extract_unitares_codex_hooks(existing, plugin_root=plugin_root):
+        return copy.deepcopy(existing)
+
+    merged = copy.deepcopy(existing)
+    if raw_existing is None:
+        merged["hooks"] = {}
+    hooks_obj: dict[str, list[Any]] = merged["hooks"]
+
+    all_events = list(dict.fromkeys([*hooks_obj.keys(), *rendered.keys()]))
+    for event_name in all_events:
+        current_groups = hooks_obj.get(event_name, [])
+        new_groups = rendered.get(event_name, [])
+
+        kept: list[Any] = []
+        insert_idx: int | None = None
+        for group in current_groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                kept.append(group)
+                continue
+            has_u = any(
+                _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+                for h in group["hooks"]
+            )
+            if has_u and insert_idx is None:
+                insert_idx = len(kept)
+            non_u = [
+                h
+                for h in group["hooks"]
+                if not _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+            ]
+            if non_u:
+                g_copy = copy.deepcopy(group)
+                g_copy["hooks"] = non_u
+                kept.append(g_copy)
+
+        if new_groups:
+            if insert_idx is None:
+                kept.extend(new_groups)
+            else:
+                kept[insert_idx:insert_idx] = new_groups
+
+        if kept:
+            hooks_obj[event_name] = kept
         else:
-            base["hooks"][event_name] = [*current, *groups]
-    return base
+            hooks_obj.pop(event_name, None)
+
+    return merged
+
+
+def _plugin_bundle_appears_enabled(config_path: Path = DEFAULT_CODEX_CONFIG) -> bool:
+    """Best-effort check whether the Codex marketplace plugin appears enabled in config.toml."""
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    m = re.search(
+        r'\[plugins\."unitares-governance@unitares-governance"\](.*?)(?:\n\[|\Z)',
+        text,
+        re.DOTALL,
+    )
+    if not m:
+        return False
+    return bool(re.search(r"^\s*enabled\s*=\s*true\b", m.group(1), re.MULTILINE))
 
 
 def _load_target(target: Path) -> dict[str, Any]:
@@ -202,6 +335,9 @@ def _resolve_write_target(target: Path) -> Path:
 @contextmanager
 def _target_lock(target: Path) -> Iterator[None]:
     target.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
     lock_path = target.parent / f".{target.name}.lock"
     fd = os.open(
         str(lock_path),
@@ -267,11 +403,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hook profile: thin (default, drops post-activity & watcher-context), full, or off.",
     )
     parser.add_argument(
-        "--keep-plugin-root-var",
-        action="store_true",
-        help="Keep ${PLUGIN_ROOT} instead of substituting the absolute plugin root.",
-    )
-    parser.add_argument(
         "--check",
         action="store_true",
         help="Exit 0 if target's UNITARES hooks already match the requested profile, else 1.",
@@ -293,25 +424,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.check or args.dry_run:
         try:
             existing = _load_target(write_target)
-            merged = merge_codex_hooks(
-                existing,
-                plugin_root=plugin_root,
-                profile=args.profile,
-                keep_plugin_root_var=args.keep_plugin_root_var,
-            )
+            if args.check:
+                actual = extract_unitares_codex_hooks(existing, plugin_root=plugin_root)
+                expected = render_codex_hooks(plugin_root, profile=args.profile)
+                if actual == expected:
+                    print(f"[codex-hooks] OK — {target} matches profile={args.profile}")
+                    return 0
+                print(
+                    f"[codex-hooks] drift — {target} UNITARES hooks do not match profile={args.profile}",
+                    file=sys.stderr,
+                )
+                return 1
+            merged = merge_codex_hooks(existing, plugin_root=plugin_root, profile=args.profile)
         except Exception as exc:
             print(f"install_codex_hooks.py: {exc}", file=sys.stderr)
             return 2
-
-        if args.check:
-            if existing == merged:
-                print(f"[codex-hooks] OK — {target} matches profile={args.profile}")
-                return 0
-            print(
-                f"[codex-hooks] drift — {target} does not match profile={args.profile}",
-                file=sys.stderr,
-            )
-            return 1
 
         print(json.dumps(merged, indent=2))
         return 0
@@ -319,19 +446,30 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with _target_lock(write_target):
             existing = _load_target(write_target)
-            merged = merge_codex_hooks(
-                existing,
-                plugin_root=plugin_root,
-                profile=args.profile,
-                keep_plugin_root_var=args.keep_plugin_root_var,
-            )
+            merged = merge_codex_hooks(existing, plugin_root=plugin_root, profile=args.profile)
             _atomic_write_json(write_target, merged)
     except Exception as exc:
         print(f"install_codex_hooks.py: {exc}", file=sys.stderr)
         return 2
 
-    action = "removed" if args.profile == "off" else f"installed (profile={args.profile})"
-    print(f"[codex-hooks] {action} UNITARES hooks in {target}")
+    if args.profile == "off":
+        print(f"[codex-hooks] removed UNITARES hooks from {target}")
+        if _plugin_bundle_appears_enabled():
+            print(
+                "[codex-hooks] note: the Codex marketplace plugin 'unitares-governance@unitares-governance' "
+                "appears enabled in ~/.codex/config.toml and still ships its own plugin hooks.",
+                file=sys.stderr,
+            )
+    else:
+        print(f"[codex-hooks] installed (profile={args.profile}) UNITARES hooks in {target}")
+        print("[codex-hooks] next: open `/hooks` in Codex to review and trust updated hook entries.")
+        if _plugin_bundle_appears_enabled():
+            print(
+                "[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
+                "~/.codex/config.toml; disable the plugin bundle or use only one hook source to avoid "
+                "duplicate hook execution.",
+                file=sys.stderr,
+            )
     return 0
 
 
