@@ -333,18 +333,23 @@ def _scan_outer_env(d_env):
  global _outer_created,_outer_not_new,_outer_weak_assurance,_outer_resumed_false
  if not isinstance(d_env,dict):return(set(),set())
  c_env=d_env.get('raw_governance')if isinstance(d_env.get('raw_governance'),dict)else{}
- if'bound_identity'in d_env and d_env['bound_identity']is not None and(not isinstance(d_env['bound_identity'],dict))or('bound_identity'in c_env and c_env['bound_identity']is not None and(not isinstance(c_env['bound_identity'],dict))):_skip('malformed_outer_identity_type')
+ for sub_k in('bound_identity','surface_context'):
+  for env_m in(d_env,c_env):
+   if sub_k in env_m and env_m[sub_k]is not None and not isinstance(env_m[sub_k],dict):_skip('malformed_outer_identity_type')
  bi_e=d_env.get('bound_identity')if isinstance(d_env.get('bound_identity'),dict)else{};cbi_e=c_env.get('bound_identity')if isinstance(c_env.get('bound_identity'),dict)else{};surf_e=d_env.get('surface_context')if isinstance(d_env.get('surface_context'),dict)else{};csurf_e=c_env.get('surface_context')if isinstance(c_env.get('surface_context'),dict)else{};st_eo=str(d_env.get('identity_status')or'').strip().lower();st_ec=str(c_env.get('identity_status')or'').strip().lower()
  if st_eo and st_ec and(st_eo!=st_ec):_skip('conflicting_identity_status')
  st_o=st_eo or st_ec;sm_eo=d_env.get('state_summary')if isinstance(d_env.get('state_summary'),dict)else{};sm_ec=c_env.get('state_summary')if isinstance(c_env.get('state_summary'),dict)else{}
  if d_env.get('isError')is True or d_env.get('is_error')is True or c_env.get('isError')is True or(c_env.get('is_error')is True)or(d_env.get('refused')is True)or(c_env.get('refused')is True)or(d_env.get('success')is False)or(c_env.get('success')is False)or(d_env.get('resume_failed')is True)or(c_env.get('resume_failed')is True)or('Err'in d_env)or('Err'in c_env)or bool(d_env.get('credentials_withheld')or c_env.get('credentials_withheld'))or bool(d_env.get('archived')or c_env.get('archived'))or(d_env.get('bound')is False)or(c_env.get('bound')is False)or(d_env.get('rebound')is False)or(c_env.get('rebound')is False)or bool(d_env.get('rebind_refused')or c_env.get('rebind_refused'))or bool(d_env.get('unbound_reason')or c_env.get('unbound_reason'))or bool(str(surf_e.get('resume_rejected_reason')or'').strip())or bool(str(csurf_e.get('resume_rejected_reason')or'').strip())or(st_eo in('unbound','archived'))or(st_ec in('unbound','archived'))or(str(d_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or(str(c_env.get('status')or'').strip().lower()in('rebind_refused','duplicate_mint_refused','refused','error','failed','rejected'))or str(d_env.get('status')or'').strip().lower().endswith('unbound')or str(c_env.get('status')or'').strip().lower().endswith('unbound')or str(sm_eo.get('status')or'').strip().lower().endswith('unbound')or str(sm_ec.get('status')or'').strip().lower().endswith('unbound')or any((bool(str(v or'').strip())for v in(d_env.get('error'),c_env.get('error'),d_env.get('error_code'),c_env.get('error_code')))):_skip('outer_envelope_failed')
- for s_e,k_e in((d_env,'agent_uuid'),(d_env,'uuid'),(c_env,'agent_uuid'),(c_env,'uuid'),(bi_e,'agent_uuid'),(bi_e,'uuid'),(cbi_e,'agent_uuid'),(cbi_e,'uuid'),(d_env,'client_session_id'),(c_env,'client_session_id'),(bi_e,'client_session_id'),(cbi_e,'client_session_id')):
-  if k_e in s_e and s_e[k_e]is not None and(not isinstance(s_e[k_e],str)):_skip('malformed_outer_identity_type')
  loc_u=set();loc_c=set()
- for u_e in(d_env.get('agent_uuid'),d_env.get('uuid'),c_env.get('agent_uuid'),c_env.get('uuid'),bi_e.get('agent_uuid'),bi_e.get('uuid'),cbi_e.get('agent_uuid'),cbi_e.get('uuid')):
-  if isinstance(u_e,str)and u_e.strip():_outer_uuids.add(u_e.strip());loc_u.add(u_e.strip())
- for c_e in(d_env.get('client_session_id'),c_env.get('client_session_id'),bi_e.get('client_session_id'),cbi_e.get('client_session_id')):
-  if isinstance(c_e,str)and c_e.strip():_outer_csids.add(c_e.strip());loc_c.add(c_e.strip())
+ for src_m in(d_env,c_env,bi_e,cbi_e,surf_e,csurf_e):
+  for uk in('agent_uuid','uuid'):
+   uv=src_m.get(uk)
+   if uv is not None and not isinstance(uv,str):_skip('malformed_outer_identity_type')
+   if isinstance(uv,str)and uv.strip():_outer_uuids.add(uv.strip());loc_u.add(uv.strip())
+  for ck in('client_session_id','session_key'):
+   cv=src_m.get(ck)
+   if cv is not None and not isinstance(cv,str):_skip('malformed_outer_identity_type')
+   if isinstance(cv,str)and cv.strip():_outer_csids.add(cv.strip());loc_c.add(cv.strip())
  if d_env.get('is_new')is True or c_env.get('is_new')is True or st_o=='created':_outer_created=True
  if d_env.get('is_new')is False or c_env.get('is_new')is False or d_env.get('resumed')is True or(c_env.get('resumed')is True)or(st_o=='resumed'):_outer_not_new=True
  if d_env.get('resumed')is False or c_env.get('resumed')is False:_outer_resumed_false=True
@@ -673,8 +678,8 @@ _top_resp_csid=_response_field('client_session_id');_bi_resp_csid=bound_identity
 if not _top_resp_csid and _bi_resp_csid not in('',None)and not _bi_csid_ok:_skip('unverified_bound_identity_csid')
 _raw_resp_csid=_top_resp_csid or(_bi_resp_csid if _bi_csid_ok else'')
 if _raw_resp_csid not in('',None)and(not isinstance(_raw_resp_csid,str)):_skip('malformed_csid_in_response')
-_resolved_csid=str(_raw_resp_csid or'').strip()
-if _outer_csids and(not _resolved_csid or any((c!=_resolved_csid for c in _outer_csids))):_skip('conflicting_outer_csid')
+_resolved_csid=str(_raw_resp_csid or'').strip();_eff_chk_csid=_resolved_csid or(_req_csid if suffix=='bind_session'else'')
+if _outer_csids and(not _eff_chk_csid or any((c!=_eff_chk_csid for c in _outer_csids))):_skip('conflicting_outer_csid')
 
 if _req_csid and _resolved_csid and(_resolved_csid!=_req_csid):
  if suffix=='bind_session':_skip('rebind_requested_csid_mismatch')

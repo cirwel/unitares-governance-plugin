@@ -409,10 +409,13 @@ def cmd_set(args: argparse.Namespace) -> int:
             and _slot_matches_owner_hsid(req_slot, prev_hsid)
             and not changes_identity
         )
+        raw_hook_owner = canonical_vendor_owner_id(os.environ.get("UNITARES_HOOK_RAW_SLOT", "").strip())
+        if raw_hook_owner and _slot_suffix(raw_hook_owner) != _slot_suffix(req_slot):
+            raw_hook_owner = ""
         eff_incoming_owner = (
             prev_hsid
             if same_owner_sanitized_stamp
-            else incoming_hsid or (canonical_vendor_owner_id(req_slot) if len(req_slot) > 256 else req_slot)
+            else incoming_hsid or raw_hook_owner or (canonical_vendor_owner_id(req_slot) if len(req_slot) > 256 else req_slot)
         )
         same_identity_pre_sanitized_upgrade = bool(
             not changes_identity
@@ -524,6 +527,14 @@ def cmd_set(args: argparse.Namespace) -> int:
             result_code = 1
             return None
 
+        if (not existing or not args.merge or has_owner_collision or payload.get("schema_version") == 2) and payload.get("schema_version") in (None, 2):
+            if req_slot:
+                payload.setdefault("slot", req_slot)
+            payload.setdefault("schema_version", 2)
+            if not str(payload.get(K_HSID) or "").strip() and eff_incoming_owner and (
+                not args.merge or not existing or has_owner_collision or prev_slot == req_slot or bool(raw_hook_owner)
+            ):
+                payload[K_HSID] = eff_incoming_owner
         if args.stamp:
          now_iso=datetime.now(timezone.utc).isoformat();payload["updated_at"]=now_iso;new_uuid=str(payload.get("uuid")or"").strip();new_csid=str(payload.get(K_CSID)or"").strip();identity_changed=bool(new_uuid and new_uuid!=prev_uuid or(new_csid and new_csid!=prev_csid));restored_from_inactive=bool(prev_inactive and payload.get(K_PPROC)is not True)
          if not incoming_has_bound_at:

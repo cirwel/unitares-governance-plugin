@@ -2625,5 +2625,39 @@ def test_round106_guards():
  def _reb10(**kw):r=p10(**kw);AX(c,g,uuid=AF,csid=OA+'r10');return r
  _9(b,V9,_reb10);_9(iS,UT,lambda*a:(SU(j10,a),({},1,''))[1])
  assert b.tool_call({Ak:Co,DX:{OF:F}},{})[0]==409 and j10==[]
- _9(b,V9,p10);_9(iS,'_peek_cache_snapshot',lambda*_a:(_ for _ in()).throw(TimeoutError('busy')))
+ _9(b,V9,p10);k=iS._peek_cache_snapshot;_9(iS,'_peek_cache_snapshot',lambda*a:(_ for _ in()).throw(TimeoutError('busy')))
  assert b.turn_checkin({_o:BF},{})[0]==503 and b.tool_call({Ak:DD,DX:{_o:BF}},{})[0]==503 and b.mcp_proxy(Ul(1,DD,{_o:BF}),{},Tw)[0]==503
+ _9(iS,'_peek_cache_snapshot',k);d=F7()-90000;ba.touch(c,AF,OA+'r10',at=d);b.stamp_session(c,response={_6:A})
+ assert (ba.last_active(Ao(c),c,AF,OA+'r10')or 0)>d+1000
+ a=W();b=HE(a);j=[];_9(iS,'run_onboard',lambda**k:(SU(j,k)or{_U:BF,O2:C,OF:F}));_9(iS,SQ,lambda*a:(SU(j,a),([],200,1,''))[1])
+ assert b.mcp_proxy([Ul(1,BZ,{}),Ul(2,DD,{_o:BF})],{},Tw)[0]==409 and b.mcp_proxy([Ul(1,BZ,{}),Ul(2,BZ,{})],{},Tw)[0]==409 and j==[]and b.read_session(a)=={}
+ a=W();b=HE(a);_9(b,Qe+AK,lambda s:{_U:'onboard_in_progress'});_9(iS,UT,lambda*x:(AX(a,g,uuid=AF,csid=OA+'ip11'),({_6:A},1,''))[1])
+ assert b.tool_call({Ak:DD,DX:{_o:BF}},{})[0]==200 and Ed not in i(a)
+ a=W();b=EP()
+ for c,d in enumerate(({_6:A,TX:C,OF:F,Ly:{TX:AF}},{_6:A,TX:C,OF:F,Ly:{UK:T}})):
+  assert UW(b,a,A7,{Cz:A},f'kp{c}')and UX(b,a,f'kp{c}',A7,{Cz:A},d)and not Nb(Ao(a))
+ assert Av(Fg,AK,BH,x,BE,'agent_1','--json',D({O2:C,OF:F}),b).returncode==0 and i('agent_1')[BM]=='agent_1'and sl.load_usable_session_for_hook(J,D({Af:'agent_1'}))[O2]==C
+ c=Fi(J)/Ky;AG(c.parent);c.unlink(missing_ok=A);os.mkfifo(c);d=D9();to._append_withheld_ledger(home=J,agent_uuid=C,host=V,verdict={'emit':'none','kind':'red_step'});d=D9()-d;c.unlink()
+ assert d<0.5
+ l=Es();u,k=BO('23'),OA+'im11'
+ for c,d in enumerate(({Cz:A},{Cz:A,EJ:EH},{Cz:A,IO:BO('99'),EJ:EH})):
+  a=W();AX(a,l);ba.touch(a,C,F,at=F7()-172800);e=f'tm{c}'
+  assert UW(b,a,A7,d,e)and UX(b,a,e,A7,d,{_6:A,Ax:A,TX:u,OF:k})and i(a)[O2]==u and i(a)[OF]==k and i(a)[AB]is M
+  f=QT(DQ(a,AL,{_o:BF}),b);h=QT(DQ(a,DF+PG,{OF:k,E3:BF}),b)
+  assert Na(f)and not _Z(Sv(f))and Sv(f)[AO][Gq][OF]==k and Na(h)and _v not in SV(h)
+ for s in(Oc,Lm):
+  a,c=W(),_0(g);u,k,d=BO('33'),OA+s[:4],{Cz:A,EJ:s}
+  assert UW(b,a,A7,d,'te1')and UX(b,a,'te1',A7,d,{_6:A,Ax:A,TX:u,OF:k})and i(a)[O2]==u and i(a)[OF]==k and w(Au(AS(a),k))and UW(b,c,A7,d,'to1')and UX(b,c,'to1',A7,d,{_6:A,Ax:A,TX:u,OF:k})and i(c)[O2]==C and i(c)[OF]==F and Au(AS(c),k)==u
+ a=W();AX(a,l);ba.touch(a,C,F,at=F7()-172800);j=[]
+ assert ba.mark(x,AS(a))==Mn
+ class _H(http.server.BaseHTTPRequestHandler):
+  def log_message(s,*x):pass
+  def do_POST(s):
+   q=EX(s.rfile.read(int(s.headers.get(HS,'0'))).decode()or'{}');m=(q.get(Tp)or{}).get(DX)or q.get(DX)or{}
+   if _o in m:SU(j,m)
+   o=D({BL:{Ag:[BJ({_6:A,'verdict':'proceed'}if _o in m else{_6:A,O2:C,OF:F,Dl+'d':A})]}}).encode();s.send_response(200);s.send_header('Content-Type','application/json');s.send_header(HS,R(QV(o)));s.end_headers();s.wfile.write(o)
+ c=http.server.HTTPServer((Ix,0),_H);QH(c.serve_forever,A).start()
+ try:
+  d={**b,'UNITARES_SERVER_URL':f'http://{Ix}:{c.server_address[1]}',_V:'anchored','UNITARES_ORCHESTRATED':'1','UNITARES_CLIENT_SESSION_ID':F,Hp:'42424','UNITARES_ORCHESTRATED_OWNER_PID':'42424'};e=KY('post-stop',FD,V,b=d,c=J,d=AS(a));f=QT(DQ(a,AL,{_o:BF}),d)
+  assert Na(e)and QV(j)==1 and j[0].get(OF)==F and i(a).get(AB)is M and Na(f)and not _Z(Sv(f))and Sv(f)[AO][Gq][OF]==F
+ finally:c.shutdown();c.server_close()

@@ -1443,11 +1443,12 @@ def _append_withheld_ledger(*,home,agent_uuid,host,verdict,now=None):
   path.parent.mkdir(parents=True,exist_ok=True)
   try:
    st_cur=os.lstat(path)
-   if stat.S_ISREG(st_cur.st_mode)and st_cur.st_size>=MAX_WITHHELD_LEDGER_BYTES:os.replace(str(path),f'{path}.1')
+   if not stat.S_ISREG(st_cur.st_mode):return
+   if st_cur.st_size>=MAX_WITHHELD_LEDGER_BYTES:os.replace(str(path),f'{path}.1')
   except FileNotFoundError:pass
-  flags=os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,K_ONO,0);fd=os.open(str(path),flags,0o600)
+  flags=os.O_WRONLY|os.O_CREAT|os.O_APPEND|getattr(os,'O_NONBLOCK',0)|getattr(os,K_ONO,0);fd=os.open(str(path),flags,0o600)
   try:
-   os.write(fd,(json.dumps(record,sort_keys=True)+'\n').encode(K_UT8))
+   if stat.S_ISREG(os.fstat(fd).st_mode):os.write(fd,(json.dumps(record,sort_keys=True)+'\n').encode(K_UT8))
   finally:os.close(fd)
  except OSError:pass
 def _entries_with_spans(data):
@@ -3740,7 +3741,7 @@ def _run_inner(payload_text,*,agent_uuid,client_session_id,slot,server_url,host,
  _verified_uds,uds_st=_resolve_verified_outcome_unix_socket();uds_cfg=uds_st in{'ok','missing'}
  if uds_st=='untrusted':return _skip_wm('skip_untrusted_outcome_socket')
  operator_token,token_kind=resolve_operator_token_with_source(resolved_home)
- if not operator_token:return _skip_wm('skip_no_operator_token',unconfigured_auto=bool(mode=='auto'and not uds_cfg))
+ if not operator_token:return _skip_wm('skip_no_operator_token',unconfigured_auto=bool(mode=='auto'))
  if mode=='auto'and token_kind!='outcome'and not uds_cfg:return _skip_wm('skip_disabled',unconfigured_auto=True)
  if uds_st=='unset' and(not _server_is_loopback(server_url))and(not _explicit_opt_in(os.environ.get('UNITARES_ALLOW_REMOTE_OPERATOR_TOKEN'))):return _skip_wm('skip_untrusted_remote_server')
  try:

@@ -875,8 +875,9 @@ class IdentitySidecar:
         _write_cache(self.workspace, clean, slot)
 
     def stamp_session(self,slot:str,*,expected_generation:CacheGenerationToken|None=None,arguments:dict[str,Any]|None=None,response:Any=None)->None:
-        raw_slot=slot;slot,hsid=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(arg_d.get(K_AUUID)or arg_d.get('uuid')or rsp_d.get('uuid')or rsp_d.get(K_AUUID)or'').strip();exp_c=str(arg_d.get(K_CSID)or rsp_d.get(K_CSID)or'').strip()
+        raw_slot=slot;slot,hsid=self._cache_slot_and_owner(slot);arg_d=arguments if isinstance(arguments,dict)else{};rsp_d=response if isinstance(response,dict)else{};exp_u=str(arg_d.get(K_AUUID)or arg_d.get('uuid')or rsp_d.get('uuid')or rsp_d.get(K_AUUID)or'').strip();exp_c=str(arg_d.get(K_CSID)or rsp_d.get(K_CSID)or'').strip();stamped_rep:dict[str,Any]|None=None;did_commit=False
         def stamp(session: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal stamped_rep
             if not session or session.get('prior_process')is True or self._slot_record_collides(raw_slot,slot,hsid,session):return None
             cur_u=str(session.get('uuid')or'').strip();cur_c=str(session.get(K_CSID)or'').strip()
             if not(cur_u or cur_c)or(exp_u and cur_u and exp_u!=cur_u)or(exp_c and cur_c and exp_c!=cur_c):return None
@@ -885,6 +886,7 @@ class IdentitySidecar:
             session.setdefault("schema_version", 2)
             session["last_checkin_ts"] = int(time.time())
             session["updated_at"] = _now_iso()
+            stamped_rep = session
             return session
 
         if expected_generation is not None and _update_cache is _DEFAULT_UPDATE_CACHE:
@@ -894,12 +896,18 @@ class IdentitySidecar:
           gen_ok=read_cache_generation_unlocked(p_s)==eg and(eag is None or(auth_p is not None and ag_c==eag))
           if gen_ok and(rep:=stamp(dict(cur_s)))is not None:
            if auth_p and hc_p and ag_c is not None:_write_authority_unlocked(auth_p,generation=ag_c,mirror_valid=False)
-           write_json_dict_unlocked(p_s,rep);mw=hip
+           write_json_dict_unlocked(p_s,rep);mw=hip;did_commit=True
            if l_hm is not None:
             try:write_json_dict_unlocked(l_hm,rep);mw=True
             except Exception:l_hm.unlink(missing_ok=True)
            if auth_p and hc_p and ag_c is not None and mw:_write_authority_unlocked(auth_p,generation=ag_c,mirror_valid=True)
-        else:_update_cache(self.workspace,stamp,slot)
+        else:
+         _update_cache(self.workspace,stamp,slot);did_commit=stamped_rep is not None
+        if did_commit and stamped_rep is not None:
+         try:
+          from binding_activity import touch as _touch_ba;tu,tc=str(stamped_rep.get('uuid')or'').strip(),str(stamped_rep.get(K_CSID)or'').strip()
+          if slot and tu and tc:_touch_ba(slot,tu,tc)
+         except Exception:pass
 
     def ensure_session(self, slot: str) -> dict[str, Any]:
         raw_slot,(slot,hsid)=slot,self._cache_slot_and_owner(slot)
@@ -1454,9 +1462,10 @@ class IdentitySidecar:
         name: str,
         slot: str,
         raw: Any,
-        identity_generation: CacheGenerationToken | None = None,
+        identity_generation: Any = ...,
         arguments: dict[str, Any] | None = None,
     ) -> str | None:
+        eg = None if identity_generation is ... else identity_generation
         if not isinstance(raw, dict):
             return None
         decision = None
@@ -1464,18 +1473,18 @@ class IdentitySidecar:
             decision=self.update_cache_from_identity_response(
                 slot,
                 raw,
-                expected_generation=identity_generation,
+                expected_generation=eg,
                 arguments=arguments,
                 tool_name=name,
             )
-        if name in CHECKIN_TOOL_NAMES:
+        if name in CHECKIN_TOOL_NAMES and identity_generation is not None:
             unwrapped=unwrap_tool_response(raw)
             if unwrapped and unwrapped.get("success")is not False and(
                 unwrapped.get("success")is True
                 or any(k in unwrapped for k in("verdict","metrics","coherence","guidance"))
                 or str(unwrapped.get("status")or"").strip().lower()in{"ok","proceed","guide","pause","recorded"}
             ):
-             self.stamp_session(slot,expected_generation=identity_generation,arguments=arguments,response=raw)
+             self.stamp_session(slot,expected_generation=eg,arguments=arguments,response=raw)
         return decision
 
     def tool_call(self, body: dict[str, Any], headers: Any) -> tuple[int, dict[str, Any]]:
@@ -1588,6 +1597,7 @@ class IdentitySidecar:
         calls = [item for item in requests if item.get("method") == "tools/call"]
         prepared_calls: dict[int, tuple[str, dict[str, Any], dict[str, Any]]] = {}
         for onboard in (False, True):
+            p1_keys: list[tuple[Any, str]] = []
             for item in calls:
                 try:
                     name, prepared, lifecycle = prepare(item, onboard)
@@ -1598,8 +1608,15 @@ class IdentitySidecar:
                         "error": {"code": -32001, "message": str(exc)},
                     }
                 if not onboard:
+                    p1_keys.append((item.get("id"), name))
                     continue
                 prepared_calls[id(item)] = (name, prepared, lifecycle)
+            if not onboard:
+                id_cnt = sum(1 for _, k in p1_keys if k in IDENTITY_TOOL_NAMES)
+                if id_cnt and (id_cnt > 1 or any(k in INJECT_SUFFIXES for _, k in p1_keys)):
+                    if not self.read_session(slot):
+                        bad_id = [cid for cid, k in p1_keys if k in IDENTITY_TOOL_NAMES or k in INJECT_SUFFIXES][1]
+                        return 409, {"jsonrpc": "2.0", "id": bad_id, "error": {"code": -32001, "message": "sidecar refuses mixing identity and session-requiring calls on an unbound slot"}}
         for want_id in (True, False):
             for item in calls:
                 name, prepared, lifecycle = prepared_calls[id(item)]
