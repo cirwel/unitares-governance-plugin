@@ -12937,7 +12937,7 @@ def test_round106_guards():
         )
     for e, a in enumerate(
         (
-            AI({"success": A, "session_key": T}),
+            AI({"success": A, "client_session_id": T}),
             AI({"success": A, "surface_context": {"client_session_id": T}}),
         )
     ):
