@@ -27,9 +27,9 @@ of silently bypassing required leases.
 Claude uses `.mcp.json`, including its `UNITARES_SERVER_URL` expansion and an
 optional `Authorization` header sourced from `UNITARES_HTTP_API_TOKEN`, plus the
 async handlers in `hooks/claude-hooks.json`. Current Claude hook payloads scope its
-bundled server as `plugin_unitares-governance_unitares-governance`, so a tool
+bundled server as `plugin_unitares-governance_unitares`, so a tool
 arrives as
-`mcp__plugin_unitares-governance_unitares-governance__<tool>`. Codex uses the
+`mcp__plugin_unitares-governance_unitares__<tool>`. Codex uses the
 concrete unauthenticated local transport in `.codex-mcp.json`, plus synchronous
 `hooks/codex-hooks.json`, and reports the bare
 `mcp__unitares-governance__<tool>` form. The separate files keep each host's

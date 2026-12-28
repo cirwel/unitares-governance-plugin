@@ -70,19 +70,25 @@ and register an HTTPS MCP server as described in
 [Server connections](docs/configuration.md#server-connections).
 
 Claude Code names this plugin's tools
-`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+`mcp__plugin_unitares-governance_unitares__<tool>`. To stop approval
 prompts for all of them, add this rule to `permissions.allow` in
 `~/.claude/settings.json`:
 
 ```json
-"mcp__plugin_unitares-governance_unitares-governance__*"
+"mcp__plugin_unitares-governance_unitares__*"
 ```
 
 That rule approves every tool on this server in every project, including the
 ones that write (check-ins, findings, review requests). For narrower access,
 list tools one at a time, for example
-`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+`mcp__plugin_unitares-governance_unitares__search_shared_memory`, or
 put the rule in one project's `.claude/settings.json`.
+
+Version 0.4.96 and earlier named this server `unitares-governance`, so their
+tools began with `mcp__plugin_unitares-governance_unitares-governance__`. A permission
+rule written for that name no longer matches: add the rule above. If you had
+turned the plugin's server off in `/mcp`, turn it off again under its new name.
+The hooks accept both names.
 
 A rule written for a server you added yourself (for example
 `mcp__unitares__*`) does not match the plugin's tools. With both your own entry

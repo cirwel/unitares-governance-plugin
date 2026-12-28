@@ -204,7 +204,7 @@ Bearer token. Check-ins, skill fetches, onboarding, the identity sidecar, and
 identity-free floor observations forward the non-empty value in the
 `Authorization` header. The bundled Claude MCP transport expands the same value
 in its `headers` map. Current Claude hook payloads identify that plugin server as
-`plugin_unitares-governance_unitares-governance`. Codex hook payloads use the
+`plugin_unitares-governance_unitares`. Codex hook payloads use the
 bare `unitares-governance` alias for native calls and its normalized
 `unitares_governance` spelling for code-mode calls.
 

@@ -101,9 +101,10 @@ past it (for example `UNITARES_CALL_MODEL_TIMEOUT`), raise the client limit
 to match. Claude Code honours a per-server limit over five minutes on
 streamable HTTP from version 2.1.274.
 
-A server you register yourself under the `unitares-governance` name replaces
-the bundled entry as a whole and does not inherit its limit. For Claude Code,
-add `"timeout": 600000` to its entry in `~/.claude.json` or the project
+A server you register yourself in place of the bundled one does not inherit its
+limit. In Codex that is an entry named `unitares-governance`; in Claude Code it
+is any entry with the bundled URL. For Claude Code, add `"timeout": 600000` to
+its entry in `~/.claude.json` or the project
 `.mcp.json`. For Codex, add `tool_timeout_sec = 600` to its
 `[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`. When you
 point at a different endpoint, also disable the bundled transport as shown
