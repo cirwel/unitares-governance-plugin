@@ -2,8 +2,8 @@
 
 Reference and design material for the UNITARES governance plugin. For setup,
 configuration, and the day-to-day workflow, start with the
-[top-level README](../README.md); if you work from Codex or ChatGPT, start with
-[CODEX_START.md](../CODEX_START.md).
+[top-level README](../README.md), [Codex quickstart](../CODEX_START.md), or
+[ChatGPT package guide](chatgpt.md).
 
 ## Map
 

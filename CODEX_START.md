@@ -30,6 +30,9 @@ Codex CLI 0.146.0 is the minimum tested version.
 
 Try asking Codex, “Check the UNITARES server and search shared memory for
 prior work on this project.” Public reads work before a session is bound.
+The server can advertise a short list of tools. If `health_check` is missing,
+the agent can find it with `list_tools(lite=true)`, inspect it with
+`describe_tool`, and run it through `use_tool`.
 
 For a fresh, unbound process using direct MCP or the default plugin, the
 agent calls `start_session(force_new=true)` once before writing. It keeps the
