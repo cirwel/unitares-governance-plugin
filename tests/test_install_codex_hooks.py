@@ -387,11 +387,18 @@ def test_codex_home_env_noop_off_and_lease_guard(tmp_path: Path, monkeypatch, ca
     assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off"]) == 0
     assert hooks_file.read_text(encoding="utf-8") == raw_user
 
-    # Install thin targets $CODEX_HOME/hooks.json and warns about $CODEX_HOME/config.toml.
+    # An enabled marketplace plugin can coexist with user hooks. Older packages
+    # may still register hooks, so point users to the actual source in /hooks.
     capsys.readouterr()
     assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "thin"]) == 0
     err = capsys.readouterr().err
     assert str(custom_home / "config.toml") in err
+    assert "older" in err and "/hooks" in err
+    assert "disable the plugin" not in err
+    assert install_codex_hooks.main(["--plugin-root", str(ROOT), "--profile", "off"]) == 0
+    err = capsys.readouterr().err
+    assert "older" in err and "/hooks" in err
+    assert "still ships its own plugin hooks" not in err
 
     # With UNITARES_FILE_LEASES_REQUIRED=1, Codex thin still succeeds (keeps pre-edit),
     # while --profile off refuses unless --force is given.

@@ -76,7 +76,7 @@ export UNITARES_SERVER_URL=http://127.0.0.1:18767
 codex mcp add unitares --url "${UNITARES_SERVER_URL%/}/mcp/"
 ```
 
-Codex hooks trust only the exact server names `unitares-governance` and
+[Optional Codex hooks](../CODEX_START.md#optional-codex-hooks) trust only the exact server names `unitares-governance` and
 `unitares`, plus `unitares_governance` (Codex can rewrite `-` to `_`).
 Claude's plugin-scoped names are host-specific and are not accepted at the
 Codex hook boundary. The name `unitares` has hook entries of its own, so it
@@ -90,7 +90,7 @@ An earlier plugin version may have named the bundled Codex server
 `unitares-governance`. Check with `codex mcp list` after updating. It should
 show UNITARES once:
 
-- Open `/hooks` and approve the entries for `mcp__unitares__`. Until then the
+- If using hooks, open `/hooks` and approve the entries for `mcp__unitares__`. Until then the
   hooks do not run for the new name.
 - If you disabled the old bundled server, the setting does not carry over, and
   the localhost server is on again. Change the end of that table's name from

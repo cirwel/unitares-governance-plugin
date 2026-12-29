@@ -32,13 +32,17 @@ def _invokes(handler: dict, script: str, *, host: str | None = None) -> bool:
     return handler["command"].endswith(suffix)
 
 
-def test_codex_manifest_declares_host_specific_mcp_and_hooks():
+def test_codex_marketplace_loads_mcp_and_skills_without_hooks():
     manifest = _load(".codex-plugin/plugin.json")
 
     assert manifest["mcpServers"] == "./.codex-mcp.json"
-    assert manifest["hooks"] == "./hooks/codex-hooks.json"
     assert (ROOT / manifest["mcpServers"]).is_file()
-    assert (ROOT / manifest["hooks"]).is_file()
+    assert manifest["skills"] == "./skills/"
+    assert (ROOT / manifest["skills"] / "governance-lifecycle/SKILL.md").is_file()
+    assert "hooks" not in manifest
+    # Codex also discovers this file when the manifest omits hooks.
+    assert not (ROOT / "hooks/hooks.json").exists()
+    assert (ROOT / "hooks/codex-hooks.json").is_file()  # explicit user install
 
 
 # Codex turns commands/*.md into `source-command-<name>` skills at install
@@ -887,9 +891,12 @@ def test_native_repo_marketplace_exposes_root_plugin():
     assert entry["category"] == "Productivity"
 
 
-def test_codex_setup_docs_include_install_and_hook_trust_steps():
+def test_codex_quickstart_separates_default_install_from_hook_opt_in():
     start = (ROOT / "CODEX_START.md").read_text(encoding="utf-8")
 
-    assert "codex plugin marketplace add cirwel/unitares-governance-plugin" in start
-    assert "`/plugins`" in start
-    assert "`/hooks`" in start
+    default, optional = start.split("## Optional Codex hooks", 1)
+    assert "codex plugin marketplace add cirwel/unitares-governance-plugin" in default
+    assert "`/plugins`" in default
+    assert "`/hooks`" not in default and "install_codex_hooks.py" not in default
+    assert "client_session_id" in default and "sync_state" in default
+    assert "`/hooks`" in optional and "install_codex_hooks.py --profile thin" in optional

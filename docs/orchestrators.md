@@ -11,7 +11,8 @@ UNITARES client, a token or any code from this repository beyond one launcher.
 
 ## Use the launcher
 
-Install the plugin in the CLI as usual. Then start each turn through
+Install the plugin in the CLI. For Codex, also [enable user-level hooks](../CODEX_START.md#optional-codex-hooks)
+so the governance call can pick up the conversation anchor. Then start each turn through
 [`scripts/thread-anchor-exec`](../scripts/thread-anchor-exec), passing an id
 that is stable for the conversation:
 
