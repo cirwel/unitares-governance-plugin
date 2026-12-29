@@ -1,7 +1,7 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.103-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.105-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
@@ -275,9 +275,8 @@ unbound session can produce identity-free observations.
 
 Edit leases default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
-lease can deny an edit. Optional Watcher integration is off by default and
-requires explicit trusted paths. These settings and the full environment
-table live in [Configuration](docs/configuration.md).
+lease can deny an edit. These settings and the full environment table live in
+[Configuration](docs/configuration.md).
 
 ## Other clients
 

@@ -1,8 +1,7 @@
 version: 2
 updates:
   # No runtime dependencies — pytest is the only declared package, so the
-  # pip block is deliberately minimal rather than mirroring the larger
-  # grouped configs in unitares/anima-mcp.
+  # pip block is deliberately minimal.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:

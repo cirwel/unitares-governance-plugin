@@ -85,8 +85,8 @@ another host or another UNITARES tool still uses them.
   server run on the same machine, can write here too. Delete the whole
   directory only if this plugin was the only UNITARES software on the machine;
   otherwise remove just the entries named above.
-- **`~/.config/unitares/secrets.env`** (or the older
-  `~/.config/cirwel/secrets.env`), if you created it only for the plugin's
+- **`~/.config/unitares/secrets.env`** (or the file pointed to by
+  `UNITARES_SECRETS_ENV`), if you created it only for the plugin's
   lease-plane bearer.
 - **Environment variables** you exported for the plugin, such as
   `UNITARES_SERVER_URL`, `UNITARES_HTTP_API_TOKEN`, `LEASE_PLANE_BASE_URL`,
