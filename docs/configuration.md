@@ -159,15 +159,12 @@ including `0` and `off` kill switches:
 | `UNITARES_MILESTONE_LOCK_TIMEOUT_S` | `2.0` | Maximum wait for the cross-process milestone lock (clamped to four seconds) |
 | `UNITARES_SESSION_CACHE_LOCK_TIMEOUT_S` | `2.0` | Maximum wait for a slot-scoped session-cache transaction (clamped to four seconds) |
 | `UNITARES_AUTO_CHECKIN_CLAIM_TTL_S` | `30` | Crash-recovery expiry for Claude's single in-flight edit check-in claim (clamped to 30-120 seconds) |
-| `UNITARES_WATCHER_ENABLED` | `0` | Opt in to Watcher edit scanning and lifecycle surfacing; workspace-local executables are never auto-run |
-| `UNITARES_WATCHER_AGENT` | unset | Explicit trusted path to Watcher's `agent.py`, used for SessionStart backlog and audience-scoped prompt chimes |
-| `UNITARES_WATCHER_HOOK` | unset | Explicit trusted executable receiving one normalized single-file Edit event per changed path |
 | `UNITARES_CODEX_LIVENESS` | `on` | Record local, slot-scoped completed-tool receipts; these are not check-ins or agent runtime |
 | `UNITARES_CODEX_RUNTIME_OBSERVATIONS` | `on` | Emit bounded completed-tool rollups to the legacy runtime-named audit sink |
 | `UNITARES_CODEX_HOST_HEARTBEATS` | `off` | Opt in to hook-parent PID heartbeats; a shared host PID never proves per-agent runtime |
 | `UNITARES_CODEX_RUNTIME_IDLE_EXIT_S` | `3600` | Stop a detached slot worker after this many seconds without a completed-tool receipt |
 | `LEASE_PLANE_BASE_URL` | `http://127.0.0.1:8788` | BEAM lease-plane HTTP base URL (or `unix:///absolute/path` for local UDS; `UNITARES_LEASE_PLANE_URL` is accepted as an alias, and `UNITARES_LEASE_PLANE_UNIX_SOCKET` takes precedence when set) |
-| `LEASE_PLANE_BEARER_TOKEN` | unset | Bearer used for lease-plane acquire, heartbeat, and release calls. Read from the environment, then `UNITARES_SECRETS_ENV`, `~/.config/unitares/secrets.env`, or the older `~/.config/cirwel/secrets.env`. When none is set and the lease plane is on loopback, the hook tries the UNITARES Docker Compose default (`unitares-local-lease-plane`), except in required mode. SessionStart says when leases are enabled but would not work |
+| `LEASE_PLANE_BEARER_TOKEN` | unset | Bearer used for lease-plane acquire, heartbeat, and release calls. Read from the environment, then `UNITARES_SECRETS_ENV`, or `~/.config/unitares/secrets.env`. When none is set and the lease plane is on loopback, the hook tries the UNITARES Docker Compose default (`unitares-local-lease-plane`), except in required mode. SessionStart says when leases are enabled but would not work |
 | `UNITARES_SIDECAR_SOCKET` | unset | Optional absolute path to an owner-only (`0600`) Unix domain socket for `scripts/identity_sidecar.py` (`--unix-socket`), `scripts/u-run` (`--sidecar-socket`), and `scripts/sidecar_client.py`; pre-existing parent directories must already be `0700` owner-only (never silently `chmod`ed), providing full local isolation instead of loopback TCP |
 | `UNITARES_SIDECAR_CLIENT` | set by `u-run` | Exported to `u-run` child processes: absolute path to `scripts/sidecar_client.py`, which performs the `/startup-proof` HMAC challenge over TCP (`UNITARES_SIDECAR_STARTUP_SECRET`) or validates `UNITARES_SIDECAR_SOCKET` before presenting `UNITARES_SIDECAR_CAPABILITY` |
 

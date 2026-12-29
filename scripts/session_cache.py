@@ -1608,10 +1608,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Permit slotless session writes for substrate-earned single-tenant "
-            "deployments (e.g., Lumen on dedicated Pi). Operator-asserted — no "
-            "runtime substrate-claim attestation here; the principled gate "
-            "lives with S19 substrate attestation (see "
-            " §6)."
+            "deployments (e.g., an embodied agent on dedicated hardware). "
+            "Operator-asserted — no runtime substrate-claim attestation here; "
+            "the principled gate lives with S19 substrate attestation (see §6)."
         ),
     )
     p_set.add_argument("--json")

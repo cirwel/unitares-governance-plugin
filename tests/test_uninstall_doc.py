@@ -77,7 +77,7 @@ def test_named_state_paths_are_ones_the_hooks_use() -> None:
         "file-lease-state",
         "UNITARES_HOOK_REPORT_DIR",
         ".config/unitares/secrets.env",
-        ".config/cirwel/secrets.env",
+        "UNITARES_SECRETS_ENV",
     ):
         assert name in text, name
         assert name in sources, f"{name} is not used by any hook or helper"

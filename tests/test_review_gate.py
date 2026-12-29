@@ -356,7 +356,6 @@ HOOK_SCRIPTS_NOT_LISTED = {
     "edit_hook_event.py", "failure_reflex.py", "hook_invocations.py", "kg_recall.py",
     "merged_pr_guard.py", "post_label_guard.py", "presence_release.py", "prompt_recall.py",
     "runtime_observer.py", "safe_append_log.py", "substrate_floor.py", "tool_outcomes.py",
-    "watcher_fanout.py",
 }
 
 
