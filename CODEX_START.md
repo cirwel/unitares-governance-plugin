@@ -132,7 +132,7 @@ core governance summary without bundled skills. Note also that `thin` omits the
 
 ```bash
 # Default thin profile: keeps continuity, governance-call injection, edit leases, and Stop;
-# omits synchronous per-tool post-activity (.*) and per-prompt watcher-context.
+# omits synchronous per-tool post-activity (.*).
 python3 scripts/install_codex_hooks.py --profile thin
 
 # Switch to full or remove UNITARES hooks cleanly while preserving unrelated hooks:

@@ -496,3 +496,103 @@ def test_agy_installer_thin_off_lease_guard_and_doctor_compat(tmp_path: Path, mo
     missing_agy = tmp_path / "missing-agy-dir" / "hooks.json"
     assert install_agy_hooks.main(["--target", str(missing_agy), "--plugin-root", str(ROOT), "--profile", "off"]) == 0
     assert not missing_agy.parent.exists()
+
+
+def test_codex_cleans_up_retired_watcher_context_while_preserving_unrelated_hooks(tmp_path: Path):
+    """Regression test: unmarked legacy watcher-context hooks must be detected and removed."""
+    legacy_root = tmp_path / "legacy-plugin"
+    (legacy_root / "hooks").mkdir(parents=True)
+    legacy_runner = legacy_root / "hooks" / "run-hook.cmd"
+    legacy_runner.write_text("#!/bin/sh\n# UNITARES_ORCHESTRATED_OWNER_PID\n", encoding="utf-8")
+
+    current_runner = (ROOT / "hooks" / "run-hook.cmd").resolve()
+    unrelated_user_prompt = "/usr/local/bin/my-prompt-hook --host codex"
+    unrelated_session = 'exec "/opt/third-party/hooks/run-hook.cmd" watcher-context --host codex'
+
+    pinned_current_watcher = (
+        f"exec {shlex.quote(str(current_runner))} watcher-context --event user-prompt-submit --host codex"
+    )
+    pinned_legacy_watcher = (
+        f"exec {shlex.quote(str(legacy_runner))} watcher-context --event session-start --host codex"
+    )
+    template_legacy_watcher = (
+        '_unitares_runner="${PLUGIN_ROOT}/hooks/run-hook.cmd"; '
+        'if [ ! -f "$_unitares_runner" ]; then '
+        'for _unitares_candidate in "${PLUGIN_ROOT%/*}"/*/hooks/run-hook.cmd; do '
+        '[ -f "$_unitares_candidate" ] && _unitares_runner="$_unitares_candidate"; '
+        'done; fi; '
+        '"$_unitares_runner" watcher-context --event user-prompt-submit --host codex'
+    )
+    pinned_win_watcher = (
+        f'"{ROOT.resolve()}\\hooks\\run-hook.cmd" watcher-context --event session-start --host codex'
+    )
+
+    seed = {
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "startup",
+                    "hooks": [
+                        {"type": "command", "command": unrelated_session},
+                        {"type": "command", "command": pinned_legacy_watcher},
+                        {"type": "command", "commandWindows": pinned_win_watcher},
+                    ],
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": pinned_current_watcher},
+                        {"type": "command", "command": unrelated_user_prompt},
+                        {"type": "command", "command": template_legacy_watcher},
+                    ]
+                }
+            ],
+        }
+    }
+
+    # 1. --profile off --check must detect retired watcher-context hooks (exit 1),
+    # and --profile off must strip all of them while preserving unrelated user hooks.
+    off_target = tmp_path / "hooks-off.json"
+    off_target.write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+    extracted = install_codex_hooks.extract_unitares_codex_hooks(seed, plugin_root=ROOT)
+    assert "SessionStart" in extracted and "UserPromptSubmit" in extracted
+    assert install_codex_hooks.main(
+        ["--target", str(off_target), "--plugin-root", str(ROOT), "--profile", "off", "--check"]
+    ) == 1
+
+    assert install_codex_hooks.main(
+        ["--target", str(off_target), "--plugin-root", str(ROOT), "--profile", "off"]
+    ) == 0
+    after_off = json.loads(off_target.read_text(encoding="utf-8"))
+    assert _all_commands(after_off) == [unrelated_session, unrelated_user_prompt]
+    assert not any(
+        "watcher-context" in str(h.get("commandWindows", ""))
+        for groups in after_off["hooks"].values()
+        for g in groups
+        for h in g.get("hooks", [])
+    )
+    assert install_codex_hooks.main(
+        ["--target", str(off_target), "--plugin-root", str(ROOT), "--profile", "off", "--check"]
+    ) == 0
+
+    # 2. Upgrading directly to --profile thin or --profile full also removes retired
+    # watcher-context invocations and preserves unrelated hooks intact.
+    for profile in ("thin", "full"):
+        up_target = tmp_path / f"hooks-{profile}.json"
+        up_target.write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        assert install_codex_hooks.main(
+            ["--target", str(up_target), "--plugin-root", str(ROOT), "--profile", profile]
+        ) == 0
+        upgraded = json.loads(up_target.read_text(encoding="utf-8"))
+        cmds = _all_commands(upgraded)
+        assert unrelated_session in cmds
+        assert unrelated_user_prompt in cmds
+        assert not any(
+            "watcher-context" in c and c != unrelated_session for c in cmds
+        )
+        assert install_codex_hooks.main(
+            ["--target", str(up_target), "--plugin-root", str(ROOT), "--profile", profile, "--check"]
+        ) == 0
+

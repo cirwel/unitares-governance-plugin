@@ -12,9 +12,8 @@ Important: run EITHER the Codex marketplace plugin hooks OR user-level
 
 Profiles:
   * ``thin`` (default): Drops high-tax synchronous ``post-activity`` (on ``.*``)
-    and ``watcher-context`` (on ``SessionStart`` / ``UserPromptSubmit``) while
-    preserving session continuity, governance call injection, edit leases, and
-    turn-end Stop summaries.
+    while preserving session continuity, governance call injection, edit leases,
+    and turn-end Stop summaries.
   * ``full``: Installs every handler from ``hooks/codex-hooks.json``.
   * ``off``: Removes all UNITARES-managed Codex hook entries from the target
     file, leaving unrelated user hooks intact.
@@ -41,7 +40,7 @@ except ImportError:  # pragma: no cover - native Windows
     fcntl = None  # type: ignore[assignment]
 
 PROFILES = ("thin", "full", "off")
-THIN_EXCLUDED_SUBCOMMANDS = frozenset({"post-activity", "watcher-context"})
+THIN_EXCLUDED_SUBCOMMANDS = frozenset({"post-activity"})
 MANAGED_ENV_MARKER = "UNITARES_HOOK_MANAGED=1"
 
 
@@ -63,35 +62,9 @@ def _file_leases_required() -> bool:
     }
 
 _EXEC_TAIL_RE = re.compile(
-    r"(?:run-hook\.cmd|\$_unitares_runner)[\"']?\s+([a-z0-9-]+(?:\s+.*)?--host\s+codex(?:\s+.*)?)$"
+    r"(?:run-hook\.cmd|\$_unitares_runner)[\"']?\s+([a-z][a-z0-9-]*(?:\s+.*)?--host\s+codex(?:\s+.*)?)$"
 )
-_SUBCMD_RE = re.compile(r"^([a-z0-9-]+)\b")
-
-
-def _known_unitares_subcommands(plugin_root: Path) -> frozenset[str]:
-    manifest_path = plugin_root / "hooks" / "codex-hooks.json"
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    raw_hooks = data.get("hooks") if isinstance(data, dict) else None
-    if not isinstance(raw_hooks, dict):
-        return frozenset()
-    found: set[str] = set()
-    for groups in raw_hooks.values():
-        if not isinstance(groups, list):
-            continue
-        for group in groups:
-            if not isinstance(group, dict):
-                continue
-            for handler in group.get("hooks") or []:
-                if not isinstance(handler, dict):
-                    continue
-                cmd = handler.get("command")
-                if isinstance(cmd, str):
-                    tail = _extract_exec_tail(cmd)
-                    if tail:
-                        m = _SUBCMD_RE.match(tail)
-                        if m:
-                            found.add(m.group(1))
-    return frozenset(found)
+_SUBCMD_RE = re.compile(r"^([a-z][a-z0-9-]*)\b")
 
 
 def _extract_exec_tail(command: str) -> str | None:
@@ -124,9 +97,12 @@ def _runner_is_unitares_checkout(runner_path: Path, *, plugin_root: Path) -> boo
 def _is_legacy_marketplace_template(command: str) -> bool:
     """Recognize the bundled hooks/codex-hooks.json marketplace fallback template."""
     return (
-        command.lstrip().startswith('_unitares_runner=')
-        and '/usr/bin/grep -q UNITARES_' in command
-        and 'hooks/run-hook.cmd' in command
+        command.lstrip().startswith("_unitares_runner=")
+        and "hooks/run-hook.cmd" in command
+        and (
+            "/usr/bin/grep -q UNITARES_" in command
+            or "_unitares_candidate" in command
+        )
     )
 
 
@@ -140,6 +116,8 @@ def _extract_pinned_unix_runner(command: str) -> tuple[Path, str] | None:
         return None
     runner = Path(tokens[1])
     subcmd = tokens[2]
+    if not _SUBCMD_RE.fullmatch(subcmd):
+        return None
     has_codex_host = any(
         tokens[i] == "--host" and i + 1 < len(tokens) and tokens[i + 1] == "codex"
         for i in range(3, len(tokens))
@@ -152,7 +130,7 @@ def _extract_pinned_unix_runner(command: str) -> tuple[Path, str] | None:
 def _extract_pinned_windows_runner(command: str) -> tuple[Path, str] | None:
     """Parse ``"<path>\\hooks\\run-hook.cmd" <subcmd> ... --host codex``."""
     m = re.match(
-        r'^\s*"([^"]+\\hooks\\run-hook\.cmd)"\s+([a-z0-9-]+)\b.*--host\s+codex(?:\s|$)',
+        r'^\s*"([^"]+\\hooks\\run-hook\.cmd)"\s+([a-z][a-z0-9-]*)\b.*--host\s+codex(?:\s|$)',
         command,
         re.IGNORECASE,
     )
@@ -173,7 +151,6 @@ def _is_unitares_handler(
     handler: Any,
     *,
     plugin_root: Path,
-    known_subcommands: frozenset[str],
 ) -> bool:
     if not isinstance(handler, dict):
         return False
@@ -187,23 +164,20 @@ def _is_unitares_handler(
         if key == "command":
             if _is_legacy_marketplace_template(val):
                 tail = _extract_exec_tail(val)
-                sub_m = _SUBCMD_RE.match(tail) if tail else None
-                if sub_m and sub_m.group(1) in known_subcommands:
+                if tail and _SUBCMD_RE.match(tail):
                     return True
                 continue
             parsed = _extract_pinned_unix_runner(val)
             if parsed is not None:
-                runner_path, subcmd = parsed
-                if subcmd in known_subcommands and _runner_is_unitares_checkout(
-                    runner_path, plugin_root=plugin_root
-                ):
+                runner_path, _subcmd = parsed
+                if _runner_is_unitares_checkout(runner_path, plugin_root=plugin_root):
                     return True
         else:
             parsed_win = _extract_pinned_windows_runner(val)
             if parsed_win is not None:
-                runner_path, subcmd = parsed_win
+                runner_path, _subcmd = parsed_win
                 expected_win = str(plugin_root.resolve()) + "\\hooks\\run-hook.cmd"
-                if subcmd in known_subcommands and (
+                if (
                     str(runner_path) == expected_win
                     or _runner_is_unitares_checkout(runner_path, plugin_root=plugin_root)
                 ):
@@ -354,7 +328,6 @@ def extract_unitares_codex_hooks(
     raw_hooks = _validate_existing_hooks_shape(existing)
     if not raw_hooks:
         return {}
-    known = _known_unitares_subcommands(plugin_root)
     extracted: dict[str, list[dict[str, Any]]] = {}
     for event_name, groups in raw_hooks.items():
         event_groups: list[dict[str, Any]] = []
@@ -364,7 +337,7 @@ def extract_unitares_codex_hooks(
             u_handlers = [
                 copy.deepcopy(h)
                 for h in group["hooks"]
-                if _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+                if _is_unitares_handler(h, plugin_root=plugin_root)
             ]
             if u_handlers:
                 g_copy = copy.deepcopy(group)
@@ -395,7 +368,6 @@ def _merge_codex_hooks_with_report(
     subsequent user group's index (Codex keys persisted hook trust by index).
     """
     raw_existing = _validate_existing_hooks_shape(existing)
-    known = _known_unitares_subcommands(plugin_root)
     rendered = render_codex_hooks(plugin_root, profile=profile)
 
     if profile == "off" and not extract_unitares_codex_hooks(existing, plugin_root=plugin_root):
@@ -434,7 +406,7 @@ def _merge_codex_hooks_with_report(
                 continue
 
             has_u = any(
-                _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+                _is_unitares_handler(h, plugin_root=plugin_root)
                 for h in group["hooks"]
             )
             if not has_u:
@@ -456,7 +428,7 @@ def _merge_codex_hooks_with_report(
             non_u_indexed = [
                 (h_idx, h)
                 for h_idx, h in enumerate(group["hooks"])
-                if not _is_unitares_handler(h, plugin_root=plugin_root, known_subcommands=known)
+                if not _is_unitares_handler(h, plugin_root=plugin_root)
             ]
             mkey = _group_match_key(group)
             bucket = new_by_matcher.get(mkey)
@@ -616,7 +588,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile",
         choices=PROFILES,
         default="thin",
-        help="Hook profile: thin (default, drops post-activity & watcher-context), full, or off.",
+        help="Hook profile: thin (default, drops post-activity), full, or off.",
     )
     parser.add_argument(
         "--force",
