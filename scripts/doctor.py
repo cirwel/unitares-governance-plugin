@@ -253,17 +253,28 @@ def check_agy_hooks(
             detail={"path": str(target)},
             fix="Run `python3 scripts/install_agy_hooks.py`.",
         )
+    if not isinstance(current, dict):
+        return _check(
+            "agy_hooks",
+            "fail",
+            f"{install_agy_hooks.HOOK_GROUP_KEY!r} entry in {target} is not a JSON object",
+            detail={"path": str(target)},
+            fix="Run `python3 scripts/install_agy_hooks.py` to repair the entry.",
+        )
     try:
         variants = [
             (
+                profile,
                 auto_onboard,
                 keep_var,
                 install_agy_hooks.render_agy_hook_entry(
                     plugin_root,
                     auto_onboard=auto_onboard,
                     keep_plugin_root_var=keep_var,
+                    profile=profile,
                 ),
             )
+            for profile in ("full", "thin")
             for auto_onboard in (True, False)
             for keep_var in (False, True)
         ]
@@ -273,26 +284,53 @@ def check_agy_hooks(
             "fail",
             f"failed to render hooks/agy-hooks.json: {type(exc).__name__}",
         )
-    for auto_onboard, keep_var, expected in variants:
+    has_pre_edit = install_agy_hooks._has_pre_edit_handler(current)
+    for profile, auto_onboard, keep_var, expected in variants:
         if current == expected:
             mode = "auto_onboard=on" if auto_onboard else "auto_onboard=off"
+            profile_note = f", profile={profile}" if profile != "full" else ""
             root_note = ", keep_plugin_root_var=true" if keep_var else ""
+            if install_agy_hooks._file_leases_required() and not has_pre_edit:
+                return _check(
+                    "agy_hooks",
+                    "fail",
+                    f"{target} uses profile={profile} (no pre-edit hook) while UNITARES_FILE_LEASES_REQUIRED=1",
+                    detail={
+                        "path": str(target),
+                        "profile": profile,
+                        "auto_onboard": auto_onboard,
+                        "keep_plugin_root_var": keep_var,
+                    },
+                    fix="Run `python3 scripts/install_agy_hooks.py --profile full` or unset UNITARES_FILE_LEASES_REQUIRED.",
+                )
             return _check(
                 "agy_hooks",
                 "ok",
-                f"synced in {target} ({mode}{root_note})",
+                f"synced in {target} ({mode}{profile_note}{root_note})",
                 detail={
                     "path": str(target),
+                    "profile": profile,
                     "auto_onboard": auto_onboard,
                     "keep_plugin_root_var": keep_var,
                 },
             )
+    if install_agy_hooks._file_leases_required() and not has_pre_edit:
+        return _check(
+            "agy_hooks",
+            "fail",
+            f"{target} has no pre-edit lease enforcement hook while UNITARES_FILE_LEASES_REQUIRED=1",
+            detail={"path": str(target)},
+            fix="Run `python3 scripts/install_agy_hooks.py --profile full` or unset UNITARES_FILE_LEASES_REQUIRED.",
+        )
     return _check(
         "agy_hooks",
         "warn",
         f"{target} differs from this checkout's hooks/agy-hooks.json",
         detail={"path": str(target)},
-        fix="Run `python3 scripts/install_agy_hooks.py` (or `--auto-onboard`) to resync.",
+        fix=(
+            "Run `python3 scripts/install_agy_hooks.py` (pass `--profile thin` only if you "
+            "deliberately opted out of per-edit hooks, and `--auto-onboard` if enabled) to resync."
+        ),
     )
 
 

@@ -114,6 +114,41 @@ continuous agent runtime.
 - `dogfood-light`: explicit check-ins plus stronger milestone reminders
 - `dogfood-heavy`: research mode for tighter automation and deterministic outcome capture
 
+### User-Level Hook Profiles (`thin` / `full` / `off`)
+
+Because Codex executes command hooks synchronously, you can install a leaner
+user-level `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) directly
+from a checkout of this repository **instead of** enabling the marketplace
+plugin's hook bundle (use only one hook source at a time so hooks do not
+execute twice). Note that the marketplace bundle also registers the
+`unitares` MCP server and bundled skills: if you disable the
+marketplace bundle, register a standalone MCP server entry first (for example
+`codex mcp add unitares --url http://localhost:8767/mcp/`, see
+[Server connections](docs/configuration.md#server-connections)) and optionally
+set `UNITARES_HOOK_FUNDAMENTALS_EXCERPT=on` so SessionStart still injects the
+core governance summary without bundled skills. Note also that `thin` omits the
+`post-activity` ledger and activity rollups described in
+[docs/check-ins.md](docs/check-ins.md):
+
+```bash
+# Default thin profile: keeps continuity, governance-call injection, edit leases, and Stop;
+# omits synchronous per-tool post-activity (.*).
+python3 scripts/install_codex_hooks.py --profile thin
+
+# Switch to full or remove UNITARES hooks cleanly while preserving unrelated hooks:
+python3 scripts/install_codex_hooks.py --profile full
+python3 scripts/install_codex_hooks.py --profile off
+python3 scripts/install_codex_hooks.py --profile thin --check
+```
+
+After installing or switching profiles in `~/.codex/hooks.json`, open `/hooks`
+in Codex to review and trust the updated entries (Codex skips untrusted user
+hooks by design).
+
+Antigravity also supports `--profile full|thin|off` via
+`scripts/install_agy_hooks.py`, where `thin` omits per-edit `pre-edit` /
+`post-edit-release` hooks (refused when `UNITARES_FILE_LEASES_REQUIRED=1`).
+
 This plugin still optimizes for `explicit` agent-authored check-ins. If you
 want adapter-like onboarding/check-in behavior from a client that cannot load
 the Codex lifecycle hooks, run the sidecar and send governance REST tool calls
