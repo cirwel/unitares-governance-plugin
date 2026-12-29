@@ -246,30 +246,46 @@ def test_codex_explicit_failed_post_edit_does_not_record_milestone(tmp_path: Pat
     assert _read_milestone(tmp_path, "codex-failed-edit") == {}
 
 
-def test_codex_stop_cleans_snapshot_using_canonicalized_session_slot(tmp_path: Path):
+def test_unbound_codex_stop_cleans_snapshot_using_canonicalized_session_slot(tmp_path: Path):
     raw_slot = "codex/stop:slot with spaces"
     cache_slot = "codex_stop_slot_with_spaces"
-    _seed_session(tmp_path, cache_slot)
-    subprocess.run(
-        [
-            sys.executable,
-            str(PLUGIN_ROOT / "scripts" / "session_cache.py"),
-            "snapshot-milestone",
-            "--workspace",
-            str(tmp_path),
-            "--event-id",
-            "failed-codex-checkin-special-slot",
-            "--slot",
-            cache_slot,
-        ],
-        check=True,
-        capture_output=True,
+    # No cached binding. The hook payload still identifies the cleanup slot.
+    env = _env(tmp_path, 1)
+    snapshots = tmp_path / ".unitares" / "milestone-snapshots"
+    other_workspace = tmp_path / "other-workspace"
+    other_workspace.mkdir()
+    for workspace, slot in (
+        (tmp_path, cache_slot), (tmp_path, "other-session"), (other_workspace, cache_slot)
+    ):
+        subprocess.run(
+            [
+                sys.executable, str(SESSION_CACHE), "snapshot-milestone",
+                "--workspace", str(workspace), "--event-id", "failed-checkin", "--slot", slot,
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        if workspace == tmp_path and slot == cache_slot:
+            (target,) = snapshots.glob("*.json")
+    others = set(snapshots.glob("*.json")) - {target}
+    assert len(others) == 2
+
+    # Count launches instead of asserting a wall-clock limit on a busy host.
+    shim = tmp_path / "python3"
+    shim.write_text(
+        '#!/bin/bash\n'
+        'basename "$1" >> "$HOME/launches"\n'
+        'exec "$TEST_PYTHON" "$@"\n'
     )
+    shim.chmod(0o755)
+    env["TEST_PYTHON"] = sys.executable
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
 
     result = subprocess.run(
         [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "codex"],
         cwd=str(tmp_path),
-        env={**_env(tmp_path, 1), "UNITARES_CHECKINS": "off"},
+        env={**env, "UNITARES_CHECKINS": "off"},
         input=json.dumps(
             {
                 "hook_event_name": "Stop",
@@ -285,9 +301,10 @@ def test_codex_stop_cleans_snapshot_using_canonicalized_session_slot(tmp_path: P
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {}
-    assert not list(
-        (tmp_path / ".unitares" / "milestone-snapshots").glob("*.json")
-    )
+    assert set(snapshots.glob("*.json")) == others
+    launches = (tmp_path / "launches").read_text().splitlines()
+    assert "_slot_from_stdin.py" not in launches
+    assert "session_cache.py" not in launches
 
 
 def test_codex_stop_uses_last_assistant_message_without_fake_tool_count(tmp_path: Path):
@@ -309,9 +326,11 @@ def test_codex_stop_uses_last_assistant_message_without_fake_tool_count(tmp_path
             "--slot",
             slot,
         ],
+        env=_env(tmp_path, 1),
         check=True,
         capture_output=True,
     )
+    assert list((tmp_path / ".unitares" / "milestone-snapshots").glob("*.json"))
     payload = {
         "hook_event_name": "Stop",
         "session_id": slot,
