@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sys
 from pathlib import Path
@@ -27,6 +28,32 @@ def test_slot_filename_matches_onboard_helper():
     assert _slot_filename("abc-xyz") == onboard_slot_filename("abc-xyz")
     assert _slot_filename(None) == onboard_slot_filename(None)
     assert _slot_filename("") == onboard_slot_filename("")
+
+
+def test_stop_cleanup_failure_keeps_lookup_output(tmp_path, monkeypatch, capsys):
+    import _session_lookup
+    import session_cache
+
+    _write_proof(Path.home(), "stop-slot")
+    attempted = []
+
+    def fail_cleanup(workspace, slot):
+        attempted.append((workspace, slot))
+        raise TimeoutError("milestone lock timed out")
+
+    monkeypatch.setattr(session_cache, "discard_milestone_snapshots", fail_cleanup)
+
+    def lookup(*options):
+        monkeypatch.setattr(sys, "argv", ["_session_lookup.py", "--workspace", str(tmp_path), *options])
+        monkeypatch.setattr(sys, "stdin", io.StringIO('{"session_id":"stop-slot"}'))
+        assert _session_lookup._cli() == 0
+        return capsys.readouterr().out
+
+    normal = lookup()
+    assert 'CSID="agent-test1234"' in normal
+    assert not attempted
+    assert lookup("--discard-codex-snapshots") == normal
+    assert attempted == [(str(tmp_path), "stop-slot")]
 
 
 def _write_invalid_authority(home: Path, slot: str) -> None:

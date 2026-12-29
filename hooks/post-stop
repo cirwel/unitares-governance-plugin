@@ -252,7 +252,14 @@ if [[ "${HOOK_HOST}" == "agy" ]]; then
 else
   LOOKUP_WORKSPACE="${PWD}"
 fi
-eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
+LOOKUP_ARGS=(--workspace "${LOOKUP_WORKSPACE}")
+# Codex has no failed-tool post hook. The first lookup reclaims this slot's
+# unused check-in snapshots under the current workspace lock. If the working
+# directory changed, leave the previous workspace's snapshots to age out.
+if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" == "stop" ]]; then
+  LOOKUP_ARGS+=(--discard-codex-snapshots)
+fi
+eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" "${LOOKUP_ARGS[@]}")"
 
 # Antigravity's PostToolUse payload does not carry MCP tool_response on stdin,
 # so an explicit start_session/onboard call during the turn is recorded in the
@@ -279,23 +286,6 @@ fi
 if [[ "${HOOK_HOST}" == "agy" && -z "${CSID:-}" \
       && ( "${AGY_IS_SUBAGENT}" == "True" || "${AGY_IS_SUBAGENT}" == "true" ) ]]; then
   exit 0
-fi
-
-# Codex has no failed-tool post hook. Reclaim only this session's unused
-# PreToolUse check-in snapshots at the synchronous turn boundary; snapshots
-# from other concurrent sessions in the workspace remain untouched.
-SNAPSHOT_SLOT=""
-SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
-if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" != "session_start" && -f "${SLOT_HELPER}" ]]; then
-  SNAPSHOT_SLOT=$(printf '%s' "${PAYLOAD}" | python3 "${SLOT_HELPER}" 2>/dev/null || true)
-fi
-if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" != "session_start" && -n "${SNAPSHOT_SLOT}" ]]; then
-  SESSION_CACHE_HELPER="${PLUGIN_ROOT}/scripts/session_cache.py"
-  if [[ -f "${SESSION_CACHE_HELPER}" ]]; then
-    python3 "${SESSION_CACHE_HELPER}" discard-milestone-snapshots \
-      --workspace "${PWD}" \
-      --slot="${SNAPSHOT_SLOT}" >/dev/null 2>&1 || true
-  fi
 fi
 
 # If the agent did not explicitly onboard before the turn ended (or at

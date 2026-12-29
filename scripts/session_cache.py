@@ -1462,20 +1462,29 @@ def cmd_discard_milestone_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_discard_milestone_snapshots(args: argparse.Namespace) -> int:
-    """Discard only snapshots owned by one exact host session slot."""
-    workspace = _workspace_path(args.workspace)
-    milestone_path = _milestone_path(workspace, args.slot)
-    directory = _milestone_snapshot_directory(workspace, args.slot)
+def discard_milestone_snapshots(workspace: str | None, slot: str) -> int:
+    """Discard snapshots for this workspace and host session slot."""
+    root = _workspace_path(workspace)
+    milestone_path = _milestone_path(root, slot)
+    directory = _milestone_snapshot_directory(root, slot)
     removed = 0
     with _milestone_lock(milestone_path):
         if directory.is_dir():
-            for path in directory.glob("*.json"):
-                if _read_json(path).get("slot") != args.slot:
+            # Slotted snapshots share a HOME directory. Match the same
+            # workspace and slot as the lock before examining their contents.
+            safe_slot = _slot_suffix(slot)
+            pattern = f"{_milestone_scope(root, safe_slot)}-*.json" if safe_slot else "*.json"
+            for path in directory.glob(pattern):
+                if _read_json(path).get("slot") != slot:
                     continue
                 path.unlink(missing_ok=True)
                 removed += 1
-        _prune_milestone_snapshots(workspace, slot=args.slot)
+        _prune_milestone_snapshots(root, slot=slot)
+    return removed
+
+
+def cmd_discard_milestone_snapshots(args: argparse.Namespace) -> int:
+    removed = discard_milestone_snapshots(args.workspace, args.slot)
     if args.echo:
         print(json.dumps({"removed": removed}))
     return 0
@@ -1726,7 +1735,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_discard_snapshots = sub.add_parser(
         "discard-milestone-snapshots",
-        help="Discard revision snapshots owned by one host session slot",
+        help="Discard revision snapshots for this workspace and host session slot",
     )
     p_discard_snapshots.add_argument("--workspace")
     p_discard_snapshots.add_argument("--slot", required=True)

@@ -1707,10 +1707,27 @@ def _cli() -> int:
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--workspace", required=True)
+    ap.add_argument(
+        "--discard-codex-snapshots",
+        action="store_true",
+        help="Also discard this slot's pending milestone snapshots at Codex Stop",
+    )
     args = ap.parse_args()
 
     payload = _sys.stdin.read()
     data = load_usable_session_for_hook(args.workspace, payload)
+    if args.discard_codex_snapshots:
+        # Match the pre-call hook's sanitized slot even if no usable binding
+        # remains. Cleanup is best effort and must not suppress lookup output.
+        try:
+            from _slot_from_stdin import slot_from_payload
+            from session_cache import discard_milestone_snapshots
+
+            slot = slot_from_payload(payload)
+            if slot:
+                discard_milestone_snapshots(args.workspace, slot)
+        except Exception:
+            pass
 
     def _esc(value: str) -> str:
         # Escape for double-quoted bash string: backslash, double-quote, dollar, backtick
