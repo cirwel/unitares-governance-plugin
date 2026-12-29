@@ -37,6 +37,15 @@ codex plugin remove unitares-governance@unitares-governance
 codex plugin marketplace remove unitares-governance
 ```
 
+If you installed user-level Codex hooks via `scripts/install_codex_hooks.py`,
+remove them cleanly while leaving unrelated user hooks in `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If `UNITARES_FILE_LEASES_REQUIRED=1` is set in
+your shell, unset it first or pass `--force`:
+
+```bash
+python3 scripts/install_codex_hooks.py --profile off
+```
+
 If you followed [Server connections](configuration.md#server-connections) and
 registered your own server, remove that too, along with the table that
 disabled the bundled transport in `~/.codex/config.toml`:
@@ -54,10 +63,11 @@ enabled = false
 Setups made before the server was renamed use `unitares-governance` in place of
 `unitares` in both.
 
-**Antigravity.** `scripts/install_agy_hooks.py` has no uninstall mode. Delete
-the top-level `"unitares-governance"` entry from `~/.gemini/config/hooks.json`
-and leave the other hook groups in place. Then remove the plugin checkout the
-entries pointed at, if you no longer need it.
+**Antigravity.** Run `python3 scripts/install_agy_hooks.py --profile off` (unset
+`UNITARES_FILE_LEASES_REQUIRED` first or pass `--force` if mandatory leases are
+enabled), or manually delete the top-level `"unitares-governance"` entry from
+`~/.gemini/config/hooks.json` and leave the other hook groups in place. Then
+remove the plugin checkout the entries pointed at, if you no longer need it.
 
 ## Remove local state
 

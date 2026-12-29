@@ -20,6 +20,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -29,6 +30,68 @@ from typing import Any, Iterator
 
 HOOK_GROUP_KEY = "unitares-governance"
 DEFAULT_TARGET = Path.home() / ".gemini" / "config" / "hooks.json"
+PROFILES = ("full", "thin", "off")
+THIN_EXCLUDED_SUBCOMMANDS = frozenset({"pre-edit", "post-edit-release"})
+
+
+def _file_leases_required() -> bool:
+    return os.environ.get("UNITARES_FILE_LEASES_REQUIRED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+AGY_EDIT_TOOLS = (
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+)
+
+
+def _has_pre_edit_handler(entry: Any) -> bool:
+    """Return True if an Antigravity unitares-governance entry enforces pre-edit on all edit tools."""
+    if not isinstance(entry, dict):
+        return False
+    pre_tool_use = entry.get("PreToolUse")
+    if not isinstance(pre_tool_use, list):
+        return False
+    for group in pre_tool_use:
+        if not isinstance(group, dict):
+            continue
+        matcher = group.get("matcher")
+        if not isinstance(matcher, str):
+            continue
+        try:
+            if not all(re.search(matcher, tool) for tool in AGY_EDIT_TOOLS):
+                continue
+        except (re.error, OverflowError):
+            continue
+        handlers = group.get("hooks")
+        if not isinstance(handlers, list):
+            continue
+        for handler in handlers:
+            if not isinstance(handler, dict):
+                continue
+            cmd = handler.get("command")
+            if (
+                isinstance(cmd, str)
+                and "run-hook.cmd" in cmd
+                and " pre-edit " in f"{cmd} "
+            ):
+                return True
+    return False
+
+
+def _validate_runner_exists(plugin_root: Path) -> None:
+    runner = plugin_root.resolve() / "hooks" / "run-hook.cmd"
+    if not runner.is_file():
+        raise FileNotFoundError(
+            f"plugin runner not found at {runner} (pass a complete --plugin-root checkout)"
+        )
 
 
 def _render_command(
@@ -55,8 +118,13 @@ def render_agy_hook_entry(
     *,
     keep_plugin_root_var: bool = False,
     auto_onboard: bool = False,
+    profile: str = "full",
 ) -> dict[str, Any]:
     """Load hooks/agy-hooks.json and render its unitares-governance entry."""
+    if profile not in PROFILES:
+        raise ValueError(f"unsupported profile {profile!r}; expected one of {PROFILES}")
+    if profile == "off":
+        return {}
     manifest_path = plugin_root / "hooks" / "agy-hooks.json"
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or HOOK_GROUP_KEY not in data:
@@ -64,6 +132,8 @@ def render_agy_hook_entry(
     entry = copy.deepcopy(data[HOOK_GROUP_KEY])
     if not isinstance(entry, dict):
         raise ValueError(f"{manifest_path} {HOOK_GROUP_KEY!r} entry must be an object")
+
+    excluded = THIN_EXCLUDED_SUBCOMMANDS if profile == "thin" else frozenset()
 
     for event_name in ("SessionStart", "Stop", "PreInvocation", "PostInvocation"):
         handlers = entry.get(event_name)
@@ -81,20 +151,36 @@ def render_agy_hook_entry(
     for event_name in ("PreToolUse", "PostToolUse"):
         groups = entry.get(event_name)
         if isinstance(groups, list):
+            kept_groups = []
             for group in groups:
                 if not isinstance(group, dict):
                     continue
                 handlers = group.get("hooks")
-                if isinstance(handlers, list):
-                    for handler in handlers:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            handler["command"] = _render_command(
-                                handler["command"],
-                                plugin_root=plugin_root,
-                                keep_plugin_root_var=keep_plugin_root_var,
-                                auto_onboard=auto_onboard,
-                                is_lifecycle_event=False,
-                            )
+                if not isinstance(handlers, list):
+                    continue
+                kept_handlers = []
+                for handler in handlers:
+                    if not isinstance(handler, dict):
+                        continue
+                    cmd = handler.get("command")
+                    if isinstance(cmd, str):
+                        if any(f" {sub} " in f"{cmd} " for sub in excluded):
+                            continue
+                        handler["command"] = _render_command(
+                            cmd,
+                            plugin_root=plugin_root,
+                            keep_plugin_root_var=keep_plugin_root_var,
+                            auto_onboard=auto_onboard,
+                            is_lifecycle_event=False,
+                        )
+                    kept_handlers.append(handler)
+                if kept_handlers:
+                    group["hooks"] = kept_handlers
+                    kept_groups.append(group)
+            if kept_groups:
+                entry[event_name] = kept_groups
+            else:
+                entry.pop(event_name, None)
     return entry
 
 
@@ -104,13 +190,20 @@ def merge_agy_hooks(
     plugin_root: Path,
     keep_plugin_root_var: bool = False,
     auto_onboard: bool = False,
+    profile: str = "full",
 ) -> dict[str, Any]:
-    """Return a copy of ``existing`` with ``unitares-governance`` updated."""
+    """Return a copy of ``existing`` with ``unitares-governance`` updated (or removed for profile=off)."""
+    if profile not in PROFILES:
+        raise ValueError(f"unsupported profile {profile!r}; expected one of {PROFILES}")
     merged = copy.deepcopy(existing)
+    if profile == "off":
+        merged.pop(HOOK_GROUP_KEY, None)
+        return merged
     merged[HOOK_GROUP_KEY] = render_agy_hook_entry(
         plugin_root,
         keep_plugin_root_var=keep_plugin_root_var,
         auto_onboard=auto_onboard,
+        profile=profile,
     )
     return merged
 
@@ -200,9 +293,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Prefix UNITARES_AUTO_ONBOARD=on on SessionStart and Stop commands.",
     )
     parser.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default="full",
+        help="Hook profile: full (default), thin (omit per-edit pre-edit/post-edit-release), or off (remove unitares-governance).",
+    )
+    parser.add_argument(
         "--keep-plugin-root-var",
         action="store_true",
         help="Keep ${PLUGIN_ROOT:-.} instead of substituting the absolute plugin root.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --profile off even while UNITARES_FILE_LEASES_REQUIRED=1 is set.",
     )
     parser.add_argument(
         "--check",
@@ -223,6 +327,41 @@ def main(argv: list[str] | None = None) -> int:
     write_target = _resolve_write_target(target)
     plugin_root = args.plugin_root.expanduser().resolve()
 
+    if args.profile != "off" and not args.keep_plugin_root_var:
+        try:
+            _validate_runner_exists(plugin_root)
+        except Exception as exc:
+            print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
+            return 1 if args.check else 2
+
+    if args.profile != "off" and _file_leases_required():
+        try:
+            rendered_check = render_agy_hook_entry(
+                plugin_root,
+                keep_plugin_root_var=args.keep_plugin_root_var,
+                auto_onboard=args.auto_onboard,
+                profile=args.profile,
+            )
+        except Exception as exc:
+            print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
+            return 2
+        if not _has_pre_edit_handler(rendered_check):
+            print(
+                f"install_agy_hooks.py: refusing --profile {args.profile} while UNITARES_FILE_LEASES_REQUIRED=1 "
+                "(rendered hooks contain no pre-edit lease enforcement for edit tools; use --profile full).",
+                file=sys.stderr,
+            )
+            return 1 if args.check else 2
+
+    if not args.check and args.profile == "off" and _file_leases_required() and not args.force:
+        print(
+            "install_agy_hooks.py: refusing --profile off while UNITARES_FILE_LEASES_REQUIRED=1 "
+            "(removing Antigravity hooks drops pre-edit lease enforcement; unset "
+            "UNITARES_FILE_LEASES_REQUIRED or pass --force to uninstall).",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.check or args.dry_run:
         try:
             existing = _load_target(write_target)
@@ -231,17 +370,18 @@ def main(argv: list[str] | None = None) -> int:
                 plugin_root=plugin_root,
                 keep_plugin_root_var=args.keep_plugin_root_var,
                 auto_onboard=args.auto_onboard,
+                profile=args.profile,
             )
         except Exception as exc:
             print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
             return 2
 
         if args.check:
-            if existing.get(HOOK_GROUP_KEY) == merged[HOOK_GROUP_KEY]:
-                print(f"[agy-hooks] OK — {target} matches {plugin_root / 'hooks' / 'agy-hooks.json'}")
+            if existing.get(HOOK_GROUP_KEY) == merged.get(HOOK_GROUP_KEY):
+                print(f"[agy-hooks] OK — {target} matches {plugin_root / 'hooks' / 'agy-hooks.json'} (profile={args.profile})")
                 return 0
             print(
-                f"[agy-hooks] drift — {target} does not match rendered {plugin_root / 'hooks' / 'agy-hooks.json'}",
+                f"[agy-hooks] drift — {target} does not match rendered {plugin_root / 'hooks' / 'agy-hooks.json'} (profile={args.profile})",
                 file=sys.stderr,
             )
             return 1
@@ -249,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(merged, indent=2))
         return 0
 
+    if args.profile == "off" and not write_target.exists():
+        print(f"[agy-hooks] no hooks file at {target} (already off)")
+        return 0
+
+    changed = False
     try:
         with _target_lock(write_target):
             existing = _load_target(write_target)
@@ -257,13 +402,22 @@ def main(argv: list[str] | None = None) -> int:
                 plugin_root=plugin_root,
                 keep_plugin_root_var=args.keep_plugin_root_var,
                 auto_onboard=args.auto_onboard,
+                profile=args.profile,
             )
-            _atomic_write_json(write_target, merged)
+            if merged != existing:
+                _atomic_write_json(write_target, merged)
+                changed = True
     except Exception as exc:
         print(f"install_agy_hooks.py: {exc}", file=sys.stderr)
         return 2
 
-    print(f"[agy-hooks] installed {HOOK_GROUP_KEY} hooks into {target}")
+    if args.profile == "off":
+        if changed:
+            print(f"[agy-hooks] removed {HOOK_GROUP_KEY} hooks from {target}")
+        else:
+            print(f"[agy-hooks] no {HOOK_GROUP_KEY} hooks found in {target} (unchanged)")
+    else:
+        print(f"[agy-hooks] installed {HOOK_GROUP_KEY} hooks into {target} (profile={args.profile})")
     return 0
 
 
