@@ -253,8 +253,9 @@ else
   LOOKUP_WORKSPACE="${PWD}"
 fi
 LOOKUP_ARGS=(--workspace "${LOOKUP_WORKSPACE}")
-# Codex has no failed-tool post hook. Reclaim unused check-in snapshots at
-# the turn boundary, once, in the first lookup. Later reads only verify identity.
+# Codex has no failed-tool post hook. The first lookup reclaims this slot's
+# unused check-in snapshots under the current workspace lock. If the working
+# directory changed, leave the previous workspace's snapshots to age out.
 if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" == "stop" ]]; then
   LOOKUP_ARGS+=(--discard-codex-snapshots)
 fi
