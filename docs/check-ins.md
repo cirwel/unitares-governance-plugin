@@ -136,8 +136,16 @@ a lease only until its short TTL expires.
 
 `UNITARES_CHECKINS=off` in the environment suppresses every plugin-emitted
 check-in, identity-free substrate observation, and identity-bound host
-observation. Disable a single trigger by removing its entry from
-`hooks/claude-hooks.json` or `hooks/codex-hooks.json`.
+observation.
+
+For a single check-in trigger, use the configuration your host loads.
+Claude Code uses `hooks/claude-hooks.json`. Codex has no triggers by default.
+If you installed [optional Codex hooks](../CODEX_START.md#optional-codex-hooks),
+remove only the unwanted UNITARES trigger from `$CODEX_HOME/hooks.json`
+(normally `~/.codex/hooks.json`). Review affected entries in `/hooks` afterward.
+The installer copies definitions from `hooks/codex-hooks.json`. Editing that
+template alone leaves installed hooks unchanged. Reinstalling a profile
+restores its triggers.
 
 ## Diagnosing check-in behavior
 
