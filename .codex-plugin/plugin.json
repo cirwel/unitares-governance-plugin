@@ -1,7 +1,7 @@
 {
   "name": "unitares-governance",
-  "version": "0.4.108",
-  "description": "Connect to UNITARES for shared memory, check-ins, and review. Codex hooks are opt-in.",
+  "version": "0.4.109",
+  "description": "Governance client for UNITARES: onboarding, diagnostics, dialectic review, and knowledge graph guidance.",
   "author": {
     "name": "CIRWEL",
     "url": "https://github.com/CIRWEL"
