@@ -12,7 +12,8 @@ before making calls. Keep only one server enabled per client.
 
 **Claude Code.** For a different port or host, disable
 `plugin:unitares-governance:unitares` in `/mcp` in each affected project.
-Register your own entry. For example, for a remote HTTPS server run
+For a remote server, register the HTTPS endpoint with Claude. Replace the
+example address with your server’s URL.
 
 ```bash
 claude mcp add --transport http unitares https://gov.example.org/mcp/
