@@ -329,6 +329,18 @@ def test_pinned_engine_holds_sensitive_changes_until_two_other_families_pass(eng
     assert check("success", "CLEAN", [], {"openai"}, {"anthropic"})[0] == "success"
 
 
+def test_pinned_engine_counts_hosted_families_and_holds_capability_changes(engine):
+    assert engine.reviewer_family("glm-5.3") == "zhipu"
+    assert engine.reviewer_family("grok-4.7") == "xai"
+    assert engine.reviewer_family("grok") is None
+    assert engine.reviewer_family("deepseek-v3.2") == "deepseek"
+    check = engine.second_family_check
+    # Unreviewed stays a warning; one family is held; two pass.
+    assert check("neutral", "UNREVIEWED", [], set(), {"anthropic"}, capability=True)[0] == "neutral"
+    assert check("success", "CLEAN", [], {"openai"}, {"anthropic"}, capability=True)[0] == "action_required"
+    assert check("success", "CLEAN", [], {"openai", "xai"}, {"anthropic"}, capability=True)[0] == "success"
+
+
 def test_pinned_engine_waiver_limits_keep_the_gate_files_out(engine):
     # An empty policy: only what the engine and the launcher fix in code.
     never = engine.waiver_policy("{}")["never_waive"]
