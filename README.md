@@ -306,17 +306,17 @@ scripts/u-run --class goose -- goose run
 The wrapper manages a sidecar for the child and records an exit observation
 from wall time and exit status. See [the wrapper guide](docs/adapters.md#plain-cli-wrapper-u-run).
 
-For a chat bridge or orchestrator that starts a new CLI process for every
-turn, start each turn through the thread launcher so the conversation keeps one
-identity:
+A chat bridge can use MCP directly. If it launches a new process every turn
+and needs one UNITARES identity per conversation, enable the optional
+[thread binding workflow](docs/orchestrators.md). For Claude Code, the bridge
+runs both launchers from a trusted checkout, using a stable conversation ID.
 
 ```bash
-scripts/thread-anchor-exec <thread-id> -- claude -p "$PROMPT"
+scripts/thread-anchor-exec "$THREAD_ID" -- python3 hooks/claude_with_hooks.py -p "$PROMPT"
 ```
 
-The launcher names the conversation. The identity is bound when the agent
-calls `start_session()`, or by the hooks when the launcher is given `--bind`. See
-[chat bridges and orchestrators](docs/orchestrators.md).
+The first launcher names the conversation. The second enables the hooks that
+pass that name to `start_session()`. Plain `claude` leaves these hooks off.
 
 For Hermes Agent, register MCP once.
 

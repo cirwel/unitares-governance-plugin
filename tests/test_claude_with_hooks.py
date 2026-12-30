@@ -53,3 +53,34 @@ def test_launcher_does_not_shadow_other_inline_settings(arg):
     )
     assert result.returncode != 0
     assert "supplies --settings" in result.stderr
+
+
+def test_thread_launcher_with_optional_claude_hooks_binds_the_conversation(tmp_path):
+    # Stand in for Claude Code, consuming exactly the inline settings from
+    # the documented bridge command. The guard checks the CLI process ID.
+    fake = tmp_path / "claude"
+    fake.write_text(
+        """#!/usr/bin/env python3
+import json, os, subprocess, sys
+assert sys.argv[1] == "--settings"
+assert sys.argv[3:] == ["-p", "prompt"]
+assert os.environ["UNITARES_ORCHESTRATED_OWNER_PID"] == str(os.getpid())
+groups = json.loads(sys.argv[2])["hooks"]["PreToolUse"]
+command = next(hook["command"] for group in groups for hook in group["hooks"]
+               if "pre-governance-call" in hook["command"])
+payload = {"session_id": "bridge-test", "hook_event_name": "PreToolUse",
+           "tool_name": "mcp__plugin_unitares-governance_unitares__start_session", "tool_input": {}}
+subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), text=True, check=True)
+"""
+    )
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.environ["PATH"]]))
+    env.pop("CLAUDE_PLUGIN_ROOT", None)
+    result = subprocess.run(
+        [str(HOOKS.parent / "scripts/thread-anchor-exec"), "bridge-1", "--",
+         sys.executable, str(HOOKS / "claude_with_hooks.py"), "-p", "prompt"],
+        cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30, check=True,
+    )
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated["client_session_id"] == "agent:/thread-bridge-1"
+    assert updated["orchestrated"] is True

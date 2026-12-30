@@ -200,10 +200,6 @@ def check_plugin_manifests(plugin_root: Path, *, check_hooks: bool = False) -> d
         except (OSError, ValueError):
             return _check("plugin_manifests", "fail", f"Invalid plugin file: {name}")
         manifests[name] = data
-    for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
-        if "hooks" in manifests[name]:
-            return _check("plugin_manifests", "warn", f"{name} registers hooks automatically",
-                          fix="Update the plugin for hook-free defaults.")
     for name, servers in ((".mcp.json", manifests[".mcp.json"].get("mcpServers")),
                           (".codex-mcp.json", manifests[".codex-mcp.json"])):
         server = servers.get("unitares") if isinstance(servers, dict) else None
@@ -213,6 +209,10 @@ def check_plugin_manifests(plugin_root: Path, *, check_hooks: bool = False) -> d
                           fix="Use a separate MCP entry for custom endpoints.")
     if check_hooks and not os.access(plugin_root / "hooks/run-hook.cmd", os.X_OK):
         return _check("plugin_manifests", "fail", "Hook runner is not executable")
+    for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+        if "hooks" in manifests[name]:
+            return _check("plugin_manifests", "warn", f"{name} registers hooks automatically",
+                          fix="Update the plugin for hook-free defaults.")
     version = _clean_text(manifests[".claude-plugin/plugin.json"].get("version") or "unknown", max_len=40)
     skills_count = len(list((plugin_root / "skills").glob("*/SKILL.md")))
     return _check(

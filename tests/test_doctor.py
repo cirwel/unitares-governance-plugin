@@ -396,12 +396,38 @@ def test_hook_free_doctor_skips_optional_dependencies(tmp_path, host):
     assert checks["plugin_manifests"]["status"] == "ok"
 
 
-def test_doctor_accepts_tools_and_skills_without_hook_assets(tmp_path):
+@pytest.fixture
+def plugin_copy(tmp_path):
     for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json",
                  ".mcp.json", ".codex-mcp.json", "skills/SKILLS_MANIFEST.sha256"):
         target = tmp_path / name
         target.parent.mkdir(exist_ok=True)
         target.write_bytes((ROOT / name).read_bytes())
+    return tmp_path
+
+
+def test_doctor_legacy_hook_warning_preserves_manifest_failures(plugin_copy):
+    manifest = plugin_copy / ".claude-plugin/plugin.json"
+    manifest.write_text(json.dumps({"hooks": "./hooks/claude-hooks.json"}))
+    assert doctor.check_plugin_manifests(plugin_copy)["status"] == "warn"
+    for name in (".mcp.json", ".codex-mcp.json"):
+        config = plugin_copy / name
+        original = config.read_bytes()
+        config.write_text("{}")
+        report = doctor.check_plugin_manifests(plugin_copy)
+        assert report["status"] == "fail" and name in report["summary"]
+        config.write_bytes(original)
+    hooks = plugin_copy / "hooks"
+    hooks.mkdir()
+    for name in ("claude-hooks.json", "claude_with_hooks.py", "codex-hooks.json", "agy-hooks.json", "run-hook.cmd"):
+        (hooks / name).touch()
+    (hooks / "run-hook.cmd").chmod(0o644)
+    report = doctor.check_plugin_manifests(plugin_copy, check_hooks=True)
+    assert report["status"] == "fail" and "not executable" in report["summary"]
+
+
+def test_doctor_accepts_tools_and_skills_without_hook_assets(plugin_copy):
+    tmp_path = plugin_copy
     assert doctor.check_plugin_manifests(tmp_path)["status"] == "ok"
     assert doctor.check_plugin_manifests(tmp_path, check_hooks=True)["status"] == "fail"
     (tmp_path / ".mcp.json").write_text("{}")
