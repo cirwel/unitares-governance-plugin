@@ -21,10 +21,12 @@ reachable endpoint.
   call `start_session(force_new=true)` once. Keep the returned `client_session_id`
   and pass it on later calls. See [Core workflow](#core-workflow).
 - **Review and outcomes.** Request a review and record observed results.
-- **File coordination.** Use `file_claim` to tell other agents what you plan to
-  edit. Claims are advisory. [Optional hooks](#what-runs-automatically) can
-  block covered edits when another session holds a lease. Shell commands and
-  plain MCP sessions skip that automatic check.
+- **File coordination.** If the server lists `file_claim`, use it to share
+  edit plans. Claims are advisory. [Edit leases](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#file-claims-and-edit-leases)
+  work independently. Server 5.2.0 offers leases by default and predates
+  `file_claim`. Enable [optional hooks](#what-runs-automatically) in each client
+  to block covered edits while another session holds a lease. Shell commands
+  and plain MCP sessions skip that check.
 
 Want to see UNITARES before running a server? Watch the
 [recorded example](https://cirwel.github.io/unitares/demo.html).
@@ -285,7 +287,7 @@ children with `UNITARES_PARENT_AGENT_ID` bind explicitly or at `Stop`; see
 [Configuration](docs/configuration.md) for all skip conditions). Otherwise an
 unbound session can produce identity-free observations.
 
-Edit leases default to enabled. Missing or unreachable lease infrastructure
+With edit hooks installed, lease checks default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
 lease can deny an edit. These settings and the full environment table live in
 [Configuration](docs/configuration.md).
