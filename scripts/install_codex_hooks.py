@@ -7,8 +7,8 @@ can install the ``thin`` profile (default), or choose ``full`` (complete
 ``hooks/codex-hooks.json``) or ``off`` (remove all UNITARES-managed entries
 while preserving non-UNITARES user hooks).
 
-Important: run EITHER the Codex marketplace plugin hooks OR user-level
-``~/.codex/hooks.json``, not both simultaneously, or hooks will fire twice.
+The Codex marketplace plugin supplies MCP and skills without registering hooks.
+If upgrading from an older bundle, check /hooks for duplicate sources first.
 
 Profiles:
   * ``thin`` (default): Drops high-tax synchronous ``post-activity`` (on ``.*``)
@@ -502,6 +502,17 @@ def _plugin_bundle_appears_enabled(config_path: Path | None = None) -> bool:
     return not bool(re.search(r"^\s*enabled\s*=\s*false\b", m.group(1), re.MULTILINE))
 
 
+def _note_legacy_hooks(config_path: Path) -> None:
+    # An enabled plugin entry alone cannot tell us which version Codex loaded.
+    if _plugin_bundle_appears_enabled(config_path):
+        print(
+            f"[codex-hooks] UNITARES appears enabled in {config_path}. "
+            "If upgrading from an older plugin, check /hooks for bundled entries. "
+            "Use only one source of UNITARES hooks.",
+            file=sys.stderr,
+        )
+
+
 def _load_target(target: Path) -> dict[str, Any]:
     if not target.exists():
         return {}
@@ -668,7 +679,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.profile == "off" and not write_target.exists():
-        print(f"[codex-hooks] no hooks file at {target} (already off)")
+        print(f"[codex-hooks] no user hooks file at {target}")
+        _note_legacy_hooks(config_path)
         return 0
 
     shifted_events: list[str] = []
@@ -699,12 +711,6 @@ def main(argv: list[str] | None = None) -> int:
                 "open `/hooks` in Codex to verify and re-trust remaining user hooks.",
                 file=sys.stderr,
             )
-        if _plugin_bundle_appears_enabled(config_path):
-            print(
-                f"[codex-hooks] note: the Codex marketplace plugin 'unitares-governance@unitares-governance' "
-                f"appears enabled in {config_path} and still ships its own plugin hooks.",
-                file=sys.stderr,
-            )
     else:
         print(f"[codex-hooks] installed (profile={args.profile}) UNITARES hooks in {target}")
         if shifted_events:
@@ -714,15 +720,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         print("[codex-hooks] next: open `/hooks` in Codex to review and trust updated hook entries.")
-        if _plugin_bundle_appears_enabled(config_path):
-            print(
-                f"[codex-hooks] warning: 'unitares-governance@unitares-governance' appears enabled in "
-                f"{config_path}; disable the plugin bundle or use only one hook source to avoid "
-                "duplicate hook execution (note: if you disable the marketplace bundle, ensure a "
-                "standalone unitares MCP server is registered in config.toml so governance "
-                "tools stay connected).",
-                file=sys.stderr,
-            )
+    _note_legacy_hooks(config_path)
     return 0
 
 

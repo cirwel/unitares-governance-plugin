@@ -1,6 +1,7 @@
 # Uninstall and clean up
 
-Removing the plugin from a host stops its hooks and its bundled MCP transport.
+Removing the plugin stops its bundled hooks and MCP transport. Separately
+installed user-level hooks remain active until removed.
 It does not touch the governance server: identities, check-ins and knowledge
 graph entries the plugin recorded stay in the server's records. Files the hooks
 wrote on your machine also stay until you remove them.

@@ -18,6 +18,9 @@ unless the Hermes plugin/host-adapter layer is also enabled.
 
 ## Host Hook Contract
 
+Codex loads MCP and skills by default. The Codex column below describes
+[optional user-level hooks](../CODEX_START.md#optional-codex-hooks).
+
 Hook intent is shared; wire payloads and execution policy are not. Every
 host-dependent hook command must receive its host explicitly. Hook code must
 normalize that host's payload before invoking shared lease, cache, or
@@ -26,7 +29,7 @@ to be present.
 
 | Concern | Claude Code | Codex |
 | --- | --- | --- |
-| Manifest | `hooks/claude-hooks.json` | `hooks/codex-hooks.json` |
+| Hook definitions | `hooks/claude-hooks.json` | `hooks/codex-hooks.json` via the user installer |
 | Session-end matcher | Claude wildcard | Codex reason `other` |
 | Edit matcher | `Edit\|Write\|MultiEdit` | canonical `^apply_patch$` |
 | Edit input | scalar `tool_input.file_path` (or legacy `path`) | patch envelope in `tool_input.command` |
@@ -233,10 +236,12 @@ anything. `scripts/write_model_stamp.py` holds the rules.
 
 ## Codex
 
-Codex and ChatGPT support should stay minimal and explicit:
+The default Codex plugin supplies MCP and shared skills through
+`.codex-plugin/plugin.json`. The agent retains its `client_session_id` and
+passes it on later calls. See [First session](../CODEX_START.md#first-session).
 
-- package shared skills through `.codex-plugin/plugin.json`
-- document manual command flows for agents that can use them
+Optional Codex hooks add these behaviors:
+
 - treat `.unitares/session-<slot>.json` as the neutral local continuity cache; flat `.unitares/session.json` is legacy/read-only
 - use `scripts/session_cache.py` as the shared cache helper across adapters
 - acquire per-file leases for the canonical `apply_patch` payload without treating an edit as a governance check-in
@@ -248,8 +253,7 @@ missing instead of silently continuing the edit. On every host, a missing
 Python interpreter or lease helper exits with the PreToolUse blocking code when
 required mode is enabled.
 
-If you want adapter-like onboarding/check-in behavior from Codex, run the sidecar
-(below). The full Codex/ChatGPT quickstart lives in [CODEX_START.md](../CODEX_START.md).
+For a runner that manages identity on behalf of the agent, see the sidecar below.
 
 ## Sidecar
 

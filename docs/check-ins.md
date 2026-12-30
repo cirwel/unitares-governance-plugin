@@ -1,18 +1,22 @@
 # Check-In and Host-Evidence Triggers
 
+Codex starts hook-free. An agent can call `sync_state` directly without any
+hook setup. The automatic Codex events below require [optional user-level
+hooks](../CODEX_START.md#optional-codex-hooks). Per-tool activity and rollups
+require the `full` profile.
+
 The adapters emit canonical `process_agent_update` calls at semantic trigger
 points. `session-start` is deliberately read-only: it checks server
 reachability, points the agent at the `governance-fundamentals` and
 `governance-lifecycle` skills (both hosts load them on demand), and prompts the
 agent to call `start_session(force_new=true)` / `onboard(force_new=true)` itself
-only when no identity is cached for this fresh process. If the agent does not
-do that before the turn ends, `post-stop` lazily onboards a slot-scoped identity
+only when no identity is cached for this fresh process. If automatic onboarding
+is enabled and no identity is bound, `post-stop` can onboard a slot-scoped identity
 before emitting `turn_stop`; if that fails, it records an identity-free floor
 observation instead. Once a process is bound, later turns continue via
 `client_session_id` and `sync_state()` rather than fresh onboarding.
 
-The ordinary Codex profile is intentionally sparse. An agent usually makes zero
-or one meaningful `sync_state()` call during a turn. At Stop, the adapter may add
+An agent calls `sync_state()` at meaningful milestones. At Stop, the optional Codex hooks may add
 one automatic `substrate_interpretation` for the completed turn. If lazy
 onboarding was needed, initialization may also create a synthetic bootstrap
 row. Only `sync_state()` with `epistemic_class=agent_report` is an agent-authored
@@ -40,7 +44,7 @@ were the same measurement:
 
 The `turn_stop` git breadcrumb probes with `GIT_OPTIONAL_LOCKS=0`, `-c core.fsmonitor=false -c core.untrackedCache=false -c protocol.ext.allow=never`, and `--ignore-submodules=all`, stripping inherited `GIT_*` overrides so it targets only the host workspace (`CLAUDE_PROJECT_DIR`/`$PWD` for Claude, `$PWD` for Codex, declared `workspacePaths` only for Antigravity). It reports `(+A,-B,conflict=U,dirty=N|clean)` status tokens, sanitizes branch names (remember branch names travel to the governance server in bound check-ins), is omitted from identity-free `/v1/substrate/observe` floor observations, and can be disabled with `UNITARES_STOP_GIT_PROBE=0`.
 
-The local activity observer is on by default. SessionStart does not launch its
+The full profile includes the local activity observer. SessionStart does not launch its
 worker. The synchronous PostToolUse hook does no network I/O: after a completed
 tool event, it updates the ledger, ensures one detached worker exists for the
 slot, and returns. The worker emits an activity rollup after 25
@@ -132,8 +136,16 @@ a lease only until its short TTL expires.
 
 `UNITARES_CHECKINS=off` in the environment suppresses every plugin-emitted
 check-in, identity-free substrate observation, and identity-bound host
-observation. Disable a single trigger by removing its entry from
-`hooks/claude-hooks.json` or `hooks/codex-hooks.json`.
+observation.
+
+For a single check-in trigger, use the configuration your host loads.
+Claude Code uses `hooks/claude-hooks.json`. Codex has no triggers by default.
+If you installed [optional Codex hooks](../CODEX_START.md#optional-codex-hooks),
+remove only the unwanted UNITARES trigger from `$CODEX_HOME/hooks.json`
+(normally `~/.codex/hooks.json`). Review affected entries in `/hooks` afterward.
+The installer copies definitions from `hooks/codex-hooks.json`. Editing that
+template alone leaves installed hooks unchanged. Reinstalling a profile
+restores its triggers.
 
 ## Diagnosing check-in behavior
 

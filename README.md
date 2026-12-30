@@ -9,14 +9,15 @@
 This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
 [UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
 accountability infrastructure for long-running AI agents. The server keeps the
-shared record. The plugin adds lifecycle hooks in Claude Code, Codex, and
-Antigravity, skills for Claude Code, Codex, and ChatGPT, and a bundled MCP
-connection for Claude Code and Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
+shared record. The plugin supplies skills for Claude Code, Codex, and ChatGPT,
+and a bundled MCP connection for Claude Code and Codex. **Codex is hook-free
+by default.** Lifecycle hooks are available for Claude Code, Codex, and
+Antigravity. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
 uses an existing endpoint or a generated package (see [Install](#install)).
 
 ## What you get
 
-- **Edit leases (Claude Code, Codex, and Antigravity).** Before an agent edits a
+- **Edit leases (requires hooks).** Before an agent edits a
   file with a covered edit tool (`Edit`, `Write`, and `MultiEdit` in Claude
   Code, `apply_patch` in Codex, and the file-edit tools in Antigravity), a hook
   checks whether another cooperating session holds it, and a held file blocks
@@ -33,8 +34,8 @@ uses an existing endpoint or a generated package (see [Install](#install)).
   say when a hook cannot, and what to do then. In Antigravity, an explicit bind
   is cached when the turn ends, so pass the `client_session_id` that
   `start_session` returned on follow-up calls in the same turn.
-  ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
-  on later calls.
+  In hook-free Codex and ChatGPT sessions, the agent keeps the returned
+  `client_session_id` and passes it on later calls.
 - **Review and outcomes.** Agents request review and record test or task
   results, so open objections and results survive restarts.
 
@@ -48,10 +49,9 @@ You need a running UNITARES server: `uvx unitares`
 or [Docker](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-a-server)
 for a server other machines connect to. Either exposes MCP at
 `http://localhost:8767/mcp/` and the dashboard at
-`http://localhost:8767/dashboard`. You also need a `python3` on the hooks' reset `PATH`
-(`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
-for macOS Command Line Tools, Windows Git Bash, and tested host versions).
-Installing this plugin does not start a server.
+`http://localhost:8767/dashboard`. Installing this plugin does not start a
+server. Only clients running hooks need `python3` on the hooks' reset `PATH`
+(see [Host prerequisites](#host-prerequisites)).
 
 ### Claude Code
 
@@ -136,6 +136,15 @@ existed.
 
 ### Codex
 
+The default plugin provides MCP tools and skills without hook setup. With the
+server running, you can ask Codex to search shared memory, start a session,
+or check in at a milestone.
+
+**Breaking change for users of bundled hooks.** Updating stops registering them.
+If you rely on automatic edit leases, session ID injection, or turn summaries,
+[install and verify user-level hooks](CODEX_START.md#optional-codex-hooks)
+before resuming that work. Existing user-level hooks stay in place.
+
 Add the marketplace from a terminal:
 
 ```bash
@@ -143,9 +152,8 @@ codex plugin marketplace add cirwel/unitares-governance-plugin
 ```
 
 Open `/plugins` in Codex, install and enable **UNITARES Governance**, then
-start a new session. Open `/hooks` to review and trust the bundled command
-hooks; installing the plugin alone does not authorize them. See the
-[official plugin setup and hook trust documentation](https://developers.openai.com/plugins/build/plugins).
+start a new session. If you already use a standalone `unitares` MCP connection,
+keep just one connection. The [Codex quickstart](CODEX_START.md) covers both paths.
 
 The bundled [Codex MCP transport](.codex-mcp.json) points to unauthenticated
 `http://localhost:8767/mcp/`. It does **not** read the Claude transport's URL or
@@ -154,10 +162,6 @@ another port, follow [Server connections](docs/configuration.md#server-connectio
 to disable the bundled transport and register your own `unitares` server.
 If you are updating from a version that named it `unitares-governance`, see
 [Moving from the old Codex server name](docs/configuration.md#moving-from-the-old-codex-server-name).
-
-[CODEX_START.md](CODEX_START.md) covers explicit use, hook behavior, and the
-local continuity cache. Hook scripts must exist in the client's execution
-environment; installing a plugin on the web does not deploy local scripts.
 
 ### Antigravity
 
@@ -200,6 +204,8 @@ explicit lifecycle described by the server and skills. See the
 requirements.
 
 ### Host prerequisites
+
+The following interpreter requirements apply only when running hooks.
 
 Hooks reset `PATH` to `/usr/bin:/bin:/usr/sbin:/sbin` so a workspace directory
 can never supply an interpreter, which means a Python installed elsewhere
@@ -327,9 +333,10 @@ checks, or `--json` for machine-readable output (e.g.
 
 ## Codex hook report
 
-The installed Codex plugin records a local receipt when one of its hook
-commands starts and when it finishes. To see the most recently observed
-session, run from this checkout or the installed plugin directory:
+The optional Codex hooks record a local receipt when a command starts and
+when it finishes. A hook-free install produces no new receipts. To see the
+most recently observed session, run from this checkout or the installed plugin
+directory:
 
 ```bash
 python3 scripts/hook_invocations.py report --latest

@@ -19,11 +19,10 @@
   ],
   "skills": "./skills/",
   "mcpServers": "./.codex-mcp.json",
-  "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "UNITARES Governance",
-    "shortDescription": "Governance client for agent state, review, and shared memory.",
-    "longDescription": "Connects Codex to a running UNITARES governance server for onboarding, health diagnostics, dialectic review, and knowledge graph workflows.",
+    "shortDescription": "UNITARES tools and skills. Hooks are opt-in.",
+    "longDescription": "Connects Codex to a running UNITARES server for shared memory, check-ins, and review. Upgrading from bundled hooks? Install user-level hooks before relying on automatic edit leases or session tracking. See CODEX_START.md.",
     "developerName": "CIRWEL",
     "category": "Productivity",
     "capabilities": [
