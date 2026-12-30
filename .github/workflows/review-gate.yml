@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: cirwel/unitares
-          ref: 53108d30d4b1112279d2768f02fc0f172badb175
+          ref: 1a5c94bf0a82953b9effa00d3f01df1e504d4a53
           path: .review-engine
           sparse-checkout: scripts/dev/review_gate.py
           sparse-checkout-cone-mode: false

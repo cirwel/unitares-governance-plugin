@@ -83,8 +83,9 @@ reports whether the current diff has one:
 - **Neutral:** no completed review of this diff. Either nobody ran one, or a
   reviewer was unavailable. This is a warning, not a block.
 - **Action required:** a review left findings without answers, or the diff
-  touches a path in `scripts/dev/review_policy.json` and does not yet have
-  passing reviews from two model families other than its authors.
+  touches a path in `scripts/dev/review_policy.json`, or declares
+  `Classification: capability`, and does not yet have passing reviews from two
+  model families other than its authors.
 
 What the check does not show:
 
@@ -129,10 +130,11 @@ Local runs apply the same policy and rules as the check. Two things it needs:
   prints a record to post another way.
 
 The gate takes authorship from a `claude/`, `codex/` or `gemini/` branch
-prefix and from a `Model:` line in the pull request description. A pull
-request with neither (Dependabot, an outside contributor, a branch named
-`docs/...` with no signature) passes normally off the listed paths and can
-never pass on them, and no waiver applies. To land such a change, an agent
+prefix and from a `Model:` line in the pull request description. A change it
+can prove is wholly Dependabot's can pass on a listed path with two families'
+reviews. Any other pull request with neither (an outside contributor, a branch
+named `docs/...` with no signature) passes normally off the listed paths and
+can never pass on them, and no waiver applies. To land such a change, an agent
 reproduces it on its own signed branch, credits the original, and has two
 other families review it. Do not add a model signature to someone else's pull
 request.
