@@ -1,6 +1,6 @@
 {
   "name": "unitares-governance",
-  "description": "Mounts Claude Code agents into UNITARES: accountable identity, check-ins that return a state estimate the agent can read mid-run, dialectic review, and a shared knowledge graph. Bundles auto-onboard and auto-checkin.",
+  "description": "Connect Claude Code to UNITARES for shared memory, check-ins and review. Includes MCP and skills. Hooks are opt-in.",
   "version": "0.4.112",
   "author": {
     "name": "CIRWEL"
@@ -8,6 +8,5 @@
   "homepage": "https://github.com/CIRWEL/unitares-governance-plugin",
   "repository": "https://github.com/CIRWEL/unitares-governance-plugin",
   "license": "Apache-2.0",
-  "hooks": "./hooks/claude-hooks.json",
   "keywords": ["governance", "eisv", "runtime-governance", "multi-agent", "dialectic", "coherence"]
 }

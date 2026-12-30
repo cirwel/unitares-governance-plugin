@@ -1,14 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "unitares-governance",
-  "description": "Mounts Claude Code agents into UNITARES: accountable identity, check-ins that return a state estimate the agent can read mid-run, dialectic review, and a shared knowledge graph. Bundles auto-onboard and auto-checkin.",
+  "description": "Connect Claude Code to UNITARES for shared memory, check-ins and review. Includes MCP and skills. Hooks are opt-in.",
   "owner": {
     "name": "CIRWEL"
   },
   "plugins": [
     {
       "name": "unitares-governance",
-      "description": "Mounts Claude Code agents into UNITARES: accountable identity, check-ins that return a state estimate the agent can read mid-run, dialectic review, and a shared knowledge graph. Bundles auto-onboard and auto-checkin.",
+      "description": "Connect Claude Code to UNITARES for shared memory, check-ins and review. Includes MCP and skills. Hooks are opt-in.",
       "version": "0.4.112",
       "author": {
         "name": "CIRWEL"

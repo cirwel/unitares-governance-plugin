@@ -160,16 +160,22 @@ def check_system_python(*, python_path: Path | None = None) -> dict[str, Any]:
     )
 
 
-def check_plugin_manifests(plugin_root: Path) -> dict[str, Any]:
+def check_plugin_manifests(plugin_root: Path, *, check_hooks: bool = False) -> dict[str, Any]:
     required = [
         ".claude-plugin/plugin.json",
         ".codex-plugin/plugin.json",
-        "hooks/claude-hooks.json",
-        "hooks/codex-hooks.json",
-        "hooks/agy-hooks.json",
-        "hooks/run-hook.cmd",
+        ".mcp.json",
+        ".codex-mcp.json",
         "skills/SKILLS_MANIFEST.sha256",
     ]
+    if check_hooks:
+        required.extend([
+            "hooks/claude-hooks.json",
+            "hooks/claude_with_hooks.py",
+            "hooks/codex-hooks.json",
+            "hooks/agy-hooks.json",
+            "hooks/run-hook.cmd",
+        ])
     missing = [rel for rel in required if not (plugin_root / rel).is_file()]
     collision = (plugin_root / "hooks" / "hooks.json").exists()
     if missing or collision:
@@ -185,13 +191,29 @@ def check_plugin_manifests(plugin_root: Path) -> dict[str, Any]:
             detail={"missing": missing, "hooks_json_collision": collision},
             fix="Reinstall or sync a clean unitares-governance-plugin checkout.",
         )
-    version = "unknown"
-    try:
-        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            version = _clean_text(data.get("version") or "unknown", max_len=40)
-    except (OSError, ValueError):
-        pass
+    manifests = {}
+    for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".mcp.json", ".codex-mcp.json"):
+        try:
+            data = json.loads((plugin_root / name).read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError
+        except (OSError, ValueError):
+            return _check("plugin_manifests", "fail", f"Invalid plugin file: {name}")
+        manifests[name] = data
+    for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+        if "hooks" in manifests[name]:
+            return _check("plugin_manifests", "warn", f"{name} registers hooks automatically",
+                          fix="Update the plugin for hook-free defaults.")
+    for name, servers in ((".mcp.json", manifests[".mcp.json"].get("mcpServers")),
+                          (".codex-mcp.json", manifests[".codex-mcp.json"])):
+        server = servers.get("unitares") if isinstance(servers, dict) else None
+        if (not isinstance(server, dict) or server.get("type") != "http"
+                or server.get("url") != f"{DEFAULT_SERVER_URL}/mcp/"):
+            return _check("plugin_manifests", "fail", f"Unexpected bundled MCP endpoint in {name}",
+                          fix="Use a separate MCP entry for custom endpoints.")
+    if check_hooks and not os.access(plugin_root / "hooks/run-hook.cmd", os.X_OK):
+        return _check("plugin_manifests", "fail", "Hook runner is not executable")
+    version = _clean_text(manifests[".claude-plugin/plugin.json"].get("version") or "unknown", max_len=40)
     skills_count = len(list((plugin_root / "skills").glob("*/SKILL.md")))
     return _check(
         "plugin_manifests",
@@ -245,13 +267,13 @@ def check_agy_hooks(
         )
     current = data.get(install_agy_hooks.HOOK_GROUP_KEY) if isinstance(data, dict) else None
     if current is None:
-        status = "fail" if host == "agy" else "warn"
+        status = "fail" if host == "agy" else "skip"
         return _check(
             "agy_hooks",
             status,
             f"{install_agy_hooks.HOOK_GROUP_KEY!r} group missing from {target}",
             detail={"path": str(target)},
-            fix="Run `python3 scripts/install_agy_hooks.py`.",
+            fix="Run `python3 scripts/install_agy_hooks.py`." if host == "agy" else None,
         )
     if not isinstance(current, dict):
         return _check(
@@ -594,7 +616,7 @@ def check_workspace_cache(workspace: Path) -> dict[str, Any]:
         return _check(
             "workspace_cache",
             "ok",
-            f"no {cache_dir} directory yet (hooks create it on first session)",
+            f"no {cache_dir} directory (normal without hooks)",
             detail={"path": str(cache_dir), "exists": False},
         )
     if cache_dir.is_symlink() or not cache_dir.is_dir():
@@ -724,6 +746,7 @@ def run_doctor(
     plugin_root: Path = PLUGIN_ROOT,
     workspace: Path | None = None,
     host: str = "auto",
+    check_hooks: bool = False,
     server_url: str | None = None,
     lease_url: str | None = None,
     timeout: float = 2.0,
@@ -734,15 +757,41 @@ def run_doctor(
 ) -> dict[str, Any]:
     ws = (workspace or Path.cwd()).resolve()
     effective_server = server_url or os.environ.get("UNITARES_SERVER_URL") or DEFAULT_SERVER_URL
+    check_leases = check_hooks or bool(lease_url) or any(
+        _is_truthy(os.environ.get(key))
+        for key in ("UNITARES_FILE_LEASES_ENABLED", "UNITARES_FILE_LEASES_REQUIRED")
+    )
     checks = [
-        check_system_python(python_path=python_path),
-        check_plugin_manifests(plugin_root),
-        check_agy_hooks(plugin_root, host=host, target_path=agy_hooks_path),
+        check_plugin_manifests(plugin_root, check_hooks=check_hooks),
         check_server_health(effective_server, timeout=timeout, no_network=no_network),
-        check_lease_plane(lease_url, timeout=timeout, no_network=no_network),
         check_workspace_cache(ws),
-        check_codex_hook_reports(host=host, report_root=codex_report_dir),
     ]
+    if (host != "agy" and not server_url
+            and _strip_mcp_suffix(effective_server) != DEFAULT_SERVER_URL):
+        checks.append(_check(
+            "bundled_endpoint", "warn",
+            "The server probe follows UNITARES_SERVER_URL. Bundled Claude Code and Codex MCP use localhost:8767.",
+            fix="For a custom server, disable bundled MCP and verify your own entry with --server-url.",
+        ))
+    if not check_hooks and _is_truthy(os.environ.get("UNITARES_FILE_LEASES_REQUIRED")):
+        checks.append(_check(
+            "required_hooks", "warn",
+            "Required edit leases depend on active hooks. A healthy lease service alone cannot enforce them.",
+            fix="Verify your optional host hooks and run --check-hooks.",
+        ))
+    if check_hooks:
+        checks.extend([
+            check_system_python(python_path=python_path),
+            check_agy_hooks(plugin_root, host=host, target_path=agy_hooks_path),
+            check_codex_hook_reports(host=host, report_root=codex_report_dir),
+        ])
+    else:
+        for name in ("system_python", "agy_hooks", "codex_hook_reports"):
+            checks.append(_check(name, "skip", "optional hooks (use --check-hooks)"))
+    if check_leases:
+        checks.append(check_lease_plane(lease_url, timeout=timeout, no_network=no_network))
+    else:
+        checks.append(_check("lease_plane", "skip", "optional edit leases (use --check-hooks)"))
     summary_counts = {s: sum(1 for c in checks if c["status"] == s) for s in ("ok", "warn", "fail", "skip")}
     overall = "fail" if summary_counts["fail"] > 0 else ("warn" if summary_counts["warn"] > 0 else "ok")
     return {
@@ -770,10 +819,14 @@ def build_parser() -> argparse.ArgumentParser:
         description="Read-only setup and wiring diagnostics for unitares-governance-plugin.",
     )
     parser.add_argument(
+        "--check-hooks", action="store_true",
+        help="Also check optional host hooks, their prerequisites and edit leases.",
+    )
+    parser.add_argument(
         "--host",
         choices=("auto", "claude", "codex", "agy"),
         default="auto",
-        help="Host surface to check (default: auto).",
+        help="Host for optional --check-hooks diagnostics (default: auto).",
     )
     parser.add_argument(
         "--workspace",
@@ -825,6 +878,7 @@ def main(argv: list[str] | None = None) -> int:
         plugin_root=args.plugin_root.resolve(),
         workspace=args.workspace,
         host=args.host,
+        check_hooks=args.check_hooks,
         server_url=args.server_url,
         lease_url=args.lease_url,
         timeout=args.timeout,
