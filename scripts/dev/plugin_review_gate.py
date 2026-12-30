@@ -19,7 +19,7 @@ import sys
 
 # cirwel/unitares commit whose scripts/dev/review_gate.py is the engine.
 # scripts/dev/review.sh and .github/workflows/review-gate.yml use the same one.
-ENGINE_COMMIT = "53108d30d4b1112279d2768f02fc0f172badb175"
+ENGINE_COMMIT = "1a5c94bf0a82953b9effa00d3f01df1e504d4a53"
 POLICY_PATH = "scripts/dev/review_policy.json"
 # A policy that stops covering any of these is refused outright.
 PROTECTED_PATHS = (

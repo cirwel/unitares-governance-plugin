@@ -84,17 +84,22 @@ reports whether the current diff has one:
   reviewer was unavailable. This is a warning, not a block.
 - **Action required:** a review left findings without answers, or the diff
   touches a path in `scripts/dev/review_policy.json` and does not yet have
-  passing reviews from two model families other than its authors.
+  passing reviews from two model families other than its authors. A pull
+  request declaring `Classification: capability` needs the same two families on
+  any path; off the listed paths it stays neutral until a review passes, then
+  holds here until the second does.
 
 What the check does not show:
 
 - **GitHub does not require it.** Master's required checks are `Plugin tests`
   and `Scope guard`, so GitHub itself would merge over a red `review`. The
   maintainers' merge queue does require it: it will not deliver a pull request
-  whose `review` is red or missing, and on a listed path it needs it green.
+  whose `review` is red or missing, and on a listed path or a capability pull
+  request it needs it green.
 - **A record is not proof.** The check shows that a review was recorded for
   the diff. It cannot show that the review was careful or honest.
-- **Off the listed paths, one record is enough**, and it may come from the
+- **Off the listed paths, one record is enough** unless the pull request
+  declares `Classification: capability`, and it may come from the
   author's own model family. Use another family anyway.
 - **A maintainer can waive the second family** for a small change to a listed
   path that one family has passed. The gate's own files can never be waived.
@@ -129,10 +134,12 @@ Local runs apply the same policy and rules as the check. Two things it needs:
   prints a record to post another way.
 
 The gate takes authorship from a `claude/`, `codex/` or `gemini/` branch
-prefix and from a `Model:` line in the pull request description. A pull
-request with neither (Dependabot, an outside contributor, a branch named
-`docs/...` with no signature) passes normally off the listed paths and can
-never pass on them, and no waiver applies. To land such a change, an agent
+prefix and from a `Model:` line in the pull request description. A change it
+can prove is wholly Dependabot's can pass on a listed path with two families'
+reviews. Any other pull request with neither (an outside contributor, a branch
+named `docs/...` with no signature) passes normally off the listed paths
+unless it declares `Classification: capability`. It can never pass on a listed
+path or as a capability change, and no waiver applies. To land such a change, an agent
 reproduces it on its own signed branch, credits the original, and has two
 other families review it. Do not add a model signature to someone else's pull
 request.
