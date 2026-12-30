@@ -83,12 +83,18 @@ def test_command_files_are_pinned_to_lf():
     assert "commands/*.md text eol=lf" in attributes
 
 
-def test_claude_hooks_avoid_codex_default_discovery_path():
+def test_claude_marketplace_loads_tools_and_skills_without_hooks():
     manifest = _load(".claude-plugin/plugin.json")
-
-    assert manifest["hooks"] == "./hooks/claude-hooks.json"
-    assert (ROOT / manifest["hooks"]).is_file()
+    marketplace = _load(".claude-plugin/marketplace.json")
+    entry = next(p for p in marketplace["plugins"] if p["name"] == manifest["name"])
+    assert entry["source"] == "./"
+    assert "hooks" not in manifest and "hooks" not in entry
     assert not (ROOT / "hooks/hooks.json").exists()
+    assert (ROOT / "hooks/claude-hooks.json").is_file()
+    assert (ROOT / "skills/governance-lifecycle/SKILL.md").is_file()
+    assert "unitares" in _load(".mcp.json")["mcpServers"]
+    for item in (manifest, marketplace, entry):
+        assert "auto-checkin" not in item["description"]
 
 
 def test_codex_mcp_file_uses_concrete_supported_transport():

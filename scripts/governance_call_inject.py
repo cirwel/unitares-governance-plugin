@@ -368,10 +368,9 @@ IDENTITY_ASSERT_SUFFIXES = frozenset({"identity"})
 PROOF_GUARD_SUFFIXES = frozenset({"bind_session"})
 PROOF_FIELDS = ("client_session_id", "continuity_token", "agent_uuid", "agent_id")
 SLOT_BOUND_PROOF_FIELDS = ("client_session_id", "continuity_token")
-# Claude scopes the plugin's own .mcp.json server under one of these aliases,
-# depending on the server name that file declares. Its URL is
-# ${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/, so the hook can see the
-# transport it uses. Other aliases are registered elsewhere and stay unchecked.
+# Older bundled Claude servers expanded UNITARES_SERVER_URL in .mcp.json.
+# Keep guarding both aliases for those installations. Current bundles use a
+# fixed loopback URL. Other aliases are registered outside this plugin.
 BUNDLED_CLAUDE_SERVER_ALIASES = (
     "plugin_unitares-governance_unitares-governance",
     "plugin_unitares-governance_unitares",
@@ -2856,7 +2855,7 @@ def _insecure_bundled_transport_reason(
 ) -> str:
     """Why a proof-bearing call must not reach the bundled server, or "".
 
-    The bundled Claude transport follows UNITARES_SERVER_URL exactly as
+    The legacy Claude transport follows UNITARES_SERVER_URL exactly as
     .mcp.json expands it. Over cleartext HTTP to a non-loopback host, any
     client_session_id or continuity_token in the call, whether this hook
     injected it or the agent supplied it, could be read on the path and
@@ -2894,7 +2893,7 @@ _INSECURE_TRANSPORT_REASON = (
 
 
 def _bundled_transport_is_secure() -> bool:
-    """Whether Claude's bundled server URL, as .mcp.json expands it, is safe."""
+    """Whether the legacy Claude server URL is safe for session proof."""
     url = os.environ.get("UNITARES_SERVER_URL") or BUNDLED_CLAUDE_DEFAULT_SERVER_URL
     try:
         return is_secure_governance_url(f"{url}/mcp/")

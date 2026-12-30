@@ -2,9 +2,8 @@
 """Install or verify UNITARES Antigravity hooks in ~/.gemini/config/hooks.json.
 
 Why hooks/agy-hooks.json instead of hooks/hooks.json:
-Claude Code auto-discovers hooks/hooks.json at the plugin root, which would
-collide with .claude-plugin/plugin.json's explicit ./hooks/claude-hooks.json
-manifest (enforced by tests/test_codex_plugin_contract.py). Antigravity user
+Claude Code and Codex auto-discover hooks/hooks.json at the plugin root.
+Host-specific templates keep that path empty by default. Antigravity user
 hooks instead live in ~/.gemini/config/hooks.json, where PLUGIN_ROOT is not set
 and hook commands execute with cwd=~/.gemini/config.
 

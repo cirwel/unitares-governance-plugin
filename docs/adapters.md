@@ -12,14 +12,14 @@ live here; it lives in [`unitares-host-adapter`](https://github.com/CIRWEL/unita
 as `unitares_host_adapter.bindings.hermes` and is loaded by a thin Hermes user
 plugin at `~/.hermes/plugins/unitares`.
 
-A direct Hermes MCP server entry is a third surface: it exposes callable
-UNITARES tools, but it does not add lazy onboarding or automatic turn check-ins
-unless the Hermes plugin/host-adapter layer is also enabled.
+Use direct MCP for Hermes and other clients. The optional Hermes plugin adds
+lifecycle events independently of the tool connection.
 
 ## Host Hook Contract
 
-Codex loads MCP and skills by default. The Codex column below describes
-[optional user-level hooks](../CODEX_START.md#optional-codex-hooks).
+Both Claude Code and Codex load MCP and skills without hooks. The table applies
+only to the [optional Claude launcher](../README.md#optional-claude-code-hooks)
+and [optional Codex user hooks](../CODEX_START.md#optional-codex-hooks).
 
 Hook intent is shared; wire payloads and execution policy are not. Every
 host-dependent hook command must receive its host explicitly. Hook code must

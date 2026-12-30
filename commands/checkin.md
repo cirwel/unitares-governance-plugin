@@ -39,8 +39,8 @@ explicit request, check in only at a meaningful milestone when you also hold a
 judgment the substrate cannot infer: a self-correction, revised belief, material
 change in uncertainty or complexity, or handoff assessment after substantive
 work. A boundary before or after high-risk work qualifies only when it meets
-both conditions. The hooks already record per-turn substrate observations; do
-not manufacture an agent report to echo them.
+both conditions. If optional hooks record a turn observation, avoid repeating
+it as an agent check-in. Hook-free sessions use the same milestone criteria.
 
 Inputs:
 
@@ -97,11 +97,12 @@ controls actuation, not estimation. The server's
 [computation reference](https://github.com/cirwel/unitares/blob/master/docs/EISV_COMPUTATION.md)
 owns the instrument's inputs, interpretations, and evidence limits.
 
-Do not stamp the cache or reset a milestone by hand after the call. Claude and
-Codex both register the `pre-governance-call` hook, which snapshots the current
-host slot's cache and milestone before the check-in, and the `post-checkin`
-hook, which acts on that snapshot afterwards. After a check-in the server
+Do not stamp the cache or reset a milestone by hand after the call. Without
+lifecycle hooks there is no milestone accumulator to reset.
+
+With optional Claude Code or Codex hooks enabled, `pre-governance-call`
+snapshots the current host slot's cache and milestone before the check-in.
+The `post-checkin` hook acts on that snapshot afterwards. After a check-in the server
 reports as successful, `post-checkin` stamps the slot and resets its milestone
 only when its own pre-call snapshot is still current, so an overlapping check-in
-or edit can leave the milestone unreset until a later check-in. Without
-lifecycle hooks there is no milestone accumulator to reset.
+or edit can leave the milestone unreset until a later check-in.

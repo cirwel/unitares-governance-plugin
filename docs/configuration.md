@@ -5,19 +5,30 @@ remote server connections and the plugin environment settings.
 
 ## Server connections
 
-For Claude Code on a different host or port, set `UNITARES_SERVER_URL` to the
-**base** URL (no `/mcp/` suffix; the plugin appends it):
+Both bundled connections use unauthenticated `http://localhost:8767/mcp/`.
+They ignore `UNITARES_SERVER_URL`. Older Claude Code plugin versions read that
+variable for MCP. When upgrading a custom setup, switch to a separate entry
+before making calls. Keep only one server enabled per client.
+
+**Claude Code.** For a different port or host, disable
+`plugin:unitares-governance:unitares` in `/mcp` in each affected project.
+For a remote server, register the HTTPS endpoint with Claude. Replace the
+example address with your server’s URL.
 
 ```bash
-export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/
-export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
+claude mcp add --transport http unitares https://gov.example.org/mcp/
 ```
 
-Claude's bundled transport is deliberately unauthenticated so a bearer can
-never be attached to an operator-supplied cleartext URL. For an authenticated
-deployment, disable the bundled transport and register the HTTPS endpoint with
-Claude using `UNITARES_HTTP_API_TOKEN`. Governance REST helpers reject a bearer
-on non-loopback HTTP before opening a socket.
+Use your client's authentication settings if the server requires a bearer.
+The bundled transport never attaches one. Use HTTPS for every non-loopback
+endpoint. A direct MCP connection does not run the optional hooks' URL checks.
+
+For optional hooks or REST helpers, set `UNITARES_SERVER_URL` to the same
+server's base URL without `/mcp/`. If required, provide `UNITARES_HTTP_API_TOKEN`
+through your environment. Set `LEASE_PLANE_BASE_URL` separately for a custom
+lease service. Avoid mixing different servers for hooks and MCP.
+
+### Optional Claude hooks and older transports
 
 Use `https://` or a loopback address. When `UNITARES_SERVER_URL` is cleartext
 HTTP to any other host, the hooks send no governance data to it, and the
@@ -44,6 +55,8 @@ accept only `localhost` and literal loopback addresses. Calls that never name
 those fields still pass. The check covers those field names, not a proof
 value pasted into free text without one, and like the other hooks it fails
 open if the hook itself cannot run.
+
+### Codex connections
 
 The bundled Codex `.codex-mcp.json` is deliberately fixed to unauthenticated
 `http://localhost:8767/mcp/` and does not declare a bearer-token environment
@@ -135,7 +148,7 @@ including `0` and `off` kill switches:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `UNITARES_SERVER_URL` | `http://localhost:8767` | Governance server base URL |
+| `UNITARES_SERVER_URL` | `http://localhost:8767` | Base URL for optional hooks, REST helpers and diagnostics. Bundled MCP connections stay on localhost. |
 | `UNITARES_HTTP_API_TOKEN` | unset | Client bearer token for governance REST calls and separately registered authenticated MCP transports; hosted deployments must use HTTPS and one token accepted by the server |
 | `UNITARES_AGENT_PREFIX` | host-specific | Prefix for generated client-side names (`claude` or `codex` unless overridden) |
 | `UNITARES_CHECKINS` | `on` | `off` suppresses plugin-emitted check-ins and the host-observation bridge; manual MCP calls remain available |

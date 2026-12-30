@@ -1,7 +1,8 @@
 # Uninstall and clean up
 
-Removing the plugin stops its bundled hooks and MCP transport. Separately
-installed user-level hooks remain active until removed.
+Removing the plugin removes its skills and MCP connection. For Claude Code,
+start plain `claude` without the optional launcher. Separately installed user
+or project hooks remain active until removed.
 It does not touch the governance server: identities, check-ins and knowledge
 graph entries the plugin recorded stay in the server's records. Files the hooks
 wrote on your machine also stay until you remove them.

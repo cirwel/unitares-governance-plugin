@@ -1,9 +1,10 @@
 # Check-In and Host-Evidence Triggers
 
-Codex starts hook-free. An agent can call `sync_state` directly without any
-hook setup. The automatic Codex events below require [optional user-level
-hooks](../CODEX_START.md#optional-codex-hooks). Per-tool activity and rollups
-require the `full` profile.
+All clients start hook-free. Call `sync_state` directly at meaningful
+milestones. Automatic events below require the [Claude Code launcher](../README.md#optional-claude-code-hooks),
+[optional Codex hooks](../CODEX_START.md#optional-codex-hooks) or
+[optional Antigravity hooks](../README.md#optional-antigravity-hooks).
+Codex per-tool activity and rollups require the `full` profile.
 
 The adapters emit canonical `process_agent_update` calls at semantic trigger
 points. `session-start` is deliberately read-only: it checks server
@@ -139,7 +140,7 @@ check-in, identity-free substrate observation, and identity-bound host
 observation.
 
 For a single check-in trigger, use the configuration your host loads.
-Claude Code uses `hooks/claude-hooks.json`. Codex has no triggers by default.
+The optional Claude Code launcher reads `hooks/claude-hooks.json`.
 If you installed [optional Codex hooks](../CODEX_START.md#optional-codex-hooks),
 remove only the unwanted UNITARES trigger from `$CODEX_HOME/hooks.json`
 (normally `~/.codex/hooks.json`). Review affected entries in `/hooks` afterward.
@@ -246,12 +247,9 @@ server-side allowlist to clients. Leaving the variable unset preserves the
 unauthenticated local behavior for REST helpers and Claude; it is also the
 expected state for Codex's bundled localhost transport.
 
-## Upgrading from plugin 0.2.0
+## Upgrading Claude Code
 
-Claude Code caches installed plugins at `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`. A cache at version `0.2.0` predates the check-in trigger hooks shipped in `0.3.0`. To force a refresh:
-
-```bash
-rm -rf ~/.claude/plugins/cache/unitares-governance-plugin/unitares-governance/0.2.0/
-```
-
-The cache will repopulate on the next Claude Code launch. Verify the refresh landed by checking `hooks/` contains `post-stop` and `session-end` under the new version path.
+After updating the plugin, start a fresh session. Earlier versions could load
+hooks automatically. To keep automatic triggers, use the [optional launcher](../README.md#optional-claude-code-hooks).
+If you used `UNITARES_SERVER_URL` to change the bundled connection, follow
+[Server connections](configuration.md#server-connections) before making calls.

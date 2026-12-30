@@ -236,14 +236,17 @@ def test_plugin_manifests_point_only_at_paths_the_policy_covers():
     paths = gate.policy_paths(POLICY)
     claude = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())
     codex = json.loads((ROOT / ".codex-plugin/plugin.json").read_text())
-    assert claude["hooks"] == "./hooks/claude-hooks.json" and "mcpServers" not in claude
+    assert "hooks" not in claude and "mcpServers" not in claude
+    market = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
+    entry = next(p for p in market["plugins"] if p["name"] == claude["name"])
+    assert "hooks" not in entry and "mcpServers" not in entry
     assert codex["mcpServers"] == "./.codex-mcp.json"
     assert "hooks" not in codex and not (ROOT / "hooks/hooks.json").exists()
     # A portable root manifest could override the Codex manifest pinned here.
     assert not (ROOT / "plugin.json").exists()
-    # User-installed hooks still load this file and require independent review.
-    for target in (claude["hooks"], "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json",
-                   "./tests/test_review_gate.py"):
+    # The optional hook templates and launcher still need independent review.
+    for target in ("./hooks/claude-hooks.json", "./hooks/claude_with_hooks.py", "./hooks/agy-hooks.json",
+                   "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json", "./tests/test_review_gate.py"):
         assert (ROOT / target).is_file(), target
         assert any(fnmatch.fnmatchcase(target[2:], p) for p in paths), target
 

@@ -1,15 +1,8 @@
-"""The bundled `.mcp.json` is what makes install seamless: Claude Code
-auto-registers the governance MCP server from it, so a new adopter never
-hand-edits a `mcpServers` block. These tests pin the shape Claude Code expects
-and the one design subtlety that is easy to get wrong — the `/mcp/` suffix must
-sit OUTSIDE the `${UNITARES_SERVER_URL:-...}` interpolation, so that overriding
-the base URL still yields a `/mcp/`-suffixed endpoint.
-"""
+"""Claude discovers .mcp.json without a plugin hook or a user-edited config."""
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -21,15 +14,6 @@ def _load_mcp() -> dict:
     return json.loads((ROOT / ".mcp.json").read_text())
 
 
-def _expand(value: str, env: dict[str, str]) -> str:
-    """Minimal stand-in for Claude Code's `${VAR:-default}` expansion, so we can
-    assert both the default and the override paths behave."""
-    def sub(m: re.Match) -> str:
-        var, default = m.group(1), m.group(2)
-        return env.get(var) or default
-    return re.sub(r"\$\{([A-Z_][A-Z0-9_]*):-([^}]*)\}", sub, value)
-
-
 def test_mcp_json_is_valid_and_declares_governance_http_server():
     cfg = _load_mcp()
     server = cfg["mcpServers"]["unitares"]
@@ -39,19 +23,13 @@ def test_mcp_json_is_valid_and_declares_governance_http_server():
     assert "url" in server
 
 
-def test_default_url_targets_local_governance_mcp_endpoint():
-    url = _load_mcp()["mcpServers"]["unitares"]["url"]
-    expanded = _expand(url, env={})  # UNITARES_SERVER_URL unset -> default
-    assert expanded == "http://localhost:8767/mcp/"
-
-
-def test_override_base_url_still_gets_mcp_suffix():
-    # The whole point of putting `/mcp/` outside the interpolation: an operator
-    # who sets the *base* URL (the documented UNITARES_SERVER_URL convention)
-    # must still end up with a `/mcp/` endpoint.
-    url = _load_mcp()["mcpServers"]["unitares"]["url"]
-    expanded = _expand(url, env={"UNITARES_SERVER_URL": "https://gov.example.org"})
-    assert expanded == "https://gov.example.org/mcp/"
+def test_hook_free_transport_is_fixed_to_loopback_like_codex():
+    # No PreToolUse hook guards agent-supplied session proof by default.
+    # An environment variable must never redirect it over cleartext HTTP.
+    server = _load_mcp()["mcpServers"]["unitares"]
+    codex = json.loads((ROOT / ".codex-mcp.json").read_text())["unitares"]
+    assert server["url"] == codex["url"] == "http://localhost:8767/mcp/"
+    assert set(_load_mcp()["mcpServers"]) == {"unitares"}
 
 
 def test_claude_mcp_timeout_outlasts_the_slowest_governance_tool():

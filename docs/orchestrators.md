@@ -6,13 +6,16 @@ of them start a new CLI process for every turn. Each new process is a new
 UNITARES identity, so a conversation of twenty turns reads as twenty unrelated
 agents.
 
-A bridge can give a conversation one identity instead. It does not need a
-UNITARES client, a token or any code from this repository beyond one launcher.
+The workflow below uses optional hooks to keep one identity per conversation.
+For ordinary tool calls, a bridge can use [direct MCP](../README.md#install)
+without either launcher.
 
 ## Use the launcher
 
-Install the plugin in the CLI. For Codex, also [enable user-level hooks](../CODEX_START.md#optional-codex-hooks)
-so the governance call can pick up the conversation anchor. Then start each turn through
+Connect the CLI to UNITARES. For Claude Code, use the
+[session launcher](../README.md#optional-claude-code-hooks) as shown below.
+For Codex, [enable user-level hooks](../CODEX_START.md#optional-codex-hooks).
+Then start each turn through
 [`scripts/thread-anchor-exec`](../scripts/thread-anchor-exec), passing an id
 that is stable for the conversation:
 
@@ -20,10 +23,11 @@ that is stable for the conversation:
 scripts/thread-anchor-exec [--bind] <thread-id> -- <cli> [args...]
 ```
 
-For example, a bridge that runs Claude Code headless for a Discord thread:
+For example, run a headless Claude Code turn for a Discord thread from a
+trusted checkout, or use absolute paths to both scripts from your project.
 
 ```bash
-scripts/thread-anchor-exec 1573223283237847113 -- claude -p --resume "$SESSION" "$PROMPT"
+scripts/thread-anchor-exec 1573223283237847113 -- python3 hooks/claude_with_hooks.py -p --resume "$SESSION" "$PROMPT"
 ```
 
 Resume only a CLI session that belongs to this conversation. A CLI session
@@ -48,11 +52,11 @@ exists but is not an executable file exits 126.
 
 ### What binds the identity
 
-By default the launcher only says which conversation the process belongs to.
-It does not create or bind an identity. The agent does that by calling
-`start_session()` with no arguments, which the session-start hook tells it to
-do before the first tool that needs an identity. The first such call for a
-thread id creates the identity, and the same call in a later turn resumes it.
+The thread launcher sets the conversation ID. It does not bind the identity
+itself. With hooks enabled, the session-start hook asks the agent to call
+`start_session()` with no arguments before the first tool that needs an
+identity. The pre-tool hook attaches the conversation ID to that call. The
+first call creates the identity and later turns resume it.
 
 A headless agent often never makes that call, and then the conversation has no
 identity. To have the hooks bind it at the end of any turn the agent left
@@ -62,7 +66,8 @@ unbound, add `--bind`:
 scripts/thread-anchor-exec --bind <thread-id> -- <cli> [args...]
 ```
 
-`--bind` sets `UNITARES_AUTO_ONBOARD=anchored`. A bridge that sets the
+`--bind` sets `UNITARES_AUTO_ONBOARD=anchored`. It cannot enable hooks or
+bind a hook-free CLI. A bridge that sets the
 variables itself can set that too. The hooks honor it only in the process that
 owns the anchor. A CLI the agent starts later inherits the variable, is
 refused the anchor, and is left alone.
@@ -84,7 +89,7 @@ needs check-ins enabled and a session id from the host, and
 
 ### When nothing binds it
 
-The Stop hook reports what happened to an owned anchor. Every outcome below
+With hooks enabled, the Stop hook reports what happened to an owned anchor. Every outcome below
 is a line in the check-in log (`~/.unitares/checkins.log`,
 `event=anchor_bind`), and the two that leave the turn without an identity,
 `anchor_bind_fail` and `anchor_unbound`, are also written to standard error
@@ -215,7 +220,7 @@ python3 scripts/dev/strict_thread_anchor_contract.py --live \
 - The launcher itself never onboards or checks in. Without `--bind` it leaves
   `UNITARES_AUTO_ONBOARD` as the caller set it, so whatever that says still
   applies.
-- It does not cover a CLI with no plugin hooks. For those, see the
-  [sidecar and `u-run`](./adapters.md#sidecar).
+- Without hooks the thread ID is never attached to the MCP call. For a
+  separate way to manage a CLI process, see the [sidecar and `u-run`](./adapters.md#sidecar).
 - It does not make two conversations one identity, or carry an identity from
   one thread id to another. A new thread is a new subject.
