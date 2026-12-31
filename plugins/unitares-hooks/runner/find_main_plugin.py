@@ -2,7 +2,8 @@
 
 This plugin carries only a hook list. The hook scripts ship with the
 unitares-governance plugin, so each hook asks this helper where that plugin is
-and runs its copy. It prints nothing when the plugin cannot be found.
+and runs its copy. When the plugin cannot be found it prints nothing and
+exits 3.
 
 Two layouts are recognized:
 
@@ -21,6 +22,8 @@ import sys
 from pathlib import Path
 
 MAIN_PLUGIN = "unitares-governance"
+# Not 1: an uncaught exception or the macOS python3 stub also exits 1.
+NOT_FOUND = 3
 RUNNER = Path("hooks") / "run-hook.cmd"
 
 
@@ -89,7 +92,7 @@ def main(argv: list[str]) -> int:
     self_root = Path(os.path.abspath(argv[1]))
     root = from_checkout(self_root) or from_install(self_root, os.environ.get("CLAUDE_PROJECT_DIR"))
     if root is None:
-        return 1
+        return NOT_FOUND
     print(root)
     return 0
 

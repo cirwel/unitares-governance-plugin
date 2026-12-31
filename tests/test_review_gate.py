@@ -243,8 +243,8 @@ def test_plugin_manifests_point_only_at_paths_the_policy_covers():
     # The optional hooks plugin's components live only in its covered directory.
     extra = [p for p in market["plugins"] if p["name"] != claude["name"]]
     assert [(p["name"], p["source"]) for p in extra] == [("unitares-hooks", "./plugins/unitares-hooks")]
-    for key in ("hooks", "mcpServers", "skills", "commands", "agents", "strict"):
-        assert key not in extra[0], key
+    # Allow-listed: any component key (hooks, mcpServers, lspServers...) fails here.
+    assert set(extra[0]) <= {"name", "description", "author", "source", "category"}
     assert codex["mcpServers"] == "./.codex-mcp.json"
     assert "hooks" not in codex and not (ROOT / "hooks/hooks.json").exists()
     # A portable root manifest could override the Codex manifest pinned here.

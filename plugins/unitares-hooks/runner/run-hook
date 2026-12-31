@@ -19,7 +19,7 @@ else
     # Isolated mode: no PYTHON* variables, user site or script-directory imports.
     MAIN_ROOT="$(python3 -I "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
     STATUS=$?
-    if [ "$STATUS" -eq 1 ]; then
+    if [ "$STATUS" -eq 3 ]; then
         PROBLEM="the unitares-governance plugin was not found; install it to use these hooks"
     elif [ "$STATUS" -ne 0 ]; then
         PROBLEM="finding the unitares-governance plugin failed (python3 exit ${STATUS})"

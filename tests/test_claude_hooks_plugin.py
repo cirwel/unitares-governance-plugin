@@ -41,8 +41,7 @@ def test_marketplace_lists_the_hooks_plugin_after_the_main_plugin():
     entry = market["plugins"][1]
     assert entry["source"] == "./plugins/unitares-hooks"
     # The version lives only in the plugin's manifest, and components only on disk.
-    for key in ("version", "hooks", "mcpServers", "skills", "commands", "agents", "strict"):
-        assert key not in entry, key
+    assert set(entry) <= {"name", "description", "author", "source", "category"}
 
 
 def test_hooks_plugin_carries_only_its_hook_list_and_runner():
@@ -57,8 +56,8 @@ def test_hooks_plugin_carries_only_its_hook_list_and_runner():
     # Claude Code installs the main plugin with this one and skips this one
     # while the main plugin is disabled.
     assert manifest["dependencies"] == ["unitares-governance"]
-    for key in ("hooks", "mcpServers", "skills", "commands", "agents", "lspServers"):
-        assert key not in manifest, key
+    assert set(manifest) <= {"name", "description", "version", "dependencies", "author", "homepage",
+                             "repository", "license", "keywords"}
     # Files in a plugin's bin/ would be bare commands in the agent's shell.
     assert not (PLUGIN / "bin").exists()
     assert os.access(PLUGIN / "runner" / "run-hook", os.X_OK)
@@ -224,3 +223,12 @@ def test_runner_ignores_python_startup_code_from_the_workspace(tmp_path):
     (site / "sitecustomize.py").write_text("print('hijacked')\n")
     result = _run(hooks, "pre-edit", env={"PYTHONPATH": str(site), "PYTHONSTARTUP": str(site / "sitecustomize.py")})
     assert Path(_report(result)["root"]) == main.resolve()
+
+
+def test_a_failing_python_is_not_reported_as_a_missing_plugin(tmp_path):
+    hooks, _ = _install(tmp_path)
+    # Stands in for an exception or the macOS stub: python3 exits 1.
+    (hooks / "runner" / "find_main_plugin.py").write_text("raise SystemExit(1)\n")
+    result = _run(hooks, "pre-edit", "--host", "claude", env={"UNITARES_FILE_LEASES_REQUIRED": "1"})
+    assert "python3 exit 1" in result.stderr and "was not found" not in result.stderr
+    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"

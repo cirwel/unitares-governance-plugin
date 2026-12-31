@@ -1,7 +1,7 @@
 {
   "name": "unitares-hooks",
   "description": "Optional hooks for the unitares-governance plugin: a check-in at the end of each turn, the session ID on UNITARES calls, and checks on covered edits. Installing it also installs unitares-governance. Disable this plugin to turn the hooks off.",
-  "version": "0.1.0+ade3436679de",
+  "version": "0.1.0+20d8c30e69a5",
   "dependencies": [
     "unitares-governance"
   ],
