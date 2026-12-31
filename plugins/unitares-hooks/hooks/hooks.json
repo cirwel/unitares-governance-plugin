@@ -1,0 +1,204 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-edit --host claude",
+            "async": false
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool|file_claim)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-governance-call --host claude",
+            "async": false
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-push --host claude",
+            "async": false,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" session-start --host claude",
+            "async": false
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" session-end --host claude",
+            "async": false,
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-stop --host claude",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "async": false,
+            "timeout": 6
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__(process_agent_update|sync_state)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-tool-failure --host claude",
+            "async": false,
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "async": false,
+            "timeout": 6
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__(process_agent_update|sync_state)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-batch-release --host claude",
+            "async": false,
+            "timeout": 6
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "async": false,
+            "timeout": 6
+          },
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit --host claude",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__(process_agent_update|sync_state)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-identity --host claude",
+            "async": false,
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-stale-binding --host claude",
+            "async": false,
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" user-prompt-submit --host claude",
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "unitares-hooks",
+  "description": "Optional hooks for the unitares-governance plugin: a check-in at the end of each turn, the session ID on UNITARES calls, and checks on covered edits. Install unitares-governance first. Disable this plugin to turn the hooks off.",
+  "version": "1.0.0+cd2255008725",
+  "author": {
+    "name": "CIRWEL"
+  },
+  "homepage": "https://github.com/CIRWEL/unitares-governance-plugin",
+  "repository": "https://github.com/CIRWEL/unitares-governance-plugin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "governance",
+    "hooks",
+    "check-ins"
+  ]
+}

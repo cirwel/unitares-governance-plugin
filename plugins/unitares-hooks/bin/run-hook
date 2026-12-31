@@ -1,0 +1,35 @@
+#!/bin/bash
+# UNITARES hooks for Claude Code: run one hook from the unitares-governance
+# plugin. This plugin carries only the hook list; the scripts ship with that
+# plugin, so an update to it updates what these hooks run.
+#
+# The hook replaces this process (exec), so it keeps the stdin payload and the
+# parent PID that hooks/run-hook.cmd reads as the hook host.
+
+# The same fixed search path as hooks/run-hook.cmd: a workspace-writable PATH
+# entry must never supply python3 or bash to an automatic hook.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+
+SELF_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MAIN_ROOT=""
+if command -v python3 >/dev/null 2>&1; then
+    MAIN_ROOT="$(python3 "${SELF_ROOT}/bin/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+fi
+
+if [ -z "$MAIN_ROOT" ] || [ ! -f "${MAIN_ROOT}/hooks/run-hook.cmd" ]; then
+    echo "unitares-hooks: the unitares-governance plugin was not found; install it to use these hooks" >&2
+    # Required file leases fail closed, as hooks/run-hook.cmd does without Git Bash.
+    if [ "${1:-}" = "pre-edit" ]; then
+        case "${UNITARES_FILE_LEASES_REQUIRED:-}" in
+            1|true|TRUE|True|on|ON|On|yes|YES|Yes)
+                echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases need the unitares-governance plugin."}}'
+                ;;
+        esac
+    fi
+    exit 0
+fi
+
+CLAUDE_PLUGIN_ROOT="$MAIN_ROOT"
+export CLAUDE_PLUGIN_ROOT
+exec /bin/bash "${MAIN_ROOT}/hooks/run-hook.cmd" "$@"

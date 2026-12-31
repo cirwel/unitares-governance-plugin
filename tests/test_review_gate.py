@@ -246,7 +246,9 @@ def test_plugin_manifests_point_only_at_paths_the_policy_covers():
     assert not (ROOT / "plugin.json").exists()
     # The optional hook templates and launcher still need independent review.
     for target in ("./hooks/claude-hooks.json", "./hooks/claude_with_hooks.py", "./hooks/agy-hooks.json",
-                   "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json", "./tests/test_review_gate.py"):
+                   "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json", "./tests/test_review_gate.py",
+                   "./plugins/unitares-hooks/.claude-plugin/plugin.json", "./plugins/unitares-hooks/hooks/hooks.json",
+                   "./plugins/unitares-hooks/bin/run-hook", "./plugins/unitares-hooks/bin/find_main_plugin.py"):
         assert (ROOT / target).is_file(), target
         assert any(fnmatch.fnmatchcase(target[2:], p) for p in paths), target
 
