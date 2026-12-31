@@ -1,7 +1,7 @@
 # Check-In and Host-Evidence Triggers
 
 All clients start hook-free. Call `sync_state` directly at meaningful
-milestones. Automatic events below require the [Claude Code launcher](../README.md#optional-claude-code-hooks),
+milestones. Automatic events below require the [Claude Code hooks plugin or launcher](../README.md#optional-claude-code-hooks),
 [optional Codex hooks](../CODEX_START.md#optional-codex-hooks) or
 [optional Antigravity hooks](../README.md#optional-antigravity-hooks).
 Codex per-tool activity and rollups require the `full` profile.
@@ -140,7 +140,8 @@ check-in, identity-free substrate observation, and identity-bound host
 observation.
 
 For a single check-in trigger, use the configuration your host loads.
-The optional Claude Code launcher reads `hooks/claude-hooks.json`.
+The optional Claude Code launcher reads `hooks/claude-hooks.json`; the
+`unitares-hooks` plugin always carries the whole list.
 If you installed [optional Codex hooks](../CODEX_START.md#optional-codex-hooks),
 remove only the unwanted UNITARES trigger from `$CODEX_HOME/hooks.json`
 (normally `~/.codex/hooks.json`). Review affected entries in `/hooks` afterward.
@@ -250,6 +251,6 @@ expected state for Codex's bundled localhost transport.
 ## Upgrading Claude Code
 
 After updating the plugin, start a fresh session. Earlier versions could load
-hooks automatically. To keep automatic triggers, use the [optional launcher](../README.md#optional-claude-code-hooks).
+hooks automatically. To keep automatic triggers, turn on the [optional hooks](../README.md#optional-claude-code-hooks).
 If you used `UNITARES_SERVER_URL` to change the bundled connection, follow
 [Server connections](configuration.md#server-connections) before making calls.

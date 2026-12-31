@@ -30,6 +30,9 @@ trusted checkout, or use absolute paths to both scripts from your project.
 scripts/thread-anchor-exec 1573223283237847113 -- python3 hooks/claude_with_hooks.py -p --resume "$SESSION" "$PROMPT"
 ```
 
+Where the `unitares-hooks` plugin is enabled, run `claude` itself in place of
+the launcher: with both, every hook runs twice.
+
 Resume only a CLI session that belongs to this conversation. A CLI session
 that was already bound to another identity, for example one first used
 interactively, keeps that binding in its local cache, and later governance

@@ -58,8 +58,8 @@ No hook setup is required.
 
 **Upgrading from a version with automatic hooks?** The plugin stops loading
 its bundled hooks. Existing user and project hooks stay in place. If you
-depend on automatic edit leases or session injection, use the
-[optional launcher](#optional-claude-code-hooks) before resuming that work.
+depend on automatic edit leases or session injection, turn on the
+[optional hooks](#optional-claude-code-hooks) before resuming that work.
 The bundled MCP connection now stays on localhost even if `UNITARES_SERVER_URL`
 is set. For another port, a remote server or authentication, first
 [disable the bundled entry and register your own](docs/configuration.md#server-connections).
@@ -110,8 +110,29 @@ your own server `unitares` or `unitares-governance` so they recognize it.
 
 #### Optional Claude Code hooks
 
-For automatic checks on covered edits and session handling, run this from
-your project with a trusted checkout of this repository on macOS, Linux or WSL.
+The hooks report each turn to UNITARES, put the session ID on UNITARES calls,
+take file leases on covered edits and guard pushes to merged branches
+([What runs automatically](#what-runs-automatically)). A turn report becomes
+a check-in only in a bound session; automatic onboarding is off unless you
+[turn it on](#configuration). To turn the hooks on for every session in every
+project, install the second plugin in this marketplace on macOS, Linux or WSL:
+
+```bash
+claude plugin install unitares-hooks@unitares-governance
+```
+
+Add `--scope project` to turn them on for one project only.
+
+It carries only the [hook list](plugins/unitares-hooks/hooks/hooks.json). Each
+hook runs the matching script from your installed `unitares-governance`
+plugin: updating that plugin updates what the hooks do, and updating
+`unitares-hooks` updates which events run them. Installing it also installs
+and enables `unitares-governance`, and Claude Code does not load it while
+that plugin is disabled. Turn the hooks off with
+`claude plugin disable unitares-hooks@unitares-governance`.
+
+For a single session instead, run this from your project with a trusted
+checkout of this repository:
 
 ```bash
 python3 /path/to/unitares-governance-plugin/hooks/claude_with_hooks.py
@@ -120,8 +141,9 @@ python3 /path/to/unitares-governance-plugin/hooks/claude_with_hooks.py
 The launcher passes the [hook template](hooks/claude-hooks.json) through
 [Claude Code's `--settings` option](https://code.claude.com/docs/en/cli-reference)
 for that session. It preserves your working directory and writes no settings.
-Use plain `claude` next time to skip these hooks. Avoid loading another copy
-through user or project settings. For a custom MCP endpoint, configure
+Use plain `claude` next time to skip these hooks. Use one route: the launcher
+with the hooks plugin enabled, or another copy in user or project settings,
+runs every hook twice. For a custom MCP endpoint, configure
 [matching hook URLs](docs/configuration.md#server-connections).
 
 Hooks keep small session caches in `.unitares/` in your project; they carry

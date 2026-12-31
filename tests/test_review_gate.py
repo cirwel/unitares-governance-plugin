@@ -240,13 +240,20 @@ def test_plugin_manifests_point_only_at_paths_the_policy_covers():
     market = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
     entry = next(p for p in market["plugins"] if p["name"] == claude["name"])
     assert "hooks" not in entry and "mcpServers" not in entry
+    # The optional hooks plugin's components live only in its covered directory.
+    extra = [p for p in market["plugins"] if p["name"] != claude["name"]]
+    assert [(p["name"], p["source"]) for p in extra] == [("unitares-hooks", "./plugins/unitares-hooks")]
+    # Allow-listed: any component key (hooks, mcpServers, lspServers...) fails here.
+    assert set(extra[0]) <= {"name", "description", "author", "source", "category"}
     assert codex["mcpServers"] == "./.codex-mcp.json"
     assert "hooks" not in codex and not (ROOT / "hooks/hooks.json").exists()
     # A portable root manifest could override the Codex manifest pinned here.
     assert not (ROOT / "plugin.json").exists()
     # The optional hook templates and launcher still need independent review.
     for target in ("./hooks/claude-hooks.json", "./hooks/claude_with_hooks.py", "./hooks/agy-hooks.json",
-                   "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json", "./tests/test_review_gate.py"):
+                   "./hooks/codex-hooks.json", codex["mcpServers"], "./.mcp.json", "./tests/test_review_gate.py",
+                   "./plugins/unitares-hooks/.claude-plugin/plugin.json", "./plugins/unitares-hooks/hooks/hooks.json",
+                   "./plugins/unitares-hooks/runner/run-hook", "./plugins/unitares-hooks/runner/find_main_plugin.py"):
         assert (ROOT / target).is_file(), target
         assert any(fnmatch.fnmatchcase(target[2:], p) for p in paths), target
 
