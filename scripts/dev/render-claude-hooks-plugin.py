@@ -24,7 +24,7 @@ HOOKS = PLUGIN / "hooks" / "hooks.json"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 FROM = 'exec "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" '
 TO = 'exec "${CLAUDE_PLUGIN_ROOT}/runner/run-hook" '
-BASE_VERSION = "1.0.0"
+BASE_VERSION = "0.1.0"
 
 
 def render_hooks() -> str:

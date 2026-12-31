@@ -215,3 +215,12 @@ def test_runner_ignores_a_workspace_python_on_path(tmp_path):
     (trap / "python3").chmod(0o755)
     result = _run(hooks, "pre-edit", env={"PATH": f"{trap}:{os.environ.get('PATH', '')}"})
     assert Path(_report(result)["root"]) == main.resolve()
+
+
+def test_runner_ignores_python_startup_code_from_the_workspace(tmp_path):
+    hooks, main = _install(tmp_path)
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("print('hijacked')\n")
+    result = _run(hooks, "pre-edit", env={"PYTHONPATH": str(site), "PYTHONSTARTUP": str(site / "sitecustomize.py")})
+    assert Path(_report(result)["root"]) == main.resolve()

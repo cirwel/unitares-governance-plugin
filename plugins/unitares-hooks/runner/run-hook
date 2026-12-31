@@ -16,7 +16,8 @@ MAIN_ROOT=""
 if ! command -v python3 >/dev/null 2>&1; then
     PROBLEM="python3 was not found in /usr/bin or /bin"
 else
-    MAIN_ROOT="$(python3 "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+    # Isolated mode: no PYTHON* variables, user site or script-directory imports.
+    MAIN_ROOT="$(python3 -I "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
     STATUS=$?
     if [ "$STATUS" -eq 1 ]; then
         PROBLEM="the unitares-governance plugin was not found; install it to use these hooks"

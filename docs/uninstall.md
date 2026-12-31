@@ -12,12 +12,14 @@ wrote on your machine also stay until you remove them.
 **Claude Code.** Run inside Claude Code:
 
 ```text
+/plugin uninstall unitares-hooks@unitares-governance
 /plugin uninstall unitares-governance@unitares-governance
 /plugin marketplace remove unitares-governance
 ```
 
-From a terminal, `claude plugin uninstall unitares-governance@unitares-governance`
-does the same. Start a new session afterwards.
+The first line applies only if you installed the optional hooks plugin; it
+must go before the plugin it depends on. From a terminal,
+`claude plugin uninstall <name>@unitares-governance` does the same. Start a new session afterwards.
 
 If you followed [Server connections](configuration.md#server-connections) and
 registered a separate authenticated server with Claude, uninstalling the plugin
