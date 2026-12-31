@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "unitares-hooks"
 RENDER = ROOT / "scripts" / "dev" / "render-claude-hooks-plugin.py"
-RUNNER_PREFIX = 'exec "${CLAUDE_PLUGIN_ROOT}/bin/run-hook" '
+RUNNER_PREFIX = 'exec "${CLAUDE_PLUGIN_ROOT}/runner/run-hook" '
 
 
 def _tracked(prefix: str) -> set[str]:
@@ -48,15 +48,20 @@ def test_marketplace_lists_the_hooks_plugin_after_the_main_plugin():
 def test_hooks_plugin_carries_only_its_hook_list_and_runner():
     assert _tracked("plugins") == {
         "plugins/unitares-hooks/.claude-plugin/plugin.json",
-        "plugins/unitares-hooks/bin/find_main_plugin.py",
-        "plugins/unitares-hooks/bin/run-hook",
+        "plugins/unitares-hooks/runner/find_main_plugin.py",
+        "plugins/unitares-hooks/runner/run-hook",
         "plugins/unitares-hooks/hooks/hooks.json",
     }
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "unitares-hooks"
+    # Claude Code installs the main plugin with this one and skips this one
+    # while the main plugin is disabled.
+    assert manifest["dependencies"] == ["unitares-governance"]
     for key in ("hooks", "mcpServers", "skills", "commands", "agents", "lspServers"):
         assert key not in manifest, key
-    assert os.access(PLUGIN / "bin" / "run-hook", os.X_OK)
+    # Files in a plugin's bin/ would be bare commands in the agent's shell.
+    assert not (PLUGIN / "bin").exists()
+    assert os.access(PLUGIN / "runner" / "run-hook", os.X_OK)
 
 
 # --- the runner, in a stand-in Claude Code plugins root ---------------------------
@@ -84,7 +89,7 @@ def _install(tmp_path: Path, entries=None, *, marketplace="market", main_version
 def _run(hooks: Path, *args, env=None, stdin="payload"):
     full = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "UNITARES_"))}
     full.update(env or {})
-    return subprocess.run([str(hooks / "bin" / "run-hook"), *args], input=stdin, env=full,
+    return subprocess.run([str(hooks / "runner" / "run-hook"), *args], input=stdin, env=full,
                           capture_output=True, text=True, timeout=30)
 
 
@@ -105,7 +110,7 @@ def test_runner_hands_the_hook_to_the_installed_main_plugin(tmp_path):
 
 
 def test_runner_in_a_checkout_uses_that_checkout():
-    found = subprocess.run([sys.executable, str(PLUGIN / "bin" / "find_main_plugin.py"), str(PLUGIN)],
+    found = subprocess.run([sys.executable, str(PLUGIN / "runner" / "find_main_plugin.py"), str(PLUGIN)],
                            capture_output=True, text=True, check=True)
     assert Path(found.stdout.strip()) == ROOT
 
@@ -130,13 +135,59 @@ def test_runner_does_nothing_without_a_usable_main_plugin(tmp_path, entries):
     assert "unitares-governance plugin was not found" in result.stderr
 
 
-def test_missing_main_plugin_denies_an_edit_only_when_leases_are_required(tmp_path):
+def test_a_recorded_path_outside_this_marketplaces_cache_is_never_run(tmp_path):
+    hooks, main = _install(tmp_path)
+    # A complete, valid-looking main plugin, recorded at a path outside the cache.
+    elsewhere = tmp_path / "elsewhere" / "unitares-governance" / "9.9.9"
+    shutil.copytree(main, elsewhere)
+    other_market = main.parents[2] / "other" / "unitares-governance" / "9.9.9"
+    shutil.copytree(main, other_market)
+    record = hooks.parents[3] / "installed_plugins.json"
+    for path in (elsewhere, other_market):
+        data = json.loads(record.read_text())
+        data["plugins"]["unitares-governance@market"] = [{"scope": "user", "installPath": str(path)}]
+        record.write_text(json.dumps(data))
+        result = _run(hooks, "post-stop", "--host", "claude")
+        assert result.returncode == 0 and result.stdout == "", path
+        assert "unitares-governance plugin was not found" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["1", "true", "tRuE", " yes ", "ON"])
+def test_missing_main_plugin_denies_an_edit_when_leases_are_required(tmp_path, value):
     hooks, _ = _install(tmp_path, entries=[])
-    plain = _run(hooks, "pre-edit", "--host", "claude")
-    assert plain.returncode == 0 and plain.stdout == ""
-    required = _run(hooks, "pre-edit", "--host", "claude", env={"UNITARES_FILE_LEASES_REQUIRED": "1"})
+    required = _run(hooks, "pre-edit", "--host", "claude", env={"UNITARES_FILE_LEASES_REQUIRED": value})
     decision = json.loads(required.stdout)["hookSpecificOutput"]
     assert decision["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("value", [None, "0", "false", "off"])
+def test_missing_main_plugin_allows_an_edit_when_leases_are_optional(tmp_path, value):
+    hooks, _ = _install(tmp_path, entries=[])
+    env = {} if value is None else {"UNITARES_FILE_LEASES_REQUIRED": value}
+    plain = _run(hooks, "pre-edit", "--host", "claude", env=env)
+    assert plain.returncode == 0 and plain.stdout == ""
+    # Only the edit hook fails closed.
+    other = _run(hooks, "pre-governance-call", "--host", "claude", env={"UNITARES_FILE_LEASES_REQUIRED": "1"})
+    assert other.returncode == 0 and other.stdout == ""
+
+
+def test_project_and_local_installs_rank_like_claude_code(tmp_path):
+    hooks, user_main = _install(tmp_path, main_version="1.0.0")
+    project = tmp_path / "project"
+    project.mkdir()
+    versions = {}
+    for scope, version in (("project", "2.0.0"), ("local", "3.0.0")):
+        versions[scope] = user_main.parent / version
+        shutil.copytree(user_main, versions[scope])
+    record = hooks.parents[3] / "installed_plugins.json"
+    data = json.loads(record.read_text())
+    data["plugins"]["unitares-governance@market"][:0] = [
+        {"scope": "project", "projectPath": str(project), "installPath": str(versions["project"])},
+        {"scope": "local", "projectPath": str(project), "installPath": str(versions["local"])},
+    ]
+    record.write_text(json.dumps(data))
+    inside = _report(_run(hooks, "session-start", env={"CLAUDE_PROJECT_DIR": str(project)}))
+    assert Path(inside["root"]) == versions["local"].resolve()
 
 
 def test_project_install_wins_only_inside_its_project(tmp_path):

@@ -61,9 +61,11 @@ def from_install(self_root: Path, project_dir: str | None) -> Path | None:
     if not isinstance(entries, list):
         return None
     entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("installPath"), str)]
-    # A project or local install applies only inside its own project.
-    ranked = [e for e in entries if e.get("scope") in ("local", "project") and project_dir
-              and isinstance(e.get("projectPath"), str) and _same_path(e["projectPath"], project_dir)]
+    # A local or project install applies only inside its own project, and
+    # Claude Code ranks local above project above user.
+    ranked = [e for scope in ("local", "project") for e in entries if e.get("scope") == scope
+              and project_dir and isinstance(e.get("projectPath"), str)
+              and _same_path(e["projectPath"], project_dir)]
     ranked += [e for e in entries if e.get("scope") == "user"]
     for entry in ranked:
         root = Path(entry["installPath"])
@@ -82,7 +84,9 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: find_main_plugin.py <this plugin's root>", file=sys.stderr)
         return 2
-    self_root = Path(argv[1]).resolve()
+    # Keep the layout as given: resolving it would follow a linked cache to
+    # another volume, where the plugins root is no longer three levels up.
+    self_root = Path(os.path.abspath(argv[1]))
     root = from_checkout(self_root) or from_install(self_root, os.environ.get("CLAUDE_PROJECT_DIR"))
     if root is None:
         return 1

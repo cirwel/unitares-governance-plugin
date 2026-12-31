@@ -2,7 +2,7 @@
 """Keep the optional unitares-hooks plugin in step with hooks/claude-hooks.json.
 
 The plugin's hook list is the Claude Code template with each command sent
-through the plugin's own bin/run-hook, which finds the installed
+through the plugin's own runner/run-hook, which finds the installed
 unitares-governance plugin and runs its hook. Its version is a hash of the
 plugin's files, so Claude Code refreshes its cached copy exactly when one of
 them changes and no release step has to remember it.
@@ -23,7 +23,7 @@ PLUGIN = ROOT / "plugins" / "unitares-hooks"
 HOOKS = PLUGIN / "hooks" / "hooks.json"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 FROM = 'exec "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" '
-TO = 'exec "${CLAUDE_PLUGIN_ROOT}/bin/run-hook" '
+TO = 'exec "${CLAUDE_PLUGIN_ROOT}/runner/run-hook" '
 BASE_VERSION = "1.0.0"
 
 
@@ -40,11 +40,17 @@ def render_hooks() -> str:
 
 
 def content_version(hooks_text: str) -> str:
+    """Hash every file Claude Code reads from the plugin, the manifest without its version included."""
     digest = hashlib.sha256()
-    files = {"hooks/hooks.json": hooks_text.encode("utf-8")}
-    for path in sorted((PLUGIN / "bin").iterdir()):
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    manifest.pop("version", None)
+    files = {
+        "hooks/hooks.json": hooks_text.encode("utf-8"),
+        ".claude-plugin/plugin.json": json.dumps(manifest, sort_keys=True).encode("utf-8"),
+    }
+    for path in sorted((PLUGIN / "runner").iterdir()):
         if path.is_file() and path.suffix != ".pyc":
-            files[f"bin/{path.name}"] = path.read_bytes()
+            files[f"runner/{path.name}"] = path.read_bytes()
     for name in sorted(files):
         digest.update(name.encode("utf-8") + b"\0" + files[name] + b"\0")
     return f"{BASE_VERSION}+{digest.hexdigest()[:12]}"

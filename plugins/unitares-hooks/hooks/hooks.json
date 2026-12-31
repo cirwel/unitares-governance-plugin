@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-edit --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" pre-edit --host claude",
             "async": false
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-governance-call --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" pre-governance-call --host claude",
             "async": false
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" pre-push --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" pre-push --host claude",
             "async": false,
             "timeout": 10
           }
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" session-start --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" session-start --host claude",
             "async": false
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" session-end --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" session-end --host claude",
             "async": false,
             "timeout": 1
           }
@@ -64,7 +64,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-stop --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-stop --host claude",
             "async": true
           }
         ]
@@ -76,7 +76,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-edit-release --host claude",
             "async": false,
             "timeout": 6
           }
@@ -87,7 +87,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-checkin --host claude",
             "async": true
           }
         ]
@@ -97,7 +97,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-tool-failure --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-tool-failure --host claude",
             "async": false,
             "timeout": 3
           }
@@ -110,7 +110,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-edit-release --host claude",
             "async": false,
             "timeout": 6
           }
@@ -121,7 +121,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-checkin --host claude",
             "async": true
           }
         ]
@@ -132,7 +132,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-batch-release --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-edit-batch-release --host claude",
             "async": false,
             "timeout": 6
           }
@@ -145,13 +145,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit-release --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-edit-release --host claude",
             "async": false,
             "timeout": 6
           },
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-edit --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-edit --host claude",
             "async": true
           }
         ]
@@ -161,7 +161,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-checkin --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-checkin --host claude",
             "async": true
           }
         ]
@@ -171,7 +171,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-identity --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-identity --host claude",
             "async": false,
             "timeout": 5
           }
@@ -182,7 +182,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" post-stale-binding --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" post-stale-binding --host claude",
             "async": false,
             "timeout": 5
           }
@@ -194,7 +194,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/run-hook\" user-prompt-submit --host claude",
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/runner/run-hook\" user-prompt-submit --host claude",
             "async": false
           }
         ]

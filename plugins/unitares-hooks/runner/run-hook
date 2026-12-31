@@ -13,16 +13,25 @@ export PATH
 
 SELF_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MAIN_ROOT=""
-if command -v python3 >/dev/null 2>&1; then
-    MAIN_ROOT="$(python3 "${SELF_ROOT}/bin/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+if ! command -v python3 >/dev/null 2>&1; then
+    PROBLEM="python3 was not found in /usr/bin or /bin"
+else
+    MAIN_ROOT="$(python3 "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+    STATUS=$?
+    if [ "$STATUS" -eq 1 ]; then
+        PROBLEM="the unitares-governance plugin was not found; install it to use these hooks"
+    elif [ "$STATUS" -ne 0 ]; then
+        PROBLEM="finding the unitares-governance plugin failed (python3 exit ${STATUS})"
+    fi
 fi
 
 if [ -z "$MAIN_ROOT" ] || [ ! -f "${MAIN_ROOT}/hooks/run-hook.cmd" ]; then
-    echo "unitares-hooks: the unitares-governance plugin was not found; install it to use these hooks" >&2
+    echo "unitares-hooks: ${PROBLEM:-the unitares-governance plugin has no hook runner}" >&2
     # Required file leases fail closed, as hooks/run-hook.cmd does without Git Bash.
     if [ "${1:-}" = "pre-edit" ]; then
-        case "${UNITARES_FILE_LEASES_REQUIRED:-}" in
-            1|true|TRUE|True|on|ON|On|yes|YES|Yes)
+        case "$(printf '%s' "${UNITARES_FILE_LEASES_REQUIRED:-0}" \
+                | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            1|true|on|yes)
                 echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases need the unitares-governance plugin."}}'
                 ;;
         esac

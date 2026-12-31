@@ -120,8 +120,9 @@ claude plugin install unitares-hooks@unitares-governance
 
 It carries only the [hook list](plugins/unitares-hooks/hooks/hooks.json). Each
 hook runs the matching script from your installed `unitares-governance`
-plugin, so updating that plugin updates the hooks. Without it, the hooks do
-nothing. Turn them off with
+plugin, so updating that plugin updates the hooks. Installing it also
+installs and enables `unitares-governance`, and Claude Code does not load it
+while that plugin is disabled. Turn the hooks off with
 `claude plugin disable unitares-hooks@unitares-governance`.
 
 For a single session instead, run this from your project with a trusted
