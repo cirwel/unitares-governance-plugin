@@ -70,7 +70,7 @@ fi
 # generation under this exact tool ID; the cache helper consumes it as a CAS.
 # Extract TOOL_USE_ID first via stdin (never argv) so the EXIT trap is armed
 # even if the main extraction step fails unexpectedly.
-SNAP_PRE=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+SNAP_PRE=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json, os, sys
 
 sys.path.insert(0, os.path.realpath(sys.argv[1]))
@@ -99,7 +99,7 @@ _discard_generation_snapshot() {
   [[ -d "${PWD}/.unitares/session-snapshots" || -d "${HOME}/.unitares/session-snapshots" ]] || return 0
   local _ds_slot="${SNAP_SLOT:-${SLOT:-}}"
   [[ -n "${_ds_slot}" ]] || return 0
-  python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" \
     --slot="${_ds_slot}" \
     --event-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
@@ -114,7 +114,7 @@ fi
 # The inner JSON contains uuid, agent_id, client_session_id, continuity_token,
 # display_name. We only record for the four identity-creating/resuming tools
 # (plus progressive `use_tool` delegating to those four tools).
-EXTRACTED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+EXTRACTED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import os
 from pathlib import Path
@@ -1606,7 +1606,7 @@ if [[ -n "${SLOT}" ]]; then
   fi
 fi
 
-if python3 -I "${SESSION_CACHE_HELPER}" \
+if python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   "${SLOT_ARG[@]}" \
@@ -1616,7 +1616,7 @@ if python3 -I "${SESSION_CACHE_HELPER}" \
   --snapshot-id "${TOOL_USE_ID}" \
   --json "${PAYLOAD}" >/dev/null 2>&1; then
   if [[ -n "${SLOT}" && -n "${TOOL_USE_ID}" ]]; then
-    python3 -I -c "$(cat <<'PY'
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import os
 import sys
 

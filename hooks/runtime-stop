@@ -13,5 +13,5 @@ if [[ "${HOOK_HOST}" != "codex" || -t 0 ]]; then
   exit 0
 fi
 
-python3 -I "${PLUGIN_ROOT}/scripts/runtime_observer.py" stop >/dev/null 2>&1 || true
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/runtime_observer.py" stop >/dev/null 2>&1 || true
 exit 0

@@ -73,7 +73,7 @@ if [[ ! -f "${HELPER}" ]]; then
   exit 0
 fi
 
-OUT="$(printf '%s' "${PAYLOAD}" | python3 -I "${HELPER}" 2>/dev/null || true)"
+OUT="$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${HELPER}" 2>/dev/null || true)"
 if [[ -n "${OUT}" && "${OUT}" == \{* ]]; then
   trap - EXIT
   printf '%s\n' "${OUT}"

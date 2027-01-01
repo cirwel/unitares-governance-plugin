@@ -45,6 +45,19 @@ CMDBLOCK
 # PATH must never supply python3, git, curl, bash, or another hook utility.
 PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+# Hooks start Python as `python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}"`.
+# Apple's /usr/bin/python3 keeps its bytecode cache in
+# ~/Library/Caches/com.apple.python, and -I turns that cache off, so every hook
+# Python would recompile the standard library and these scripts: hooks ran
+# about twice as slowly. Point -I back at Apple's cache, the one a plain
+# python3 uses. Elsewhere Python caches beside the source even under -I, so
+# the prefix stays empty, which Python reads as no prefix. Never inherited:
+# a cache directory from the environment could supply compiled code.
+UNITARES_PYCACHE_PREFIX=""
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -n "${HOME:-}" ]; then
+    UNITARES_PYCACHE_PREFIX="${HOME}/Library/Caches/com.apple.python"
+fi
+export UNITARES_PYCACHE_PREFIX
 # `claude plugin eval` strips every env var except EVAL_*, so the usual
 # UNITARES_* opt-outs cannot reach an eval child, while its hooks still run
 # as the operator against localhost. EVAL_UNITARES_OFFLINE=1 turns off every
@@ -120,7 +133,7 @@ REPORTER="${SCRIPT_DIR}/../scripts/hook_invocations.py"
 if [ "$HOOK_HOST" = "codex" ] && [ -f "$REPORTER" ] && command -v python3 >/dev/null 2>&1; then
     # The child used to be exec'd directly, so its PPID was the hook host.
     # Keep that PID available across the reporting process boundary.
-    exec python3 -I "$REPORTER" run --plugin-root "${SCRIPT_DIR}/.." \
+    exec python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "$REPORTER" run --plugin-root "${SCRIPT_DIR}/.." \
         --hook "$SCRIPT_NAME" -- "$BASH_BIN" "${SCRIPT_DIR}/${SCRIPT_NAME}" "$@"
 fi
 # Claude runs the Stop hook asynchronously and kills it when the CLI process

@@ -998,8 +998,9 @@ def _idle_stop(tmp_path, host, *, hold_cache_lock=False, python_shim=None):
             "#!/bin/bash\n"
             f"CACHE={str(cache)!r}\n"
             f"STATE={str(tmp_path / 'shim-state')!r}\n"
-            # Hooks start python3 -I <script>: the script follows the flag.
-            'SCRIPT="$1"; if [ "$SCRIPT" = "-I" ]; then SCRIPT="$2"; fi\n'
+            # Hooks start python3 -I -X pycache_prefix=... <script>: the
+            # script is the first argument that is not an option or its value.
+            'SCRIPT=""; skip=0; for a in "$@"; do if [ "$skip" = 1 ]; then skip=0; continue; fi; case "$a" in -X) skip=1;; -*) ;; *) SCRIPT="$a"; break;; esac; done\n'
             + python_shim
             + f"\nexec {sys.executable!r} \"$@\"\n"
         )

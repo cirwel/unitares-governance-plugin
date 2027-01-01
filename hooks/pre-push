@@ -41,7 +41,7 @@ run_guard() {
   shift
   [[ -f "${helper}" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
-  printf '%s' "${HOOK_INPUT}" | python3 -I "${helper}" "$@" \
+  printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${helper}" "$@" \
     --workspace "${PWD}" --host "${HOOK_HOST}"
   [[ $? -eq 2 ]] && exit 2
   return 0

@@ -98,5 +98,5 @@ if [[ ! -f "${HELPER}" ]]; then
   exit 0
 fi
 
-printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
+printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${HELPER}" --host "${HOOK_HOST}" --workspace "${PWD}" 2>/dev/null || true
 exit 0

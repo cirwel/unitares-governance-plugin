@@ -87,7 +87,7 @@ SAFE_LOG_APPEND="${PLUGIN_ROOT}/scripts/safe_append_log.py"
 # Helpers
 # ---------------------------------------------------------------------------
 escape_for_json() {
-  python3 -I -c "
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "
 import json, sys
 print(json.dumps(sys.argv[1])[1:-1])
 " "$1"
@@ -95,7 +95,7 @@ print(json.dumps(sys.argv[1])[1:-1])
 
 append_health_log() {
   if [[ -f "${SAFE_LOG_APPEND}" ]]; then
-    python3 -I "${SAFE_LOG_APPEND}" --path "${HEALTH_LOG}" >/dev/null 2>&1 || true
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SAFE_LOG_APPEND}" --path "${HEALTH_LOG}" >/dev/null 2>&1 || true
   else
     cat >/dev/null
   fi
@@ -155,7 +155,7 @@ if [[ "${FUNDAMENTALS_EXCERPT_MODE}" != "on" && -f "${FUNDAMENTALS_SKILL_MD}" &&
 elif [[ -f "${FETCH_SKILLS_HELPER}" ]]; then
   SKILL_STDERR_FILE=$(mktemp -t unitares-fetch-skills.XXXXXX 2>/dev/null || true)
   if [[ -n "${SKILL_STDERR_FILE}" ]]; then
-    SKILL_FETCHED=$(python3 -I "${FETCH_SKILLS_HELPER}" \
+    SKILL_FETCHED=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${FETCH_SKILLS_HELPER}" \
       --name governance-fundamentals \
       --plugin-root "${PLUGIN_ROOT}" \
       --server-url "${SERVER_URL}" \
@@ -169,7 +169,7 @@ elif [[ -f "${FETCH_SKILLS_HELPER}" ]]; then
     fi
     rm -f "${SKILL_STDERR_FILE}"
   else
-    SKILL_FETCHED=$(python3 -I "${FETCH_SKILLS_HELPER}" \
+    SKILL_FETCHED=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${FETCH_SKILLS_HELPER}" \
       --name governance-fundamentals \
       --plugin-root "${PLUGIN_ROOT}" \
       --server-url "${SERVER_URL}" 2>/dev/null || true)
@@ -208,7 +208,7 @@ case "${SKILL_SOURCE}" in
 esac
 
 if [[ -n "${SKILL_CONTENT}" && -n "${FRESHNESS_WARNING_HELPER}" ]]; then
-  FRESHNESS_WARNING=$(python3 -I "${FRESHNESS_WARNING_HELPER}" "${SKILL_CONTENT}" 2>/dev/null || true)
+  FRESHNESS_WARNING=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${FRESHNESS_WARNING_HELPER}" "${SKILL_CONTENT}" 2>/dev/null || true)
   if [[ -n "${FRESHNESS_WARNING}" ]]; then
     SKILL_CONTENT="${FRESHNESS_WARNING}
 
@@ -249,7 +249,7 @@ SESSION_START_STDIN=""
 if [[ ! -t 0 ]]; then
   SESSION_START_STDIN=$(cat 2>/dev/null) || SESSION_START_STDIN=""
   if [[ -n "${SESSION_START_STDIN}" ]]; then
-    HOST_SESSION_ID=$(printf '%s' "${SESSION_START_STDIN}" | python3 -I "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" 2>/dev/null || true)
+    HOST_SESSION_ID=$(printf '%s' "${SESSION_START_STDIN}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" 2>/dev/null || true)
   fi
 fi
 
@@ -262,7 +262,7 @@ COMPACTION_CONTEXT=""
 if [[ -n "${SESSION_START_STDIN}" ]]; then
   COMPACTION_HOST_NAME="Codex"
   [[ "${HOOK_HOST}" == "claude" ]] && COMPACTION_HOST_NAME="Claude Code"
-  COMPACTION_CONTEXT=$(python3 -I - "${SESSION_START_STDIN}" "${PLUGIN_ROOT}/scripts" "${COMPACTION_HOST_NAME}" <<'PY' 2>/dev/null || true
+  COMPACTION_CONTEXT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${SESSION_START_STDIN}" "${PLUGIN_ROOT}/scripts" "${COMPACTION_HOST_NAME}" <<'PY' 2>/dev/null || true
 import json, re, sys
 sys.path.insert(0, sys.argv[2])
 from _session_lookup import (
@@ -336,7 +336,7 @@ KG_RECALL_ALREADY_SHOWN=0
 SHOULD_WRITE_KG_RECALL_MARKER=0
 if [[ -n "${HOST_SESSION_ID}" ]]; then
   # Match session_cache.py _slot_suffix: alnum + [-_], cap at 64 chars.
-  SAFE_SLOT=$(python3 -I - "${HOST_SESSION_ID}" <<'PY' 2>/dev/null || true
+  SAFE_SLOT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${HOST_SESSION_ID}" <<'PY' 2>/dev/null || true
 import sys
 raw = sys.argv[1]
 safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw)
@@ -365,7 +365,7 @@ fi
 COMPACT_MODE=0
 COMPACT_TTL_SECS="${UNITARES_HOOK_COMPACT_TTL:-3600}"
 if [[ -n "${WORKSPACE_CACHE}" && -f "${WORKSPACE_CACHE}" ]]; then
-  CACHE_MTIME=$(python3 -I - "${WORKSPACE_CACHE}" <<'PY' 2>/dev/null || echo 0
+  CACHE_MTIME=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${WORKSPACE_CACHE}" <<'PY' 2>/dev/null || echo 0
 import json
 import os
 import sys
@@ -396,7 +396,7 @@ fi
 # read traffic without creating governance identity or state.
 KG_RECALL_TTL_SECS="${UNITARES_HOOK_KG_RECALL_TTL_S:-3600}"
 if [[ -n "${KG_RECALL_MARKER}" && -f "${KG_RECALL_MARKER}" ]]; then
-  KG_RECALL_MARKER_MTIME=$(python3 -I - "${KG_RECALL_MARKER}" <<'PY' 2>/dev/null || echo 0
+  KG_RECALL_MARKER_MTIME=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${KG_RECALL_MARKER}" <<'PY' 2>/dev/null || echo 0
 import os
 import sys
 
@@ -446,7 +446,7 @@ This is a candidate, not an obligation; if it does not match how this process ca
 fi
 
 if [[ -z "${COMPACTION_CONTEXT}" && -z "${WORKSPACE_LINEAGE_HINT}" && -n "${WORKSPACE_CACHE}" && -f "${WORKSPACE_CACHE}" ]]; then
-  WORKSPACE_LINEAGE_HINT=$(python3 -I - "${WORKSPACE_CACHE}" <<'PY' 2>/dev/null || true
+  WORKSPACE_LINEAGE_HINT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${WORKSPACE_CACHE}" <<'PY' 2>/dev/null || true
 import json, re, sys
 from pathlib import Path
 
@@ -532,7 +532,7 @@ if [[ "${SCAN_NEWEST_HINT_MODE}" == "on" && -z "${COMPACTION_CONTEXT}" && -n "${
 
   if [[ -n "${SESSION_CACHE_HELPER}" ]]; then
     LINEAGE_MAX_AGE_DAYS="${UNITARES_HOOK_LINEAGE_MAX_AGE_DAYS:-30}"
-    SCAN_LIST_JSON=$(python3 -I "${SESSION_CACHE_HELPER}" list --workspace "${PWD}" 2>/dev/null || true)
+    SCAN_LIST_JSON=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" list --workspace "${PWD}" 2>/dev/null || true)
     if [[ -n "${SCAN_LIST_JSON}" ]]; then
       # Pass JSON via env var, not pipe-into-`python3 -`. Bash's
       # `cmd | python3 - <<'PY' ... PY` is broken: the heredoc and the
@@ -541,7 +541,7 @@ if [[ "${SCAN_NEWEST_HINT_MODE}" == "on" && -z "${COMPACTION_CONTEXT}" && -n "${
       # failing under `|| true` so the feature never surfaces. Env var
       # also avoids the ARG_MAX risk that ruled out argv passing.
       WORKSPACE_LINEAGE_HINT=$(SCAN_LIST_JSON="${SCAN_LIST_JSON}" \
-        python3 -I - "${LINEAGE_MAX_AGE_DAYS}" <<'PY' 2>/dev/null || true
+        python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${LINEAGE_MAX_AGE_DAYS}" <<'PY' 2>/dev/null || true
 import json, os, re, sys
 from datetime import datetime, timezone, timedelta
 
@@ -656,7 +656,7 @@ HEALTH_MAX_BYTES=65536
 HEALTH_EXIT=0
 HEALTH_STATUS=$(curl -sS --max-time 3 --max-filesize "${HEALTH_MAX_BYTES}" \
   "${SERVER_URL}/health" 2> >(append_health_log) \
-  | python3 -I -c '
+  | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c '
 import sys
 limit = int(sys.argv[1])
 body = sys.stdin.buffer.read(limit + 1)
@@ -702,7 +702,7 @@ PROBE_QUESTION=""
 if [[ -n "${COMPACTION_CONTEXT}" && -n "${HEALTH_STATUS}" \
       && "${ANCHOR_RESUME_ENABLED}" != "1" \
       && -f "${PLUGIN_ROOT}/scripts/compaction_report.py" ]]; then
-  PROBE_QUESTION=$(python3 -I "${PLUGIN_ROOT}/scripts/compaction_report.py" \
+  PROBE_QUESTION=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/compaction_report.py" \
     --host "${HOOK_HOST}" --server-url "${SERVER_URL}" \
     "${SESSION_START_STDIN}" 2>/dev/null) || PROBE_QUESTION=""
 fi
@@ -730,7 +730,7 @@ _eager_truthy() {
 # Prints "<uuid>\n<client_session_id>" for a usable binding of this slot, from
 # the workspace cache or its HOME mirror (the lookup every other hook uses).
 _eager_binding() {
-  python3 -I - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" "${1:-}" <<'PY' 2>/dev/null || true
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" "${1:-}" <<'PY' 2>/dev/null || true
 from pathlib import Path
 import re
 import sys
@@ -764,7 +764,7 @@ PY
 # Only on a brand-new host session (startup, /clear or fork): no Stop hook can still
 # be minting for that slot, so the two paths cannot both mint. A resume or
 # compact without a cache keeps the lazy Stop path.
-EAGER_SOURCE=$(printf '%s' "${SESSION_START_STDIN}" | python3 -I -c '
+EAGER_SOURCE=$(printf '%s' "${SESSION_START_STDIN}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c '
 import json, sys
 try:
     event = json.load(sys.stdin)
@@ -795,7 +795,7 @@ if [[ "${EAGER_SOURCE}" == "resume" && "${ANCHOR_RESUME_ENABLED}" != "1" ]]; the
   NUDGE_ALREADY_SHOWN=0
 fi
 if [[ "${EAGER_SOURCE}" == "resume" && "${ANCHOR_RESUME_ENABLED}" != "1" && -n "${EAGER_EXISTING}" ]]; then
-  EAGER_INHERITED=$(python3 -I - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
+  EAGER_INHERITED=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
 import json
 import sys
 
@@ -809,7 +809,7 @@ if data.get("uuid") and data.get("client_session_id"):
 PY
 )
   if [[ -n "${EAGER_INHERITED}" ]]; then
-    python3 -I "${PLUGIN_ROOT}/scripts/session_cache.py" set session \
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/session_cache.py" set session \
       --workspace "${PWD}" --slot "${HOST_SESSION_ID}" --merge \
       --json "${EAGER_INHERITED}" >/dev/null 2>&1 || true
   fi
@@ -818,7 +818,7 @@ INHERITED_PRIOR_UUID=""
 AUTHORITATIVE_PRIOR_PROCESS=0
 if [[ "${ANCHOR_RESUME_ENABLED}" != "1" && -z "${COMPACTION_CONTEXT}" && -n "${HOST_SESSION_ID}" ]]; then
   PRIOR_STATE=$(UNITARES_HOOK_HOST_PID="${UNITARES_HOOK_HOST_PID:-$PPID}" \
-    python3 -I - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${PLUGIN_ROOT}/scripts" "${SESSION_START_STDIN}" <<'PY' 2>/dev/null || true
 import re
 import sys
 
@@ -910,15 +910,15 @@ elif [[ -n "${HEALTH_STATUS}" \
     EAGER_REGISTER_TYPE="${EAGER_MODEL_TYPE}"
   fi
   EAGER_AGENT_NAME="${UNITARES_AGENT_NAME:-${UNITARES_AGENT_PREFIX:-${HOOK_HOST}}-$(basename "${EAGER_WORKSPACE_DIR}")}"
-  [[ -n "${EAGER_MODEL_TYPE}" ]] && python3 -I "${PLUGIN_ROOT}/scripts/onboard_helper.py" \
+  [[ -n "${EAGER_MODEL_TYPE}" ]] && python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/onboard_helper.py" \
     --server-url "${SERVER_URL}" \
     --name "${EAGER_AGENT_NAME}" \
     --model-type "${EAGER_REGISTER_TYPE}" \
     --workspace "${PWD}" \
     --slot "${HOST_SESSION_ID}" \
     --host-harness "${EAGER_MODEL_TYPE}" \
-    --host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 -I "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --host-session-id 2>/dev/null || true)" \
-    --raw-host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 -I "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --raw-host-session-id 2>/dev/null || true)" \
+    --host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --host-session-id 2>/dev/null || true)" \
+    --raw-host-session-id "$(printf '%s' "${SESSION_START_STDIN}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/_slot_from_stdin.py" --raw-host-session-id 2>/dev/null || true)" \
     --host-session-dir "${EAGER_WORKSPACE_DIR}" \
     --timeout "${UNITARES_EAGER_BIND_TIMEOUT:-5}" \
     >/dev/null 2>&1 || true
@@ -945,7 +945,7 @@ fi
 if [[ "${HOOK_HOST}" == "claude" && -n "${CLAUDE_ENV_FILE:-}" ]]; then
   SESSION_CACHE_POINTER=""
   if [[ -n "${HOST_SESSION_ID}" ]]; then
-    SESSION_CACHE_POINTER=$(python3 -I - "${PLUGIN_ROOT}/scripts" "${HOST_SESSION_ID}" <<'PY' 2>/dev/null || true
+    SESSION_CACHE_POINTER=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${PLUGIN_ROOT}/scripts" "${HOST_SESSION_ID}" <<'PY' 2>/dev/null || true
 import sys
 from pathlib import Path
 
@@ -1207,7 +1207,7 @@ if [[ "${KG_RECALL_ALREADY_SHOWN}" != "1" ]]; then
         if [[ -n "${KG_RECALL_MARKER}" ]]; then
           SHOULD_WRITE_KG_RECALL_MARKER=1
         fi
-        KG_RECALL_CONTEXT=$(python3 -I "${KG_RECALL_HELPER}" "${KG_RECALL_ARGS[@]}" \
+        KG_RECALL_CONTEXT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${KG_RECALL_HELPER}" "${KG_RECALL_ARGS[@]}" \
           2> >(append_health_log) || true)
       fi
       ;;
@@ -1276,7 +1276,7 @@ if [ "${HOOK_HOST}" = "claude" ] \
     # to shell lines. Only conservative code-path characters may enter host
     # context; whitespace/control-bearing names become opaque hashes.
     _status_line="$(git -C "${CUR_WT}" status --porcelain -z --no-renames 2>/dev/null \
-      | python3 -I -c '
+      | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c '
 import hashlib, json, os, re, sys
 
 safe_path = re.compile(r"[A-Za-z0-9._/@+:-]{1,240}")
@@ -1359,7 +1359,7 @@ fi
 # ---------------------------------------------------------------------------
 FILE_LEASE_HELPER="${PLUGIN_ROOT}/scripts/file_lease_hook.py"
 if [ -f "${FILE_LEASE_HELPER}" ]; then
-  FILE_LEASE_STATUS="$(python3 -I "${FILE_LEASE_HELPER}" status --format line </dev/null 2>/dev/null || true)"
+  FILE_LEASE_STATUS="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${FILE_LEASE_HELPER}" status --format line </dev/null 2>/dev/null || true)"
   if [ -n "${FILE_LEASE_STATUS}" ]; then
     CONTEXT="${CONTEXT}
 
@@ -1373,7 +1373,7 @@ fi
 # ---------------------------------------------------------------------------
 FILE_CLAIM_HELPER="${PLUGIN_ROOT}/scripts/file_claim_notice.py"
 if [ -f "${FILE_CLAIM_HELPER}" ]; then
-  FILE_CLAIM_HINT="$(printf '%s' "${HEALTH_STATUS}" | python3 -I "${FILE_CLAIM_HELPER}" hint --host "${HOOK_HOST}" 2>/dev/null || true)"
+  FILE_CLAIM_HINT="$(printf '%s' "${HEALTH_STATUS}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${FILE_CLAIM_HELPER}" hint --host "${HOOK_HOST}" 2>/dev/null || true)"
   if [ -n "${FILE_CLAIM_HINT}" ]; then
     CONTEXT="${CONTEXT}
 
@@ -1388,7 +1388,7 @@ fi
 # pre-governance-call denies proof-bearing calls to Claude's bundled MCP server
 # there. Say why once, so those refusals are not a mystery.
 # ---------------------------------------------------------------------------
-INSECURE_TRANSPORT=$(python3 -I - "${SERVER_URL}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || true
+INSECURE_TRANSPORT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${SERVER_URL}" "${PLUGIN_ROOT}/scripts" <<'PY' 2>/dev/null || true
 import sys
 
 sys.path.insert(0, sys.argv[2])
@@ -1419,7 +1419,7 @@ ensure_workspace_cache_ignored() {
   # link that never replaces an entry, so a symlink or FIFO is never written
   # through and no partial file is left; it swaps out a partial file an older
   # interrupted write left, and skips a symlinked directory and the home mirror.
-  python3 -I "${PLUGIN_ROOT}/scripts/_session_cache_io.py" ensure-ignored "$1" \
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/_session_cache_io.py" ensure-ignored "$1" \
     </dev/null >/dev/null 2>&1 || true
 }
 
