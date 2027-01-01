@@ -172,7 +172,7 @@ def test_hooks_use_their_own_cache_prefix_not_an_inherited_one(tmp_path: Path) -
     project.mkdir()
     payload = {"session_id": "iso-test", "cwd": str(project), "hook_event_name": "UserPromptSubmit", "prompt": "hello there world"}
     result = subprocess.run(
-        ["/bin/bash", str(HOOKS / "run-hook.cmd"), "user-prompt-submit"],
+        ["/bin/bash", str(HOOKS / "run-hook.cmd"), "user-prompt-submit", "--host", "claude"],
         input=json.dumps(payload),
         cwd=project,
         env={
@@ -325,17 +325,19 @@ def test_scripts_start_python_children_isolated() -> None:
         assert not any(name in p.read_text() for p in ENTRY_FILES), f"a hook now names {name}"
 
 
+# As hooks/claude-hooks.json runs them: every hook names its host.
+_CLAUDE = ("--host", "claude")
 HOSTILE_RUNS = [
-    ("session-end", (), {"hook_event_name": "SessionEnd"}),
+    ("session-end", _CLAUDE, {"hook_event_name": "SessionEnd"}),
     # --host codex goes through scripts/hook_invocations.py, exec'd by run-hook.cmd.
     ("session-end", ("--host", "codex"), {"hook_event_name": "SessionEnd"}),
-    ("session-start", (), {"hook_event_name": "SessionStart", "source": "startup"}),
-    ("user-prompt-submit", (), {"hook_event_name": "UserPromptSubmit", "prompt": "hello there world"}),
-    ("pre-edit", (), {"hook_event_name": "PreToolUse", "tool_name": "Edit", "edit": True}),
-    ("post-edit", (), {"hook_event_name": "PostToolUse", "tool_name": "Edit", "edit": True}),
-    ("post-stop", (), {"hook_event_name": "Stop"}),
-    ("post-tool-failure", (), {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": "x"}),
-    ("pre-push", (), {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push"}}),
+    ("session-start", _CLAUDE, {"hook_event_name": "SessionStart", "source": "startup"}),
+    ("user-prompt-submit", _CLAUDE, {"hook_event_name": "UserPromptSubmit", "prompt": "hello there world"}),
+    ("pre-edit", _CLAUDE, {"hook_event_name": "PreToolUse", "tool_name": "Edit", "edit": True}),
+    ("post-edit", _CLAUDE, {"hook_event_name": "PostToolUse", "tool_name": "Edit", "edit": True}),
+    ("post-stop", _CLAUDE, {"hook_event_name": "Stop"}),
+    ("post-tool-failure", _CLAUDE, {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": "x"}),
+    ("pre-push", _CLAUDE, {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push"}}),
 ]
 
 # Planted where a hook's Python must never look: a sitecustomize on PYTHONPATH,
@@ -395,6 +397,9 @@ def _hostile_run(root: Path, hook: str, args: tuple, event: dict, tmp_path: Path
         "HOME": str(home),
         "PATH": "/usr/bin:/bin",
         "EVAL_UNITARES_OFFLINE": "1",
+        # Keep Claude's Stop hook in the foreground, so its Python has run
+        # when the marker is read (run-hook.cmd otherwise detaches it).
+        "UNITARES_STOP_DETACH": "0",
         "PYTHONPATH": str(evil),
         "ISO_MARKER": str(marker),
     }
