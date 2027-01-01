@@ -127,6 +127,8 @@ def test_windows_branch_refuses_grok_pre_edit_when_leases_are_required() -> None
     assert cmd_half.index("UNITARES_LEASES_REQUIRED_NORM") < cmd_half.index("GROK_HOOK_EVENT")
     assert cmd_half.index("grok_required_lease") < cmd_half.index("bash.exe")
     assert 'if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true"' not in cmd_half
+    assert "goto strip_leases_required" not in cmd_half
+    assert ":strip_leases_required" not in cmd_half
 
 
 def test_without_eval_flag_environment_passes_through(tmp_path: Path) -> None:

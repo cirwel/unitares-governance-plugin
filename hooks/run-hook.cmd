@@ -20,17 +20,11 @@ if "%EVAL_UNITARES_OFFLINE%"=="1" (
     set "UNITARES_FILE_LEASES_REQUIRED=0"
 )
 REM Grok has no host row, so it cannot take a lease. A required lease still
-REM refuses the edit. Every other hook stands down. Strip spaces and tabs so a
-REM padded truthy value matches the Unix branch and the lease helper.
-set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_FILE_LEASES_REQUIRED%"
-:strip_leases_required
-if not defined UNITARES_LEASES_REQUIRED_NORM goto strip_leases_required_done
-set "UNITARES_LEASES_REQUIRED_NEXT=%UNITARES_LEASES_REQUIRED_NORM: =%"
-set "UNITARES_LEASES_REQUIRED_NEXT=%UNITARES_LEASES_REQUIRED_NEXT:	=%"
-if "%UNITARES_LEASES_REQUIRED_NEXT%"=="%UNITARES_LEASES_REQUIRED_NORM%" goto strip_leases_required_done
-set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_LEASES_REQUIRED_NEXT%"
-goto strip_leases_required
-:strip_leases_required_done
+REM refuses the edit. Every other hook stands down. One substitution removes
+REM every space, and one removes every tab, so a padded truthy value matches
+REM the Unix branch. No goto: this file is LF-only, and cmd can miss a label.
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_FILE_LEASES_REQUIRED: =%"
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_LEASES_REQUIRED_NORM:	=%"
 if defined GROK_HOOK_EVENT (
     if /I "%~1"=="pre-edit" (
         if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="1" goto grok_required_lease
