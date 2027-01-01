@@ -275,7 +275,10 @@ def test_unbound_codex_stop_cleans_snapshot_using_canonicalized_session_slot(tmp
     shim = tmp_path / "python3"
     shim.write_text(
         '#!/bin/bash\n'
-        'basename "$1" >> "$HOME/launches"\n'
+        '# Hooks start python3 -I -X pycache_prefix=... <script>: the script is\n'
+        '# the first argument that is not an option or its value.\n'
+        'SCRIPT=""; skip=0; for a in "$@"; do if [ "$skip" = 1 ]; then skip=0; continue; fi; case "$a" in -X) skip=1;; -*) ;; *) SCRIPT="$a"; break;; esac; done\n'
+        'basename -- "$SCRIPT" >> "$HOME/launches"\n'
         'exec "$TEST_PYTHON" "$@"\n'
     )
     shim.chmod(0o755)
@@ -303,6 +306,8 @@ def test_unbound_codex_stop_cleans_snapshot_using_canonicalized_session_slot(tmp
     assert json.loads(result.stdout) == {}
     assert set(snapshots.glob("*.json")) == others
     launches = (tmp_path / "launches").read_text().splitlines()
+    # The shim must be recording scripts, or the absences below prove nothing.
+    assert "stop_hook_event.py" in launches, launches
     assert "_slot_from_stdin.py" not in launches
     assert "session_cache.py" not in launches
 

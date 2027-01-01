@@ -59,11 +59,11 @@ SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
 _discard_snapshots() {
   local event_id="$1" _rs
   [[ -z "${event_id}" || "${event_id}" == *$'\n'* || "${event_id}" == *$'\r'* ]] && return 0
-  _rs="${UNITARES_HOOK_RAW_SLOT:-$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)}"
-  python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
+  _rs="${UNITARES_HOOK_RAW_SLOT:-$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)}"
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
     --workspace "${PWD}" "--slot=${SLOT}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
-  python3 -I "${SESSION_CACHE_HELPER}" discard-session-snapshot \
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" discard-session-snapshot \
     --workspace "${PWD}" "--slot=${_rs:-${SLOT}}" --event-id "${event_id}" \
     >/dev/null 2>&1 || true
 }
@@ -77,7 +77,7 @@ fi
 # Hook matchers are intentionally broad enough to cover every configured MCP
 # alias. Enforce exact server ownership before any snapshot discard, milestone
 # reset, or session stamp so a same-named tool on another server is inert.
-IS_GOVERNANCE_CHECKIN=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+IS_GOVERNANCE_CHECKIN=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import os
 import sys
@@ -108,7 +108,7 @@ PY
 # Derive slot strictly from stdin session_id via the shared helper.
 SLOT=""
 if [[ -n "${HOOK_INPUT}" && -f "${SLOT_HELPER}" ]]; then
-  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" 2>/dev/null || true)
+  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SLOT_HELPER}" 2>/dev/null || true)
 fi
 
 # Slotless path: full no-op with a stderr breadcrumb. Pre-S20.1a, the hook
@@ -124,7 +124,7 @@ fi
 # Require the PreToolUse snapshot keyed by this invocation. Payloads without a
 # tool id cannot prove which authority generation completed and never consume
 # the pending milestone.
-TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+TOOL_USE_ID=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import sys
 
@@ -141,7 +141,7 @@ PY
 # PostToolUse also fires for failed MCP calls and STRICT_IDENTITY_REQUIRED
 # refusals (`{"success": True, "refused": True, ...}`). Only an explicit
 # non-refused successful UNITARES response acknowledges pending edits.
-CHECKIN_SUCCEEDED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+CHECKIN_SUCCEEDED=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import sys
 
@@ -257,7 +257,7 @@ fi
 # A successful call acknowledges work only when its explicit proof equals the
 # protected current-process HOME binding for this exact host slot. Workspace
 # JSON is a compatibility mirror and is never an acknowledgement authority.
-SESSION_PAYLOAD=$(printf '%s' "${HOOK_INPUT}" | python3 -I -c "$(cat <<'PY'
+SESSION_PAYLOAD=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import os
 import sys
@@ -549,7 +549,7 @@ else:
 PY
 )" "${PLUGIN_ROOT}/scripts" 2>/dev/null || echo "{}")
 [[ "${TOOL_USE_ID}" == *$'\n'* || "${TOOL_USE_ID}" == *$'\r'* ]] && TOOL_USE_ID=""
-export UNITARES_HOOK_RAW_SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)
+export UNITARES_HOOK_RAW_SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SLOT_HELPER}" --raw-host-session-id 2>/dev/null || true)
 if [[ -z "${SESSION_PAYLOAD}" || "${SESSION_PAYLOAD}" == "{}" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0
@@ -559,8 +559,8 @@ if [[ -z "${TOOL_USE_ID}" ]]; then
   exit 0
 fi
 
-NOW_EPOCH=$(python3 -I -c "import time; print(int(time.time()))" 2>/dev/null || echo "")
-STAMP_PAYLOAD=$(printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c "$(cat <<'PY'
+NOW_EPOCH=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import time; print(int(time.time()))" 2>/dev/null || echo "")
+STAMP_PAYLOAD=$(printf '%s' "${SESSION_PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import json
 import sys
 
@@ -588,14 +588,14 @@ if [[ -z "${NOW_EPOCH}" || "${STAMP_PAYLOAD}" == "{}" ]]; then
 fi
 
 CHECKIN_ACTIVITY_FLAG="--touch-activity"
-if printf '%s' "${SESSION_PAYLOAD}" | python3 -I -c 'import json,sys;sys.exit(0 if json.loads(sys.stdin.read() or "{}").get("touch_activity") is False else 1)' >/dev/null 2>&1; then
+if printf '%s' "${SESSION_PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c 'import json,sys;sys.exit(0 if json.loads(sys.stdin.read() or "{}").get("touch_activity") is False else 1)' >/dev/null 2>&1; then
   CHECKIN_ACTIVITY_FLAG="--preserve-activity"
 fi
 
 # The pre-tool session snapshot carries both cache and authority generations,
 # and `--touch-activity` / `--preserve-activity` updates `.active` atomically
 # under the exclusive session cache lock only if the CAS commits.
-if ! python3 -I "${SESSION_CACHE_HELPER}" set session \
+if ! python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" set session \
     --workspace "${PWD}" \
     "--slot=${SLOT}" \
     "${CHECKIN_ACTIVITY_FLAG}" \
@@ -603,19 +603,19 @@ if ! python3 -I "${SESSION_CACHE_HELPER}" set session \
     --stamp \
     --snapshot-id "${TOOL_USE_ID}" \
     --json "${STAMP_PAYLOAD}" >/dev/null 2>&1; then
-  python3 -I "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" discard-milestone-snapshot \
     --workspace "${PWD}" "--slot=${SLOT}" --event-id "${TOOL_USE_ID}" \
     >/dev/null 2>&1 || true
   exit 0
 fi
 
-python3 -I "${SESSION_CACHE_HELPER}" reset-milestone \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" reset-milestone \
   --workspace "${PWD}" \
   "--slot=${SLOT}" \
   --snapshot-id "${TOOL_USE_ID}" >/dev/null 2>&1 || true
 
 # Opportunistically clean up the pre-call observation after a healthy check-in.
-python3 -I -c "$(cat <<'PY'
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "$(cat <<'PY'
 import os
 import sys
 

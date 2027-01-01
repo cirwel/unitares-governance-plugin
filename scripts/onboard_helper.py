@@ -37,8 +37,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
-from _http_auth import authorization_safe_urlopen, read_limited_response
-from _session_cache_io import (
+# Hooks start Python with -I, which leaves this directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _http_auth import authorization_safe_urlopen, read_limited_response  # noqa: E402
+from _session_cache_io import (  # noqa: E402
     home_session_mirror_is_valid,
     peek_session_cache_snapshot,
     replace_session_cache,

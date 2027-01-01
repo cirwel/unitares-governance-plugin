@@ -508,8 +508,11 @@ def observation_cycle(
 def _worker_command(
     *, state_path: Path, workspace: Path, slot: str, host_pid: int, host_token: str
 ) -> list[str]:
+    # -I, like the hooks: the long-lived worker inherits the client's
+    # environment, so a PYTHONPATH there must not load code into it.
     return [
         sys.executable,
+        "-I",
         str(Path(__file__).resolve()),
         "run",
         "--state-file",

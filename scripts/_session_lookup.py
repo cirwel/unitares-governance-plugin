@@ -41,13 +41,17 @@ except ImportError:
     _ms_sl = None
 import re
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
 
-from _session_cache_io import home_session_mirror_is_valid
-from _slot_from_stdin import (
+# Hooks start Python with -I, which leaves this directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _session_cache_io import home_session_mirror_is_valid  # noqa: E402
+from _slot_from_stdin import (  # noqa: E402
     canonical_vendor_owner_id,
     normalize_stored_owner_id,
     slot_key_for_canonical_owner_id,

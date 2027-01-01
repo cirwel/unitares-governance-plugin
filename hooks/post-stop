@@ -224,7 +224,7 @@ if [[ "${HOOK_HOST}" == "agy" && "${ANCHOR_RESUME_ENABLED}" == "1" ]]; then
     "--agy-owner-pid=${UNITARES_ORCHESTRATED_OWNER_PID}"
   )
 fi
-if ! STOP_VARS=$(printf '%s' "${PAYLOAD}" | python3 "${STOP_EVENT_HELPER}" \
+if ! STOP_VARS=$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${STOP_EVENT_HELPER}" \
   "${STOP_EVENT_ARGS[@]}" 2>/dev/null); then
   exit 0
 fi
@@ -245,7 +245,7 @@ if [[ "${HOOK_HOST}" == "agy" \
            || "${PAYLOAD}" == *'transcriptPath"'* \
            || "${PAYLOAD}" == *'transcript_path"'* ) \
       && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
-      && printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+      && printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
         --has-brain-mismatch \
         --stdin >/dev/null 2>&1; then
   exit 0
@@ -272,7 +272,7 @@ LOOKUP_ARGS=(--workspace "${LOOKUP_WORKSPACE}")
 if [[ "${HOOK_HOST}" == "codex" && "${HOOK_MODE}" == "stop" ]]; then
   LOOKUP_ARGS+=(--discard-codex-snapshots)
 fi
-eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" "${LOOKUP_ARGS[@]}")"
+eval "$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_LOOKUP}" "${LOOKUP_ARGS[@]}")"
 
 # Antigravity's PostToolUse payload does not carry MCP tool_response on stdin,
 # so an explicit start_session/onboard call during the turn is recorded in the
@@ -282,13 +282,13 @@ AGY_RECOVER_RAN=0
 AGY_RECOVER_RC=0
 if [[ "${HOOK_HOST}" == "agy" && "${HOOK_MODE}" != "session_start" && -n "${RAW_SLOT:-}" ]]; then
   AGY_RECOVER_RAN=1
-  printf '%s' "${PAYLOAD}" | python3 "${STOP_EVENT_HELPER}" \
+  printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${STOP_EVENT_HELPER}" \
       --host agy \
       --recover-agy-identity \
       --workspace "${LOOKUP_WORKSPACE}" \
       --slot="${RAW_SLOT}" >/dev/null 2>&1 || AGY_RECOVER_RC=$?
   if [[ "${AGY_RECOVER_RC}" -eq 0 || "${AGY_RECOVER_RC}" -eq 3 ]]; then
-    eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
+    eval "$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
   fi
 fi
 
@@ -375,7 +375,7 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
     # fail-closed marker lets headless orchestrated turn-children resume one
     # identity across turns while a leaked bare anchor in an interactive shell
     # falls back to normal fresh-mint behavior.
-    ONBOARD_RESULT=$(python3 "${ONBOARD_HELPER}" \
+    ONBOARD_RESULT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ONBOARD_HELPER}" \
       --server-url "${SERVER_URL}" \
       --name "${AGENT_NAME}" \
       --model-type "${MODEL_TYPE}" \
@@ -388,7 +388,7 @@ if [[ -z "${CSID:-}" && -n "${RAW_SLOT:-}" \
       --host-session-dir "${WORKSPACE_DIR}" \
       --timeout "${ONBOARD_TIMEOUT}" \
       2>/dev/null) || true
-    eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
+    eval "$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}")"
     ANCHOR_BIND_TRIED=1
   fi
 fi
@@ -401,7 +401,7 @@ if [[ -n "${CSID:-}" && -f "${PLUGIN_ROOT}/scripts/binding_activity.py" ]]; then
   MARKED_CSID="${CSID}"
   MARKED_UUID="${UUID:-}"
   MARK_STATUS=0
-  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/binding_activity.py" mark \
+  printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/binding_activity.py" mark \
     --workspace "${LOOKUP_WORKSPACE}" >/dev/null 2>&1 || MARK_STATUS=$?
   # This turn keeps the binding only if a re-read after the mark returns the
   # very binding read before it, still usable. A binding just marked
@@ -413,7 +413,7 @@ if [[ -n "${CSID:-}" && -f "${PLUGIN_ROOT}/scripts/binding_activity.py" ]]; then
   # identity-free substrate floor.
   CSID=""
   UUID=""
-  eval "$(printf '%s' "${PAYLOAD}" | python3 "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}" 2>/dev/null)"
+  eval "$(printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_LOOKUP}" --workspace "${LOOKUP_WORKSPACE}" 2>/dev/null)"
   if [[ "${MARK_STATUS}" != "0" || "${CSID}" != "${MARKED_CSID}" || "${UUID}" != "${MARKED_UUID}" ]]; then
     CSID=""
     UUID=""
@@ -435,7 +435,7 @@ if [[ "${ANCHOR_RESUME_ENABLED:-0}" == "1" && -n "${RAW_SLOT:-}" && -f "${ANCHOR
     if [[ "${HOOK_MODE:-}" == "session_start" ]]; then
       ANCHOR_REPORT_ARGS+=(--successes-only)
     fi
-    printf '%s' "${ONBOARD_RESULT:-}" | python3 "${ANCHOR_REPORT}" \
+    printf '%s' "${ONBOARD_RESULT:-}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ANCHOR_REPORT}" \
       "${ANCHOR_REPORT_ARGS[@]}" >/dev/null || true
   elif [[ "${HOOK_MODE:-}" != "session_start" && -z "${CSID:-}" ]]; then
     ANCHOR_REPORT_ARGS=("--slot=${RAW_SLOT}")
@@ -445,7 +445,7 @@ if [[ "${ANCHOR_RESUME_ENABLED:-0}" == "1" && -n "${RAW_SLOT:-}" && -f "${ANCHOR
       ANCHOR_UNBOUND_WHY="the session's cached binding was not usable for this turn"
       ANCHOR_REPORT_ARGS+=(--withdrawn)
     fi
-    python3 "${ANCHOR_REPORT}" "${ANCHOR_REPORT_ARGS[@]}" \
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ANCHOR_REPORT}" "${ANCHOR_REPORT_ARGS[@]}" \
       "--unbound-reason=${ANCHOR_UNBOUND_WHY}" </dev/null >/dev/null || true
   fi
 fi
@@ -464,7 +464,7 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
         && "${UUID:-}" =~ $_AGY_UUID_RE \
         && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
     if [[ -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
-          && ! printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+          && ! printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
             --session-start-guard \
             --slot="${RAW_SLOT:-}" \
             --stdin >/dev/null 2>&1; then
@@ -488,7 +488,7 @@ if [[ "${HOOK_HOST}" == "agy" \
       && -n "${UUID:-}" \
       && -n "${RAW_SLOT:-}" \
       && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 -I "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+  printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
     --write-pending \
     --slot="${RAW_SLOT}" \
     --expected-uuid="${UUID}" \
@@ -502,7 +502,7 @@ fi
 # A shell glob first, so a Stop with no pending question starts no Python.
 PROBE_HELPER="${PLUGIN_ROOT}/scripts/continuity_probe.py"
 if [[ -f "${PROBE_HELPER}" ]] && compgen -G "${HOME}/.unitares/*.continuity-probe" >/dev/null; then
-  printf '%s' "${PAYLOAD}" | python3 "${PROBE_HELPER}" \
+  printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PROBE_HELPER}" \
     --host "${HOOK_HOST}" --server-url "${SERVER_URL}" >/dev/null 2>&1 || true
 fi
 
@@ -514,7 +514,7 @@ fi
 # exists.
 if [[ -z "${CSID:-}" ]]; then
   if [[ -n "${RAW_SLOT:-}" ]]; then
-    python3 "${PLUGIN_ROOT}/scripts/substrate_floor.py" \
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/substrate_floor.py" \
       --slot="${RAW_SLOT}" \
       --event turn_stop \
       --tool-count "${STOP_FLOOR_TOOLS}" \
@@ -527,7 +527,7 @@ fi
 # No --confidence: this turn summary is a substrate reading of tool shape, not
 # an agent's belief about its own work. A supplied value mints a tactical
 # prediction server-side and is scored into the fleet calibration curve.
-python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/checkin.py" \
   --event turn_stop \
   --response-text "${STOP_SUMMARY}" \
   --complexity "${STOP_COMPLEXITY}" \
@@ -549,7 +549,7 @@ python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
 # only, sent as identity-bound host evidence; nothing in it is scored and it
 # does not alter the check-in above. Disable with UNITARES_TOOL_OUTCOMES=off.
 if [[ ( "${HOOK_HOST}" == "claude" || "${HOOK_HOST}" == "codex" ) && -f "${PLUGIN_ROOT}/scripts/tool_outcomes.py" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
+  printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/tool_outcomes.py" \
     --host "${HOOK_HOST}" \
     --uuid "${UUID}" \
     --client-session-id="${CSID}" \

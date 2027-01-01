@@ -28,6 +28,6 @@ if [[ ! -f "${OBSERVER}" || -t 0 ]]; then
   exit 0
 fi
 
-python3 "${OBSERVER}" --workspace "${PWD}" \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${OBSERVER}" --workspace "${PWD}" \
   --host-pid "${UNITARES_HOOK_HOST_PID:-${PPID}}" >/dev/null 2>&1 || true
 exit 0

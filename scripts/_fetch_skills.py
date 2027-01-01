@@ -45,7 +45,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from _http_auth import authorization_safe_urlopen, governance_json_headers, read_limited_response
+# Hooks start Python with -I, which leaves this directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _http_auth import authorization_safe_urlopen, governance_json_headers, read_limited_response  # noqa: E402
 
 DEFAULT_SERVER_URL = "http://localhost:8767"
 DEFAULT_CACHE_DIR = "~/.unitares/skills-cache"

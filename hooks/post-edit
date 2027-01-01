@@ -108,7 +108,7 @@ fi
 SLOT_HELPER="${PLUGIN_ROOT}/scripts/_slot_from_stdin.py"
 SLOT=""
 if [[ -n "${HOOK_INPUT}" && -f "${SLOT_HELPER}" ]]; then
-  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 "${SLOT_HELPER}" 2>/dev/null || true)
+  SLOT=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SLOT_HELPER}" 2>/dev/null || true)
 fi
 if [[ -z "${SLOT}" ]]; then
   printf '[SLOTLESS_SKIP] post-edit: no session_id on stdin; auto-checkin pipeline not run\n' >&2
@@ -124,7 +124,7 @@ if [[ ! -f "${EDIT_EVENT_HELPER}" ]]; then
   _breadcrumb no_edit_event_helper
   exit 0
 fi
-if ! FILE_PATHS_JSON=$(printf '%s' "${HOOK_INPUT}" | python3 "${EDIT_EVENT_HELPER}" \
+if ! FILE_PATHS_JSON=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${EDIT_EVENT_HELPER}" \
   --host "${HOOK_HOST}" --output paths 2>/dev/null); then
   _breadcrumb "invalid_${HOOK_HOST}_edit_payload"
   exit 0
@@ -133,7 +133,7 @@ fi
 # ---------------------------------------------------------------------------
 # Bump the milestone accumulator (always — this is what /checkin summarizes)
 # ---------------------------------------------------------------------------
-MILESTONE_PAYLOAD=$(python3 "${SESSION_CACHE_HELPER}" \
+MILESTONE_PAYLOAD=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
   bump-edit \
   --workspace "${PWD}" \
   --slot "${SLOT}" \
@@ -157,7 +157,7 @@ SESSION_LOOKUP="${PLUGIN_ROOT}/scripts/_session_lookup.py"
 if [[ -f "${SESSION_LOOKUP}" ]]; then
   # Load the full slotted session JSON for auto_checkin_decision, which needs
   # client_session_id and last_checkin_ts from the cache.
-  SESSION_PAYLOAD=$(printf '%s' "${HOOK_INPUT}" | python3 -c '
+  SESSION_PAYLOAD=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c '
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from _session_lookup import load_usable_session_for_hook
@@ -165,9 +165,9 @@ data = load_usable_session_for_hook(sys.argv[2], sys.stdin.read())
 print(json.dumps(data))
 ' "${PLUGIN_ROOT}/scripts" "${PWD}" 2>/dev/null || echo "{}")
   # Also eval shell vars for UUID_HINT and SLOT (needed by checkin.py call).
-  eval "$(printf '%s' "${HOOK_INPUT}" | python3 "${SESSION_LOOKUP}" --workspace "${PWD}" 2>/dev/null || true)"
+  eval "$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_LOOKUP}" --workspace "${PWD}" 2>/dev/null || true)"
 else
-  SESSION_PAYLOAD=$(python3 "${SESSION_CACHE_HELPER}" get session --workspace "${PWD}" 2>/dev/null || echo "{}")
+  SESSION_PAYLOAD=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" get session --workspace "${PWD}" 2>/dev/null || echo "{}")
 fi
 
 if [[ -z "${SESSION_PAYLOAD}" || "${SESSION_PAYLOAD}" == "{}" ]]; then
@@ -202,17 +202,17 @@ if [[ -z "${DECISION_HELPER}" ]]; then
   exit 0
 fi
 
-DECISION=$(python3 "${DECISION_HELPER}" \
+DECISION=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${DECISION_HELPER}" \
   --session-json "${SESSION_PAYLOAD}" \
   --milestone-json "${MILESTONE_PAYLOAD}" \
   --edit-threshold "${EDIT_THRESHOLD}" \
   --secs-threshold "${SECS_THRESHOLD}" 2>/dev/null || echo "{}")
 
-FIRE=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('fire', False))" "${DECISION}" 2>/dev/null || echo "False")
+FIRE=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import json,sys; print(json.loads(sys.argv[1]).get('fire', False))" "${DECISION}" 2>/dev/null || echo "False")
 if [[ "${FIRE}" != "True" ]]; then
   # Pull the milestone counters out of the decision so under-threshold
   # breadcrumbs are quantitative (e.g. edits=2/5, elapsed=87s/300s).
-  THRESH_DETAIL=$(python3 -c "
+  THRESH_DETAIL=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "
 import json, sys
 try:
     d = json.loads(sys.argv[1])
@@ -229,9 +229,9 @@ fi
 # redaction, logging, the kill switch, and metadata tagging on equal footing
 # with session-start/stop/end check-ins.
 # ---------------------------------------------------------------------------
-CLIENT_SESSION_ID=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('client_session_id',''))" "${DECISION}" 2>/dev/null || echo "")
-RESPONSE_TEXT=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('response_text',''))" "${DECISION}" 2>/dev/null || echo "")
-COMPLEXITY=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('complexity',0.3))" "${DECISION}" 2>/dev/null || echo "0.3")
+CLIENT_SESSION_ID=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import json,sys; print(json.loads(sys.argv[1]).get('client_session_id',''))" "${DECISION}" 2>/dev/null || echo "")
+RESPONSE_TEXT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import json,sys; print(json.loads(sys.argv[1]).get('response_text',''))" "${DECISION}" 2>/dev/null || echo "")
+COMPLEXITY=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import json,sys; print(json.loads(sys.argv[1]).get('complexity',0.3))" "${DECISION}" 2>/dev/null || echo "0.3")
 
 if [[ -z "${CLIENT_SESSION_ID}" ]]; then
   _breadcrumb no_credentials
@@ -243,7 +243,7 @@ fi
 # no_session_payload exit.
 UUID_HINT="${UUID:-}"
 
-MILESTONE_REVISION=$(python3 -c "
+MILESTONE_REVISION=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "
 import json, sys
 try:
     print(int(json.loads(sys.argv[1]).get('revision')))
@@ -260,7 +260,7 @@ fi
 # that cross the same threshold cannot both submit. The short expiry recovers
 # a hook killed before its owner-checked release runs.
 DELIVERY_OWNER="${HOOK_HOST}:${SLOT}:${MILESTONE_REVISION}:$$:${RANDOM:-0}"
-DELIVERY_CLAIM=$(python3 "${SESSION_CACHE_HELPER}" \
+DELIVERY_CLAIM=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
   claim-milestone-delivery \
   --workspace "${PWD}" \
   --slot "${SLOT}" \
@@ -268,7 +268,7 @@ DELIVERY_CLAIM=$(python3 "${SESSION_CACHE_HELPER}" \
   --owner "${DELIVERY_OWNER}" \
   --ttl "${UNITARES_AUTO_CHECKIN_CLAIM_TTL_S:-30}" \
   --echo 2>/dev/null || echo "{}")
-DELIVERY_CLAIMED=$(python3 -c \
+DELIVERY_CLAIMED=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c \
   "import json,sys; print(json.loads(sys.argv[1]).get('claimed', False))" \
   "${DELIVERY_CLAIM}" 2>/dev/null || echo "False")
 if [[ "${DELIVERY_CLAIMED}" != "True" ]]; then
@@ -277,7 +277,7 @@ if [[ "${DELIVERY_CLAIMED}" != "True" ]]; then
 fi
 
 _release_delivery_claim() {
-  python3 "${SESSION_CACHE_HELPER}" \
+  python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
     release-milestone-delivery \
     --workspace "${PWD}" \
     --slot "${SLOT}" \
@@ -286,7 +286,7 @@ _release_delivery_claim() {
 trap _release_delivery_claim EXIT
 
 # scripts/checkin.py forwards UNITARES_HTTP_API_TOKEN as a Bearer token when set.
-python3 "${PLUGIN_ROOT}/scripts/checkin.py" \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/checkin.py" \
   --event auto_edit \
   --response-text "${RESPONSE_TEXT}" \
   --complexity "${COMPLEXITY}" \
@@ -306,19 +306,19 @@ fi
 # delivery. If another subagent bumped the shared
 # milestone while the check-in was in flight, the revision mismatch preserves
 # that newer edit for the next turn instead of silently erasing it.
-python3 "${SESSION_CACHE_HELPER}" \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
   reset-milestone \
   --workspace "${PWD}" \
   --slot "${SLOT}" \
   --expected-revision "${MILESTONE_REVISION}" >/dev/null 2>&1 || true
 
-NOW_EPOCH=$(python3 -c "import time; print(int(time.time()))")
+NOW_EPOCH=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c "import time; print(int(time.time()))")
 # Slot-scoped milestone-timestamp write (S20.1a). Without --slot the helper
 # would target flat session.json, which the post-PR-19 session-start hook
 # deliberately ignores — the auto-checkin forcing function depends on this
 # stamp being readable from the slotted cache the next post-edit fire reads.
 # SLOT is guaranteed non-empty here (slotless path exits at line ~210).
-python3 "${SESSION_CACHE_HELPER}" \
+python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SESSION_CACHE_HELPER}" \
   set session \
   --workspace "${PWD}" \
   --slot "${SLOT}" \

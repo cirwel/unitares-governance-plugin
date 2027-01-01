@@ -28,7 +28,7 @@ _agy_allow() {
 _agy_deny() {
   local reason="${1:-Blocked by UNITARES file lease}"
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json,sys; print(json.dumps({"decision":"deny","reason":sys.argv[1]}))' "$reason" 2>/dev/null \
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" -c 'import json,sys; print(json.dumps({"decision":"deny","reason":sys.argv[1]}))' "$reason" 2>/dev/null \
       || printf '{"decision":"deny","reason":"Blocked by UNITARES file lease"}\n'
   else
     printf '{"decision":"deny","reason":"Blocked by UNITARES file lease"}\n'
@@ -99,7 +99,7 @@ exec 3< <(
   exec 2>/dev/null
   [[ -f "${CLAIM_NOTICE_HELPER}" ]] || exit 0
   [[ "${UNITARES_FILE_CLAIM_NOTICES:-on}" =~ ^(0|false|off|no)$ ]] && exit 0
-  printf '%s' "${HOOK_INPUT}" | python3 -I "${CLAIM_NOTICE_HELPER}" notice \
+  printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${CLAIM_NOTICE_HELPER}" notice \
     --workspace "${PWD}" --host "${HOOK_HOST}"
 )
 
@@ -112,13 +112,13 @@ _print_claim_notice() {
   output="$(cat <&3)"
   [[ -n "${output}" ]] || return 1
   printf '%s\n' "${output}" || return 1
-  printf '%s' "${HOOK_INPUT}" | python3 -I "${CLAIM_NOTICE_HELPER}" said --keys "${keys}" >/dev/null 2>&1
+  printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${CLAIM_NOTICE_HELPER}" said --keys "${keys}" >/dev/null 2>&1
   return 0
 }
 
 if [[ "${HOOK_HOST}" == "agy" ]]; then
   HELPER_ERR=""
-  HELPER_ERR=$(printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
+  HELPER_ERR=$(printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${HELPER}" pre-edit \
     --workspace "${PWD}" --host agy 2>&1 >/dev/null)
   HELPER_STATUS=$?
   if [[ "${HELPER_STATUS}" -eq 2 ]]; then
@@ -135,7 +135,7 @@ if [[ "${HOOK_HOST}" == "agy" ]]; then
   exit 0
 fi
 
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" pre-edit \
+printf '%s' "${HOOK_INPUT}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${HELPER}" pre-edit \
   --workspace "${PWD}" --host "${HOOK_HOST}"
 HELPER_STATUS=$?
 if [[ "${HELPER_STATUS}" -ne 0 ]] && _leases_required; then

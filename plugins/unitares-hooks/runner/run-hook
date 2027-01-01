@@ -10,6 +10,12 @@
 # entry must never supply python3 or bash to an automatic hook.
 PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
+# Keep Apple's bytecode cache under -I, never inherited: see hooks/run-hook.cmd.
+UNITARES_PYCACHE_PREFIX=""
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -n "${HOME:-}" ]; then
+    UNITARES_PYCACHE_PREFIX="${HOME}/Library/Caches/com.apple.python"
+fi
+export UNITARES_PYCACHE_PREFIX
 
 SELF_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MAIN_ROOT=""
@@ -17,7 +23,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     PROBLEM="python3 was not found in /usr/bin or /bin"
 else
     # Isolated mode: no PYTHON* variables, user site or script-directory imports.
-    MAIN_ROOT="$(python3 -I "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+    MAIN_ROOT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
     STATUS=$?
     if [ "$STATUS" -eq 3 ]; then
         PROBLEM="the unitares-governance plugin was not found; install it to use these hooks"
