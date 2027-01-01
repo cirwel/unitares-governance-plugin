@@ -6,10 +6,6 @@ if "%~1"=="" (
     echo run-hook.cmd: missing script name >&2
     exit /b 1
 )
-if defined GROK_HOOK_EVENT (
-    echo unitares hooks: standing down on Grok; this client has no host row >&2
-    exit /b 0
-)
 set "HOOK_DIR=%~dp0"
 REM Eval isolation, mirrored from the Unix branch below: see the comment there.
 if "%EVAL_UNITARES_OFFLINE%"=="1" (
@@ -22,6 +18,18 @@ if "%EVAL_UNITARES_OFFLINE%"=="1" (
     set "UNITARES_CHECKINS=off"
     set "UNITARES_FILE_LEASES_ENABLED=0"
     set "UNITARES_FILE_LEASES_REQUIRED=0"
+)
+REM Grok has no host row, so it cannot take a lease. A required lease still
+REM refuses the edit. Every other hook stands down.
+if defined GROK_HOOK_EVENT (
+    if /I "%~1"=="pre-edit" (
+        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="1" goto grok_required_lease
+        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true" goto grok_required_lease
+        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="on" goto grok_required_lease
+        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="yes" goto grok_required_lease
+    )
+    echo unitares hooks: standing down on Grok; this client has no host row >&2
+    exit /b 0
 )
 if exist "C:\Program Files\Git\bin\bash.exe" (
     "C:\Program Files\Git\bin\bash.exe" "%HOOK_DIR%run-hook.cmd" "%~1" %2 %3 %4 %5 %6 %7 %8 %9
@@ -41,6 +49,9 @@ if /I "%~1"=="pre-edit" (
 exit /b 1
 :required_lease_bash
 echo {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases need Git Bash on Windows."}}
+exit /b 0
+:grok_required_lease
+echo {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases cannot run on Grok; this client has no host row."}}
 exit /b 0
 CMDBLOCK
 
@@ -89,9 +100,19 @@ shift
 # Grok Build loads this Claude plugin and passes --host claude. Grok has no
 # host row, and an unlisted client must not take a Claude identity or lease.
 # GROK_HOOK_EVENT is set on the hook process only. Drain stdin so the runner
-# does not see a closed pipe, then stand down.
+# does not see a closed pipe. A required lease still refuses pre-edit, because
+# standing down would otherwise let the edit through with no lease check.
 if [ -n "${GROK_HOOK_EVENT:-}" ]; then
     cat >/dev/null || true
+    if [ "$SCRIPT_NAME" = "pre-edit" ]; then
+        case "$(printf '%s' "${UNITARES_FILE_LEASES_REQUIRED:-0}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            1|true|on|yes)
+                echo "BLOCKED: file lease required but unavailable: Grok has no host row" >&2
+                printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases cannot run on Grok; this client has no host row."}}'
+                exit 2
+                ;;
+        esac
+    fi
     echo "unitares hooks: standing down on Grok; this client has no host row" >&2
     exit 0
 fi
