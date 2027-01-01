@@ -337,8 +337,41 @@ INJECT_SUFFIXES = frozenset(
         "consult",
         "use_tool",
         "file_claim",
+        # Reached mostly through use_tool, which is injected only when its
+        # target is listed here. Each schema was checked on the live server
+        # (2027-01-01) to take client_session_id. The server classes them as
+        # read, write or inference, like the tools above; its admin-class
+        # tools stay out (NOT_AUTO_INJECTED in scripts/governance_call_inject.py).
+        "search_knowledge_graph",
+        "get_workspace_health",
+        "get_thresholds",
+        "detect_stuck_agents",
+        "list_process_bindings",
+        "get_trajectory_status",
+        "verify_trajectory_identity",
+        "outcome_correlation",
+        "simulate_update",
+        "mark_response_complete",
+        "cirs_protocol",
+        "delegate_inference",
+        "list_inference_hosts",
+        "describe_inference_host",
+        "call_model",
+        "archive_old_test_agents",
+        "set_thresholds",
     }
 )
+
+# Server tools that accept client_session_id but are deliberately not given the
+# slot's session: the server classes them operation="admin" (src/tool_meta.py).
+# A call that carries operator authority names its caller explicitly instead of
+# inheriting whatever session the slot holds. Listing a tool here is a
+# decision, and tests/test_governance_call_inject.py checks that every such
+# server tool sits in exactly one group.
+NOT_AUTO_INJECTED = {
+    "admin": "operation=admin router (reset_monitor, cleanup_locks, ...)",
+    "operator_resume_agent": "operation=admin operator override",
+}
 
 # Codex can only apply updatedInput by also allowing the tool call. Keep that
 # implicit approval narrowly scoped to lifecycle/check-in and read-only
