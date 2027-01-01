@@ -68,7 +68,7 @@ def _stop(tmp_path, *, env, onboard_result=None, host_pid=OWNER, args=(), payloa
     log = tmp_path / "checkins.log"
     try:
         result = subprocess.run(
-            [str(PLUGIN_ROOT / "hooks" / "post-stop"), *args],
+            [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "claude", *args],
             env={
                 "PATH": "/usr/bin:/bin:/usr/local/bin",
                 "HOME": str(tmp_path),

@@ -87,8 +87,10 @@ def _run_hook_with_mock_server(
             env.update(extra_env)
             env = {k: v for k, v in env.items() if v is not None}
         hook = PLUGIN_ROOT / "hooks" / hook_name
+        # post-stop has no default client any more (review PR 705): these are Claude Stops.
+        host_args = ["--host", "claude"] if hook_name == "post-stop" else []
         subprocess.run(
-            [str(hook)],
+            [str(hook), *host_args],
             env=env,
             cwd=str(workspace),
             input=json.dumps(stdin_payload),

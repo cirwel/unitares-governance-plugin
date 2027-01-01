@@ -108,7 +108,7 @@ def test_unresolvable_directory_never_blocks_onboarding(tmp_path: Path, monkeypa
         lambda **kw: run_onboard(**{**kw, "post_json": transport}),
     )
     onboard_helper.main([
-        "--name", "claude-x", "--workspace", str(tmp_path), "--slot", SESSION,
+        "--name", "claude-x", "--model-type", "claude-code", "--workspace", str(tmp_path), "--slot", SESSION,
         "--host-harness", "claude-code", "--host-session-id", SESSION,
         "--host-session-dir", "~no_such_user_zz/x",
     ])
@@ -137,7 +137,7 @@ def test_cli_flags_reach_the_request(tmp_path: Path, monkeypatch, capsys) -> Non
         lambda **kw: run_onboard(**{**kw, "post_json": transport}),
     )
     onboard_helper.main([
-        "--name", "claude-x",
+        "--name", "claude-x", "--model-type", "claude-code",
         "--workspace", str(tmp_path),
         "--slot", SESSION,
         "--host-harness", "claude-code",

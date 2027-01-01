@@ -1242,7 +1242,10 @@ def main(argv: list[str] | None = None) -> int:
         "--server-url", default=os.environ.get("UNITARES_SERVER_URL", DEFAULT_SERVER_URL)
     )
     parser.add_argument("--name", required=True, help="Agent display name")
-    parser.add_argument("--model-type", default="claude-code")
+    # Required: every caller names its client. A silent default registered an
+    # unnamed caller as Claude Code (operator, 2027-01-01: "registering as codex
+    # by default isn't good"; the same holds for any default).
+    parser.add_argument("--model-type", required=True)
     parser.add_argument("--workspace", default=os.getcwd())
     parser.add_argument(
         "--force-new",
@@ -1312,6 +1315,11 @@ def main(argv: list[str] | None = None) -> int:
 
     auth_token = os.environ.get("UNITARES_HTTP_API_TOKEN") or None
     workspace = Path(args.workspace).expanduser().resolve()
+    # required=True only checks that the flag is present: an empty or blank
+    # value would still register a nameless client (review PR 705).
+    model_type = (args.model_type or "").strip()
+    if not model_type:
+        parser.error("--model-type must name the client")
     slot = (args.slot or "").strip() or None
     client_session_id = (args.client_session_id or "").strip() or None
     # Hook launchers pass a PID owner marker for a dispatch thread anchor.
@@ -1326,7 +1334,7 @@ def main(argv: list[str] | None = None) -> int:
     result = run_onboard(
         server_url=args.server_url,
         agent_name=args.name,
-        model_type=args.model_type,
+        model_type=model_type,
         workspace=workspace,
         slot=slot,
         force_new=args.force_new,
