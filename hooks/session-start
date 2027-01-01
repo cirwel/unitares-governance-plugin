@@ -23,9 +23,13 @@ PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # note below repeats it inside a Python heredoc.
 CHECKIN_NOTE='Work normally; check in with `sync_state(...)` when a belief changes,
 something is materially uncertain, or you hand off.'
-HOOK_HOST="claude"
+# No default client: every caller names its host, and one that does not, or
+# names it empty, gets no identity work (same rule as hooks/post-stop).
+HOOK_HOST=""
 if [[ "${1:-}" == "--host" && -n "${2:-}" ]]; then
   HOOK_HOST="$2"
+elif [[ "${1:-}" == --host=* ]]; then
+  HOOK_HOST="${1#--host=}"
 fi
 if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
@@ -55,6 +59,9 @@ done
 
 # Preserve operator-provided env overrides across defaults.env sourcing.
 SERVER_URL_OVERRIDE="${UNITARES_SERVER_URL-}"
+# As in hooks/post-stop: only a model type the operator set before
+# defaults.env may replace Codex's own row (review PR 705).
+MODEL_TYPE_OVERRIDE="${UNITARES_MODEL_TYPE-}"
 if [[ -n "${DEFAULTS_FILE}" ]]; then
   # shellcheck source=/dev/null
   source "${DEFAULTS_FILE}"
@@ -883,11 +890,21 @@ elif [[ -n "${HEALTH_STATUS}" \
     codex) EAGER_MODEL_TYPE="codex" ;;
     *) EAGER_MODEL_TYPE="" ;;
   esac
+  # Which model type to register, resolved exactly as hooks/post-stop does:
+  # an operator override first; Claude then honors UNITARES_MODEL_TYPE from
+  # defaults.env; Codex always registers as its own row.
+  if [[ -n "${MODEL_TYPE_OVERRIDE}" ]]; then
+    EAGER_REGISTER_TYPE="${MODEL_TYPE_OVERRIDE}"
+  elif [[ "${HOOK_HOST}" == "claude" ]]; then
+    EAGER_REGISTER_TYPE="${UNITARES_MODEL_TYPE:-${EAGER_MODEL_TYPE}}"
+  else
+    EAGER_REGISTER_TYPE="${EAGER_MODEL_TYPE}"
+  fi
   EAGER_AGENT_NAME="${UNITARES_AGENT_NAME:-${UNITARES_AGENT_PREFIX:-${HOOK_HOST}}-$(basename "${EAGER_WORKSPACE_DIR}")}"
   [[ -n "${EAGER_MODEL_TYPE}" ]] && python3 "${PLUGIN_ROOT}/scripts/onboard_helper.py" \
     --server-url "${SERVER_URL}" \
     --name "${EAGER_AGENT_NAME}" \
-    --model-type "${UNITARES_MODEL_TYPE:-${EAGER_MODEL_TYPE}}" \
+    --model-type "${EAGER_REGISTER_TYPE}" \
     --workspace "${PWD}" \
     --slot "${HOST_SESSION_ID}" \
     --host-harness "${EAGER_MODEL_TYPE}" \

@@ -101,7 +101,7 @@ def test_post_stop_emits_turn_stop_checkin(tmp_path):
         # match the actual working directory, so env PWD alone doesn't
         # tell the hook where to find the session cache.
         subprocess.run(
-            [str(hook)],
+            [str(hook), "--host", "claude"],
             env=env,
             cwd=str(tmp_path),
             input=stop_payload,
@@ -166,7 +166,7 @@ def test_post_stop_lazy_onboards_when_cache_missing(tmp_path):
         }
         hook = PLUGIN_ROOT / "hooks" / "post-stop"
         subprocess.run(
-            [str(hook)],
+            [str(hook), "--host", "claude"],
             env=env,
             cwd=str(tmp_path),
             input=stop_payload,
@@ -231,7 +231,7 @@ def test_lazy_onboard_names_the_session_after_its_launch_directory(tmp_path):
             "PWD": str(elsewhere),
         }
         subprocess.run(
-            [str(PLUGIN_ROOT / "hooks" / "post-stop")],
+            [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "claude"],
             env=env,
             cwd=str(elsewhere),
             input=stop_payload,
@@ -665,7 +665,7 @@ def test_post_stop_attaches_git_breadcrumb_to_checkin_and_keeps_it_out_of_floor(
             "PWD": str(repo),
         }
         subprocess.run(
-            [str(PLUGIN_ROOT / "hooks" / "post-stop")],
+            [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "claude"],
             env=env,
             cwd=str(repo),
             input=stop_payload,
@@ -694,7 +694,7 @@ def test_post_stop_attaches_git_breadcrumb_to_checkin_and_keeps_it_out_of_floor(
         })
         env["UNITARES_AUTO_ONBOARD"] = "off"
         subprocess.run(
-            [str(PLUGIN_ROOT / "hooks" / "post-stop")],
+            [str(PLUGIN_ROOT / "hooks" / "post-stop"), "--host", "claude"],
             env=env,
             cwd=str(repo),
             input=unbound_payload,

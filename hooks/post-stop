@@ -12,7 +12,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-HOOK_HOST="claude"
+# No default client: every caller names its host (docs/adapters.md, "Host Hook
+# Contract"), and one that does not, or names it empty, gets no identity work.
+HOOK_HOST=""
 HOOK_MODE="stop"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,6 +25,10 @@ while [[ $# -gt 0 ]]; do
       else
         shift
       fi
+      ;;
+    --host=*)
+      HOOK_HOST="${1#--host=}"
+      shift
       ;;
     --session-start)
       HOOK_MODE="session_start"
