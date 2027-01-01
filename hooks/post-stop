@@ -19,10 +19,14 @@ HOOK_MODE="stop"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --host)
-      if [[ $# -ge 2 && -n "${2:-}" ]]; then
+      # A later --host always replaces an earlier one, even when it is empty
+      # or has no value, so `--host claude --host ""` names no client
+      # (review PR 705).
+      if [[ $# -ge 2 ]]; then
         HOOK_HOST="$2"
         shift 2
       else
+        HOOK_HOST=""
         shift
       fi
       ;;

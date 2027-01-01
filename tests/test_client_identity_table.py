@@ -93,6 +93,14 @@ def test_unnamed_or_unlisted_client_gets_no_identity_work(hook: Path, args: list
     assert not (tmp_path / ".unitares").exists()
 
 
+@pytest.mark.parametrize("args", [["--host", "claude", "--host", ""], ["--host", "claude", "--host"],
+                                  ["--host", "claude", "--host=muse"]])
+def test_a_later_empty_or_unlisted_host_replaces_an_earlier_one(args: list[str], tmp_path: Path) -> None:
+    """A wrapper that adds a baseline --host and forwards the caller's cannot keep the baseline."""
+    done, reached = run_hook(POST_STOP, args, tmp_path)
+    assert (done.returncode, done.stdout, reached) == (0, "", False)
+
+
 @pytest.mark.parametrize("hook", [POST_STOP, SESSION_START])
 def test_control_a_named_client_does_reach_identity_work(hook: Path, tmp_path: Path) -> None:
     """Proves the fake python3 above is reachable, and that --host=codex works too."""
