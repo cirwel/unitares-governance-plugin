@@ -93,12 +93,25 @@ def test_unnamed_or_unlisted_client_gets_no_identity_work(hook: Path, args: list
     assert not (tmp_path / ".unitares").exists()
 
 
+@pytest.mark.parametrize("hook", [POST_STOP, SESSION_START])
 @pytest.mark.parametrize("args", [["--host", "claude", "--host", ""], ["--host", "claude", "--host"],
-                                  ["--host", "claude", "--host=muse"]])
-def test_a_later_empty_or_unlisted_host_replaces_an_earlier_one(args: list[str], tmp_path: Path) -> None:
+                                  ["--host", "claude", "--host=muse"], ["--host=claude", "--host="]])
+def test_a_later_empty_or_unlisted_host_replaces_an_earlier_one(hook: Path, args: list[str], tmp_path: Path) -> None:
     """A wrapper that adds a baseline --host and forwards the caller's cannot keep the baseline."""
-    done, reached = run_hook(POST_STOP, args, tmp_path)
+    done, reached = run_hook(hook, args, tmp_path)
     assert (done.returncode, done.stdout, reached) == (0, "", False)
+
+
+def test_session_start_a_later_host_wins() -> None:
+    """--host claude --host codex is Codex, as in post-stop; checked by the hook's own parse."""
+    script = SESSION_START.read_text()
+    parse = script[script.index('HOOK_HOST=""'):script.index('if [[ "${HOOK_HOST}" != "claude"')]
+    for args, want in ((["--host", "claude", "--host", "codex"], "codex"),
+                       (["--other", "--host", "codex"], "codex"),
+                       (["--host=claude", "--host=codex"], "codex")):
+        done = subprocess.run(["bash", "-euo", "pipefail", "-c", parse + 'printf %s "$HOOK_HOST"', "hook", *args],
+                              capture_output=True, text=True, timeout=10)
+        assert done.stdout == want, (args, done.stdout, done.stderr)
 
 
 @pytest.mark.parametrize("hook", [POST_STOP, SESSION_START])

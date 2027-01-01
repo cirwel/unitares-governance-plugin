@@ -26,11 +26,20 @@ something is materially uncertain, or you hand off.'
 # No default client: every caller names its host, and one that does not, or
 # names it empty, gets no identity work (same rule as hooks/post-stop).
 HOOK_HOST=""
-if [[ "${1:-}" == "--host" && -n "${2:-}" ]]; then
-  HOOK_HOST="$2"
-elif [[ "${1:-}" == --host=* ]]; then
-  HOOK_HOST="${1#--host=}"
-fi
+# Read every argument, as post-stop does: a later --host replaces an earlier
+# one, even when empty or without a value (review PR 705).
+_want_host=""
+for _arg in "$@"; do
+  if [[ -n "${_want_host}" ]]; then
+    HOOK_HOST="${_arg}"
+    _want_host=""
+    continue
+  fi
+  case "${_arg}" in
+    --host) _want_host=1; HOOK_HOST="" ;;
+    --host=*) HOOK_HOST="${_arg#--host=}" ;;
+  esac
+done
 if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" ]]; then
   exit 0
 fi
