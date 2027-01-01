@@ -33,9 +33,17 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-if [[ "${HOOK_HOST}" != "claude" && "${HOOK_HOST}" != "codex" && "${HOOK_HOST}" != "agy" ]]; then
-  exit 0
-fi
+# The supported clients and the model type each one registers as. A client not
+# listed here gets no identity work at all, so it is never registered under
+# another client's name (operator, 2027-01-01: "registering as codex by default
+# isn't good"). hooks/session-start keeps the same rows for the clients it
+# serves; tests/test_client_identity_table.py holds the two in step.
+case "${HOOK_HOST}" in
+  claude) HOST_MODEL_TYPE="claude-code" ;;
+  codex) HOST_MODEL_TYPE="codex" ;;
+  agy) HOST_MODEL_TYPE="antigravity" ;;
+  *) exit 0 ;;
+esac
 # Codex and Antigravity (agy) treat empty or plain-text stdout from a
 # successful Stop or SessionStart hook as an invalid response. Emit one neutral
 # JSON object on every synchronous host exit path; Claude's asynchronous Stop
@@ -44,10 +52,6 @@ _emit_codex_stop_output() {
   [[ "${HOOK_HOST}" == "codex" || "${HOOK_HOST}" == "agy" ]] && printf '{}\n'
 }
 trap _emit_codex_stop_output EXIT
-
-HOST_MODEL_TYPE="codex"
-[[ "${HOOK_HOST}" == "claude" ]] && HOST_MODEL_TYPE="claude-code"
-[[ "${HOOK_HOST}" == "agy" ]] && HOST_MODEL_TYPE="antigravity"
 
 # Codex and agy Stop have a 30-second outer timeout. Keep network work at or
 # below 20 seconds so payload normalization, cache I/O, and process startup
@@ -132,10 +136,9 @@ elif [[ "${HOOK_HOST}" == "agy" ]]; then
 fi
 if [[ -n "${MODEL_TYPE_OVERRIDE}" ]]; then
   UNITARES_MODEL_TYPE="${MODEL_TYPE_OVERRIDE}"
-elif [[ "${HOOK_HOST}" == "codex" ]]; then
-  UNITARES_MODEL_TYPE="codex"
-elif [[ "${HOOK_HOST}" == "agy" ]]; then
-  UNITARES_MODEL_TYPE="antigravity"
+elif [[ "${HOOK_HOST}" != "claude" ]]; then
+  # Codex and Antigravity always register as their own row of the table above.
+  UNITARES_MODEL_TYPE="${HOST_MODEL_TYPE}"
 fi
 if [[ -n "${AUTO_ONBOARD_TIMEOUT_OVERRIDE}" ]]; then
   UNITARES_AUTO_ONBOARD_TIMEOUT="${AUTO_ONBOARD_TIMEOUT_OVERRIDE}"

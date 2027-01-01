@@ -1242,7 +1242,10 @@ def main(argv: list[str] | None = None) -> int:
         "--server-url", default=os.environ.get("UNITARES_SERVER_URL", DEFAULT_SERVER_URL)
     )
     parser.add_argument("--name", required=True, help="Agent display name")
-    parser.add_argument("--model-type", default="claude-code")
+    # Required: every caller names its client. A silent default registered an
+    # unnamed caller as Claude Code (operator, 2027-01-01: "registering as codex
+    # by default isn't good"; the same holds for any default).
+    parser.add_argument("--model-type", required=True)
     parser.add_argument("--workspace", default=os.getcwd())
     parser.add_argument(
         "--force-new",

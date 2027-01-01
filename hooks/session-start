@@ -875,10 +875,16 @@ elif [[ -n "${HEALTH_STATUS}" \
   if [[ "${HOOK_HOST}" == "claude" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
     EAGER_WORKSPACE_DIR="${CLAUDE_PROJECT_DIR}"
   fi
-  EAGER_MODEL_TYPE="codex"
-  [[ "${HOOK_HOST}" == "claude" ]] && EAGER_MODEL_TYPE="claude-code"
+  # The rows of hooks/post-stop's client table that this hook serves. A client
+  # not listed mints nothing here rather than borrowing another's name
+  # (tests/test_client_identity_table.py holds the two tables in step).
+  case "${HOOK_HOST}" in
+    claude) EAGER_MODEL_TYPE="claude-code" ;;
+    codex) EAGER_MODEL_TYPE="codex" ;;
+    *) EAGER_MODEL_TYPE="" ;;
+  esac
   EAGER_AGENT_NAME="${UNITARES_AGENT_NAME:-${UNITARES_AGENT_PREFIX:-${HOOK_HOST}}-$(basename "${EAGER_WORKSPACE_DIR}")}"
-  python3 "${PLUGIN_ROOT}/scripts/onboard_helper.py" \
+  [[ -n "${EAGER_MODEL_TYPE}" ]] && python3 "${PLUGIN_ROOT}/scripts/onboard_helper.py" \
     --server-url "${SERVER_URL}" \
     --name "${EAGER_AGENT_NAME}" \
     --model-type "${UNITARES_MODEL_TYPE:-${EAGER_MODEL_TYPE}}" \
