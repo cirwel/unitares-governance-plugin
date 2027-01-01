@@ -78,6 +78,81 @@ def _updated_input(result) -> dict | None:
     return json.loads(out)["hookSpecificOutput"]["updatedInput"]
 
 
+# Server tools that take client_session_id but were missing from
+# INJECT_SUFFIXES until 2027-01-01, so use_tool reached them without the
+# caller's session.
+USE_TOOL_TARGETS_2027_01 = frozenset({
+    "search_knowledge_graph", "get_workspace_health", "get_thresholds",
+    "detect_stuck_agents", "list_process_bindings", "get_trajectory_status",
+    "verify_trajectory_identity", "outcome_correlation", "simulate_update",
+    "mark_response_complete", "cirs_protocol", "delegate_inference",
+    "list_inference_hosts", "describe_inference_host",
+    "call_model", "archive_old_test_agents", "set_thresholds",
+})
+
+# Every tool the live server advertised on 2027-01-01 (build 6c906525d) whose
+# schema takes client_session_id: list_tools(lite=true) minus skills,
+# dashboard and record_progress_pulse, checked with describe_tool. When the
+# server adds one, add it here and give it a group below.
+SERVER_TOOLS_TAKING_CLIENT_SESSION_ID = frozenset({
+    "start_session", "sync_state", "check_working_state", "search_shared_memory",
+    "store_finding", "update_finding", "record_result", "request_review",
+    "consult", "onboard", "identity", "process_agent_update",
+    "get_governance_metrics", "list_tools", "describe_tool", "agent",
+    "knowledge", "dialectic", "health_check", "search_knowledge_graph",
+    "leave_note", "get_workspace_health", "mark_response_complete",
+    "detect_stuck_agents", "archive_old_test_agents", "archive_orphan_agents",
+    "simulate_update", "get_thresholds", "set_thresholds", "outcome_event",
+    "use_tool", "list_inference_hosts", "describe_inference_host", "call_model",
+    "delegate_inference", "bind_session", "calibration", "config", "export",
+    "cirs_protocol", "file_claim", "self_recovery", "operator_resume_agent",
+    "observe", "admin", "get_trajectory_status", "verify_trajectory_identity",
+    "list_process_bindings", "outcome_correlation",
+})
+
+
+def _hook_inject_suffixes() -> frozenset[str]:
+    """INJECT_SUFFIXES as hooks/pre-governance-call spells it (its own copy)."""
+    import ast
+
+    # The hook opens with a shell preamble, so parse only the assignment.
+    found = re.findall(
+        r"^INJECT_SUFFIXES = frozenset\(\n(.*?)^\)$",
+        HOOK.read_text(encoding="utf-8"),
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert len(found) == 1, "hooks/pre-governance-call must define INJECT_SUFFIXES once"
+    return frozenset(ast.literal_eval(found[0].strip()))
+
+
+def test_hook_and_injector_list_the_same_injectable_tools():
+    # The hook's own copy decides whether it re-checks the rewrite under the
+    # slot lock and records used_cached_csid, so the two must match exactly.
+    assert _hook_inject_suffixes() == INJECT_SUFFIXES
+
+
+def test_new_use_tool_targets_are_injectable():
+    assert USE_TOOL_TARGETS_2027_01 <= INJECT_SUFFIXES
+
+
+def test_every_server_tool_taking_a_session_has_exactly_one_group():
+    from governance_call_inject import NOT_AUTO_INJECTED, PROOF_GUARD_SUFFIXES
+
+    groups = {
+        "INJECT_SUFFIXES": INJECT_SUFFIXES,
+        "ANCHORED_MINT_SUFFIXES": ANCHORED_MINT_SUFFIXES,
+        "IDENTITY_ASSERT_SUFFIXES": IDENTITY_ASSERT_SUFFIXES,
+        "PROOF_GUARD_SUFFIXES": PROOF_GUARD_SUFFIXES,
+        "NOT_AUTO_INJECTED": frozenset(NOT_AUTO_INJECTED),
+    }
+    placement = {
+        tool: sorted(name for name, members in groups.items() if tool in members)
+        for tool in SERVER_TOOLS_TAKING_CLIENT_SESSION_ID
+    }
+    misplaced = {tool: where for tool, where in placement.items() if len(where) != 1}
+    assert misplaced == {}, misplaced
+
+
 class TestInjection:
 
     def test_injects_into_argless_checkin(self, tmp_path):
@@ -129,7 +204,7 @@ class TestInjection:
     @pytest.mark.parametrize("target", [
         "identity", "onboard", "start_session", "bind_session",  # exclusions
         "use_tool",                                              # recursion
-        "call_model",                                            # not injectable
+        "admin", "operator_resume_agent",                        # NOT_AUTO_INJECTED
     ])
     def test_gateway_never_carries_the_session_to_an_excluded_target(self, tmp_path, target):
         # The server forwards an outer client_session_id into the target's
@@ -212,6 +287,125 @@ class TestInjection:
         payload = json.loads(result.stdout.strip())["hookSpecificOutput"]
         assert payload["permissionDecision"] == "allow"
         assert payload["updatedInput"]["client_session_id"] == SID
+
+    @pytest.mark.parametrize("target", sorted(USE_TOOL_TARGETS_2027_01))
+    def test_gateway_injects_session_for_bound_diagnostic_and_alias_targets(
+        self, tmp_path, target
+    ):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input("mcp__unitares-governance__use_tool", {"tool_name": target, "arguments": {}}),
+            tmp_path,
+        )
+        updated = _updated_input(result)
+        assert updated is not None
+        assert updated["client_session_id"] == SID
+        assert updated["tool_name"] == target
+        # Claude gets only the rewritten input: no permission decision.
+        assert "permissionDecision" not in json.loads(result.stdout)["hookSpecificOutput"]
+
+    @pytest.mark.parametrize("target", sorted(USE_TOOL_TARGETS_2027_01))
+    def test_codex_gateway_to_new_targets_is_neither_rewritten_nor_approved(
+        self, tmp_path, target
+    ):
+        # Codex applies a rewrite only by approving the call, and use_tool is
+        # outside CODEX_REWRITE_SUFFIXES, so listing a target changes nothing.
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input("mcp__unitares-governance__use_tool", {"tool_name": target, "arguments": {}}),
+            tmp_path,
+            host="codex",
+        )
+        assert result.returncode == 0
+        # No output at all: no rewrite, no approval, no denial.
+        assert result.stdout.strip() == ""
+
+    def test_gateway_denies_foreign_proof_nested_in_kwargs(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__use_tool",
+                {
+                    "tool_name": "get_trajectory_status",
+                    "arguments": {"kwargs": {"client_session_id": "agent-foreign"}},
+                },
+            ),
+            tmp_path,
+        )
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+
+    def test_gateway_denies_conflicting_nested_kwargs_and_outer_continuity_token(self, tmp_path):
+        _write_cache(tmp_path)
+        conflict = _run(
+            _hook_input(
+                "mcp__unitares-governance__use_tool",
+                {
+                    "tool_name": "get_trajectory_status",
+                    "arguments": {
+                        "client_session_id": SID,
+                        "kwargs": {"client_session_id": "agent-foreign"},
+                    },
+                },
+            ),
+            tmp_path,
+        )
+        assert json.loads(conflict.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+        outer_tok = _run(
+            _hook_input(
+                "mcp__unitares-governance__use_tool",
+                {
+                    "tool_name": "get_trajectory_status",
+                    "continuity_token": "v1.outer.token",
+                    "arguments": {"agent_uuid": "cafe1234-0000-0000-0000-000000000000"},
+                },
+            ),
+            tmp_path,
+        )
+        assert json.loads(outer_tok.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_gateway_does_not_inject_when_nested_csid_is_empty(self, tmp_path):
+        _write_cache(tmp_path)
+        result = _run(
+            _hook_input(
+                "mcp__unitares-governance__use_tool",
+                {
+                    "tool_name": "get_trajectory_status",
+                    "arguments": {"client_session_id": ""},
+                },
+            ),
+            tmp_path,
+        )
+        assert _updated_input(result) is None
+
+    def test_pre_governance_call_records_used_cached_csid_false_on_kwargs_proof(
+        self, tmp_path
+    ):
+        import stale_binding
+
+        _write_cache(tmp_path)
+        result = _run(
+            {
+                "session_id": SLOT,
+                "hook_event_name": "PreToolUse",
+                "tool_use_id": "tu-kwargs-proof",
+                "tool_name": "mcp__unitares-governance__use_tool",
+                "tool_input": {
+                    "tool_name": "get_trajectory_status",
+                    "arguments": {"kwargs": {"agent_uuid": "cafe1234-0000-0000-0000-000000000000"}},
+                },
+            },
+            tmp_path,
+            host="claude",
+        )
+        assert result.returncode == 0
+        assert _updated_input(result) is None
+        # conftest sandboxes HOME, so this is the hook's own record path.
+        gen_path = stale_binding._call_generation_path(SLOT, "tu-kwargs-proof")
+        assert gen_path.is_file()
+        gen = json.loads(gen_path.read_text())
+        assert gen["used_cached_csid"] is False
 
     def test_codex_legacy_alias_is_not_rewritten_or_preapproved(self, tmp_path):
         _write_cache(tmp_path)
