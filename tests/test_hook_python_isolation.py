@@ -357,14 +357,20 @@ def unisolated_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A copy of the plugin whose hooks start python3 without -I: the positive control."""
     root = tmp_path_factory.mktemp("unisolated") / "plugin"
     # What the hooks and their scripts read from the plugin root. Symlinks stay
-    # links, so a dangling one elsewhere in a checkout cannot fail the copy.
+    # links, so a dangling one elsewhere in a checkout cannot fail the copy,
+    # except in hooks/, which is copied as real files because the control
+    # rewrites them: a rewrite through a link would change the real hook.
     for name in ("hooks", "scripts", "config", "skills", ".claude-plugin", ".codex-plugin"):
         if (ROOT / name).is_dir():
             shutil.copytree(
-                ROOT / name, root / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__")
+                ROOT / name,
+                root / name,
+                symlinks=name != "hooks",
+                ignore=shutil.ignore_patterns("__pycache__"),
             )
     for path in (root / "hooks").iterdir():
         if path.is_file() and path.suffix != ".json":
+            assert not path.is_symlink(), path
             path.write_text(ISOLATED.sub("python3", path.read_text()))
     return root
 
