@@ -189,6 +189,7 @@ def explicit_success(value, depth=0):
         or value.get("is_error") is True
         or "Err" in value
         or value.get("refused") is True
+        or value.get("receipt_only") is True
         or value.get("archived") is True
         or value.get("resume_failed") is True
         or value.get("cancelled") is True
@@ -231,9 +232,23 @@ def explicit_success(value, depth=0):
     return None
 
 
-print("1" if explicit_success(payload.get("tool_response")) is True else "0")
+args = payload.get("tool_input")
+wrapped = args.get("kwargs") if isinstance(args, dict) else None
+if isinstance(wrapped, str):
+    try:
+        wrapped = json.loads(wrapped)
+    except (ValueError, RecursionError):
+        wrapped = None
+# Core ignores a non-object wrapper. Keep the top-level arguments in that
+# case, but never acknowledge conflicting proofs in an actual wrapper.
+if isinstance(wrapped, dict):
+    sys.path.insert(0, sys.argv[1])
+    from stale_binding import flatten_kwargs
+    args = flatten_kwargs(dict(args, kwargs=wrapped), "tool_input")
+lookup = isinstance(args, dict) and args.get("receipt_only") is True
+print("1" if not lookup and explicit_success(payload.get("tool_response")) is True else "0")
 PY
-)" 2>/dev/null || true)
+)" "${PLUGIN_ROOT}/scripts" 2>/dev/null || true)
 if [[ "${CHECKIN_SUCCEEDED}" != "1" ]]; then
   _discard_snapshots "${TOOL_USE_ID}"
   exit 0

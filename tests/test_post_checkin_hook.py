@@ -21,6 +21,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_CACHE = ROOT / "scripts" / "session_cache.py"
 POST_CHECKIN = ROOT / "hooks" / "post-checkin"
@@ -149,6 +151,60 @@ def _run_pre_hook(
 
 
 SLOT = "claude-session-abc-123"
+
+
+@pytest.mark.parametrize("host,server,id_field", [
+    ("claude", "unitares", "tool_use_id"),
+    ("codex", "unitares_governance", "tool_call_id"),
+])
+@pytest.mark.parametrize("marker", ["both", "response", "request"])
+def test_receipt_only_preserves_pending_edits(tmp_path, host, server, id_field, marker):
+    _seed_session(tmp_path, slot=SLOT)
+    args = {"client_session_id": "sid-xyz", "response_text": "done", "idempotency_key": "k"}
+    event = {"session_id": SLOT, "tool_name": f"mcp__{server}__sync_state",
+             id_field: "original", "tool_input": args}
+
+    def run(hook):
+        subprocess.run(["bash", str(hook), "--host", host], cwd=tmp_path,
+                       input=json.dumps(event), text=True, capture_output=True, check=True)
+
+    def snapshots():
+        return list((Path.home() / ".unitares").glob("*-snapshots/*.json"))
+
+    # Check the positive path through the same kwargs decoder.
+    args["kwargs"] = "" if marker == "response" else {"receipt_only": False}
+    _seed_milestone_edits(tmp_path, 1, SLOT)
+    run(PRE_GOVERNANCE_CALL)
+    receipt = {"success": True, "checkpoint": {"checkpoint_id": "c1", "status": "accepted"}}
+    event["tool_response"] = receipt
+    run(POST_CHECKIN)
+    assert _read("milestone", tmp_path, SLOT)["edit_count"] == 0
+    args.pop("kwargs")
+    assert "last_checkin_ts" in _read("session", tmp_path, SLOT)
+    # Use a distinct timestamp even if both calls finish in the same second.
+    _seed_session(tmp_path, slot=SLOT, last_checkin_ts=123)
+    _seed_milestone_edits(tmp_path, 3, SLOT)
+    pending = _read("milestone", tmp_path, SLOT)
+    assert pending["edit_count"] == 3
+
+    event.pop("tool_response")
+    event[id_field] = "lookup"
+    # Simulate a pre-upgrade snapshot for the two post-only guards.
+    if marker == "both":
+        args["receipt_only"] = True
+    run(PRE_GOVERNANCE_CALL)
+    assert len(snapshots()) == (0 if marker == "both" else 2)
+    if marker == "request":
+        args["kwargs"] = {"receipt_only": True}
+    else:
+        receipt.update(receipt_only=True, assessment_repeated=False)
+    event["tool_response"] = {
+        "success": True, "content": [{"type": "text", "text": json.dumps(receipt)}]
+    }
+    run(POST_CHECKIN)
+    assert _read("milestone", tmp_path, SLOT) == pending
+    assert _read("session", tmp_path, SLOT)["last_checkin_ts"] == 123
+    assert not snapshots()
 
 
 def test_idless_hook_preserves_accumulator_without_acknowledging(tmp_path: Path) -> None:

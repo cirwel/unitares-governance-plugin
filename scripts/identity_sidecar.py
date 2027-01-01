@@ -2229,6 +2229,8 @@ class IdentitySidecar:
             except TimeoutError:
                 decision = "cache_lock_timeout"
         if name in CHECKIN_TOOL_NAMES and identity_generation is not None:
+            if arguments and arguments.get("receipt_only") is True:
+                return decision
             unwrapped = unwrap_tool_response(raw)
             res_chk = raw.get("result") if isinstance(raw.get("result"), dict) else {}
             ok_chk_layers: list[dict[str, Any]] = []
@@ -2263,6 +2265,10 @@ class IdentitySidecar:
                 and not _tool_layer_failed(res_chk)
                 and not any(_tool_layer_failed(od) for od in ok_chk_layers)
                 and not _tool_layer_failed(unwrapped)
+                and not any(
+                    layer.get("receipt_only") is True
+                    for layer in (raw, res_chk, *ok_chk_layers, unwrapped)
+                )
                 and (
                     unwrapped.get("success") is True
                     or any(k in unwrapped for k in ("verdict", "metrics", "coherence", "guidance"))

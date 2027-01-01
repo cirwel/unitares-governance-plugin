@@ -502,7 +502,9 @@ if suffix is not None and has_conflicting_sids and (not is_subagent):
 
 kind = ""
 if suffix in ("process_agent_update", "sync_state"):
-    kind = "checkin"
+    # A receipt lookup still needs identity handling, but accepts no new work.
+    if not (isinstance(flat_input, dict) and flat_input.get("receipt_only") is True):
+        kind = "checkin"
 elif effective_suffix in ("onboard", "start_session", "identity", "bind_session"):
     if not has_conflicting_sids:
         _pre_parent_id = (

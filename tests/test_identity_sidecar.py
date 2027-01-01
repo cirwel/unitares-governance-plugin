@@ -923,6 +923,54 @@ def test_mcp_non_tool_call_passes_through_without_onboard(tmp_path: Path, fake_s
     assert not (tmp_path / ".unitares").exists()
 
 
+@pytest.mark.parametrize("arguments,reply", [
+    ({"receipt_only": True}, {"success": True}),
+    ({}, {"success": True, "receipt_only": True}),
+    ({}, {"success": True, "refused": True}),
+    ({}, {"success": True, "identity_status": "unbound"}),
+    ({}, {"success": True, "isError": True}),
+    ({}, {"success": False}),
+])
+def test_sidecar_skips_unacknowledged_checkins(tmp_path, fake_server, arguments, reply):
+    sidecar = _sidecar(tmp_path, fake_server)
+    _bind_slot_a(sidecar)
+    before = sidecar.read_session("slot-a")
+    sidecar.process_tool_response(
+        name="process_agent_update", slot="slot-a", arguments=arguments,
+        raw={"result": {"content": [{"type": "text", "text": json.dumps(reply)}]}},
+    )
+    assert sidecar.read_session("slot-a") == before
+
+
+@pytest.mark.parametrize("layer", ["outer", "result"])
+def test_sidecar_error_envelope_overrides_success(tmp_path, fake_server, layer):
+    sidecar = _sidecar(tmp_path, fake_server)
+    before = _bind_slot_a(sidecar)
+    raw = {"result": {"content": [{"type": "text", "text": '{"success": true}'}]}}
+    envelope = raw if layer == "outer" else raw["result"]
+    envelope["isError"] = True
+    sidecar.process_tool_response(name="sync_state", slot="slot-a", raw=raw)
+    assert sidecar.read_session("slot-a") == before
+
+
+@pytest.mark.parametrize("transport", ["rest", "mcp"])
+@pytest.mark.parametrize("lookup", [False, True])
+def test_sidecar_wrapped_lookup_without_response_marker(tmp_path, fake_server, transport, lookup):
+    sidecar = _sidecar(tmp_path, fake_server)
+    before = _bind_slot_a(sidecar)
+    args = {"kwargs": json.dumps({"receipt_only": lookup})}
+    if transport == "rest":
+        status, _ = sidecar.tool_call({"name": "sync_state", "arguments": args}, headers={})
+    else:
+        status, _ = _mcp_call(sidecar, "sync_state", args)
+    assert status == 200
+    after = sidecar.read_session("slot-a")
+    if lookup:
+        assert after == before
+    else:
+        assert "last_checkin_ts" in after
+
+
 def test_mcp_checkin_stamps_existing_session(tmp_path: Path, fake_server: str) -> None:
     sidecar = _sidecar(tmp_path, fake_server)
     cache_dir = tmp_path / ".unitares"
