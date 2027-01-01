@@ -1,7 +1,7 @@
 {
   "name": "unitares-governance",
   "description": "Connect Claude Code to UNITARES for shared memory, check-ins and review. Includes MCP and skills. Hooks are opt-in.",
-  "version": "0.4.122",
+  "version": "0.4.123",
   "author": {
     "name": "CIRWEL"
   },
