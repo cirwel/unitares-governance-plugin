@@ -136,33 +136,14 @@ def test_wrapper_uses_reporter_for_codex(tmp_path: Path) -> None:
     assert _report(report_dir, "wrapper-session")["counts"]["succeeded"] == 1
 
 
-def test_disabled_watcher_reports_an_explicit_skip(tmp_path: Path) -> None:
-    report_dir = tmp_path / "receipts"
-    session_id = "watcher-session"
-    result = subprocess.run(
-        ["/bin/sh", str(ROOT / "hooks" / "run-hook.cmd"), "watcher-context",
-         "--event", "user-prompt-submit", "--host", "codex"],
-        input=json.dumps({"session_id": session_id}),
-        text=True,
-        capture_output=True,
-        env=_env(report_dir, UNITARES_WATCHER_ENABLED="0"),
-        timeout=5,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert _report(report_dir, session_id)["hooks"]["watcher-context:user-prompt-submit"] == {
-        "skipped": 1,
-    }
-
-
-def test_session_start_timeout_does_not_match_watcher_event(tmp_path: Path) -> None:
+def test_session_start_timeout_does_not_match_other_hook_event_flag(tmp_path: Path) -> None:
     from scripts.hook_invocations import _configured_timeout
 
     root = _plugin(tmp_path, timeout=15)
     (root / "hooks" / "codex-hooks.json").write_text(json.dumps({
         "hooks": {"SessionStart": [{"hooks": [
             {"command": '"$_unitares_runner" session-start --host codex', "timeout": 15},
-            {"command": '"$_unitares_runner" watcher-context --event session-start --host codex',
+            {"command": '"$_unitares_runner" custom-hook --event session-start --host codex',
              "timeout": 12},
         ]}]},
     }))

@@ -320,7 +320,6 @@ def test_concurrent_post_edits_submit_only_one_auto_checkin(tmp_path: Path) -> N
             "UNITARES_AUTO_CHECKIN_ENABLED": "1",
             "UNITARES_AUTO_CHECKIN_EDITS": "5",
             "UNITARES_AUTO_CHECKIN_SECS": "100000",
-            "UNITARES_WATCHER_ENABLED": "0",
             "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
             "PWD": str(tmp_path),
         }
@@ -379,40 +378,6 @@ def test_concurrent_post_edits_submit_only_one_auto_checkin(tmp_path: Path) -> N
     assert not list((tmp_path / ".unitares").glob("milestone-delivery-*.json"))
     milestone = json.loads(milestone_path.read_text())
     assert milestone["revision"] >= 6
-
-
-def test_workspace_local_watcher_is_not_executed_without_opt_in(tmp_path: Path) -> None:
-    slot = "claude-untrusted-watcher"
-    _seed_slotted(
-        tmp_path,
-        slot,
-        {
-            "uuid": "86ae619f-87e0-4040-8f29-eacece0c7904",
-            "client_session_id": "agent-watcher",
-            "continuity_token": "",
-            "slot": slot,
-            "last_checkin_ts": int(time.time()),
-        },
-    )
-    watcher = tmp_path / "agents" / "watcher" / "watcher-hook.sh"
-    watcher.parent.mkdir(parents=True)
-    marker = tmp_path / "watcher-ran"
-    watcher.write_text(f"#!/usr/bin/env bash\ntouch '{marker}'\n", encoding="utf-8")
-    watcher.chmod(0o755)
-
-    result = _run_post_edit(
-        tmp_path,
-        {
-            "hook_event_name": "PostToolUse",
-            "session_id": slot,
-            "tool_name": "Edit",
-            "tool_use_id": "toolu_untrusted_watcher",
-            "tool_input": {"file_path": str(tmp_path / "edit.py")},
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert not marker.exists()
 
 
 def test_slotless_stdin_is_full_no_op_with_breadcrumb(tmp_path: Path) -> None:

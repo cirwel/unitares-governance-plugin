@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "unitares-governance": {
+    "unitares": {
       "type": "http",
-      "url": "${UNITARES_SERVER_URL:-http://localhost:8767}/mcp/",
+      "url": "http://localhost:8767/mcp/",
       "timeout": 600000
     }
   }

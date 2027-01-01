@@ -1,6 +1,8 @@
 # Uninstall and clean up
 
-Removing the plugin from a host stops its hooks and its bundled MCP transport.
+Removing the plugin removes its skills and MCP connection. For Claude Code,
+start plain `claude` without the optional launcher. Separately installed user
+or project hooks remain active until removed.
 It does not touch the governance server: identities, check-ins and knowledge
 graph entries the plugin recorded stay in the server's records. Files the hooks
 wrote on your machine also stay until you remove them.
@@ -10,12 +12,14 @@ wrote on your machine also stay until you remove them.
 **Claude Code.** Run inside Claude Code:
 
 ```text
+/plugin uninstall unitares-hooks@unitares-governance
 /plugin uninstall unitares-governance@unitares-governance
 /plugin marketplace remove unitares-governance
 ```
 
-From a terminal, `claude plugin uninstall unitares-governance@unitares-governance`
-does the same. Start a new session afterwards.
+The first line applies only if you installed the optional hooks plugin; it
+must go before the plugin it depends on. From a terminal,
+`claude plugin uninstall <name>@unitares-governance` does the same. Start a new session afterwards.
 
 If you followed [Server connections](configuration.md#server-connections) and
 registered a separate authenticated server with Claude, uninstalling the plugin
@@ -37,24 +41,37 @@ codex plugin remove unitares-governance@unitares-governance
 codex plugin marketplace remove unitares-governance
 ```
 
+If you installed user-level Codex hooks via `scripts/install_codex_hooks.py`,
+remove them cleanly while leaving unrelated user hooks in `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). If `UNITARES_FILE_LEASES_REQUIRED=1` is set in
+your shell, unset it first or pass `--force`:
+
+```bash
+python3 scripts/install_codex_hooks.py --profile off
+```
+
 If you followed [Server connections](configuration.md#server-connections) and
 registered your own server, remove that too, along with the table that
 disabled the bundled transport in `~/.codex/config.toml`:
 
 ```bash
-codex mcp remove unitares-governance
+codex mcp remove unitares
 ```
 
 ```toml
 # delete from ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
-**Antigravity.** `scripts/install_agy_hooks.py` has no uninstall mode. Delete
-the top-level `"unitares-governance"` entry from `~/.gemini/config/hooks.json`
-and leave the other hook groups in place. Then remove the plugin checkout the
-entries pointed at, if you no longer need it.
+Setups made before the server was renamed use `unitares-governance` in place of
+`unitares` in both.
+
+**Antigravity.** Run `python3 scripts/install_agy_hooks.py --profile off` (unset
+`UNITARES_FILE_LEASES_REQUIRED` first or pass `--force` if mandatory leases are
+enabled), or manually delete the top-level `"unitares-governance"` entry from
+`~/.gemini/config/hooks.json` and leave the other hook groups in place. Then
+remove the plugin checkout the entries pointed at, if you no longer need it.
 
 ## Remove local state
 
@@ -72,8 +89,8 @@ another host or another UNITARES tool still uses them.
   server run on the same machine, can write here too. Delete the whole
   directory only if this plugin was the only UNITARES software on the machine;
   otherwise remove just the entries named above.
-- **`~/.config/unitares/secrets.env`** (or the older
-  `~/.config/cirwel/secrets.env`), if you created it only for the plugin's
+- **`~/.config/unitares/secrets.env`** (or the file pointed to by
+  `UNITARES_SECRETS_ENV`), if you created it only for the plugin's
   lease-plane bearer.
 - **Environment variables** you exported for the plugin, such as
   `UNITARES_SERVER_URL`, `UNITARES_HTTP_API_TOKEN`, `LEASE_PLANE_BASE_URL`,

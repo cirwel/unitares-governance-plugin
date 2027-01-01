@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool|file_claim)",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*|mcp__.*__(onboard|start_session|identity|bind_session|process_agent_update|sync_state|get_governance_metrics|check_working_state|outcome_event|record_result|knowledge|search_shared_memory|store_finding|update_finding|leave_note|dialectic|request_review|observe|calibration|export|config|agent|self_recovery|archive_orphan_agents|list_tools|describe_tool|health_check|consult|use_tool|file_claim)",
         "hooks": [
           {
             "type": "command",
@@ -41,12 +41,6 @@
             "type": "command",
             "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" session-start --host claude",
             "async": false
-          },
-          {
-            "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" watcher-context --event session-start --host claude",
-            "async": false,
-            "timeout": 12
           }
         ]
       }
@@ -173,7 +167,7 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__use_tool|mcp__.*__(onboard|start_session|identity|bind_session)",
         "hooks": [
           {
             "type": "command",
@@ -184,7 +178,7 @@
         ]
       },
       {
-        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*",
+        "matcher": "mcp__(plugin_unitares-governance_unitares-governance|plugin_unitares-governance_unitares|unitares-governance|unitares|governance|claude_ai_unitares|claude_ai_UNITARES)__.*",
         "hooks": [
           {
             "type": "command",
@@ -202,12 +196,6 @@
             "type": "command",
             "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" user-prompt-submit --host claude",
             "async": false
-          },
-          {
-            "type": "command",
-            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd\" watcher-context --event user-prompt-submit --host claude",
-            "async": false,
-            "timeout": 12
           }
         ]
       }

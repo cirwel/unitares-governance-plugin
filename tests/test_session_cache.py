@@ -433,6 +433,14 @@ def test_missing_tool_snapshot_never_resets(tmp_path: Path) -> None:
     assert _read_milestone(tmp_path)["edit_count"] == 1
 
 
+@pytest.mark.parametrize("slot", ["  ", "invalid\nslot"])
+def test_discard_milestone_snapshots_rejects_invalid_slot(tmp_path, slot):
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _run(["discard-milestone-snapshots", "--slot", slot, "--echo"], tmp_path)
+    assert "invalid --slot identifier" in error.value.stderr
+    assert error.value.stdout == ""
+
+
 def test_discard_milestone_snapshots_is_exact_slot_scoped(tmp_path: Path) -> None:
     _run(["bump-edit", "--file-path", "/w/a.py"], tmp_path)
     _run(

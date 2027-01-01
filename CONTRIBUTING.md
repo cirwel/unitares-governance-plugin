@@ -14,6 +14,9 @@ Use this delivery flow:
 4. Commit only intentional files and push with an upstream.
 5. Release the owned surface claim after the commit is visible upstream.
 6. Run `git prepr`, open or update a draft PR, and run `git closeout --strict`.
+7. Once CI is green and the review is recorded, mark the PR ready and add the
+   `approved-to-merge` label. The maintainers' merge queue delivers it; a
+   direct merge through their GitHub runner is refused.
 
 The local `git prepr` gate rejects all active claims, so the implementable
 order is push, release, pre-PR gate, PR. This differs from keeping a claim
@@ -69,10 +72,100 @@ If a change touches both behavior and docs, keep them together only if the docs 
 
 ## Practical Review Standard
 
+### The `review` check
+
+Every pull request gets a `review` check from the `Review Gate` workflow. It
+calls no model. It reads the review records posted on the pull request and
+reports whether the current diff has one:
+
+- **Passing:** a record for this exact diff is clean, or each of its findings
+  has an answer.
+- **Neutral:** no completed review of this diff. Either nobody ran one, or a
+  reviewer was unavailable. This is a warning, not a block.
+- **Action required:** a review left findings without answers, or the diff
+  touches a path in `scripts/dev/review_policy.json` and does not yet have
+  passing reviews from two model families other than its authors. A pull
+  request declaring `Classification: capability` needs the same two families on
+  any path; off the listed paths it stays neutral until a review passes, then
+  holds here until the second does.
+
+What the check does not show:
+
+- **GitHub does not require it.** Master's required checks are `Plugin tests`
+  and `Scope guard`, so GitHub itself would merge over a red `review`. The
+  maintainers' merge queue does require it: it will not deliver a pull request
+  whose `review` is red or missing, and on a listed path or a capability pull
+  request it needs it green.
+- **A record is not proof.** The check shows that a review was recorded for
+  the diff. It cannot show that the review was careful or honest.
+- **Off the listed paths, one record is enough** unless the pull request
+  declares `Classification: capability`, and it may come from the
+  author's own model family. Use another family anyway.
+- **A maintainer can waive the second family** for a small change to a listed
+  path that one family has passed. The gate's own files can never be waived.
+
+The listed paths are a chosen set, not everything a session runs: `hooks/`,
+the onboarding, session, identity and binding helpers, the code that holds or
+sends the bearer token or strips secrets, the server address, every workflow,
+and the gate's own files. Hook helpers that only report,
+recall or log are left out, and a test names each one. The plugin manifests
+and `scripts/checkin.py` are left out because the version bump edits them; a
+test pins the hook and server files the manifests point at.
+
+To review a branch that has an open pull request, run a reviewer from a model
+family that did not write the change:
+
+```bash
+./scripts/dev/review.sh --reviewer codex
+./scripts/dev/review.sh --reviewer antigravity
+```
+
+Reviewers are `claude`, `codex` and `antigravity`. The script runs the reviewer
+read-only and posts its result as a comment bound to the diff. A later push
+that changes the diff needs a new review. `record` posts a review done
+elsewhere and `dispose` answers findings; `--help` lists the other commands.
+Local runs apply the same policy and rules as the check. Two things it needs:
+
+- A `cirwel/unitares` checkout beside this repository, or
+  `UNITARES_REVIEW_ENGINE_SOURCE` pointing at one.
+- A GitHub App token. It refuses to post a record under a personal login.
+  The maintainers' agents run it as `unitares-github -- review --reviewer codex`,
+  which lends it the agents' App token. Without that App, `record --emit`
+  prints a record to post another way.
+
+The gate takes authorship from a `claude/`, `codex/` or `gemini/` branch
+prefix and from a `Model:` line in the pull request description. A change it
+can prove is wholly Dependabot's can pass on a listed path with two families'
+reviews. Any other pull request with neither (an outside contributor, a branch
+named `docs/...` with no signature) passes normally off the listed paths
+unless it declares `Classification: capability`. It can never pass on a listed
+path or as a capability change, and no waiver applies. To land such a change, an agent
+reproduces it on its own signed branch, credits the original, and has two
+other families review it. Do not add a model signature to someone else's pull
+request.
+
+The check and the script run the same engine: `scripts/dev/review_gate.py` from
+`cirwel/unitares` at the commit named by `ENGINE_COMMIT` in
+`scripts/dev/plugin_review_gate.py`. The workflow names the same commit, and a
+test keeps the two equal. The workflow's steps execute only default-branch
+code and that pinned file. It reads the policy from the pull request's base,
+so a pull request cannot change the rules applied to itself. Anyone who can
+push a branch here can also add a workflow that writes a check named
+`review`, which is one reason every workflow file is on the list: the diff
+that does it needs two families, and reviewers should read a new or changed
+workflow as they would a change to the gate.
+
+The skill mirror and the version bump carry no model author. Their files stay
+out of the policy, so those pull requests show a neutral check and deliver as
+before.
+
 ### Routine delivery and the canonical skill mirror
 
-The owning agent completes ordinary validated PRs through merge; a manual
-GitHub operation does not require the operator to click it. The operator
+The owning agent completes ordinary validated PRs by marking them ready and
+adding `approved-to-merge`; the merge queue then delivers them (enrolled
+2026-12-28), and no step waits for the operator to click. Never put that label
+on an `auto/plugin-skill-sync` or `auto/plugin-release-prep` PR: the workflow
+below merges those, after checks the queue does not run. The operator
 decides reserved policy and authority changes once. Approved content may then
 propagate without another approval of the same decision.
 

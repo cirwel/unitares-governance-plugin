@@ -1,0 +1,45 @@
+#!/bin/bash
+# UNITARES hooks for Claude Code: run one hook from the unitares-governance
+# plugin. This plugin carries only the hook list; the scripts ship with that
+# plugin, so an update to it updates what these hooks run.
+#
+# The hook replaces this process (exec), so it keeps the stdin payload and the
+# parent PID that hooks/run-hook.cmd reads as the hook host.
+
+# The same fixed search path as hooks/run-hook.cmd: a workspace-writable PATH
+# entry must never supply python3 or bash to an automatic hook.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+
+SELF_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MAIN_ROOT=""
+if ! command -v python3 >/dev/null 2>&1; then
+    PROBLEM="python3 was not found in /usr/bin or /bin"
+else
+    # Isolated mode: no PYTHON* variables, user site or script-directory imports.
+    MAIN_ROOT="$(python3 -I "${SELF_ROOT}/runner/find_main_plugin.py" "$SELF_ROOT" </dev/null 2>/dev/null)"
+    STATUS=$?
+    if [ "$STATUS" -eq 3 ]; then
+        PROBLEM="the unitares-governance plugin was not found; install it to use these hooks"
+    elif [ "$STATUS" -ne 0 ]; then
+        PROBLEM="finding the unitares-governance plugin failed (python3 exit ${STATUS})"
+    fi
+fi
+
+if [ -z "$MAIN_ROOT" ] || [ ! -f "${MAIN_ROOT}/hooks/run-hook.cmd" ]; then
+    echo "unitares-hooks: ${PROBLEM:-the unitares-governance plugin has no hook runner}" >&2
+    # Required file leases fail closed, as hooks/run-hook.cmd does without Git Bash.
+    if [ "${1:-}" = "pre-edit" ]; then
+        case "$(printf '%s' "${UNITARES_FILE_LEASES_REQUIRED:-0}" \
+                | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            1|true|on|yes)
+                echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases need the unitares-governance plugin."}}'
+                ;;
+        esac
+    fi
+    exit 0
+fi
+
+CLAUDE_PLUGIN_ROOT="$MAIN_ROOT"
+export CLAUDE_PLUGIN_ROOT
+exec /bin/bash "${MAIN_ROOT}/hooks/run-hook.cmd" "$@"

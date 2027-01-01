@@ -5,19 +5,30 @@ remote server connections and the plugin environment settings.
 
 ## Server connections
 
-For Claude Code on a different host or port, set `UNITARES_SERVER_URL` to the
-**base** URL (no `/mcp/` suffix; the plugin appends it):
+Both bundled connections use unauthenticated `http://localhost:8767/mcp/`.
+They ignore `UNITARES_SERVER_URL`. Older Claude Code plugin versions read that
+variable for MCP. When upgrading a custom setup, switch to a separate entry
+before making calls. Keep only one server enabled per client.
+
+**Claude Code.** For a different port or host, disable
+`plugin:unitares-governance:unitares` in `/mcp` in each affected project.
+For a remote server, register the HTTPS endpoint with Claude. Replace the
+example address with your server’s URL.
 
 ```bash
-export UNITARES_SERVER_URL=https://gov.example.org   # plugin uses .../mcp/
-export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
+claude mcp add --transport http unitares https://gov.example.org/mcp/
 ```
 
-Claude's bundled transport is deliberately unauthenticated so a bearer can
-never be attached to an operator-supplied cleartext URL. For an authenticated
-deployment, disable the bundled transport and register the HTTPS endpoint with
-Claude using `UNITARES_HTTP_API_TOKEN`. Governance REST helpers reject a bearer
-on non-loopback HTTP before opening a socket.
+Use your client's authentication settings if the server requires a bearer.
+The bundled transport never attaches one. Use HTTPS for every non-loopback
+endpoint. A direct MCP connection does not run the optional hooks' URL checks.
+
+For optional hooks or REST helpers, set `UNITARES_SERVER_URL` to the same
+server's base URL without `/mcp/`. If required, provide `UNITARES_HTTP_API_TOKEN`
+through your environment. Set `LEASE_PLANE_BASE_URL` separately for a custom
+lease service. Avoid mixing different servers for hooks and MCP.
+
+### Optional Claude hooks and older transports
 
 Use `https://` or a loopback address. When `UNITARES_SERVER_URL` is cleartext
 HTTP to any other host, the hooks send no governance data to it, and the
@@ -45,22 +56,24 @@ those fields still pass. The check covers those field names, not a proof
 value pasted into free text without one, and like the other hooks it fails
 open if the hook itself cannot run.
 
+### Codex connections
+
 The bundled Codex `.codex-mcp.json` is deliberately fixed to unauthenticated
 `http://localhost:8767/mcp/` and does not declare a bearer-token environment
 variable. For a hosted or authenticated Codex server, disable that bundled
 transport and register a separate server under the exact
-`unitares-governance` alias:
+`unitares` alias:
 
 ```toml
 # ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
 ```bash
 export UNITARES_SERVER_URL=https://gov.example.org
 export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
-codex mcp add unitares-governance \
+codex mcp add unitares \
   --url "${UNITARES_SERVER_URL%/}/mcp/" \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
@@ -73,12 +86,31 @@ different servers:
 
 ```bash
 export UNITARES_SERVER_URL=http://127.0.0.1:18767
-codex mcp add unitares-governance --url "${UNITARES_SERVER_URL%/}/mcp/"
+codex mcp add unitares --url "${UNITARES_SERVER_URL%/}/mcp/"
 ```
 
-Codex hooks trust only the bare `unitares-governance` server alias. Claude's
-plugin-scoped alias is host-specific and is not accepted at the Codex hook
-boundary.
+[Optional Codex hooks](../CODEX_START.md#optional-codex-hooks) trust only the exact server names `unitares-governance` and
+`unitares`, plus `unitares_governance` (Codex can rewrite `-` to `_`).
+Claude's plugin-scoped names are host-specific and are not accepted at the
+Codex hook boundary. The name `unitares` has hook entries of its own, so it
+needs its own approval in `/hooks`. Register UNITARES under one name only: once
+both are approved, the hooks treat them as one server, and a session bound on
+one would be sent to the other.
+
+#### Moving from the old Codex server name
+
+An earlier plugin version may have named the bundled Codex server
+`unitares-governance`. Check with `codex mcp list` after updating. It should
+show UNITARES once:
+
+- If using hooks, open `/hooks` and approve the entries for `mcp__unitares__`. Until then the
+  hooks do not run for the new name.
+- If you disabled the old bundled server, the setting does not carry over, and
+  the localhost server is on again. Change the end of that table's name from
+  `.mcp_servers.unitares-governance` to `.mcp_servers.unitares`.
+- If you registered your own `unitares-governance` server, rename its
+  `[mcp_servers.unitares-governance]` table to `[mcp_servers.unitares]`.
+  Otherwise both it and the bundled server connect.
 
 ### Tool-call time limits
 
@@ -97,13 +129,17 @@ past it (for example `UNITARES_CALL_MODEL_TIMEOUT`), raise the client limit
 to match. Claude Code honours a per-server limit over five minutes on
 streamable HTTP from version 2.1.274.
 
-A server you register yourself under the `unitares-governance` name replaces
-the bundled entry as a whole and does not inherit its limit. For Claude Code,
-add `"timeout": 600000` to its entry in `~/.claude.json` or the project
+A server you register yourself in place of the bundled one does not inherit its
+limit. In Codex that is an entry named `unitares`; in Claude Code it
+is any entry with the bundled URL. For Claude Code, add `"timeout": 600000` to
+its entry in `~/.claude.json` or the project
 `.mcp.json`. For Codex, add `tool_timeout_sec = 600` to its
-`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`. When you
+`[mcp_servers.unitares]` table in `~/.codex/config.toml`. When you
 point at a different endpoint, also disable the bundled transport as shown
-above, so the two are not both active.
+above, so the two are not both active. Claude Code's bundled server was
+`plugin:unitares-governance:unitares-governance` through version 0.4.96. If you
+turned that off in `/mcp`, turn off `plugin:unitares-governance:unitares` in
+each of the same projects.
 
 ## Environment variables
 
@@ -112,7 +148,7 @@ including `0` and `off` kill switches:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `UNITARES_SERVER_URL` | `http://localhost:8767` | Governance server base URL |
+| `UNITARES_SERVER_URL` | `http://localhost:8767` | Base URL for optional hooks, REST helpers and diagnostics. Bundled MCP connections stay on localhost. |
 | `UNITARES_HTTP_API_TOKEN` | unset | Client bearer token for governance REST calls and separately registered authenticated MCP transports; hosted deployments must use HTTPS and one token accepted by the server |
 | `UNITARES_AGENT_PREFIX` | host-specific | Prefix for generated client-side names (`claude` or `codex` unless overridden) |
 | `UNITARES_CHECKINS` | `on` | `off` suppresses plugin-emitted check-ins and the host-observation bridge; manual MCP calls remain available |
@@ -136,15 +172,12 @@ including `0` and `off` kill switches:
 | `UNITARES_MILESTONE_LOCK_TIMEOUT_S` | `2.0` | Maximum wait for the cross-process milestone lock (clamped to four seconds) |
 | `UNITARES_SESSION_CACHE_LOCK_TIMEOUT_S` | `2.0` | Maximum wait for a slot-scoped session-cache transaction (clamped to four seconds) |
 | `UNITARES_AUTO_CHECKIN_CLAIM_TTL_S` | `30` | Crash-recovery expiry for Claude's single in-flight edit check-in claim (clamped to 30-120 seconds) |
-| `UNITARES_WATCHER_ENABLED` | `0` | Opt in to Watcher edit scanning and lifecycle surfacing; workspace-local executables are never auto-run |
-| `UNITARES_WATCHER_AGENT` | unset | Explicit trusted path to Watcher's `agent.py`, used for SessionStart backlog and audience-scoped prompt chimes |
-| `UNITARES_WATCHER_HOOK` | unset | Explicit trusted executable receiving one normalized single-file Edit event per changed path |
 | `UNITARES_CODEX_LIVENESS` | `on` | Record local, slot-scoped completed-tool receipts; these are not check-ins or agent runtime |
 | `UNITARES_CODEX_RUNTIME_OBSERVATIONS` | `on` | Emit bounded completed-tool rollups to the legacy runtime-named audit sink |
 | `UNITARES_CODEX_HOST_HEARTBEATS` | `off` | Opt in to hook-parent PID heartbeats; a shared host PID never proves per-agent runtime |
 | `UNITARES_CODEX_RUNTIME_IDLE_EXIT_S` | `3600` | Stop a detached slot worker after this many seconds without a completed-tool receipt |
 | `LEASE_PLANE_BASE_URL` | `http://127.0.0.1:8788` | BEAM lease-plane HTTP base URL (or `unix:///absolute/path` for local UDS; `UNITARES_LEASE_PLANE_URL` is accepted as an alias, and `UNITARES_LEASE_PLANE_UNIX_SOCKET` takes precedence when set) |
-| `LEASE_PLANE_BEARER_TOKEN` | unset | Bearer used for lease-plane acquire, heartbeat, and release calls. Read from the environment, then `UNITARES_SECRETS_ENV`, `~/.config/unitares/secrets.env`, or the older `~/.config/cirwel/secrets.env`. When none is set and the lease plane is on loopback, the hook tries the UNITARES Docker Compose default (`unitares-local-lease-plane`), except in required mode. SessionStart says when leases are enabled but would not work |
+| `LEASE_PLANE_BEARER_TOKEN` | unset | Bearer used for lease-plane acquire, heartbeat, and release calls. Read from the environment, then `UNITARES_SECRETS_ENV`, or `~/.config/unitares/secrets.env`. When none is set and the lease plane is on loopback, the hook tries the UNITARES Docker Compose default (`unitares-local-lease-plane`), except in required mode. SessionStart says when leases are enabled but would not work |
 | `UNITARES_SIDECAR_SOCKET` | unset | Optional absolute path to an owner-only (`0600`) Unix domain socket for `scripts/identity_sidecar.py` (`--unix-socket`), `scripts/u-run` (`--sidecar-socket`), and `scripts/sidecar_client.py`; pre-existing parent directories must already be `0700` owner-only (never silently `chmod`ed), providing full local isolation instead of loopback TCP |
 | `UNITARES_SIDECAR_CLIENT` | set by `u-run` | Exported to `u-run` child processes: absolute path to `scripts/sidecar_client.py`, which performs the `/startup-proof` HMAC challenge over TCP (`UNITARES_SIDECAR_STARTUP_SECRET`) or validates `UNITARES_SIDECAR_SOCKET` before presenting `UNITARES_SIDECAR_CAPABILITY` |
 

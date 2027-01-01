@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,13 +32,17 @@ def _invokes(handler: dict, script: str, *, host: str | None = None) -> bool:
     return handler["command"].endswith(suffix)
 
 
-def test_codex_manifest_declares_host_specific_mcp_and_hooks():
+def test_codex_marketplace_loads_mcp_and_skills_without_hooks():
     manifest = _load(".codex-plugin/plugin.json")
 
     assert manifest["mcpServers"] == "./.codex-mcp.json"
-    assert manifest["hooks"] == "./hooks/codex-hooks.json"
     assert (ROOT / manifest["mcpServers"]).is_file()
-    assert (ROOT / manifest["hooks"]).is_file()
+    assert manifest["skills"] == "./skills/"
+    assert (ROOT / manifest["skills"] / "governance-lifecycle/SKILL.md").is_file()
+    assert "hooks" not in manifest
+    # Codex also discovers this file when the manifest omits hooks.
+    assert not (ROOT / "hooks/hooks.json").exists()
+    assert (ROOT / "hooks/codex-hooks.json").is_file()  # explicit user install
 
 
 # Codex turns commands/*.md into `source-command-<name>` skills at install
@@ -76,19 +83,25 @@ def test_command_files_are_pinned_to_lf():
     assert "commands/*.md text eol=lf" in attributes
 
 
-def test_claude_hooks_avoid_codex_default_discovery_path():
+def test_claude_marketplace_loads_tools_and_skills_without_hooks():
     manifest = _load(".claude-plugin/plugin.json")
-
-    assert manifest["hooks"] == "./hooks/claude-hooks.json"
-    assert (ROOT / manifest["hooks"]).is_file()
+    marketplace = _load(".claude-plugin/marketplace.json")
+    entry = next(p for p in marketplace["plugins"] if p["name"] == manifest["name"])
+    assert entry["source"] == "./"
+    assert "hooks" not in manifest and "hooks" not in entry
     assert not (ROOT / "hooks/hooks.json").exists()
+    assert (ROOT / "hooks/claude-hooks.json").is_file()
+    assert (ROOT / "skills/governance-lifecycle/SKILL.md").is_file()
+    assert "unitares" in _load(".mcp.json")["mcpServers"]
+    for item in (manifest, marketplace, entry):
+        assert "auto-checkin" not in item["description"]
 
 
 def test_codex_mcp_file_uses_concrete_supported_transport():
     config = _load(".codex-mcp.json")
 
-    assert set(config) == {"unitares-governance"}
-    server = config["unitares-governance"]
+    assert set(config) == {"unitares"}
+    server = config["unitares"]
     assert server["type"] == "http"
     assert server["url"] == "http://localhost:8767/mcp/"
     assert "${" not in server["url"]
@@ -111,13 +124,10 @@ def test_defaults_preserve_explicit_operator_environment():
         "UNITARES_CODEX_RUNTIME_IDLE_EXIT_S": "7200",
         "UNITARES_FILE_LEASES_ENABLED": "0",
         "UNITARES_FILE_LEASES_REQUIRED": "1",
-        "UNITARES_WATCHER_AGENT": "/trusted/watcher/agent.py",
-        "UNITARES_WATCHER_HOOK": "/trusted/watcher/hook",
         "LEASE_PLANE_BASE_URL": "https://leases.example.test",
     }
     env.pop("UNITARES_FILE_LEASE_TTL_S", None)
     env.pop("UNITARES_AUTO_CHECKIN_CLAIM_TTL_S", None)
-    env.pop("UNITARES_WATCHER_ENABLED", None)
     env.pop("UNITARES_CODEX_ACTIVITY_LOCK_TIMEOUT_S", None)
     script = r"""
 source "$1"
@@ -133,9 +143,6 @@ source "$1"
     os.environ["UNITARES_FILE_LEASES_REQUIRED"],
     os.environ["UNITARES_FILE_LEASE_TTL_S"],
     os.environ["UNITARES_AUTO_CHECKIN_CLAIM_TTL_S"],
-    os.environ["UNITARES_WATCHER_ENABLED"],
-    os.environ["UNITARES_WATCHER_AGENT"],
-    os.environ["UNITARES_WATCHER_HOOK"],
     os.environ["LEASE_PLANE_BASE_URL"],
 ]))'
 """
@@ -161,9 +168,6 @@ source "$1"
         "1",
         "30",
         "30",
-        "0",
-        "/trusted/watcher/agent.py",
-        "/trusted/watcher/hook",
         "https://leases.example.test",
     ]
 
@@ -207,7 +211,6 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
         "PostToolUse",
         "SessionStart",
         "SessionEnd",
-        "UserPromptSubmit",
         "Stop",
     } <= set(
         config["hooks"]
@@ -230,12 +233,11 @@ def test_codex_hooks_are_synchronous_and_cover_continuity_path():
     assert any(
         _invokes(handler, "session-start", host="codex") for _, _, handler in handlers
     )
-    assert any(
-        event == "UserPromptSubmit"
-        and " watcher-context --event user-prompt-submit --host codex"
-        in handler["command"]
-        for event, _, handler in handlers
+    assert not any(
+        "watcher-context" in handler["command"] for _event, _, handler in handlers
     )
+    assert not (ROOT / "hooks" / "watcher-context").exists()
+    assert not (ROOT / "scripts" / "watcher_fanout.py").exists()
     assert not any(
         event == "SessionStart" and _invokes(handler, "runtime-start", host="codex")
         for event, _, handler in handlers
@@ -549,6 +551,204 @@ def test_both_hosts_route_identity_calls_through_pretool_generation_guard():
         )
 
 
+@pytest.mark.parametrize(
+    ("relative", "long_name", "short_name"),
+    [
+        ("hooks/claude-hooks.json", "unitares-governance", "unitares"),
+        (
+            "hooks/claude-hooks.json",
+            "plugin_unitares-governance_unitares-governance",
+            "plugin_unitares-governance_unitares",
+        ),
+    ],
+)
+def test_claude_matchers_treat_both_server_names_alike(
+    relative: str, long_name: str, short_name: str
+):
+    matchers = [
+        group["matcher"]
+        for _event, group, _handler in _handlers(_load(relative))
+        if "mcp__" in group.get("matcher", "")
+    ]
+    assert matchers
+    # ``skills`` is matched only by server name, never by the suffix fallback.
+    for tool in ("skills", "use_tool", "sync_state", "start_session"):
+        for matcher in matchers:
+            assert bool(re.fullmatch(matcher, f"mcp__{long_name}__{tool}")) == bool(
+                re.fullmatch(matcher, f"mcp__{short_name}__{tool}")
+            ), (matcher, tool)
+    assert any(re.fullmatch(m, f"mcp__{short_name}__skills") for m in matchers)
+    assert not any(
+        re.fullmatch(m, f"mcp__{short_name}_shadow__skills") for m in matchers
+    )
+
+
+def _codex_entries(event: str, script: str) -> list[dict]:
+    return [
+        group
+        for group in _load("hooks/codex-hooks.json")["hooks"][event]
+        if f" {script} --host codex" in group["hooks"][0]["command"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("event", "script", "digest"),
+    [
+        ("PreToolUse", "pre-governance-call", "f76247505a279d5a"),
+        ("PostToolUse", "post-checkin", "c8c9575056e5504b"),
+        ("PostToolUse", "post-identity", "1d1873e295eb3a60"),
+        ("PostToolUse", "post-stale-binding", "8c2b8f59e0cbb321"),
+    ],
+)
+def test_codex_approved_entries_are_unchanged(event: str, script: str, digest: str):
+    """Codex runs an edited entry only after every user approves it again.
+
+    Cover a new case with another entry. Change a digest only when turning the
+    hook off for each user until they approve it is intended.
+    """
+    approved, added = _codex_entries(event, script)
+    content = json.dumps(approved, sort_keys=True).encode()
+    assert hashlib.sha256(content).hexdigest()[:16] == digest
+    # Codex also stores approvals by position, so additions go last.
+    groups = _load("hooks/codex-hooks.json")["hooks"][event]
+    assert groups.index(added) > max(
+        i for i, group in enumerate(groups) if "mcp__unitares__" not in group["matcher"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("event", "script"),
+    [
+        ("PreToolUse", "pre-governance-call"),
+        ("PostToolUse", "post-checkin"),
+        ("PostToolUse", "post-identity"),
+        ("PostToolUse", "post-stale-binding"),
+    ],
+)
+def test_codex_entries_cover_the_same_tools_under_either_server_name(event: str, script: str):
+    approved, added = _codex_entries(event, script)
+    assert "--server" not in approved["hooks"][0]["command"]
+    for key in ("command", "commandWindows"):
+        # The fallback runner must be one that understands ``--server``.
+        expected = approved["hooks"][0][key].replace(
+            "UNITARES_ORCHESTRATED_OWNER_PID", "UNITARES_CODEX_ENTRY_SERVER"
+        )
+        assert added["hooks"][0][key] == f"{expected} --server unitares"
+    for tool in (
+        "sync_state", "process_agent_update", "start_session", "onboard", "identity",
+        "bind_session", "use_tool", "file_claim", "skills", "cleanup_stale_locks",
+    ):
+        # Codex searches for the pattern anywhere in the tool name.
+        assert bool(re.search(added["matcher"], f"mcp__unitares__{tool}")) == bool(
+            re.search(approved["matcher"], f"mcp__unitares-governance__{tool}")
+        ), tool
+        for other in ("unitares-governance", "unitares_governance", "unitares_shadow", "x__mcp__unitares"):
+            assert not re.search(added["matcher"], f"mcp__{other}__{tool}")
+    if script in {"post-checkin", "post-identity"}:
+        for longer in ("sync_state_extra", "identity_check", "use_tool_v2"):
+            assert not re.search(added["matcher"], f"mcp__unitares__{longer}")
+
+
+@pytest.mark.parametrize("ambient", [None, "unitares"])
+@pytest.mark.parametrize(
+    ("server", "refused"),
+    [
+        ("unitares-governance", [True, False]),
+        ("unitares", [False, True]),
+        ("unitares_shadow", [False, False]),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("file_claim", {"action": "release", "all": True}),
+        ("use_tool", {"tool_name": "file_claim", "arguments": {"action": "release", "all": True}}),
+    ],
+)
+def test_each_codex_entry_acts_only_on_its_own_server_name(
+    tmp_path: Path, tool: str, tool_input: dict, server: str, refused: list[bool],
+    ambient: str | None,
+):
+    """Run both entries' own commands on a call the hook refuses.
+
+    An approval of the first entry must not reach a server named ``unitares``,
+    even when the variable that marks the second entry is already set.
+    """
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s", "agent_id": "sub-1",
+               "tool_name": f"mcp__{server}__{tool}", "tool_input": tool_input}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PLUGIN_ROOT": str(ROOT)}
+    if ambient:
+        env["UNITARES_CODEX_ENTRY_SERVER"] = ambient
+    acted = []
+    for entry in _codex_entries("PreToolUse", "pre-governance-call"):
+        result = subprocess.run(
+            ["/bin/sh", "-c", entry["hooks"][0]["command"]],
+            input=json.dumps(payload), text=True, capture_output=True, timeout=20, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        acted.append("deny" in result.stdout)
+    assert acted == refused
+
+
+@pytest.mark.parametrize(
+    ("server", "cached"),
+    [("unitares-governance", [True, False]), ("unitares", [False, True])],
+)
+def test_each_codex_identity_entry_caches_only_its_own_server(
+    tmp_path: Path, server: str, cached: list[bool]
+):
+    uuid = "beef0000-5555-4666-8777-888888888888"
+    reply = {
+        "success": True, "tool": "start_session", "agent_uuid": uuid,
+        "client_session_id": "agent-beef0000-555-ffffffffffffffffffff", "is_new": True,
+        "raw_governance": {
+            "success": True, "uuid": uuid, "is_new": True,
+            "client_session_id": "agent-beef0000-555-ffffffffffffffffffff",
+        },
+    }
+    payload = {"hook_event_name": "PostToolUse", "session_id": "slot-a", "tool_use_id": "t1",
+               "tool_name": f"mcp__{server}__start_session", "tool_input": {"force_new": True},
+               "tool_response": [{"type": "text", "text": json.dumps(reply)}]}
+    pairs = zip(
+        _codex_entries("PreToolUse", "pre-governance-call"),
+        _codex_entries("PostToolUse", "post-identity"),
+    )
+    wrote = []
+    for i, entries in enumerate(pairs):
+        home = tmp_path / str(i)
+        home.mkdir()
+        # The identity hook needs the snapshot its own pre-call entry took.
+        for entry in entries:
+            result = subprocess.run(
+                ["/bin/sh", "-c", entry["hooks"][0]["command"]],
+                input=json.dumps(payload), text=True, capture_output=True, timeout=20, cwd=home,
+                env={"PATH": os.environ["PATH"], "HOME": str(home), "PLUGIN_ROOT": str(ROOT)},
+            )
+            assert result.returncode == 0, result.stderr
+        cache = home / ".unitares" / "session-slot-a.json"
+        wrote.append(cache.exists() and uuid in cache.read_text())
+    assert wrote == cached
+
+
+def test_added_codex_entry_falls_back_only_to_a_runner_that_knows_its_flag(tmp_path: Path):
+    """An older runner would pass ``--server`` on, and the hook would do nothing."""
+    added = _codex_entries("PreToolUse", "pre-governance-call")[1]
+    for version, marker in (
+        ("0.1", "UNITARES_ORCHESTRATED_OWNER_PID UNITARES_CODEX_ENTRY_SERVER"),
+        ("0.2", "UNITARES_ORCHESTRATED_OWNER_PID"),
+    ):
+        runner = tmp_path / version / "hooks" / "run-hook.cmd"
+        runner.parent.mkdir(parents=True)
+        runner.write_text(f"#!/bin/sh\n# {marker}\necho {version} \"$@\"\n")
+        runner.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", "-c", added["hooks"][0]["command"]],
+        env={"PATH": os.environ["PATH"], "PLUGIN_ROOT": str(tmp_path / "removed")},
+        text=True, capture_output=True, timeout=10,
+    )
+    assert result.stdout.strip() == "0.1 pre-governance-call --host codex --server unitares"
+
+
 def test_claude_separates_sync_lease_release_from_async_post_hooks():
     claude = _load("hooks/claude-hooks.json")
     codex = _load("hooks/codex-hooks.json")
@@ -697,9 +897,12 @@ def test_native_repo_marketplace_exposes_root_plugin():
     assert entry["category"] == "Productivity"
 
 
-def test_codex_setup_docs_include_install_and_hook_trust_steps():
+def test_codex_quickstart_separates_default_install_from_hook_opt_in():
     start = (ROOT / "CODEX_START.md").read_text(encoding="utf-8")
 
-    assert "codex plugin marketplace add cirwel/unitares-governance-plugin" in start
-    assert "`/plugins`" in start
-    assert "`/hooks`" in start
+    default, optional = start.split("## Optional Codex hooks", 1)
+    assert "codex plugin marketplace add cirwel/unitares-governance-plugin" in default
+    assert "`/plugins`" in default
+    assert "`/hooks`" not in default and "install_codex_hooks.py" not in default
+    assert "client_session_id" in default and "sync_state" in default
+    assert "`/hooks`" in optional and "install_codex_hooks.py --profile thin" in optional

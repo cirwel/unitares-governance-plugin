@@ -12,11 +12,14 @@ live here; it lives in [`unitares-host-adapter`](https://github.com/CIRWEL/unita
 as `unitares_host_adapter.bindings.hermes` and is loaded by a thin Hermes user
 plugin at `~/.hermes/plugins/unitares`.
 
-A direct Hermes MCP server entry is a third surface: it exposes callable
-UNITARES tools, but it does not add lazy onboarding or automatic turn check-ins
-unless the Hermes plugin/host-adapter layer is also enabled.
+Use direct MCP for Hermes and other clients. The optional Hermes plugin adds
+lifecycle events independently of the tool connection.
 
 ## Host Hook Contract
+
+Both Claude Code and Codex load MCP and skills without hooks. The table applies
+only to the [optional Claude launcher](../README.md#optional-claude-code-hooks)
+and [optional Codex user hooks](../CODEX_START.md#optional-codex-hooks).
 
 Hook intent is shared; wire payloads and execution policy are not. Every
 host-dependent hook command must receive its host explicitly. Hook code must
@@ -26,14 +29,14 @@ to be present.
 
 | Concern | Claude Code | Codex |
 | --- | --- | --- |
-| Manifest | `hooks/claude-hooks.json` | `hooks/codex-hooks.json` |
+| Hook definitions | `hooks/claude-hooks.json` | `hooks/codex-hooks.json` via the user installer |
 | Session-end matcher | Claude wildcard | Codex reason `other` |
 | Edit matcher | `Edit\|Write\|MultiEdit` | canonical `^apply_patch$` |
 | Edit input | scalar `tool_input.file_path` (or legacy `path`) | patch envelope in `tool_input.command` |
 | Edit identity | required `tool_use_id`; uncorrelatable legacy events do not lease | required `tool_use_id`; subagents can share the parent `session_id` |
-| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | canonical `unitares-governance` alias only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics |
+| Governance rewrite | known Claude/legacy aliases; `updatedInput` without a permission decision | exact `unitares` and `unitares-governance` aliases only; rewrite plus required allow only for anchored lifecycle, check-in, and read-only diagnostics |
 | Configuration precedence | explicit environment, then `defaults.env` fallback | explicit environment, then `defaults.env` fallback |
-| Post-edit policy | synchronous lease release alongside asynchronous local milestone plus optional watcher/auto-checkin | synchronous and bounded; lease cleanup plus local milestone only |
+| Post-edit policy | synchronous lease release alongside asynchronous local milestone and auto-checkin | synchronous and bounded; lease cleanup plus local milestone only |
 | Long-turn liveness | Stop and edit-threshold lifecycle signals | every completed PostToolUse receipt updates a local, identity-free slot ledger |
 | Identity response | asynchronous; commits only against the exact PreToolUse cache-generation snapshot | synchronous; uses the same tool-scoped generation guard |
 | Workspace briefing | dirty sibling worktrees, opt-out available | skipped to preserve the synchronous SessionStart budget |
@@ -51,7 +54,19 @@ leases are configured as required) and never release session-wide lease state.
 `scripts/stop_hook_event.py` owns Stop summary
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
-older installations.
+older installations. Antigravity Stop identity recovery requires
+owner-owned app-data transcript files that are neither world-writable nor
+group-writable by other users (a `0664` file in a single-member user-private
+group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
+group, recovery fails closed as inconclusive (suppressing auto-onboarding to
+avoid minting a duplicate identity over an unreadable transcript) and records a
+diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
+non-UUID custom hook caches containing `_` or 64+ characters without a stamped
+`host_session_id` also fail closed until an operator inspects or clears the
+legacy slot cache (`session_cache.py clear session --slot <id>`). Vendor
+session IDs longer than 256 characters map deterministically to `sid-<hash>`
+(`host_session_id` `long-sha256:<hash>`), and IDs containing ASCII control
+characters are rejected.
 
 Claude may run network-bearing post hooks asynchronously. Codex does not
 currently support async command handlers, so synchronous edit hooks have a
@@ -174,18 +189,6 @@ The current Claude adapter includes session-start, pre-edit, post-edit, and sess
 
 The pre-edit hook acquires a BEAM file lease before Edit/Write/MultiEdit. Missing lease-plane configuration fails open by default, while real `held_by_other` contention blocks the edit with a visible explanation. Successful and failed edit events release their tool-scoped lease; completed-batch, Stop, SessionEnd, and TTL cleanup cover denials or interruptions that do not expose a matching post-tool event.
 
-Workspace Watcher integration is disabled by default. Enabling it requires
-`UNITARES_WATCHER_ENABLED=1`, an explicit `UNITARES_WATCHER_AGENT` path for
-lifecycle surfacing, and an explicit executable `UNITARES_WATCHER_HOOK` for
-edit scanning. The plugin never discovers or auto-runs a repository-local
-watcher. SessionStart reads the complete unresolved backlog without mutation;
-UserPromptSubmit records a delivery receipt under a stable `host:worktree`
-audience, so Claude and Codex cannot consume each other's notification.
-The configured Watcher must support `--audience`; land/deploy the companion
-UNITARES Watcher receipt change before enabling these hooks. Remove any legacy
-host-global Watcher surface/chime hooks when enabling the plugin path, or the
-same host can receive one migration-time duplicate.
-
 The `session-start` hook remains read-only: it tells the agent to call `start_session(force_new=true)` before substantive work. By default, an agent that has not onboarded by the end of the turn gets identity-free floor observations. Set `UNITARES_AUTO_ONBOARD=on` to have `post-stop` use `scripts/onboard_helper.py` to lazily mint a fresh, slot-scoped identity and emit the normal `turn_stop` summary under it; legacy `UNITARES_DISABLE_AUTO_ONBOARD=1` forces it off.
 
 For the full Claude check-in trigger contract, see [check-ins.md](./check-ins.md).
@@ -233,17 +236,16 @@ anything. `scripts/write_model_stamp.py` holds the rules.
 
 ## Codex
 
-Codex and ChatGPT support should stay minimal and explicit:
+The default Codex plugin supplies MCP and shared skills through
+`.codex-plugin/plugin.json`. The agent retains its `client_session_id` and
+passes it on later calls. See [First session](../CODEX_START.md#first-session).
 
-- package shared skills through `.codex-plugin/plugin.json`
-- document manual command flows for agents that can use them
+Optional Codex hooks add these behaviors:
+
 - treat `.unitares/session-<slot>.json` as the neutral local continuity cache; flat `.unitares/session.json` is legacy/read-only
 - use `scripts/session_cache.py` as the shared cache helper across adapters
 - acquire per-file leases for the canonical `apply_patch` payload without treating an edit as a governance check-in
 - keep synchronous PostToolUse work local and bounded; use Stop for the turn-level substrate check-in
-- when Watcher is explicitly enabled, normalize multi-file `apply_patch` into
-  one scalar Edit envelope per path and deliver findings under a stable
-  `codex:worktree` audience
 
 On Windows, command hooks require Git Bash and Python 3.12+ exposed inside Git
 Bash as `python3`. Required lease mode emits a deny envelope when Bash itself is
@@ -251,8 +253,7 @@ missing instead of silently continuing the edit. On every host, a missing
 Python interpreter or lease helper exits with the PreToolUse blocking code when
 required mode is enabled.
 
-If you want adapter-like onboarding/check-in behavior from Codex, run the sidecar
-(below). The full Codex/ChatGPT quickstart lives in [CODEX_START.md](../CODEX_START.md).
+For a runner that manages identity on behalf of the agent, see the sidecar below.
 
 ## Sidecar
 

@@ -124,6 +124,7 @@ def test_doctor_happy_path_with_live_mock_servers(tmp_path: Path, live_servers, 
     report = doctor.run_doctor(
         plugin_root=ROOT,
         workspace=ws,
+        check_hooks=True,
         host="auto",
         server_url=gov.url + "/mcp/",
         lease_url=lease.url,
@@ -161,6 +162,7 @@ def test_doctor_no_network_skips_http_probes_and_redacts_urls(tmp_path: Path, mo
         host="claude",
         server_url="https://user:srvpass@gov.example.com:8767/mcp/?api_key=stok",
         lease_url=None,
+        check_hooks=True,
         no_network=True,
         python_path=Path(sys.executable),
     )
@@ -378,6 +380,86 @@ def test_doctor_codex_empty_or_unreadable_receipt_warns_and_text_report_works(tm
     )
     assert hook_invocations.report(good, json_output=False) == 0
     assert "post-stop: succeeded=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("host", ["auto", "claude", "codex", "agy"])
+def test_hook_free_doctor_skips_optional_dependencies(tmp_path, host):
+    report = doctor.run_doctor(
+        host=host, workspace=tmp_path, no_network=True, python_path=tmp_path / "absent",
+        agy_hooks_path=tmp_path / "missing.json", codex_report_dir=tmp_path / "missing",
+    )
+    assert report["status"] == "ok"
+    checks = {c["name"]: c for c in report["checks"]}
+    for name in ("system_python", "agy_hooks", "codex_hook_reports", "lease_plane"):
+        assert checks[name]["status"] == "skip"
+        assert "--check-hooks" in checks[name]["summary"]
+    assert checks["plugin_manifests"]["status"] == "ok"
+
+
+@pytest.fixture
+def plugin_copy(tmp_path):
+    for name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json",
+                 ".mcp.json", ".codex-mcp.json", "skills/SKILLS_MANIFEST.sha256"):
+        target = tmp_path / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes((ROOT / name).read_bytes())
+    return tmp_path
+
+
+def test_doctor_legacy_hook_warning_preserves_manifest_failures(plugin_copy):
+    manifest = plugin_copy / ".claude-plugin/plugin.json"
+    manifest.write_text(json.dumps({"hooks": "./hooks/claude-hooks.json"}))
+    assert doctor.check_plugin_manifests(plugin_copy)["status"] == "warn"
+    for name in (".mcp.json", ".codex-mcp.json"):
+        config = plugin_copy / name
+        original = config.read_bytes()
+        config.write_text("{}")
+        report = doctor.check_plugin_manifests(plugin_copy)
+        assert report["status"] == "fail" and name in report["summary"]
+        config.write_bytes(original)
+    hooks = plugin_copy / "hooks"
+    hooks.mkdir()
+    for name in ("claude-hooks.json", "claude_with_hooks.py", "codex-hooks.json", "agy-hooks.json", "run-hook.cmd"):
+        (hooks / name).touch()
+    (hooks / "run-hook.cmd").chmod(0o644)
+    report = doctor.check_plugin_manifests(plugin_copy, check_hooks=True)
+    assert report["status"] == "fail" and "not executable" in report["summary"]
+
+
+def test_doctor_accepts_tools_and_skills_without_hook_assets(plugin_copy):
+    tmp_path = plugin_copy
+    assert doctor.check_plugin_manifests(tmp_path)["status"] == "ok"
+    assert doctor.check_plugin_manifests(tmp_path, check_hooks=True)["status"] == "fail"
+    (tmp_path / ".mcp.json").write_text("{}")
+    assert doctor.check_plugin_manifests(tmp_path)["status"] == "fail"
+    (tmp_path / ".mcp.json").unlink()
+    assert ".mcp.json" in doctor.check_plugin_manifests(tmp_path)["detail"]["missing"]
+
+
+def test_doctor_explicit_hook_checks_and_required_leases(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNITARES_FILE_LEASES_REQUIRED", "1")
+    report = doctor.run_doctor(workspace=tmp_path, no_network=True)
+    checks = {c["name"]: c for c in report["checks"]}
+    assert checks["lease_plane"]["detail"]["required"] is True
+    assert checks["required_hooks"]["status"] == "warn"
+    assert doctor.build_parser().parse_args(["--check-hooks"]).check_hooks
+    report = doctor.run_doctor(
+        host="agy", workspace=tmp_path, no_network=True, check_hooks=True,
+        agy_hooks_path=tmp_path / "missing.json",
+    )
+    assert report["status"] == "fail"
+    assert next(c for c in report["checks"] if c["name"] == "agy_hooks")["status"] == "fail"
+
+
+def test_doctor_warns_when_env_targets_a_different_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNITARES_SERVER_URL", "https://gov.example.org:8888")
+    report = doctor.run_doctor(workspace=tmp_path, no_network=True)
+    checks = {c["name"]: c for c in report["checks"]}
+    assert checks["bundled_endpoint"]["status"] == "warn"
+    assert "localhost:8767" in checks["bundled_endpoint"]["summary"]
+    assert "gov.example.org" in checks["server_health"]["detail"]["url"]
+    override = doctor.run_doctor(workspace=tmp_path, no_network=True, server_url=doctor.DEFAULT_SERVER_URL)
+    assert "bundled_endpoint" not in {c["name"] for c in override["checks"]}
 
 
 def test_doctor_cli_json_exit_code(tmp_path: Path, capsys):

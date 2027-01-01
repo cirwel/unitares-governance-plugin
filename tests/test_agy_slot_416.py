@@ -11,7 +11,6 @@ Covers:
    (unparented force_new, mismatched parent_agent_id, foreign identity, plus
    legitimate declared lineage switch and >24h idle-binding replacement).
 4. hooks/agy-hooks.json manifest schema and commands.
-5. scripts/dev/review.sh advisory CLI behavior.
 """
 
 from __future__ import annotations
@@ -64,6 +63,7 @@ def _write_slot_cache(
             {
                 "uuid": uuid,
                 "client_session_id": csid,
+                "host_session_id": slot,
                 "onboard_origin": onboard_origin,
                 "prior_process": prior_process,
                 "schema_version": 2,
@@ -85,6 +85,21 @@ def _write_transcript(path: Path, entries: list[dict]) -> str:
         encoding="utf-8",
     )
     return str(path)
+
+
+def _slot_tx_path(h: Path, s: str) -> Path:
+    p = (
+        h
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / s
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def _agy_pre_tool_payload(
@@ -626,7 +641,7 @@ def test_dbd17d25_regression_live_slot_rejects_unparented_and_mismatched_switche
     ws.mkdir()
 
     slot = "dbd17d25-2800-46b3-a743-70f06358658b"
-    transcript_path = tmp_path / "transcript.jsonl"
+    transcript_path=_slot_tx_path(fake_home,slot)
     payload = {"conversationId": slot, "transcriptPath": str(transcript_path)}
 
     # Switch 1 scenario: live harness_backstop (UUID_A), turn has unparented start_session -> UUID_B.
@@ -873,236 +888,6 @@ def test_agy_hooks_manifest_matches_antigravity_schema_and_avoids_local_paths():
 
 
 # ---------------------------------------------------------------------------
-# 5. scripts/dev/review.sh advisory helper
-# ---------------------------------------------------------------------------
-
-
-def test_advisory_review_script_help_dry_run_and_cli_invocation(tmp_path):
-    script = PLUGIN_ROOT / "scripts" / "dev" / "review.sh"
-    assert script.is_file()
-    assert os.access(script, os.X_OK)
-
-    res_help = subprocess.run(
-        [str(script), "--help"],
-        cwd=str(PLUGIN_ROOT),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert res_help.returncode == 0
-    assert "--reviewer" in res_help.stdout
-
-    res_dry = subprocess.run(
-        [str(script), "--dry-run", "--base", "HEAD", "--reviewer", "claude"],
-        cwd=str(PLUGIN_ROOT),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert res_dry.returncode == 0
-    assert "base: HEAD" in res_dry.stdout
-    assert "reviewer: claude" in res_dry.stdout
-
-    # Missing reviewer exits 2 without invoking any CLI
-    res_no_rev = subprocess.run(
-        [str(script), "--base", "HEAD"],
-        cwd=str(PLUGIN_ROOT),
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert res_no_rev.returncode == 2
-    assert "no reviewer selected" in res_no_rev.stderr
-
-    # Shim claude CLI in a tiny temp git repo with a real diff against master
-    repo = tmp_path / "repo"
-    (repo / "scripts" / "dev").mkdir(parents=True)
-    (repo / "scripts" / "dev" / "review.sh").write_text(
-        script.read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    (repo / "scripts" / "dev" / "review.sh").chmod(0o755)
-    for git_args in (
-        ["init", "-b", "master"],
-        ["config", "user.name", "Test"],
-        ["config", "user.email", "test@example.com"],
-    ):
-        subprocess.run(["git", "-C", str(repo), *git_args], check=True, capture_output=True)
-    (repo / "hello.txt").write_text("v1\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True
-    )
-    subprocess.run(
-        ["git", "-C", str(repo), "checkout", "-b", "feat/test"], check=True, capture_output=True
-    )
-    (repo / "hello.txt").write_text("v2\n", encoding="utf-8")
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-am", "change"], check=True, capture_output=True
-    )
-
-    shim_dir = tmp_path / "bin"
-    shim_dir.mkdir()
-    capture_file = tmp_path / "captured.txt"
-    shim = shim_dir / "claude"
-    argv_file = tmp_path / "argv.txt"
-    shim.write_text(
-        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {str(argv_file)!r}\ncat > {str(capture_file)!r}\necho 'CLEAN'\n",
-        encoding="utf-8",
-    )
-    shim.chmod(0o755)
-
-    res_run = subprocess.run(
-        [str(repo / "scripts" / "dev" / "review.sh"), "--reviewer", "claude", "--base", "master"],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_run.returncode == 0
-    assert "CLEAN" in res_run.stdout
-    captured = capture_file.read_text(encoding="utf-8")
-    assert "+v2" in captured
-    claude_argv = argv_file.read_text(encoding="utf-8").splitlines()
-    assert "--permission-mode" in claude_argv and "plan" in claude_argv
-    assert "--tools" in claude_argv and "Read,Grep,Glob" in claude_argv
-    assert "--strict-mcp-config" in claude_argv
-    assert "--mcp-config" in claude_argv and '{"mcpServers":{}}' in claude_argv
-    assert "--disallowedTools" in claude_argv and "mcp__*" in claude_argv
-
-    # Verify codex and agy shims receive read-only enforcement flags
-    codex_shim = shim_dir / "codex"
-    codex_argv_file = tmp_path / "codex_argv.txt"
-    codex_shim.write_text(
-        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {str(codex_argv_file)!r}\ncat >/dev/null\necho 'CLEAN'\n",
-        encoding="utf-8",
-    )
-    codex_shim.chmod(0o755)
-    res_codex = subprocess.run(
-        [str(repo / "scripts" / "dev" / "review.sh"), "--reviewer", "codex", "--base", "master"],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_codex.returncode == 0
-    codex_argv = codex_argv_file.read_text(encoding="utf-8").splitlines()
-    for tok in ("exec", "-s", "read-only"):
-        assert tok in codex_argv
-
-    # agy shim with --model + --sandbox (NO --mode!) must fail closed with exit 2
-    agy_shim = shim_dir / "agy"
-    agy_shim.write_text(
-        "#!/usr/bin/env bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'flags: --model --sandbox'; exit 0; fi\necho 'SHOULD_NOT_RUN'\n",
-        encoding="utf-8",
-    )
-    agy_shim.chmod(0o755)
-    res_agy_unsafe = subprocess.run(
-        [
-            str(repo / "scripts" / "dev" / "review.sh"),
-            "--reviewer",
-            "antigravity",
-            "--base",
-            "master",
-        ],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_agy_unsafe.returncode == 2
-    assert "SHOULD_NOT_RUN" not in res_agy_unsafe.stdout
-
-    # agy shim advertising --mode + --sandbox runs with full read-only flags
-    agy_argv_file = tmp_path / "agy_argv.txt"
-    agy_home_file = tmp_path / "agy_home.txt"
-    agy_shim.write_text(
-        f"#!/usr/bin/env bash\nif [[ \"${{1:-}}\" == \"--help\" ]]; then echo 'flags: --mode --sandbox'; exit 0; fi\nprintf '%s\\0' \"$@\" > {str(agy_argv_file)!r}\nprintf '%s' \"$HOME\" > {str(agy_home_file)!r}\ncat >/dev/null\necho 'CLEAN'\n",
-        encoding="utf-8",
-    )
-    res_agy_safe = subprocess.run(
-        [
-            str(repo / "scripts" / "dev" / "review.sh"),
-            "--reviewer",
-            "antigravity",
-            "--base",
-            "master",
-        ],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_agy_safe.returncode == 0
-    agy_argv = agy_argv_file.read_text(encoding="utf-8").split("\0")[:-1]
-    # The prompt rides on -p= itself: agy 1.5.16 reads a bare `-p --mode`
-    # as the prompt "--mode" and ignores the real one.
-    assert agy_argv[0].startswith("-p=Review this unitares-governance-plugin diff")
-    assert "=== git diff" in agy_argv[0]
-    # Headless agy ends the run with no output if the model asks for a shell
-    # (#455), so the prompt says the diff is complete and there is no shell.
-    assert "There is no shell" in agy_argv[0]
-    assert "-p" not in agy_argv
-    assert agy_argv[1:4] == ["--mode", "plan", "--sandbox"]
-    # It turns plan mode off, so it must not come back.
-    assert "--disable-slash-commands" not in agy_argv
-    # The reviewer never sees the caller's HOME (its ~/.gemini grants and hooks).
-    agy_home = agy_home_file.read_text(encoding="utf-8")
-    assert agy_home and agy_home != str(tmp_path)
-    assert not Path(agy_home).exists()  # temporary HOME is removed afterwards
-
-    # gemini shim lacking read-only flags in --help fails closed with exit 2
-    gem_unsafe = shim_dir / "gemini"
-    gem_unsafe.write_text(
-        "#!/usr/bin/env bash\nif [[ \"${1:-}\" == \"--help\" ]]; then echo 'usage: gemini -p PROMPT'; exit 0; fi\necho 'SHOULD_NOT_RUN'\n",
-        encoding="utf-8",
-    )
-    gem_unsafe.chmod(0o755)
-    res_gem_unsafe = subprocess.run(
-        [str(repo / "scripts" / "dev" / "review.sh"), "--reviewer", "gemini", "--base", "master"],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_gem_unsafe.returncode == 2
-    assert "SHOULD_NOT_RUN" not in res_gem_unsafe.stdout
-    assert "read-only" in res_gem_unsafe.stderr
-
-    # gemini shim advertising --approval-mode + --sandbox runs with both enforced
-    gem_argv_file = tmp_path / "gemini_argv.txt"
-    gem_unsafe.write_text(
-        f"#!/usr/bin/env bash\nif [[ \"${{1:-}}\" == \"--help\" ]]; then echo 'flags: --approval-mode --sandbox'; exit 0; fi\nprintf '%s\\n' \"$@\" > {str(gem_argv_file)!r}\ncat >/dev/null\necho 'CLEAN'\n",
-        encoding="utf-8",
-    )
-    res_gem_safe = subprocess.run(
-        [str(repo / "scripts" / "dev" / "review.sh"), "--reviewer", "gemini", "--base", "master"],
-        cwd=str(repo),
-        env={"PATH": f"{shim_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert res_gem_safe.returncode == 0
-    gem_argv = gem_argv_file.read_text(encoding="utf-8").splitlines()
-    assert "--approval-mode" in gem_argv and "plan" in gem_argv and "--sandbox" in gem_argv
-
-
-# ---------------------------------------------------------------------------
 # 6. Codex review hardening regressions (PR #434)
 # ---------------------------------------------------------------------------
 
@@ -1216,7 +1001,7 @@ def test_same_turn_double_unparented_mint_blocked_in_pretooluse_and_first_wins_i
 
     # Also test transcript-based detection on a fresh unbound slot when call 1 already flushed.
     slot_tx = "slot-double-mint-tx"
-    tx_path = tmp_path / "double_mint.jsonl"
+    tx_path=_slot_tx_path(fake_home,slot_tx)
     _write_transcript(
         tx_path,
         [
@@ -1267,7 +1052,7 @@ def test_same_turn_double_unparented_mint_blocked_in_pretooluse_and_first_wins_i
     assert CSID_A in out_tx["reason"]
 
     # Recovery encountering two unparented mints on an unbound slot keeps the FIRST (UUID_A).
-    tx_both = tmp_path / "both_mints.jsonl"
+    tx_both=_slot_tx_path(fake_home,slot_tx)
     _write_transcript(
         tx_both,
         [
@@ -1518,7 +1303,7 @@ def test_failed_first_mint_allows_retry_in_same_turn_without_marker_lockout(
     monkeypatch.setenv("HOME", str(fake_home))
 
     slot = "slot-retry-after-fail"
-    tx_path = tmp_path / "retry_turn.jsonl"
+    tx_path=_slot_tx_path(fake_home,slot)
     _write_transcript(tx_path, [{"step_index": 0, "type": "USER_INPUT", "content": "start"}])
 
     call1 = _agy_pre_tool_payload(
@@ -2096,7 +1881,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
 
     # (a) First start_session already flushed in transcript, followed by mid-turn SYSTEM_MESSAGEs.
     slot_flushed = "slot-midturn-sysmsg-flushed"
-    tx_flushed = tmp_path / "midturn_flushed.jsonl"
+    tx_flushed = _slot_tx_path(fake_home, slot_flushed)
     _write_transcript(
         tx_flushed,
         [
@@ -2168,7 +1953,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (b) Pending in-turn mint marker written before a mid-turn SYSTEM_MESSAGE arrives:
     # turn_boundary_step stays anchored to USER_INPUT (step 0), so Call 2 is still denied.
     slot_pending = "slot-midturn-sysmsg-pending"
-    tx_pending = tmp_path / "midturn_pending.jsonl"
+    tx_pending = _slot_tx_path(fake_home, slot_pending)
     _write_transcript(
         tx_pending,
         [
@@ -2230,7 +2015,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (c) PLANNER_RESPONSE(no tool_calls) -> host Stop-hook block SYSTEM_MESSAGE -> retry mint:
     # the blocked Stop did NOT end the turn, so a second unparented start_session is denied.
     slot_stop_blk = "slot-midturn-stop-hook-blocked"
-    tx_stop_blk = tmp_path / "midturn_stop_blocked.jsonl"
+    tx_stop_blk = _slot_tx_path(fake_home, slot_stop_blk)
     _write_transcript(
         tx_stop_blk,
         [
@@ -2303,7 +2088,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # (e.g. marker has turn_boundary_step=5, transcript has boundary=0) must NOT unlock
     # a second concurrent mint, whereas strictly advancing boundary (6 > 5) unlocks.
     slot_mono = "conv-monotonic-marker"
-    tx_mono = tmp_path / "mono_marker.jsonl"
+    tx_mono = _slot_tx_path(fake_home, slot_mono)
     tx_mono.write_text(
         json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "start"}) + "\n"
     )
@@ -2338,7 +2123,9 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
             [
                 json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "t1"}),
                 json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": "done"}),
-                json.dumps({"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}),
+                json.dumps(
+                    {"step_index": 6, "type": "SYSTEM_MESSAGE", "content": "[Message] wake"}
+                ),
             ]
         )
         + "\n"
@@ -2352,7 +2139,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     # has turn_boundary_step > last_step; >30m markers expire normally even on corrupt
     # turns; and unverified candidate denials omit recommending a potentially second-place UUID.
     slot_trunc_m = "conv-trunc-last-step"
-    tx_trunc_m = tmp_path / "trunc_last_step.jsonl"
+    tx_trunc_m = _slot_tx_path(fake_home, slot_trunc_m)
     tx_trunc_m.write_text(
         json.dumps({"step_index": 40, "type": "GENERIC", "content": "tail"}) + "\n"
     )
@@ -2386,7 +2173,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert _run_inject_agy(trunc_m_payload, home_dir=fake_home)["decision"] == "allow"
 
     slot_expired_corrupt = "conv-expired-corrupt-ttl"
-    tx_exp_corrupt = tmp_path / "expired_corrupt.jsonl"
+    tx_exp_corrupt = _slot_tx_path(fake_home, slot_expired_corrupt)
     tx_exp_corrupt.write_bytes(
         b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
         b"{corrupt_line\n"
@@ -2418,7 +2205,7 @@ def test_same_turn_mint_guard_blocks_duplicate_across_mid_turn_system_message(
     assert _run_inject_agy(exp_payload, home_dir=fake_home)["decision"] == "allow"
 
     slot_unverified_cand = "conv-unverified-cand-deny"
-    tx_unv_cand = tmp_path / "unverified_cand.jsonl"
+    tx_unv_cand = _slot_tx_path(fake_home, slot_unverified_cand)
     tx_unv_cand.write_bytes(
         b'{"step_index":0,"type":"USER_INPUT","content":"t1"}\n'
         b"{corrupt_first_mint\n"

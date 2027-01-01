@@ -1,57 +1,48 @@
 # UNITARES for Claude Code, Codex, Antigravity, and ChatGPT
 
 [![CI](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/cirwel/unitares-governance-plugin/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.4.95-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.116-blue.svg)](.claude-plugin/plugin.json)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**Connect the coding agents you already use to a shared UNITARES record, so each session can see what the others found and what is still under review, and cooperating sessions avoid editing the same file at once.**
+**Connect once over MCP. Every client starts hook-free.** Agents can search
+shared findings, request reviews, report outcomes and call `sync_state` at a
+milestone. No client-specific hook configuration or polling service is needed.
 
-This plugin connects Claude Code, Codex, Antigravity, and ChatGPT to a
-[UNITARES](https://github.com/cirwel/unitares) server that you run yourself:
-accountability infrastructure for long-running AI agents. The server keeps the
-shared record. The plugin adds lifecycle hooks in Claude Code, Codex, and
-Antigravity, skills for Claude Code, Codex, and ChatGPT, and a bundled MCP
-connection for Claude Code and Codex. Antigravity registers the UNITARES MCP endpoint separately, and ChatGPT
-uses an existing endpoint or a generated package (see [Install](#install)).
+The [UNITARES server](https://github.com/cirwel/unitares) keeps the shared
+record. The plugin adds skills and a local MCP connection for Claude Code and
+Codex. Antigravity and other MCP clients can connect directly. ChatGPT needs a
+reachable endpoint.
 
 ## What you get
 
-- **Edit leases (Claude Code, Codex, and Antigravity).** Before an agent edits a
-  file with a covered edit tool (`Edit`, `Write`, and `MultiEdit` in Claude
-  Code, `apply_patch` in Codex, and the file-edit tools in Antigravity), a hook
-  checks whether another cooperating session holds it, and a held file blocks
-  the edit. Other tools and shell commands take no lease. If the lease service
-  cannot be reached, or the edit carries no usable identifier, the edit goes
-  ahead unless you set `UNITARES_FILE_LEASES_REQUIRED=1`.
-- **Shared findings.** Agents search earlier work and save findings and
-  corrections outside any one chat, so the next session, in any tool, starts
-  from the current conclusion.
-- **Session continuity.** Once a session has an identity (see
-  [Configuration](#configuration)), hooks remember it locally and pass it on
-  supported calls when they can tell which session is calling. The
-  [adapter reference](docs/adapters.md) and [Codex quickstart](CODEX_START.md)
-  say when a hook cannot, and what to do then. In Antigravity, an explicit bind
-  is cached when the turn ends, so pass the `client_session_id` that
-  `start_session` returned on follow-up calls in the same turn.
-  ChatGPT has no hooks: it keeps the returned `client_session_id` and passes it
-  on later calls.
-- **Review and outcomes.** Agents request review and record test or task
-  results, so open objections and results survive restarts.
+- **Shared findings.** Search earlier work and save corrections for the next
+  session, even when it runs in a different client.
+- **Session continuity.** Before the first write in a fresh, unbound process,
+  call `start_session(force_new=true)` once. Keep the returned `client_session_id`
+  and pass it on later calls. See [Core workflow](#core-workflow).
+- **Review and outcomes.** Request a review and record observed results.
+- **File coordination.** If the server lists `file_claim`, use it to share
+  edit plans. Claims are advisory. [Edit leases](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#file-claims-and-edit-leases)
+  work independently. Server 5.2.0 offers leases by default and predates
+  `file_claim`. Enable [optional hooks](#what-runs-automatically) in each client
+  to block covered edits while another session holds a lease. Shell commands
+  and plain MCP sessions skip that check.
 
 Want to see UNITARES before running a server? Watch the
 [recorded example](https://cirwel.github.io/unitares/demo.html).
 
 ## Install
 
-You need a running UNITARES server: `uvx unitares`
-[on your own machine](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-your-own-machine),
-or [Docker](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-a-server)
-for a server other machines connect to. Either exposes MCP at
-`http://localhost:8767/mcp/` and the dashboard at
-`http://localhost:8767/dashboard`. You also need a `python3` on the hooks' reset `PATH`
-(`/usr/bin:/bin:/usr/sbin:/sbin`; see [Host prerequisites](#host-prerequisites)
-for macOS Command Line Tools, Windows Git Bash, and tested host versions).
-Installing this plugin does not start a server.
+**Choose one connection per client.** For direct MCP, set the command to
+`uvx` with one argument, `unitares`. The first local client starts the server
+on demand. Later clients share it. See the [per-client commands](https://github.com/cirwel/unitares#install).
+
+For the bundled Claude Code or Codex connection, start `uvx unitares` separately
+or use [Docker](https://github.com/cirwel/unitares/blob/master/docs/manual/02-install.md#on-a-server).
+The plugin connects to `http://localhost:8767/mcp/`. The dashboard is at
+`http://localhost:8767/dashboard`. Skip any prompt to register a second
+connection for that client. Only optional hooks need the
+[host prerequisites](#host-prerequisites).
 
 ### Claude Code
 
@@ -62,27 +53,44 @@ Run inside Claude Code:
 /plugin install unitares-governance@unitares-governance
 ```
 
-Start a new session. The plugin registers its MCP client through
-[`.mcp.json`](.mcp.json) and loads [Claude hooks](hooks/claude-hooks.json).
-The bundled transport is unauthenticated and defaults to
-`http://localhost:8767`. For a remote or authenticated deployment, disable it
-and register an HTTPS MCP server as described in
-[Server connections](docs/configuration.md#server-connections).
+Start a new session. The plugin loads skills and [local MCP](.mcp.json).
+No hook setup is required.
+
+**Upgrading from a version with automatic hooks?** The plugin stops loading
+its bundled hooks. Existing user and project hooks stay in place. If you
+depend on automatic edit leases or session injection, turn on the
+[optional hooks](#optional-claude-code-hooks) before resuming that work.
+The bundled MCP connection now stays on localhost even if `UNITARES_SERVER_URL`
+is set. For another port, a remote server or authentication, first
+[disable the bundled entry and register your own](docs/configuration.md#server-connections).
 
 Claude Code names this plugin's tools
-`mcp__plugin_unitares-governance_unitares-governance__<tool>`. To stop approval
+`mcp__plugin_unitares-governance_unitares__<tool>`. To stop approval
 prompts for all of them, add this rule to `permissions.allow` in
 `~/.claude/settings.json`:
 
 ```json
-"mcp__plugin_unitares-governance_unitares-governance__*"
+"mcp__plugin_unitares-governance_unitares__*"
 ```
 
 That rule approves every tool on this server in every project, including the
 ones that write (check-ins, findings, review requests). For narrower access,
 list tools one at a time, for example
-`mcp__plugin_unitares-governance_unitares-governance__search_shared_memory`, or
+`mcp__plugin_unitares-governance_unitares__search_shared_memory`, or
 put the rule in one project's `.claude/settings.json`.
+
+Version 0.4.96 and earlier named this server `unitares-governance`, so their
+tools began with `mcp__plugin_unitares-governance_unitares-governance__`.
+Permission rules written for that name no longer match, including `deny` and
+`ask` rules and whole-server rules with no tool part. In every settings file
+that has one (user, project, `.claude/settings.local.json`, managed), change
+`mcp__plugin_unitares-governance_unitares-governance` to
+`mcp__plugin_unitares-governance_unitares` and keep the rest, so its scope stays
+the same. If you had turned the plugin's server off in `/mcp`, turn off
+`plugin:unitares-governance:unitares` in each of those projects.
+If a `deniedMcpServers` entry blocks the old server by `serverName`, add one for
+that new name before upgrading.
+The hooks accept both names.
 
 A rule written for a server you added yourself (for example
 `mcp__unitares__*`) does not match the plugin's tools. With both your own entry
@@ -96,22 +104,47 @@ and the plugin installed, [Claude Code compares the two endpoints](https://code.
   `http://127.0.0.1:8767/mcp/`, or the `uvx unitares` command): both
   connect, and every tool appears twice, once under each name.
 
-Keep your own entry if it carries authentication or settings the bundled
-connection lacks, and name it `unitares` or `unitares-governance`: the plugin's
-hooks act only on server names they recognize, and under an unrecognized name
-they skip session threading for its calls. Otherwise remove it and its rule. A `uvx unitares` entry was
-also starting the server, and the plugin does not start one: after removing it,
-type `uvx unitares` in a terminal, and again after the computer restarts.
+Keep your own entry if you use a custom endpoint, authentication or on-demand
+startup. Disable the plugin entry in `/mcp`. If using optional hooks, name
+your own server `unitares` or `unitares-governance` so they recognize it.
 
-If your local server is on another port (for example a Docker stack moved with
-`GOVERNANCE_HOST_PORT` and `LEASE_PLANE_HOST_PORT`), set the base URLs in the
-environment you start `claude` from. The MCP client and the hooks read
-`UNITARES_SERVER_URL`; the hooks alone read `LEASE_PLANE_BASE_URL`:
+#### Optional Claude Code hooks
 
-```sh
-export UNITARES_SERVER_URL=http://127.0.0.1:18767    # no /mcp/ suffix
-export LEASE_PLANE_BASE_URL=http://127.0.0.1:18788
+The hooks report each turn to UNITARES, put the session ID on UNITARES calls,
+take file leases on covered edits and guard pushes to merged branches
+([What runs automatically](#what-runs-automatically)). A turn report becomes
+a check-in only in a bound session; automatic onboarding is off unless you
+[turn it on](#configuration). To turn the hooks on for every session in every
+project, install the second plugin in this marketplace on macOS, Linux or WSL:
+
+```bash
+claude plugin install unitares-hooks@unitares-governance
 ```
+
+Add `--scope project` to turn them on for one project only.
+
+It carries only the [hook list](plugins/unitares-hooks/hooks/hooks.json). Each
+hook runs the matching script from your installed `unitares-governance`
+plugin: updating that plugin updates what the hooks do, and updating
+`unitares-hooks` updates which events run them. Installing it also installs
+and enables `unitares-governance`, and Claude Code does not load it while
+that plugin is disabled. Turn the hooks off with
+`claude plugin disable unitares-hooks@unitares-governance`.
+
+For a single session instead, run this from your project with a trusted
+checkout of this repository:
+
+```bash
+python3 /path/to/unitares-governance-plugin/hooks/claude_with_hooks.py
+```
+
+The launcher passes the [hook template](hooks/claude-hooks.json) through
+[Claude Code's `--settings` option](https://code.claude.com/docs/en/cli-reference)
+for that session. It preserves your working directory and writes no settings.
+Use plain `claude` next time to skip these hooks. Use one route: the launcher
+with the hooks plugin enabled, or another copy in user or project settings,
+runs every hook twice. For a custom MCP endpoint, configure
+[matching hook URLs](docs/configuration.md#server-connections).
 
 Hooks keep small session caches in `.unitares/` in your project; they carry
 the session's `client_session_id`. When the plugin creates that directory it
@@ -123,6 +156,15 @@ existed.
 
 ### Codex
 
+The default plugin provides MCP tools and skills without hook setup. With the
+server running, you can ask Codex to search shared memory, start a session,
+or check in at a milestone.
+
+**Breaking change for users of bundled hooks.** Updating stops registering them.
+If you rely on automatic edit leases, session ID injection, or turn summaries,
+[install and verify user-level hooks](CODEX_START.md#optional-codex-hooks)
+before resuming that work. Existing user-level hooks stay in place.
+
 Add the marketplace from a terminal:
 
 ```bash
@@ -130,27 +172,26 @@ codex plugin marketplace add cirwel/unitares-governance-plugin
 ```
 
 Open `/plugins` in Codex, install and enable **UNITARES Governance**, then
-start a new session. Open `/hooks` to review and trust the bundled command
-hooks; installing the plugin alone does not authorize them. See the
-[official plugin setup and hook trust documentation](https://developers.openai.com/plugins/build/plugins).
+start a new session. If you already use a standalone `unitares` MCP connection,
+keep just one connection. The [Codex quickstart](CODEX_START.md) covers both paths.
 
 The bundled [Codex MCP transport](.codex-mcp.json) points to unauthenticated
-`http://localhost:8767/mcp/`. It does **not** read the Claude transport's URL or
-bearer-token settings. For a hosted or authenticated server, or a local one on
+`http://localhost:8767/mcp/`. It ignores URL and bearer-token environment
+settings. For a hosted or authenticated server, or a local one on
 another port, follow [Server connections](docs/configuration.md#server-connections)
-to disable the bundled transport and register your own `unitares-governance`
-server.
-
-[CODEX_START.md](CODEX_START.md) covers explicit use, hook behavior, and the
-local continuity cache. Hook scripts must exist in the client's execution
-environment; installing a plugin on the web does not deploy local scripts.
+to disable the bundled transport and register your own `unitares` server.
+If you are updating from a version that named it `unitares-governance`, see
+[Moving from the old Codex server name](docs/configuration.md#moving-from-the-old-codex-server-name).
 
 ### Antigravity
 
-Antigravity reads user-global lifecycle hooks from `~/.gemini/config/hooks.json`.
-The Antigravity manifest ships at [hooks/agy-hooks.json](hooks/agy-hooks.json)
-rather than `hooks/hooks.json` so it never collides with Claude Code's automatic
-discovery of `hooks/hooks.json` alongside [`hooks/claude-hooks.json`](hooks/claude-hooks.json).
+For MCP tools alone, run this once. No hook installer is needed.
+
+```bash
+agy mcp add unitares uvx unitares
+```
+
+#### Optional Antigravity hooks
 
 Install or sync the `"unitares-governance"` hook group (`SessionStart`,
 `PreInvocation`, `PreToolUse` on `call_mcp_tool` and file edits, `PostToolUse`
@@ -186,6 +227,8 @@ explicit lifecycle described by the server and skills. See the
 requirements.
 
 ### Host prerequisites
+
+The following interpreter requirements apply only when running hooks.
 
 Hooks reset `PATH` to `/usr/bin:/bin:/usr/sbin:/sbin` so a workspace directory
 can never supply an interpreter, which means a Python installed elsewhere
@@ -232,7 +275,14 @@ which returns a status summary to callers without diagnostic access.
 
 ## What runs automatically
 
-With the host hooks enabled and, in Codex, trusted:
+These events require optional hooks. Without them, agents call tools
+directly and retain their own session ID. No background process infers a
+milestone check-in. With [Claude Code](#optional-claude-code-hooks),
+[trusted Codex](CODEX_START.md#optional-codex-hooks) or
+[Antigravity hooks](#optional-antigravity-hooks), coverage varies by host.
+For covered edits, an unavailable lease service allows edits by default.
+`UNITARES_FILE_LEASES_REQUIRED=1` makes the hook deny them in that case.
+It cannot enforce leases in sessions without hooks.
 
 | Event | Plugin behavior |
 |---|---|
@@ -251,7 +301,7 @@ kill switch.
 
 ## Configuration
 
-Automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` to
+With hooks enabled, automatic onboarding defaults to **off**. Set `UNITARES_AUTO_ONBOARD=on` to
 let hooks create a slot-scoped identity when none is bound (conditionally at
 `SessionStart` for eligible new Claude Code or Codex sessions while
 `UNITARES_EAGER_BIND` is `on`—the default—with `Stop` as fallback; dispatched
@@ -259,11 +309,10 @@ children with `UNITARES_PARENT_AGENT_ID` bind explicitly or at `Stop`; see
 [Configuration](docs/configuration.md) for all skip conditions). Otherwise an
 unbound session can produce identity-free observations.
 
-Edit leases default to enabled. Missing or unreachable lease infrastructure
+With edit hooks installed, lease checks default to enabled. Missing or unreachable lease infrastructure
 fails open unless `UNITARES_FILE_LEASES_REQUIRED=1`; an actual conflicting
-lease can deny an edit. Optional Watcher integration is off by default and
-requires explicit trusted paths. These settings and the full environment
-table live in [Configuration](docs/configuration.md).
+lease can deny an edit. These settings and the full environment table live in
+[Configuration](docs/configuration.md).
 
 ## Other clients
 
@@ -281,42 +330,50 @@ scripts/u-run --class goose -- goose run
 The wrapper manages a sidecar for the child and records an exit observation
 from wall time and exit status. See [the wrapper guide](docs/adapters.md#plain-cli-wrapper-u-run).
 
-For a chat bridge or orchestrator that starts a new CLI process for every
-turn, start each turn through the thread launcher so the conversation keeps one
-identity:
+A chat bridge can use MCP directly. If it launches a new process every turn
+and needs one UNITARES identity per conversation, enable the optional
+[thread binding workflow](docs/orchestrators.md). For Claude Code, the bridge
+runs both launchers from a trusted checkout, using a stable conversation ID.
 
 ```bash
-scripts/thread-anchor-exec <thread-id> -- claude -p "$PROMPT"
+scripts/thread-anchor-exec "$THREAD_ID" -- python3 hooks/claude_with_hooks.py -p "$PROMPT"
 ```
 
-The launcher names the conversation. The identity is bound when the agent
-calls `start_session()`, or by the hooks when the launcher is given `--bind`. See
-[chat bridges and orchestrators](docs/orchestrators.md).
+The first launcher names the conversation. The second enables the hooks that
+pass that name to `start_session()`. Plain `claude` leaves these hooks off.
 
-Hermes-native lifecycle bindings live in
-[`unitares-host-adapter`](https://github.com/cirwel/unitares-host-adapter).
-Adding a direct MCP connection to Hermes exposes tools but does not by itself
-install lifecycle automation.
+For Hermes Agent, register MCP once.
+
+```bash
+hermes mcp add unitares --command uvx --args unitares
+```
+
+The separate [Hermes adapter](https://github.com/cirwel/unitares-host-adapter)
+is optional and adds lifecycle events.
 
 ## Setup check (`doctor`)
 
-Verify `/usr/bin/python3`, plugin manifests, Antigravity hook sync, server `/health`,
-lease-plane `/v1/health`, Codex hook receipts, and local `.unitares/` cache hygiene
-in one read-only command (never prints tokens or raw session IDs):
+Check the plugin files, server health and local cache hygiene without changing
+settings or printing tokens. The server probe follows `UNITARES_SERVER_URL`.
+If it points elsewhere, the report reminds you that bundled MCP still uses
+localhost. Pass `--server-url` to test a specific server.
 
 ```bash
 python3 scripts/doctor.py --workspace "$PWD"
 ```
 
-Pass `--host claude|codex|agy` to scope host checks, `--no-network` for offline
-checks, or `--json` for machine-readable output (e.g.
-`scripts/doctor.py --workspace "$PWD" --no-network --json`).
+Add `--check-hooks` to inspect hook prerequisites, Antigravity hook sync,
+Codex receipts and the lease service. Use `--host claude|codex|agy` to narrow
+those checks. The lease check also runs if you pass `--lease-url` or explicitly
+enable or require edit leases. Pass `--no-network` for offline checks or `--json`
+for machine-readable output.
 
 ## Codex hook report
 
-The installed Codex plugin records a local receipt when one of its hook
-commands starts and when it finishes. To see the most recently observed
-session, run from this checkout or the installed plugin directory:
+The optional Codex hooks record a local receipt when a command starts and
+when it finishes. A hook-free install produces no new receipts. To see the
+most recently observed session, run from this checkout or the installed plugin
+directory:
 
 ```bash
 python3 scripts/hook_invocations.py report --latest

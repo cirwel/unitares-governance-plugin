@@ -2,9 +2,8 @@
 # UNITARES Governance Plugin — host-specific PostToolUse edit hook
 #
 # Responsibilities (in order):
-#   1. Fan edit event out to an optional workspace-local watcher hook.
-#   2. Bump the milestone accumulator (edit_count, files_touched, timestamps).
-#   3. If edit_count or elapsed-since-last-checkin crosses a threshold, fire
+#   1. Bump the milestone accumulator (edit_count, files_touched, timestamps).
+#   2. If edit_count or elapsed-since-last-checkin crosses a threshold, fire
 #      process_agent_update against the governance server as a hook-driven
 #      auto-checkin, then reset the accumulator.
 #
@@ -19,8 +18,6 @@
 #   UNITARES_AUTO_CHECKIN_EDITS=5     — fire after N edits since last checkin
 #   UNITARES_AUTO_CHECKIN_SECS=600    — fire after T seconds since last checkin
 #                                       (combined with edit_count >= 1)
-#   UNITARES_WATCHER_HOOK=<path>      — explicitly trusted watcher hook path
-#   UNITARES_WATCHER_ENABLED=1        — opt in to watcher fan-out
 #
 # Claude runs this asynchronously and may auto-check in. Codex runs it
 # synchronously, so its path stops after a local milestone update. Both hosts
@@ -131,25 +128,6 @@ if ! FILE_PATHS_JSON=$(printf '%s' "${HOOK_INPUT}" | python3 "${EDIT_EVENT_HELPE
   --host "${HOOK_HOST}" --output paths 2>/dev/null); then
   _breadcrumb "invalid_${HOOK_HOST}_edit_payload"
   exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# Optional watcher fan-out
-#
-# Normalize first, then give the trusted watcher hook one canonical, scalar
-# Edit envelope per path. This keeps Claude and Codex payload differences out
-# of the watcher and lets a multi-file Codex apply_patch scan every file.
-# ---------------------------------------------------------------------------
-WATCHER_HOOK="${UNITARES_WATCHER_HOOK:-}"
-WATCHER_FANOUT="${PLUGIN_ROOT}/scripts/watcher_fanout.py"
-if [[ "${UNITARES_WATCHER_ENABLED:-0}" == "1" \
-      && -n "${WATCHER_HOOK}" \
-      && -x "${WATCHER_HOOK}" \
-      && -f "${WATCHER_FANOUT}" ]]; then
-  python3 "${WATCHER_FANOUT}" \
-    --hook "${WATCHER_HOOK}" \
-    --paths-json "${FILE_PATHS_JSON}" \
-    --host "${HOOK_HOST}" >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------------------

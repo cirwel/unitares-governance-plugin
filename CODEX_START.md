@@ -1,39 +1,97 @@
 # Start in Codex
 
-Use this path if you are working from Codex or ChatGPT and want the cleanest UNITARES workflow without depending on Claude-only hooks.
+**Codex is hook-free by default.** Connect to UNITARES once, then ask Codex
+to search shared memory or report a milestone. No hook approvals, local hook
+scripts, or background polling service are needed for those tools.
 
-## Install In Codex
+**Upgrading from a plugin that registered hooks?** Updating drops its bundled
+hooks. Existing user-level hooks stay in place. If you rely on automatic edit
+leases, read [Optional Codex hooks](#optional-codex-hooks) before updating.
 
-Codex CLI 0.146.0 is the minimum tested version.
+## Install in Codex
 
-Add this repository as a marketplace source:
+Choose one connection. Registering the same server twice can duplicate tools.
+
+- **MCP only.** With [uv installed](https://docs.astral.sh/uv/getting-started/installation/),
+  run `codex mcp add unitares -- uvx unitares`. The first client starts the local server.
+- **MCP and skills.** Start [UNITARES](https://github.com/cirwel/unitares#install)
+  separately (for example, run `uvx unitares` in a terminal), then add the marketplace.
 
 ```bash
 codex plugin marketplace add cirwel/unitares-governance-plugin
 ```
 
-Start Codex, open `/plugins`, install and enable `UNITARES Governance`, then
-start a new session. The bundle registers an unauthenticated local server at
-`http://localhost:8767/mcp/` and loads a Codex-specific synchronous hook file.
-It does not read `UNITARES_HTTP_API_TOKEN` for this bundled MCP transport. Open
-`/hooks` to review and trust those command hooks; Codex skips untrusted plugin
-hooks by design.
+Open `/plugins` in Codex, install and enable **UNITARES Governance**, and
+start a new session. The plugin connects to `http://localhost:8767/mcp/`
+without authentication. For other endpoints see [Server connections](docs/configuration.md#server-connections).
+Codex CLI 0.146.0 is the minimum tested version.
+
+## First session
+
+Try asking Codex, “Check the UNITARES server and search shared memory for
+prior work on this project.” Public reads work before a session is bound.
+The server can advertise a short list of tools. If `health_check` is missing,
+the agent can find it with `list_tools(lite=true)`, inspect it with
+`describe_tool`, and run it through `use_tool`.
+
+For a fresh, unbound process using direct MCP or the default plugin, the
+agent calls `start_session(force_new=true)` once before writing. It keeps the
+returned `client_session_id` in that process and supplies it on later calls,
+including `sync_state` at a meaningful milestone. A new message or context
+compaction alone does not require a new identity. If a launcher or adapter
+supplies a binding or conversation anchor, follow the
+[existing binding guidance](#recommended-flow) instead.
+
+Without hooks, the agent can still coordinate using `file_claim` on servers
+that provide it. Claims are advisory. They do not block edits.
+
+## Optional Codex hooks
+
+Install hooks only for automatic session context, session ID injection on
+supported calls, edit leases for `apply_patch`, or turn-end observations.
+Keep the plugin enabled for MCP and skills. The installer writes user hooks
+to `$CODEX_HOME/hooks.json` (normally `~/.codex/hooks.json`).
+
+**Migrating from bundled hooks.** Pause edits that depend on leases, update
+the plugin, then check `/hooks` in a fresh session. Confirm the old plugin
+entries are gone before enabling user hooks. If you already have user hooks,
+verify that set instead of adding another. **Even with
+`UNITARES_FILE_LEASES_REQUIRED=1`, edit protection needs a running pre-edit
+hook.** Without it, a conflicting edit can proceed.
+
+Run the installer from a trusted, stable checkout of this repository on the
+machine where Codex executes commands. Keep the checkout in place because
+the installed commands reference it directly.
+
+```bash
+python3 scripts/install_codex_hooks.py --profile thin
+python3 scripts/install_codex_hooks.py --profile thin --check
+```
+
+Open `/hooks` in Codex to review and trust the user entries. Before resuming
+edits that require leases, verify the pre-edit hook for `apply_patch` is
+present and trusted. `--check` verifies the file only. Codex skips untrusted
+hooks. See [plugin hook discovery and trust](https://developers.openai.com/plugins/build/plugins#hooks).
+
+- `thin` is the default **when running the installer**. It omits the per-tool
+  activity ledger and rollups described in [check-ins](docs/check-ins.md).
+- `python3 scripts/install_codex_hooks.py --profile full` adds that activity reporting.
+- `python3 scripts/install_codex_hooks.py --profile off` removes UNITARES user
+  hooks and preserves unrelated hooks. The installer refuses this when
+  leases are required. Review affected entries in `/hooks` after any change.
 
 On Windows, install Git for Windows with Git Bash and Python 3.12+ exposed to
 Git Bash as `python3`. The hook wrapper fails visibly when Bash is unavailable;
 with `UNITARES_FILE_LEASES_REQUIRED=1`, its PreToolUse path denies edits instead
 of silently bypassing required leases.
 
-Claude uses `.mcp.json`, including its `UNITARES_SERVER_URL` expansion and an
-optional `Authorization` header sourced from `UNITARES_HTTP_API_TOKEN`, plus the
-async handlers in `hooks/claude-hooks.json`. Current Claude hook payloads scope its
-bundled server as `plugin_unitares-governance_unitares-governance`, so a tool
-arrives as
-`mcp__plugin_unitares-governance_unitares-governance__<tool>`. Codex uses the
-concrete unauthenticated local transport in `.codex-mcp.json`, plus synchronous
-`hooks/codex-hooks.json`, and reports the bare
-`mcp__unitares-governance__<tool>` form. The separate files keep each host's
-configuration, naming, and execution contracts explicit.
+### Hook behavior
+
+With trusted hooks, `SessionStart` provides session context. `PostToolUse`
+updates the identity and check-in cache for matching governance calls.
+`PreToolUse` can inject the cached `client_session_id` into supported calls.
+`Stop` can record one turn-level observation. The `full` profile also records
+completed-tool activity.
 
 The edit contract is also host-specific. Codex reports the canonical
 `apply_patch` tool with a patch envelope in `tool_input.command`; it does not
@@ -44,47 +102,6 @@ check-in. Codex Stop summaries read `last_assistant_message`; tool counts are
 left unavailable rather than reported as zero. The synchronous Stop path caps
 lazy onboarding at 5 seconds and its check-in at 15 seconds, leaving process
 and cache overhead inside the 30-second hook deadline.
-
-For a hosted, authenticated, or otherwise non-local server, disable the bundled
-local transport and register the separate URL under the exact
-`unitares-governance` alias. Exporting a token alone does not add authentication
-to the bundled localhost entry. Runtime hook policy uses a case-normalized
-alias allowlist; substring lookalikes and Claude's plugin-scoped alias are
-deliberately ignored at the Codex boundary and never implicitly approved:
-
-```toml
-# ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
-enabled = false
-```
-
-```bash
-export UNITARES_SERVER_URL=https://gov.example.org
-export UNITARES_HTTP_API_TOKEN='replace-with-client-token'
-codex mcp add unitares-governance \
-  --url "${UNITARES_SERVER_URL%/}/mcp/" \
-  --bearer-token-env-var UNITARES_HTTP_API_TOKEN
-```
-
-Then give that server the bundled transport's tool-call limit, so long tools
-such as `consult` are not abandoned at Codex's 60-second default (see
-[Tool-call time limits](docs/configuration.md#tool-call-time-limits)):
-
-```toml
-# ~/.codex/config.toml
-[mcp_servers.unitares-governance]
-tool_timeout_sec = 600
-```
-
-## Goal
-
-Connect to a running UNITARES governance server, preserve continuity cleanly,
-and check in when there is meaningful agent state to report — usually zero or
-one `sync_state()` call per assistant turn. A new user message is not a new
-process identity: bind once per fresh process (step 1 of the raw tool flow
-below), then continue with `client_session_id`-backed check-ins. The automatic
-Stop summary is a non-agent-authored substrate interpretation, not a replacement
-agent report. Avoid per-tool or per-edit check-in noise.
 
 Codex's `SessionStart` event with `source: "compact"` continues the current
 session, including compaction in the middle of a turn. The hook preserves the
@@ -97,24 +114,7 @@ events do not establish same-process continuity: a genuinely new driver still
 onboards fresh and declares a verified predecessor when inheriting its work.
 See the [Codex hook lifecycle](https://learn.chatgpt.com/docs/hooks#sessionstart).
 
-## Recommended Default
-
-Use `explicit` mode unless you are deliberately dogfooding tighter automation.
-When Codex lifecycle hooks are configured and trusted, Codex also has a light
-native hook path: `SessionStart` shows the governance nudge, `PostToolUse`
-records completed-tool receipts and identity/check-in cache updates for matching
-governance calls, `PreToolUse` injects the cached `client_session_id` into later
-governance calls, `UserPromptSubmit` can surface audience-scoped Watcher deltas,
-and `Stop` emits one turn-level substrate interpretation. Watcher remains opt-in
-through `UNITARES_WATCHER_ENABLED=1` plus explicit trusted agent/hook paths.
-This does **not** turn every edit or tool call into a check-in or prove
-continuous agent runtime.
-
-### Modes
-
-- `explicit`: manual onboarding/check-in/diagnosis; best default
-- `dogfood-light`: explicit check-ins plus stronger milestone reminders
-- `dogfood-heavy`: research mode for tighter automation and deterministic outcome capture
+## Optional sidecar
 
 This plugin still optimizes for `explicit` agent-authored check-ins. If you
 want adapter-like onboarding/check-in behavior from a client that cannot load
@@ -159,8 +159,8 @@ debugging the underlying protocol.
 
 ## Recommended Flow
 
-1. Bind as step 1 of the raw tool flow below says; the bundled `unitares-governance:governance-lifecycle` skill covers the rest of the lifecycle
-2. Keep continuity in slot-scoped `.unitares/session-<slot>.json` caches
+1. Follow [First session](#first-session) for a fresh unbound process. Use the adapter instructions below for a supplied binding or conversation anchor.
+2. Retain the current process's `client_session_id` if the agent manages it directly.
 3. Do real work
 4. Call `sync_state(...)` when there is meaningful agent state to report (usually at most once per assistant turn)
 5. Call `identity(client_session_id=...)` (never with no arguments; trust it only when `identity_assurance.caller_proven` is true), `check_working_state()`, and `health_check()` when continuity or governance state looks wrong
@@ -176,14 +176,14 @@ those custom slash commands.
 
 The raw tool flow is:
 
-1. No known binding: make the first governance call a bare `start_session()` with no `force_new`, and let the hook or sidecar supply any anchor or existing binding. Sessions launched through `u-run` or the sidecar already have a binding the agent does not see and must not replace, so they skip `start_session`. `force_new=true` is only for a deliberate, operator-intended fresh identity
+1. When trusted hooks may supply a conversation anchor or an existing binding, make the first governance call a bare `start_session()` with no `force_new`, and let the hook or sidecar supply any anchor or existing binding. Sessions launched through `u-run` or the sidecar already have a binding the agent does not see and must not replace, so they skip `start_session`. `force_new=true` is only for a deliberate, operator-intended fresh identity as in [First session](#first-session).
 2. Fresh process deliberately continuing an exited process's work: `start_session(force_new=true, parent_agent_id=<saved uuid>, spawn_reason="explicit")`. A saved uuid alone is co-location, not lineage
 3. Same still-running process: do **not** call `start_session` again; use `sync_state(..., client_session_id=<current session id>)`
 4. `sync_state()` when meaningful, usually at most once per assistant turn (`process_agent_update(...)` is the canonical equivalent)
 5. Same live owner / proof-owned rebind only: `identity(agent_uuid=..., continuity_token=..., resume=true)`
 6. `check_working_state()` for read-only state checks (`get_governance_metrics(...)` is the canonical equivalent)
 7. `identity(client_session_id=...)` if continuity looks wrong (never with no arguments)
-8. `health_check()` if the system itself may be part of the problem. Details need diagnostic access, normally a bound session, whose ID the bundled hooks add; otherwise the reply is a status summary
+8. `health_check()` if the system itself may be part of the problem. Details need diagnostic access, normally a bound session with its `client_session_id`; otherwise the reply is a status summary
 
 The automatic onboarding helper never promotes a cached UUID to a parent.
 For a known handoff or dispatch, declare `parent_agent_id` and the actual
@@ -212,7 +212,7 @@ terms before relying on them.
 
 ## Local Continuity Cache
 
-Codex should treat continuity as local workspace state, not Claude-only adapter state.
+This section applies to optional hook-managed caches. The default Codex plugin needs no local session file.
 
 Preferred cache path:
 
@@ -233,7 +233,7 @@ process can write them. Proof of the current session is only the
 this process: its exact host slot's binding, or the conversation anchor of an
 anchored conversation. Never copy a `client_session_id` out of a slot cache
 read, another slot, or the inventory. When this process has no known binding,
-bind as step 1 of the raw tool flow above says.
+bind as step 1 of the raw tool flow above says when using hooks. See [First session](#first-session) for hook-free use.
 
 Do not persist `continuity_token` in this cache. v2 slot caches are lineage and
 transport-continuity hints only; a token belongs only to the live response that
@@ -246,13 +246,10 @@ Typical session:
 - start or declare lineage with `start_session(...)`
 - do meaningful work
 - make an agent-authored check-in only when meaningful
-- let Stop's separately labeled substrate interpretation describe the turn boundary
-- add a check-in after a milestone, completed step, or decision point
+- when hooks are active, let Stop record its own observation without echoing it
 - diagnose only when needed
 
 Do not treat every file edit, tool call, or user message as a governance start.
-Turn-level baseline check-ins are useful; raw file churn and repeated fresh
-identity mints are not.
 
 ## What to Watch
 
@@ -283,7 +280,7 @@ Run `scripts/reconstruct_predecessor.py --workspace "$PWD" --json` (or pass `--a
 ## Codex Skills And Tools
 
 - `unitares-governance:governance-lifecycle` skill plus `start_session(...)` for onboarding and declared lineage
-- `sync_state(...)` for the turn baseline and meaningful milestones
+- `sync_state(...)` for meaningful milestones
 - `identity(client_session_id=...)`, `check_working_state()`, and `health_check()` for diagnosis
 - `unitares-governance:dialectic-reasoning` skill plus `dialectic(...)` for structured review
 

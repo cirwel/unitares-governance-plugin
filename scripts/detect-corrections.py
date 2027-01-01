@@ -56,7 +56,7 @@ TOPIC_KEYWORDS = {
     "database": ["database", "postgres", "postgresql", "AGE", "pool", "connection"],
     "knowledge-graph": ["knowledge graph", "discovery", "leave_note", "search_knowledge"],
     "dialectic": ["dialectic", "thesis", "antithesis", "synthesis", "pause verdict"],
-    "deployment": ["deploy", "pi", "lumen", "anima", "reflash", "restore"],
+    "deployment": ["deploy", "deployment", "rollback", "reflash", "restore", "restart"],
     "mcp": ["mcp", "tool call", "mcp_server", "handler"],
     "skill-docs": ["skill", "SKILL.md", "documentation", "stale doc", "outdated"],
 }

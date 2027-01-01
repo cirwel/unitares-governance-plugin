@@ -3353,13 +3353,23 @@ def test_claude_and_codex_manifests_use_aligned_synchronous_matchers() -> None:
             "mcp__unitares-governance__sync_state",
             "mcp__unitares-governance__check_working_state",
             "mcp__unitares_governance__sync_state",
+            "mcp__unitares__sync_state",
+        ),
+    }
+    # Claude's plugin-scoped names are host-specific: Codex must not trust them.
+    host_foreign_servers = {
+        "claude": (),
+        "codex": (
+            "plugin_unitares-governance_unitares-governance",
+            "plugin_unitares-governance_unitares",
         ),
     }
     foreign_tools = (
         "mcp__other-server__agent",
         "mcp__other-server__config",
         "mcp__other-server__observe",
-        "mcp__plugin_unitares-governance_unitares__sync_state",
+        "mcp__plugin_unitares-governance_unitares-shadow__sync_state",
+        "mcp__unitares_shadow__sync_state",
         "mcp__evil-unitares-governance__sync_state",
     )
 
@@ -3382,7 +3392,9 @@ def test_claude_and_codex_manifests_use_aligned_synchronous_matchers() -> None:
         matchers = [m for m, _ in matching_entries]
         for tool in expected_positive[host]:
             assert any(re.fullmatch(m, tool) for m in matchers), (rel_path, tool)
-        for foreign in foreign_tools:
+        for foreign in foreign_tools + tuple(
+            f"mcp__{server}__sync_state" for server in host_foreign_servers[host]
+        ):
             assert not any(re.fullmatch(m, foreign) for m in matchers), (rel_path, foreign)
 
         post_id_matchers = [
@@ -3399,7 +3411,9 @@ def test_claude_and_codex_manifests_use_aligned_synchronous_matchers() -> None:
         for foreign_use_tool in (
             "mcp__other-server__use_tool",
             "mcp__evil-unitares-governance__use_tool",
-            "mcp__plugin_unitares-governance_unitares__use_tool",
+            "mcp__plugin_unitares-governance_unitares-shadow__use_tool",
+            "mcp__unitares_shadow__use_tool",
+            *(f"mcp__{server}__use_tool" for server in host_foreign_servers[host]),
         ):
             assert not any(
                 re.fullmatch(m, foreign_use_tool)

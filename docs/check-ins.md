@@ -1,18 +1,23 @@
 # Check-In and Host-Evidence Triggers
 
+All clients start hook-free. Call `sync_state` directly at meaningful
+milestones. Automatic events below require the [Claude Code hooks plugin or launcher](../README.md#optional-claude-code-hooks),
+[optional Codex hooks](../CODEX_START.md#optional-codex-hooks) or
+[optional Antigravity hooks](../README.md#optional-antigravity-hooks).
+Codex per-tool activity and rollups require the `full` profile.
+
 The adapters emit canonical `process_agent_update` calls at semantic trigger
 points. `session-start` is deliberately read-only: it checks server
 reachability, points the agent at the `governance-fundamentals` and
 `governance-lifecycle` skills (both hosts load them on demand), and prompts the
 agent to call `start_session(force_new=true)` / `onboard(force_new=true)` itself
-only when no identity is cached for this fresh process. If the agent does not
-do that before the turn ends, `post-stop` lazily onboards a slot-scoped identity
+only when no identity is cached for this fresh process. If automatic onboarding
+is enabled and no identity is bound, `post-stop` can onboard a slot-scoped identity
 before emitting `turn_stop`; if that fails, it records an identity-free floor
 observation instead. Once a process is bound, later turns continue via
 `client_session_id` and `sync_state()` rather than fresh onboarding.
 
-The ordinary Codex profile is intentionally sparse. An agent usually makes zero
-or one meaningful `sync_state()` call during a turn. At Stop, the adapter may add
+An agent calls `sync_state()` at meaningful milestones. At Stop, the optional Codex hooks may add
 one automatic `substrate_interpretation` for the completed turn. If lazy
 onboarding was needed, initialization may also create a synthetic bootstrap
 row. Only `sync_state()` with `epistemic_class=agent_report` is an agent-authored
@@ -40,7 +45,7 @@ were the same measurement:
 
 The `turn_stop` git breadcrumb probes with `GIT_OPTIONAL_LOCKS=0`, `-c core.fsmonitor=false -c core.untrackedCache=false -c protocol.ext.allow=never`, and `--ignore-submodules=all`, stripping inherited `GIT_*` overrides so it targets only the host workspace (`CLAUDE_PROJECT_DIR`/`$PWD` for Claude, `$PWD` for Codex, declared `workspacePaths` only for Antigravity). It reports `(+A,-B,conflict=U,dirty=N|clean)` status tokens, sanitizes branch names (remember branch names travel to the governance server in bound check-ins), is omitted from identity-free `/v1/substrate/observe` floor observations, and can be disabled with `UNITARES_STOP_GIT_PROBE=0`.
 
-The local activity observer is on by default. SessionStart does not launch its
+The full profile includes the local activity observer. SessionStart does not launch its
 worker. The synchronous PostToolUse hook does no network I/O: after a completed
 tool event, it updates the ledger, ensures one detached worker exists for the
 slot, and returns. The worker emits an activity rollup after 25
@@ -113,10 +118,10 @@ Identity-bearing emissions share one helper (`scripts/checkin.py`) that:
 - Logs one status line per attempt to `~/.unitares/checkins.log`
 - Returns fire-and-forget: never raises or makes hook failure user-visible
 
-Codex identity tools may arrive at the hook boundary with either
-`mcp__unitares-governance__...` (native alias) or
-`mcp__unitares_governance__...` (code-mode-normalized alias). Both exact names
-are captured into the same slot-scoped cache, so a later Stop hook reuses the
+Codex identity tools may arrive at the hook boundary as `mcp__unitares__...`,
+`mcp__unitares-governance__...` or `mcp__unitares_governance__...` (Codex can
+rewrite `-` to `_`), depending on the configured server name. All three exact
+names are captured into the same slot-scoped cache, so a later Stop hook reuses the
 explicit identity instead of lazily minting a second one.
 
 `session-end` is deliberately not a third check-in trigger. Claude gives
@@ -132,8 +137,17 @@ a lease only until its short TTL expires.
 
 `UNITARES_CHECKINS=off` in the environment suppresses every plugin-emitted
 check-in, identity-free substrate observation, and identity-bound host
-observation. Disable a single trigger by removing its entry from
-`hooks/claude-hooks.json` or `hooks/codex-hooks.json`.
+observation.
+
+For a single check-in trigger, use the configuration your host loads.
+The optional Claude Code launcher reads `hooks/claude-hooks.json`; the
+`unitares-hooks` plugin always carries the whole list.
+If you installed [optional Codex hooks](../CODEX_START.md#optional-codex-hooks),
+remove only the unwanted UNITARES trigger from `$CODEX_HOME/hooks.json`
+(normally `~/.codex/hooks.json`). Review affected entries in `/hooks` afterward.
+The installer copies definitions from `hooks/codex-hooks.json`. Editing that
+template alone leaves installed hooks unchanged. Reinstalling a profile
+restores its triggers.
 
 ## Diagnosing check-in behavior
 
@@ -202,11 +216,10 @@ Live mode writes a unique canary identity. It asserts the full boundary: a bare
 Set `UNITARES_HTTP_API_TOKEN` when the governance REST surface requires a
 Bearer token. Check-ins, skill fetches, onboarding, the identity sidecar, and
 identity-free floor observations forward the non-empty value in the
-`Authorization` header. The bundled Claude MCP transport expands the same value
-in its `headers` map. Current Claude hook payloads identify that plugin server as
-`plugin_unitares-governance_unitares-governance`. Codex hook payloads use the
-bare `unitares-governance` alias for native calls and its normalized
-`unitares_governance` spelling for code-mode calls.
+`Authorization` header. The bundled Claude MCP transport never sends it. Current Claude hook payloads identify that plugin server as
+`plugin_unitares-governance_unitares`. Codex hook payloads use the
+bare `unitares` alias, or `unitares-governance` (`unitares_governance` in
+code-mode calls) for a server registered under the older name.
 
 The bundled Codex transport is deliberately unauthenticated localhost and has
 no `bearer_token_env_var`. For hosted or authenticated governance, disable the
@@ -215,18 +228,18 @@ alias:
 
 ```toml
 # ~/.codex/config.toml
-[plugins."unitares-governance@unitares-governance".mcp_servers.unitares-governance]
+[plugins."unitares-governance@unitares-governance".mcp_servers.unitares]
 enabled = false
 ```
 
 ```bash
-codex mcp add unitares-governance \
+codex mcp add unitares \
   --url "${UNITARES_SERVER_URL%/}/mcp/" \
   --bearer-token-env-var UNITARES_HTTP_API_TOKEN
 ```
 
 Then add `tool_timeout_sec = 600` to that server's
-`[mcp_servers.unitares-governance]` table in `~/.codex/config.toml`; see
+`[mcp_servers.unitares]` table in `~/.codex/config.toml`; see
 [Tool-call time limits](configuration.md#tool-call-time-limits).
 
 For hosted governance, set the client variable to one token accepted by the
@@ -235,12 +248,9 @@ server-side allowlist to clients. Leaving the variable unset preserves the
 unauthenticated local behavior for REST helpers and Claude; it is also the
 expected state for Codex's bundled localhost transport.
 
-## Upgrading from plugin 0.2.0
+## Upgrading Claude Code
 
-Claude Code caches installed plugins at `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`. A cache at version `0.2.0` predates the check-in trigger hooks shipped in `0.3.0`. To force a refresh:
-
-```bash
-rm -rf ~/.claude/plugins/cache/unitares-governance-plugin/unitares-governance/0.2.0/
-```
-
-The cache will repopulate on the next Claude Code launch. Verify the refresh landed by checking `hooks/` contains `post-stop` and `session-end` under the new version path.
+After updating the plugin, start a fresh session. Earlier versions could load
+hooks automatically. To keep automatic triggers, turn on the [optional hooks](../README.md#optional-claude-code-hooks).
+If you used `UNITARES_SERVER_URL` to change the bundled connection, follow
+[Server connections](configuration.md#server-connections) before making calls.
