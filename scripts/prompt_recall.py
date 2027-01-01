@@ -31,8 +31,11 @@ import time
 import urllib.error
 from pathlib import Path
 
-import kg_recall
-from _session_cache_io import ensure_cache_dir_ignored as _ensure_cache_dir_ignored
+# Hooks start Python with -I, which leaves this directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import kg_recall  # noqa: E402
+from _session_cache_io import ensure_cache_dir_ignored as _ensure_cache_dir_ignored  # noqa: E402
 
 MIN_TASK_TERMS = 3
 DEFAULT_TTL_S = 3600.0

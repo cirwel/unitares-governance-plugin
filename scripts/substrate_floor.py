@@ -22,6 +22,10 @@ import time
 import urllib.error
 import urllib.request
 
+# Hooks start Python with -I, which leaves this directory off sys.path. Both
+# the _http_auth fallback below and the checkin helpers need it.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 try:
     from ._http_auth import authorization_safe_urlopen, governance_json_headers, read_limited_response
 except ImportError:  # Executed directly from an installed plugin.
@@ -34,8 +38,6 @@ SUMMARY_MAX = 512
 
 # Reuse plugin-local helpers when importable; degrade gracefully if not so the
 # floor can never crash a turn on an import error.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
 try:
     from checkin import (  # type: ignore
         redact_secrets,

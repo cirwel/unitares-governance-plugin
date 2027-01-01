@@ -942,7 +942,7 @@ def _idle_stop(tmp_path, host, *, hold_cache_lock=False, python_shim=None):
     tool-outcome rollup would be sent if the binding were used.
 
     ``python_shim`` is a bash snippet run before every python3 the hook
-    starts (with the script path in ``$1``), to stage a race or a failure."""
+    starts (with the script path in ``$SCRIPT``), to stage a race or a failure."""
     import os
     import time
 
@@ -998,6 +998,8 @@ def _idle_stop(tmp_path, host, *, hold_cache_lock=False, python_shim=None):
             "#!/bin/bash\n"
             f"CACHE={str(cache)!r}\n"
             f"STATE={str(tmp_path / 'shim-state')!r}\n"
+            # Hooks start python3 -I <script>: the script follows the flag.
+            'SCRIPT="$1"; if [ "$SCRIPT" = "-I" ]; then SCRIPT="$2"; fi\n'
             + python_shim
             + f"\nexec {sys.executable!r} \"$@\"\n"
         )
@@ -1087,7 +1089,7 @@ def test_a_binding_written_after_the_stop_read_is_not_used_for_its_evidence(tmp_
     between this Stop's read and its mark. The mark leaves the replacement
     alone, and this turn's evidence must not then be sent under it."""
     shim = (
-        'case "$1" in *binding_activity.py)\n'
+        'case "$SCRIPT" in *binding_activity.py)\n'
         f"  printf '%s' {LATER_BINDING!r} > \"$CACHE\"; chmod 600 \"$CACHE\";;\n"
         "esac"
     )
@@ -1104,7 +1106,7 @@ def test_a_failed_reread_after_the_mark_withholds_the_evidence(tmp_path, host):
     """The mark writes prior_process, then the re-read fails and prints
     nothing. The binding read before the mark must not survive that."""
     shim = (
-        'case "$1" in *_session_lookup.py)\n'
+        'case "$SCRIPT" in *_session_lookup.py)\n'
         '  if [[ -e "$STATE" ]]; then exit 1; fi\n'
         '  : > "$STATE";;\n'
         "esac"
@@ -1122,7 +1124,7 @@ def test_a_mark_helper_that_fails_withholds_the_evidence(tmp_path, host, status)
     """The mark helper exits non-zero before it records the idle binding as
     inherited. The binding still reads back unchanged, but the hook cannot
     know it was checked, so this turn's evidence goes to the floor."""
-    shim = f'case "$1" in *binding_activity.py) exit {status};; esac'
+    shim = f'case "$SCRIPT" in *binding_activity.py) exit {status};; esac'
     cache, old_csid = _idle_stop(tmp_path, host, python_shim=shim)
 
     assert json.loads(cache.read_text()).get("prior_process") is not True

@@ -38,5 +38,5 @@ if [[ ! -t 0 ]]; then
 fi
 [[ -z "${HOOK_INPUT}" ]] && exit 0
 
-printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" || true
+printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" || true
 exit 0

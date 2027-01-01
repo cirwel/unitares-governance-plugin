@@ -30,6 +30,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+# Hooks start Python with -I, which leaves this directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 try:
     from .edit_hook_event import (
         EditHookEvent,

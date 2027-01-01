@@ -27,7 +27,7 @@ PAYLOAD=$(cat 2>/dev/null || echo "{}")
 # TTL remains the crash backstop.
 FILE_LEASE_HELPER="${PLUGIN_ROOT}/scripts/file_lease_hook.py"
 if [[ -f "${FILE_LEASE_HELPER}" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${FILE_LEASE_HELPER}" release-session \
+  printf '%s' "${PAYLOAD}" | python3 -I "${FILE_LEASE_HELPER}" release-session \
     --workspace "${PWD}" --host "${HOOK_HOST}" --budget 0.8 >/dev/null 2>&1 &
 fi
 
@@ -37,7 +37,7 @@ fi
 # that window is refused as co-located. This sends no check-in.
 PRESENCE_HELPER="${PLUGIN_ROOT}/scripts/presence_release.py"
 if [[ -f "${PRESENCE_HELPER}" ]]; then
-  printf '%s' "${PAYLOAD}" | python3 "${PRESENCE_HELPER}" \
+  printf '%s' "${PAYLOAD}" | python3 -I "${PRESENCE_HELPER}" \
     --workspace "${PWD}" --budget 0.6 >/dev/null 2>&1 &
 fi
 

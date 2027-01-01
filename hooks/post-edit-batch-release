@@ -29,7 +29,7 @@ fi
 
 HELPER="${PLUGIN_ROOT}/scripts/file_lease_hook.py"
 if [[ -f "${HELPER}" ]]; then
-  printf '%s' "${HOOK_INPUT}" | python3 "${HELPER}" release-batch \
+  printf '%s' "${HOOK_INPUT}" | python3 -I "${HELPER}" release-batch \
     --workspace "${PWD}" --host claude >/dev/null 2>&1 || true
 fi
 

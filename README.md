@@ -239,6 +239,11 @@ and hooks run inside it with the same reset `PATH`: a Python from the standard
 Windows installer is outside it, so hooks find no `python3` unless one is
 reachable from Git Bash's `/usr/bin`.
 
+Hooks also start Python with `-I`, so `PYTHONPATH` and the other `PYTHON*`
+variables, user site-packages and the project directory never load code into
+a hook. A package installed with `pip install --user` is therefore not
+available to hooks.
+
 The host contracts in this repository were tested with Claude Code 2.1.220
 and Codex CLI 0.146.0 (Antigravity hook contracts are not pinned to a specific
 host build). See the [adapter reference](docs/adapters.md#host-hook-contract)
