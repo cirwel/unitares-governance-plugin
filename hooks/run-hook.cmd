@@ -6,6 +6,10 @@ if "%~1"=="" (
     echo run-hook.cmd: missing script name >&2
     exit /b 1
 )
+if defined GROK_HOOK_EVENT (
+    echo unitares hooks: standing down on Grok; this client has no host row >&2
+    exit /b 0
+)
 set "HOOK_DIR=%~dp0"
 REM Eval isolation, mirrored from the Unix branch below: see the comment there.
 if "%EVAL_UNITARES_OFFLINE%"=="1" (
@@ -82,6 +86,15 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT_NAME="$1"
 shift
+# Grok Build loads this Claude plugin and passes --host claude. Grok has no
+# host row, and an unlisted client must not take a Claude identity or lease.
+# GROK_HOOK_EVENT is set on the hook process only. Drain stdin so the runner
+# does not see a closed pipe, then stand down.
+if [ -n "${GROK_HOOK_EVENT:-}" ]; then
+    cat >/dev/null || true
+    echo "unitares hooks: standing down on Grok; this client has no host row" >&2
+    exit 0
+fi
 # Dispatch sets this to the PID of the CLI it launches. A nested CLI inherits
 # the thread anchor but has a different hook host PID; it must not resume the
 # dispatch turn's identity. Keep the check here so SessionStart, PreToolUse and

@@ -53,6 +53,27 @@ def test_eval_offline_redirects_every_endpoint_and_disables_onboard(tmp_path: Pa
     assert seen["UNITARES_DISABLE_AUTO_ONBOARD"] == "1"
 
 
+def test_grok_hook_stands_down_before_the_claude_host_runs(tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(WRAPPER, hooks / "run-hook.cmd")
+    probe = hooks / "env-probe"
+    probe.write_text("#!/bin/bash\necho ran\n")
+    env = {k: v for k, v in os.environ.items() if k != "GROK_HOOK_EVENT"}
+    env["GROK_HOOK_EVENT"] = "pre_tool_use"
+    result = subprocess.run(
+        ["sh", str(hooks / "run-hook.cmd"), "env-probe"],
+        input="{}",
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == ""
+    assert "standing down on Grok" in result.stderr
+
+
 def test_without_eval_flag_environment_passes_through(tmp_path: Path) -> None:
     seen = _run_env_probe(tmp_path, {"UNITARES_SERVER_URL": "http://localhost:8767"})
 
