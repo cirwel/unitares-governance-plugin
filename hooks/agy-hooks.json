@@ -16,7 +16,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(?:call_mcp_tool|mcp_(?:governance|unitares|unitares-governance|unitares_governance)_(?:agent|archive_orphan_agents|bind_session|calibration|check_working_state|config|consult|describe_tool|dialectic|export|file_claim|get_governance_metrics|health_check|identity|knowledge|leave_note|list_tools|observe|onboard|outcome_event|process_agent_update|record_result|request_review|search_shared_memory|self_recovery|start_session|store_finding|sync_state|update_finding|use_tool))$",
+        "matcher": "^(?:call_mcp_tool|mcp_(?:governance|unitares|unitares-governance|unitares_governance)_(?:agent|archive_orphan_agents|bind_session|calibration|check_working_state|cirs_protocol|config|consult|delegate_inference|describe_inference_host|describe_tool|detect_stuck_agents|dialectic|export|file_claim|get_governance_metrics|get_thresholds|get_trajectory_status|get_workspace_health|health_check|identity|knowledge|leave_note|list_inference_hosts|list_process_bindings|list_tools|mark_response_complete|observe|onboard|outcome_correlation|outcome_event|process_agent_update|record_result|request_review|search_knowledge_graph|search_shared_memory|self_recovery|simulate_update|start_session|store_finding|sync_state|update_finding|use_tool|verify_trajectory_identity))$",
         "hooks": [
           {
             "type": "command",

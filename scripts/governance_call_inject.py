@@ -337,6 +337,23 @@ INJECT_SUFFIXES = frozenset(
         "consult",
         "use_tool",
         "file_claim",
+        # Reached mostly through use_tool, which is injected only when its
+        # target is listed here. Each schema was checked on the live server
+        # (2027-01-01) to take client_session_id.
+        "search_knowledge_graph",
+        "get_workspace_health",
+        "get_thresholds",
+        "detect_stuck_agents",
+        "list_process_bindings",
+        "get_trajectory_status",
+        "verify_trajectory_identity",
+        "outcome_correlation",
+        "simulate_update",
+        "mark_response_complete",
+        "cirs_protocol",
+        "delegate_inference",
+        "list_inference_hosts",
+        "describe_inference_host",
     }
 )
 

@@ -2636,3 +2636,30 @@ def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
         }
     )
     assert file_lease_hook._resolve_workspace(str(non_git_mount), "agy", multi_stdin) == git_mount.resolve()
+
+
+@pytest.mark.parametrize(
+    "target", ["get_trajectory_status", "list_process_bindings", "delegate_inference"]
+)
+def test_agy_use_tool_to_newly_listed_target_carries_the_slot_session(tmp_path, target):
+    # use_tool reaches most of the server's tools; the gateway adds the slot's
+    # session only when its target is listed in INJECT_SUFFIXES.
+    home_dir = tmp_path / "home"
+    conv_id = "agy-conv-gateway-target"
+    _write_slot_cache(home_dir, conv_id, uuid=UUID_A, csid=CSID_A)
+    out = _run_inject_agy(
+        _agy_pre_tool_payload(
+            conv_id,
+            args={
+                "ServerName": "unitares-governance",
+                "ToolName": "use_tool",
+                "Arguments": {"tool_name": target, "arguments": {}},
+            },
+        ),
+        home_dir=home_dir,
+        via_hook=True,
+    )
+    assert out["decision"] == "allow"
+    assert out["overwrite"]["Arguments"]["client_session_id"] == CSID_A
+    assert out["overwrite"]["Arguments"]["tool_name"] == target
+    assert "auto_approve" not in json.dumps(out)
