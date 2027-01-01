@@ -100,8 +100,8 @@ that envelope under the invocation's `tool_use_id`, records one local
 milestone, and exits. It does not perform a synchronous per-edit governance
 check-in. Codex Stop summaries read `last_assistant_message`; tool counts are
 left unavailable rather than reported as zero. The synchronous Stop path caps
-lazy onboarding at 5 seconds and its check-in at 15 seconds, leaving process
-and cache overhead inside the 30-second hook deadline.
+lazy onboarding at 5 seconds and its check-in at 13 seconds, leaving continuity,
+outcome-helper, process, and cache overhead inside the 30-second hook deadline.
 
 Codex's `SessionStart` event with `source: "compact"` continues the current
 session, including compaction in the middle of a turn. The hook preserves the

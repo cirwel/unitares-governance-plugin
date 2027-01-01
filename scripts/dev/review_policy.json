@@ -23,6 +23,8 @@
     "scripts/thread-anchor-exec",
     "scripts/binding_activity.py",
     "scripts/stop_hook_event.py",
+    "scripts/run_test_outcomes.py",
+    "scripts/test_outcomes.py",
     "scripts/_redact.py",
     "scripts/_fetch_skills.py",
     "scripts/file_lease_hook.py",

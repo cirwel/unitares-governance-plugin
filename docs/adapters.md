@@ -42,7 +42,7 @@ to be present.
 | Workspace briefing | dirty sibling worktrees, opt-out available | skipped to preserve the synchronous SessionStart budget |
 | Session end | sub-second best-effort lease cleanup; Stop owns governance delivery | bounded lease cleanup only; Stop owns governance delivery |
 | Stop response | `last_assistant_message`; tool count is unavailable | `last_assistant_message`; tool count is unavailable |
-| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 15s inside the 30s hook |
+| Stop network budget | asynchronous; 10s onboard and 20s check-in defaults | synchronous; onboard capped at 5s and check-in capped at 13s inside the 30s hook |
 | Lazy identity defaults | `claude-<workspace>`, model type `claude-code` | `codex-<workspace>`, model type `codex` |
 
 `scripts/edit_hook_event.py` owns edit normalization. A Codex patch may name
@@ -54,10 +54,10 @@ leases are configured as required) and never release session-wide lease state.
 `scripts/stop_hook_event.py` owns Stop summary
 normalization and never fabricates a tool count for either current host
 payload. Legacy Claude `final_text`/`tool_calls` input remains accepted for
-older installations. Antigravity Stop identity recovery requires
-owner-owned app-data transcript files that are neither world-writable nor
-group-writable by other users (a `0664` file in a single-member user-private
-group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
+older installations. Antigravity Stop identity recovery and `test_outcomes.py`
+require owner-owned app-data transcript files that are neither world-writable
+nor group-writable by other users (a `0664` file in a single-member
+user-private group `gid == uid` is accepted); when a host runs under `umask 002` with a shared primary
 group, recovery fails closed as inconclusive (suppressing auto-onboarding to
 avoid minting a duplicate identity over an unreadable transcript) and records a
 diagnostic in `~/.unitares/checkins.log` (or `UNITARES_CHECKIN_LOG`). Pre-upgrade
