@@ -87,6 +87,27 @@ USE_TOOL_TARGETS_2027_01 = frozenset({
     "verify_trajectory_identity", "outcome_correlation", "simulate_update",
     "mark_response_complete", "cirs_protocol", "delegate_inference",
     "list_inference_hosts", "describe_inference_host",
+    "call_model", "archive_old_test_agents", "set_thresholds",
+})
+
+# Every tool the live server advertised on 2027-01-01 (build 6c906525d) whose
+# schema takes client_session_id: list_tools(lite=true) minus skills,
+# dashboard and record_progress_pulse, checked with describe_tool. When the
+# server adds one, add it here and give it a group below.
+SERVER_TOOLS_TAKING_CLIENT_SESSION_ID = frozenset({
+    "start_session", "sync_state", "check_working_state", "search_shared_memory",
+    "store_finding", "update_finding", "record_result", "request_review",
+    "consult", "onboard", "identity", "process_agent_update",
+    "get_governance_metrics", "list_tools", "describe_tool", "agent",
+    "knowledge", "dialectic", "health_check", "search_knowledge_graph",
+    "leave_note", "get_workspace_health", "mark_response_complete",
+    "detect_stuck_agents", "archive_old_test_agents", "archive_orphan_agents",
+    "simulate_update", "get_thresholds", "set_thresholds", "outcome_event",
+    "use_tool", "list_inference_hosts", "describe_inference_host", "call_model",
+    "delegate_inference", "bind_session", "calibration", "config", "export",
+    "cirs_protocol", "file_claim", "self_recovery", "operator_resume_agent",
+    "observe", "admin", "get_trajectory_status", "verify_trajectory_identity",
+    "list_process_bindings", "outcome_correlation",
 })
 
 
@@ -105,13 +126,31 @@ def _hook_inject_suffixes() -> frozenset[str]:
 
 
 def test_hook_and_injector_list_the_same_injectable_tools():
-    # The hook exits before calling the injector for a suffix its own copy
-    # lacks, so the two lists must match exactly.
+    # The hook's own copy decides whether it re-checks the rewrite under the
+    # slot lock and records used_cached_csid, so the two must match exactly.
     assert _hook_inject_suffixes() == INJECT_SUFFIXES
 
 
 def test_new_use_tool_targets_are_injectable():
     assert USE_TOOL_TARGETS_2027_01 <= INJECT_SUFFIXES
+
+
+def test_every_server_tool_taking_a_session_has_exactly_one_group():
+    from governance_call_inject import NOT_AUTO_INJECTED, PROOF_GUARD_SUFFIXES
+
+    groups = {
+        "INJECT_SUFFIXES": INJECT_SUFFIXES,
+        "ANCHORED_MINT_SUFFIXES": ANCHORED_MINT_SUFFIXES,
+        "IDENTITY_ASSERT_SUFFIXES": IDENTITY_ASSERT_SUFFIXES,
+        "PROOF_GUARD_SUFFIXES": PROOF_GUARD_SUFFIXES,
+        "NOT_AUTO_INJECTED": frozenset(NOT_AUTO_INJECTED),
+    }
+    placement = {
+        tool: sorted(name for name, members in groups.items() if tool in members)
+        for tool in SERVER_TOOLS_TAKING_CLIENT_SESSION_ID
+    }
+    misplaced = {tool: where for tool, where in placement.items() if len(where) != 1}
+    assert misplaced == {}, misplaced
 
 
 class TestInjection:
@@ -165,7 +204,7 @@ class TestInjection:
     @pytest.mark.parametrize("target", [
         "identity", "onboard", "start_session", "bind_session",  # exclusions
         "use_tool",                                              # recursion
-        "call_model",                                            # not injectable
+        "admin", "operator_resume_agent",                        # NOT_AUTO_INJECTED
     ])
     def test_gateway_never_carries_the_session_to_an_excluded_target(self, tmp_path, target):
         # The server forwards an outer client_session_id into the target's
@@ -278,9 +317,8 @@ class TestInjection:
             host="codex",
         )
         assert result.returncode == 0
-        out = result.stdout.strip()
-        if out:
-            assert json.loads(out).get("hookSpecificOutput", {}).get("permissionDecision") != "allow"
+        # No output at all: no rewrite, no approval, no denial.
+        assert result.stdout.strip() == ""
 
     def test_gateway_denies_foreign_proof_nested_in_kwargs(self, tmp_path):
         _write_cache(tmp_path)

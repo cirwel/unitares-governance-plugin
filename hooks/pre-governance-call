@@ -111,7 +111,9 @@ INJECT_SUFFIXES = frozenset(
         "file_claim",
         # Reached mostly through use_tool, which is injected only when its
         # target is listed here. Each schema was checked on the live server
-        # (2027-01-01) to take client_session_id.
+        # (2027-01-01) to take client_session_id. The server classes them as
+        # read, write or inference, like the tools above; its admin-class
+        # tools stay out (NOT_AUTO_INJECTED in scripts/governance_call_inject.py).
         "search_knowledge_graph",
         "get_workspace_health",
         "get_thresholds",
@@ -126,6 +128,9 @@ INJECT_SUFFIXES = frozenset(
         "delegate_inference",
         "list_inference_hosts",
         "describe_inference_host",
+        "call_model",
+        "archive_old_test_agents",
+        "set_thresholds",
     }
 )
 CODEX_REWRITE_SUFFIXES = frozenset(
