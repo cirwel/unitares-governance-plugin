@@ -20,13 +20,23 @@ if "%EVAL_UNITARES_OFFLINE%"=="1" (
     set "UNITARES_FILE_LEASES_REQUIRED=0"
 )
 REM Grok has no host row, so it cannot take a lease. A required lease still
-REM refuses the edit. Every other hook stands down.
+REM refuses the edit. Every other hook stands down. Strip spaces and tabs so a
+REM padded truthy value matches the Unix branch and the lease helper.
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_FILE_LEASES_REQUIRED%"
+:strip_leases_required
+if not defined UNITARES_LEASES_REQUIRED_NORM goto strip_leases_required_done
+set "UNITARES_LEASES_REQUIRED_NEXT=%UNITARES_LEASES_REQUIRED_NORM: =%"
+set "UNITARES_LEASES_REQUIRED_NEXT=%UNITARES_LEASES_REQUIRED_NEXT:	=%"
+if "%UNITARES_LEASES_REQUIRED_NEXT%"=="%UNITARES_LEASES_REQUIRED_NORM%" goto strip_leases_required_done
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_LEASES_REQUIRED_NEXT%"
+goto strip_leases_required
+:strip_leases_required_done
 if defined GROK_HOOK_EVENT (
     if /I "%~1"=="pre-edit" (
-        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="1" goto grok_required_lease
-        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true" goto grok_required_lease
-        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="on" goto grok_required_lease
-        if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="yes" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="1" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="true" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="on" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="yes" goto grok_required_lease
     )
     echo unitares hooks: standing down on Grok; this client has no host row >&2
     exit /b 0
@@ -41,10 +51,10 @@ if exist "C:\Program Files (x86)\Git\bin\bash.exe" (
 )
 echo run-hook.cmd: Git Bash is required to run UNITARES hooks >&2
 if /I "%~1"=="pre-edit" (
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="1" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="on" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="yes" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="1" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="true" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="on" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="yes" goto required_lease_bash
 )
 exit /b 1
 :required_lease_bash

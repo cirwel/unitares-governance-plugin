@@ -329,8 +329,9 @@ def test_windows_hook_wrapper_propagates_exit_codes_and_fails_required_edits_clo
     assert "exit /b %ERRORLEVEL%" not in wrapper
     assert "Git Bash is required" in wrapper
     assert "where bash" not in wrapper
+    assert "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_FILE_LEASES_REQUIRED%" in wrapper
     for required in ("1", "true", "on", "yes"):
-        assert f'"%UNITARES_FILE_LEASES_REQUIRED%"=="{required}"' in wrapper
+        assert f'"%UNITARES_LEASES_REQUIRED_NORM%"=="{required}"' in wrapper
     assert '"permissionDecision":"deny"' in wrapper
 
 
