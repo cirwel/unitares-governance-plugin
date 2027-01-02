@@ -61,6 +61,19 @@ def test_legacy_metadata_block_still_supported():
     assert "threshold: 14 days" in msg
 
 
+def test_inline_json_legacy_metadata_from_fetch_skills_renderer():
+    content = (
+        "---\n"
+        "name: legacy-fetched-skill\n"
+        'metadata: {"unitares.last_verified": "2020-01-01", "unitares.freshness_days": 14}\n'
+        "---\n\n"
+        "# Body\n"
+    )
+    msg = fw.format_freshness_warning(content, now=FIXED_NOW)
+    assert "2558 days ago" in msg
+    assert "threshold: 14 days" in msg
+
+
 def test_unquoted_single_quoted_and_crlf_frontmatter():
     content = (
         "---\r\n"

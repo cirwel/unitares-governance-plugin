@@ -8,6 +8,7 @@ do not depend on PyYAML in user site-packages.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import sys
 from typing import Dict, Optional, Tuple
 
@@ -80,8 +81,19 @@ def parse_freshness_fields(content: str) -> Tuple[Optional[str], Optional[str]]:
             raw_key, raw_val = stripped.split(":", 1)
             key = _unquote_key(raw_key)
             val_stripped = raw_val.strip()
-            if key == "metadata" and (not val_stripped or val_stripped.startswith("#")):
-                in_metadata = True
+            if key == "metadata":
+                if not val_stripped or val_stripped.startswith("#"):
+                    in_metadata = True
+                elif val_stripped.startswith("{"):
+                    try:
+                        parsed_meta = json.loads(val_stripped)
+                    except ValueError:
+                        parsed_meta = None
+                    if isinstance(parsed_meta, dict):
+                        for mk in ("unitares.last_verified", "unitares.freshness_days"):
+                            mv = parsed_meta.get(mk)
+                            if mv is not None and str(mv).strip():
+                                meta[mk] = str(mv).strip()
                 continue
             if val_stripped in (">", "|", ">-", "|-", ">+", "|+"):
                 in_block_scalar = True
