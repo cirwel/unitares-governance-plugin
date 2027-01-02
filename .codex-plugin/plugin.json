@@ -1,6 +1,6 @@
 {
   "name": "unitares-governance",
-  "version": "0.4.126",
+  "version": "0.4.127",
   "description": "Governance client for UNITARES: onboarding, diagnostics, dialectic review, and knowledge graph guidance.",
   "author": {
     "name": "CIRWEL",
