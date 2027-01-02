@@ -39,7 +39,7 @@ SESSION_START_ORIENTATION_MAP = (
 
 _TRUTHY = frozenset({"1", "on", "true", "yes"})
 _SAFE_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
-_MARKER_PREFIX = ".agy-orientation-shown-"
+_MARKER_PREFIX = ".orientation-shown-"
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -54,14 +54,20 @@ def render() -> str:
     return SESSION_START_ORIENTATION_MAP
 
 
-def _marker_path(slot: str, home_dir: Optional[Path] = None) -> Optional[Path]:
+def _marker_path(
+    slot: str,
+    *,
+    host: str = "agy",
+    home_dir: Optional[Path] = None,
+) -> Optional[Path]:
     raw = (slot or "").strip()
     if not raw:
         return None
+    host_tag = _SAFE_PREFIX_RE.sub("_", (host or "agy").strip().lower())[:16] or "agy"
     base = (home_dir if home_dir is not None else Path.home()) / ".unitares"
-    safe_prefix = _SAFE_PREFIX_RE.sub("_", raw)[:48]
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
-    return base / f"{_MARKER_PREFIX}{safe_prefix}-{digest}.json"
+    safe_prefix = _SAFE_PREFIX_RE.sub("_", raw)[:40]
+    digest = hashlib.sha256(f"{host_tag}:{raw}".encode("utf-8")).hexdigest()[:12]
+    return base / f"{_MARKER_PREFIX}{host_tag}-{safe_prefix}-{digest}.json"
 
 
 def _safe_dir_ok(directory: Path) -> bool:
@@ -79,9 +85,14 @@ def _safe_dir_ok(directory: Path) -> bool:
     return True
 
 
-def marker_exists(slot: str, home_dir: Optional[Path] = None) -> bool:
+def marker_exists(
+    slot: str,
+    *,
+    host: str = "agy",
+    home_dir: Optional[Path] = None,
+) -> bool:
     """Return True if the orientation map was already emitted for ``slot``."""
-    path = _marker_path(slot, home_dir=home_dir)
+    path = _marker_path(slot, host=host, home_dir=home_dir)
     if path is None:
         return False
     try:
@@ -91,9 +102,14 @@ def marker_exists(slot: str, home_dir: Optional[Path] = None) -> bool:
     return stat.S_ISREG(info.st_mode)
 
 
-def write_marker(slot: str, home_dir: Optional[Path] = None) -> bool:
+def write_marker(
+    slot: str,
+    *,
+    host: str = "agy",
+    home_dir: Optional[Path] = None,
+) -> bool:
     """Atomically record that the orientation map was emitted for ``slot``."""
-    path = _marker_path(slot, home_dir=home_dir)
+    path = _marker_path(slot, host=host, home_dir=home_dir)
     if path is None:
         return False
     parent = path.parent
@@ -162,18 +178,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--bound-uuid", default="")
     parser.add_argument("--bound-csid", default="")
     parser.add_argument("--slot", default="")
+    parser.add_argument("--host", default="agy")
     args = parser.parse_args(argv)
 
     try:
+        slot = args.slot.strip()
+        host = args.host.strip() or "agy"
         if args.command == "render":
-            if enabled():
+            if enabled() and (not slot or not marker_exists(slot, host=host)):
                 print(render())
         elif args.command == "mark-shown":
-            if args.slot.strip():
-                write_marker(args.slot.strip())
+            if slot:
+                write_marker(slot, host=host)
         elif args.command == "agy-inject":
-            slot = args.slot.strip()
-            want_map = enabled() and bool(slot) and not marker_exists(slot)
+            want_map = enabled() and bool(slot) and not marker_exists(slot, host="agy")
             payload = build_agy_inject_payload(
                 bound_uuid=args.bound_uuid.strip(),
                 bound_csid=args.bound_csid.strip(),

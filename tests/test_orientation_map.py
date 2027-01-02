@@ -193,6 +193,61 @@ class TestSessionStartOrientationHook:
         )
         assert "UNITARES governance tools (progressive surface):" not in ctx
 
+    @pytest.mark.parametrize("host", ["claude", "codex"])
+    def test_repeat_suppressed_even_when_eager_bind_clears_nudge_gate(self, tmp_path, host):
+        """Slot-scoped orientation marker suppresses repeat emission even when
+        eager bind / resume clears NUDGE_ALREADY_SHOWN and COMPACT_MODE."""
+        session_id = f"eager-slot-{host}"
+        # First fire emits orientation map and records the slot marker.
+        first_ctx = _run_session_start(
+            tmp_path,
+            host=host,
+            session_id=session_id,
+            extra_env={
+                "UNITARES_HOOK_ORIENTATION_MAP": "on",
+                "UNITARES_AUTO_ONBOARD": "on",
+                "UNITARES_EAGER_BIND": "on",
+            },
+            event_extra={"source": "startup"},
+        )
+        assert orientation_map.SESSION_START_ORIENTATION_MAP in first_ctx
+
+        # Pre-seed a usable HOME slot binding (simulating eager bind or resume)
+        # so the next SessionStart clears NUDGE_ALREADY_SHOWN and COMPACT_MODE.
+        unitares_dir = tmp_path / ".unitares"
+        unitares_dir.mkdir(parents=True, exist_ok=True)
+        unitares_dir.chmod(0o700)
+        cache_path = unitares_dir / _slot_filename(session_id)
+        cache_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "slot": session_id,
+                    "uuid": "11111111-2222-4333-8444-555555555555",
+                    "client_session_id": "agent-111111112222-tag",
+                    "agent_name": f"{host}-agent",
+                    "onboard_origin": "eager_session_start",
+                    "prior_process": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cache_path.chmod(0o600)
+
+        second_ctx = _run_session_start(
+            tmp_path,
+            host=host,
+            session_id=session_id,
+            extra_env={
+                "UNITARES_HOOK_ORIENTATION_MAP": "on",
+                "UNITARES_AUTO_ONBOARD": "on",
+                "UNITARES_EAGER_BIND": "on",
+            },
+            event_extra={"source": "startup"},
+        )
+        assert "11111111-2222-4333-8444-555555555555" in second_ctx
+        assert "UNITARES governance tools (progressive surface):" not in second_ctx
+
 
 class TestAntigravitySessionStartOrientation:
     def _run_agy_session_start(
@@ -342,3 +397,46 @@ class TestAntigravitySessionStartOrientation:
             extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
         )
         assert mismatch_out == {}
+
+    def test_unbound_agy_fails_closed_when_guard_helper_missing_or_crashes(self, tmp_path):
+        import shutil
+
+        # Build a minimal plugin tree copy so we can drop or break agy_pre_invocation.py.
+        fake_root = tmp_path / "plugin"
+        shutil.copytree(PLUGIN_ROOT / "hooks", fake_root / "hooks")
+        shutil.copytree(PLUGIN_ROOT / "scripts", fake_root / "scripts")
+        shutil.copytree(PLUGIN_ROOT / "config", fake_root / "config")
+        home_dir = tmp_path / "home"
+        home_dir.mkdir()
+
+        def _invoke() -> dict:
+            env = {
+                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                "HOME": str(home_dir),
+                "PWD": str(tmp_path),
+                "USER": "testuser",
+                "UNITARES_SERVER_URL": "http://127.0.0.1:1",
+                "UNITARES_AUTO_ONBOARD": "off",
+                "UNITARES_CHECKINS": "off",
+                "UNITARES_HOOK_ORIENTATION_MAP": "on",
+            }
+            proc = subprocess.run(
+                [str(fake_root / "hooks" / "post-stop"), "--host", "agy", "--session-start"],
+                env=env,
+                cwd=str(tmp_path),
+                input=json.dumps({"conversationId": "agy-failclosed-1", "workspacePaths": [str(tmp_path)]}),
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=True,
+            )
+            return json.loads(proc.stdout.strip())
+
+        # Crashing guard helper must fail closed (emit neutral {}).
+        guard = fake_root / "scripts" / "agy_pre_invocation.py"
+        guard.write_text("#!/usr/bin/env python3\nimport sys; sys.exit(2)\n", encoding="utf-8")
+        assert _invoke() == {}
+
+        # Missing guard helper must also fail closed (emit neutral {}).
+        guard.unlink()
+        assert _invoke() == {}

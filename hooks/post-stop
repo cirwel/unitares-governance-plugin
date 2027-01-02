@@ -506,14 +506,16 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
         "${UUID}" "${CSID}" "${CSID}"
     elif [[ "${_AGY_ORIENTATION_ON}" == "1" \
           && -n "${RAW_SLOT:-}" \
-          && -f "${PLUGIN_ROOT}/scripts/orientation_map.py" ]]; then
+          && -f "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+          && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
       # Unbound top-level, non-anchored Antigravity session with opt-in
-      # orientation map: guard against mismatched brain directories without
-      # clearing pending notices, then emit the capability map once per slot.
-      if [[ -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
-            && printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
-              --has-brain-mismatch \
-              --stdin >/dev/null 2>&1; then
+      # orientation map: fail closed unless the guard explicitly allows the
+      # payload (non-subagent, no brain mismatch, valid slot) without clearing
+      # any pending notice, then emit the capability map once per slot.
+      if ! printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+            --session-start-unbound-guard \
+            --slot="${RAW_SLOT}" \
+            --stdin >/dev/null 2>&1; then
         exit 0
       fi
       _AGY_INJECT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
