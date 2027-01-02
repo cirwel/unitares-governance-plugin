@@ -27,6 +27,7 @@
     "scripts/_fetch_skills.py",
     "scripts/file_lease_hook.py",
     "scripts/file_claim_notice.py",
+    "scripts/orientation_map.py",
     "scripts/dev/merge-skill-mirror.py",
     "scripts/dev/release-prep.py",
     ".github/workflows/*",

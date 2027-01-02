@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
@@ -62,26 +61,14 @@ class TestOrientationMapHelper:
     def test_enabled_for_truthy_values(self, raw):
         assert orientation_map.enabled({"UNITARES_HOOK_ORIENTATION_MAP": raw}) is True
 
-    def test_render_prefers_valid_server_health_map(self):
-        custom = "UNITARES custom map:\n- start_session"
-        rendered = orientation_map.render(json.dumps({"status": "ok", "orientation_map": custom}))
-        assert rendered == custom
+    def test_render_returns_audited_static_map(self):
+        assert orientation_map.render() == orientation_map.SESSION_START_ORIENTATION_MAP
 
-    @pytest.mark.parametrize(
-        "health_payload",
-        [
-            "",
-            "not json",
-            json.dumps({"status": "ok"}),
-            json.dumps({"orientation_map": ""}),
-            json.dumps({"orientation_map": 123}),
-            json.dumps({"orientation_map": "x" * 2001}),
-            json.dumps({"orientation_map": "\n".join(f"l{i}" for i in range(25))}),
-            json.dumps({"orientation_map": "bad\x00control"}),
-        ],
-    )
-    def test_render_falls_back_to_canonical_on_absent_or_invalid_health_map(self, health_payload):
-        assert orientation_map.render(health_payload) == orientation_map.SESSION_START_ORIENTATION_MAP
+    def test_marker_roundtrip_and_isolation(self, tmp_path):
+        assert orientation_map.marker_exists("slot-1", home_dir=tmp_path) is False
+        assert orientation_map.write_marker("slot-1", home_dir=tmp_path) is True
+        assert orientation_map.marker_exists("slot-1", home_dir=tmp_path) is True
+        assert orientation_map.marker_exists("slot-2", home_dir=tmp_path) is False
 
     def test_build_agy_inject_payload_variants(self):
         assert orientation_map.build_agy_inject_payload() is None
@@ -93,13 +80,14 @@ class TestOrientationMapHelper:
         both = json.loads(
             orientation_map.build_agy_inject_payload(
                 bound_uuid="11111111-2222-4333-8444-555555555555",
-                bound_csid="agent-111111112222-tag",
+                bound_csid="-leading-dash-csid",
                 include_map=True,
             )
             or "{}"
         )
         both_msg = both["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert "already bound for this slot" in both_msg
+        assert "-leading-dash-csid" in both_msg
         assert "UNITARES governance tools (progressive surface):" in both_msg
 
 
@@ -110,7 +98,6 @@ def _run_session_start(
     extra_env: dict[str, str] | None = None,
     session_id: str = "orient-slot-1",
     online: bool = True,
-    health_body: dict | None = None,
     event_extra: dict | None = None,
 ) -> str:
     RecordingHandler.calls = []
@@ -129,23 +116,7 @@ def _run_session_start(
 
     srv = thread = None
     if online:
-        if health_body is not None:
-            payload_bytes = json.dumps(health_body).encode("utf-8")
-
-            class CustomHealthHandler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(payload_bytes)
-
-                def log_message(self, format, *args):
-                    pass
-
-            handler_cls = CustomHealthHandler
-        else:
-            handler_cls = RecordingHandler
-        srv = _ReusableTCPServer(("127.0.0.1", 0), handler_cls)
+        srv = _ReusableTCPServer(("127.0.0.1", 0), RecordingHandler)
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         env["UNITARES_SERVER_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -186,20 +157,9 @@ class TestSessionStartOrientationHook:
         ctx = _run_session_start(
             tmp_path,
             host=host,
-            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
+            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": " on "},
         )
         assert orientation_map.SESSION_START_ORIENTATION_MAP in ctx
-
-    def test_prefers_server_health_orientation_map(self, tmp_path):
-        custom_map = "UNITARES custom server orientation:\n- start_session"
-        ctx = _run_session_start(
-            tmp_path,
-            host="claude",
-            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
-            health_body={"status": "healthy", "orientation_map": custom_map},
-        )
-        assert custom_map in ctx
-        assert "UNITARES governance tools (progressive surface):" not in ctx
 
     def test_suppressed_on_offline_and_repeat_nudge(self, tmp_path):
         offline_ctx = _run_session_start(
@@ -265,19 +225,28 @@ class TestAntigravitySessionStartOrientation:
         )
         return json.loads(proc.stdout.strip())
 
-    def test_unbound_agy_silent_by_default_and_emits_map_when_opted_in(self, tmp_path):
+    def test_unbound_agy_silent_by_default_and_emits_once_when_opted_in(self, tmp_path):
         payload = {"conversationId": "agy-conv-0001", "workspacePaths": [str(tmp_path)]}
         assert self._run_agy_session_start(tmp_path, payload) == {}
 
+        # Padded whitespace truthy value matches Python enabled() parity.
         opted = self._run_agy_session_start(
             tmp_path,
             payload,
-            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
+            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": " on "},
         )
         msg = opted["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert msg == orientation_map.SESSION_START_ORIENTATION_MAP
 
-    def test_bound_agy_appends_map_only_when_opted_in(self, tmp_path):
+        # Repeat SessionStart for the same slot suppresses the map.
+        repeat = self._run_agy_session_start(
+            tmp_path,
+            payload,
+            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
+        )
+        assert repeat == {}
+
+    def test_bound_agy_appends_map_once_and_handles_leading_dash_csid(self, tmp_path):
         conv_id = "agy-conv-bound-1"
         unitares_dir = tmp_path / ".unitares"
         unitares_dir.mkdir(parents=True)
@@ -289,7 +258,7 @@ class TestAntigravitySessionStartOrientation:
                     "schema_version": 2,
                     "slot": conv_id,
                     "uuid": "11111111-2222-4333-8444-555555555555",
-                    "client_session_id": "agent-111111112222-tag",
+                    "client_session_id": "-agent-111111112222-tag",
                     "agent_name": "agy-antigravity",
                     "onboard_origin": "harness_backstop",
                     "prior_process": False,
@@ -312,9 +281,45 @@ class TestAntigravitySessionStartOrientation:
         )
         opted_msg = opted_out["injectSteps"][0]["systemMessage"]["systemMessage"]
         assert "already bound for this slot" in opted_msg
+        assert "-agent-111111112222-tag" in opted_msg
         assert orientation_map.SESSION_START_ORIENTATION_MAP in opted_msg
 
-    def test_subagent_and_brain_mismatch_never_receive_map(self, tmp_path):
+        # Second opted-in fire keeps bound notice but suppresses repeated map.
+        repeat_out = self._run_agy_session_start(
+            tmp_path,
+            payload,
+            extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
+        )
+        repeat_msg = repeat_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert "already bound for this slot" in repeat_msg
+        assert "UNITARES governance tools (progressive surface):" not in repeat_msg
+
+    def test_anchored_slotless_subagent_and_brain_mismatch_never_receive_map(self, tmp_path):
+        # Orchestrated anchor: never inject force_new=true map guidance.
+        anchored_out = self._run_agy_session_start(
+            tmp_path,
+            {"conversationId": "agy-anchored-1", "workspacePaths": [str(tmp_path)]},
+            extra_env={
+                "UNITARES_HOOK_ORIENTATION_MAP": "on",
+                "UNITARES_ORCHESTRATED": "1",
+                "UNITARES_CLIENT_SESSION_ID": "anchor-session-123",
+                "UNITARES_ORCHESTRATED_OWNER_PID": "99999",
+                "UNITARES_HOOK_HOST_PID": "99999",
+            },
+        )
+        assert "UNITARES governance tools (progressive surface):" not in json.dumps(anchored_out)
+
+        # Empty/slotless payload: never inject.
+        assert (
+            self._run_agy_session_start(
+                tmp_path,
+                {},
+                extra_env={"UNITARES_HOOK_ORIENTATION_MAP": "on"},
+            )
+            == {}
+        )
+
+        # Subagent: never inject.
         subagent_out = self._run_agy_session_start(
             tmp_path,
             {
@@ -325,6 +330,7 @@ class TestAntigravitySessionStartOrientation:
         )
         assert subagent_out == {}
 
+        # Brain directory mismatch: never inject.
         brain_dir = tmp_path / ".gemini" / "antigravity" / "brain" / "other-conv-id"
         brain_dir.mkdir(parents=True)
         mismatch_out = self._run_agy_session_start(

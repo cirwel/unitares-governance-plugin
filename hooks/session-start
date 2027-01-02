@@ -1169,13 +1169,16 @@ ${SKILL_CONTENT}"
 Governance Fundamentals: ${SKILL_POINTER}"
     fi
     # Optional <=10-line progressive capability orientation map (default off to
-    # preserve the 2026-11-28 "quiet everywhere" SessionStart banner). Checked
-    # in bash first so default-off adds zero subprocess overhead.
-    case "$(printf '%s' "${UNITARES_HOOK_ORIENTATION_MAP:-off}" | tr '[:upper:]' '[:lower:]')" in
-      1|on|true|yes)
+    # preserve the 2026-11-28 "quiet everywhere" SessionStart banner). Pure bash
+    # trim + case match adds zero subprocess overhead when off.
+    _OM_VAL="${UNITARES_HOOK_ORIENTATION_MAP:-off}"
+    _OM_VAL="${_OM_VAL#"${_OM_VAL%%[![:space:]]*}"}"
+    _OM_VAL="${_OM_VAL%"${_OM_VAL##*[![:space:]]}"}"
+    case "${_OM_VAL}" in
+      1|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])
         ORIENTATION_MAP_HELPER="${PLUGIN_ROOT}/scripts/orientation_map.py"
         if [[ -f "${ORIENTATION_MAP_HELPER}" ]]; then
-          ORIENTATION_MAP_TEXT="$(printf '%s' "${HEALTH_STATUS}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ORIENTATION_MAP_HELPER}" render 2>/dev/null || true)"
+          ORIENTATION_MAP_TEXT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ORIENTATION_MAP_HELPER}" render </dev/null 2>/dev/null || true)"
           if [[ -n "${ORIENTATION_MAP_TEXT}" ]]; then
             CONTEXT="${CONTEXT}
 

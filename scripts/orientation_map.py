@@ -6,17 +6,22 @@ Mirrors ``SESSION_START_ORIENTATION_MAP`` from ``unitares/src/tool_descriptions.
 the live progressive MCP surface).
 
 Opt-in via ``UNITARES_HOOK_ORIENTATION_MAP=on`` (default ``off`` to preserve the
-2026-11-28 "quiet everywhere" SessionStart banner). If the server's ``/health``
-payload includes a bounded ``orientation_map`` string, that text is preferred;
-otherwise the built-in canonical map is emitted.
+2026-11-28 "quiet everywhere" SessionStart banner). Always renders the audited
+static map (never injects free-form text from unauthenticated ``/health``).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import stat
 import sys
+import tempfile
+import time
+from pathlib import Path
 from typing import Mapping, Optional
 
 SESSION_START_ORIENTATION_MAP = (
@@ -33,8 +38,8 @@ SESSION_START_ORIENTATION_MAP = (
 )
 
 _TRUTHY = frozenset({"1", "on", "true", "yes"})
-_MAX_LINES = 20
-_MAX_CHARS = 2000
+_SAFE_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
+_MARKER_PREFIX = ".agy-orientation-shown-"
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -44,32 +49,83 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return raw in _TRUTHY
 
 
-def _sanitize_server_map(value: object) -> Optional[str]:
-    """Accept a bounded, control-char-free orientation map string from /health."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or len(text) > _MAX_CHARS:
-        return None
-    if len(text.splitlines()) > _MAX_LINES:
-        return None
-    if any(ord(ch) < 32 and ch not in ("\n", "\t") for ch in text):
-        return None
-    return text
-
-
-def render(health_json: str = "") -> str:
-    """Return the server-provided orientation map when valid, else the canonical map."""
-    if health_json and health_json.strip():
-        try:
-            payload = json.loads(health_json)
-        except (ValueError, TypeError):
-            payload = None
-        if isinstance(payload, dict):
-            server_map = _sanitize_server_map(payload.get("orientation_map"))
-            if server_map is not None:
-                return server_map
+def render() -> str:
+    """Return the audited canonical <=10-line progressive-surface orientation map."""
     return SESSION_START_ORIENTATION_MAP
+
+
+def _marker_path(slot: str, home_dir: Optional[Path] = None) -> Optional[Path]:
+    raw = (slot or "").strip()
+    if not raw:
+        return None
+    base = (home_dir if home_dir is not None else Path.home()) / ".unitares"
+    safe_prefix = _SAFE_PREFIX_RE.sub("_", raw)[:48]
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return base / f"{_MARKER_PREFIX}{safe_prefix}-{digest}.json"
+
+
+def _safe_dir_ok(directory: Path) -> bool:
+    try:
+        info = os.lstat(directory)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid) and info.st_uid != getuid():
+        return False
+    if os.name != "nt" and (info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+        return False
+    return True
+
+
+def marker_exists(slot: str, home_dir: Optional[Path] = None) -> bool:
+    """Return True if the orientation map was already emitted for ``slot``."""
+    path = _marker_path(slot, home_dir=home_dir)
+    if path is None:
+        return False
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def write_marker(slot: str, home_dir: Optional[Path] = None) -> bool:
+    """Atomically record that the orientation map was emitted for ``slot``."""
+    path = _marker_path(slot, home_dir=home_dir)
+    if path is None:
+        return False
+    parent = path.parent
+    try:
+        if not parent.exists():
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not _safe_dir_ok(parent):
+            return False
+        payload = json.dumps(
+            {"shown_at": int(time.time())}, separators=(",", ":")
+        ) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=".agy-orient-tmp-", dir=str(parent))
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, payload.encode("utf-8"))
+            os.close(fd)
+            fd = -1
+            os.replace(tmp_name, path)
+            return True
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+            except OSError:
+                pass
+    except OSError:
+        return False
 
 
 def build_agy_inject_payload(
@@ -77,7 +133,6 @@ def build_agy_inject_payload(
     bound_uuid: str = "",
     bound_csid: str = "",
     include_map: bool = False,
-    health_json: str = "",
 ) -> Optional[str]:
     """Build the Antigravity SessionStart injectSteps JSON line, or None if silent."""
     parts: list[str] = []
@@ -90,7 +145,7 @@ def build_agy_inject_payload(
             f"parent_agent_id and spawn_reason."
         )
     if include_map:
-        parts.append(render(health_json))
+        parts.append(render())
     if not parts:
         return None
     message = "\n\n".join(parts)
@@ -103,22 +158,26 @@ def build_agy_inject_payload(
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("render", "agy-inject"))
+    parser.add_argument("command", choices=("render", "agy-inject", "mark-shown"))
     parser.add_argument("--bound-uuid", default="")
     parser.add_argument("--bound-csid", default="")
+    parser.add_argument("--slot", default="")
     args = parser.parse_args(argv)
 
     try:
-        health_json = sys.stdin.read() if not sys.stdin.isatty() else ""
         if args.command == "render":
             if enabled():
-                print(render(health_json))
+                print(render())
+        elif args.command == "mark-shown":
+            if args.slot.strip():
+                write_marker(args.slot.strip())
         elif args.command == "agy-inject":
+            slot = args.slot.strip()
+            want_map = enabled() and bool(slot) and not marker_exists(slot)
             payload = build_agy_inject_payload(
                 bound_uuid=args.bound_uuid.strip(),
                 bound_csid=args.bound_csid.strip(),
-                include_map=enabled(),
-                health_json=health_json,
+                include_map=want_map,
             )
             if payload:
                 print(payload)
