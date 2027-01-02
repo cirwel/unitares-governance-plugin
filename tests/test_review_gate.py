@@ -202,7 +202,7 @@ def test_review_sh_reads_its_pin_from_the_launcher_and_refuses_a_missing_engine(
     text = REVIEW_SH.read_text()
     assert 'git show "origin/master:$GATE" > "$LAUNCHER"' in text
     # The engine is reached only through the launcher, never run bare.
-    assert 'python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local' in text
+    assert 'python3 -I -u "$LAUNCHER" --engine-checkout "$ENGINE" --local' in text
     assert "review_gate.py" not in text.split("set -euo pipefail")[1].replace("plugin_review_gate.py", "").replace(
         '-L "$ENGINE/scripts/dev/review_gate.py"', "")
     assert "GATE=scripts/dev/plugin_review_gate.py" in text
@@ -460,7 +460,7 @@ def test_review_sh_puts_engine_options_before_the_command(given, sent, tmp_path)
     routing = text[text.index("# --pr and --base belong to the engine itself"):]
     script = tmp_path / "route.sh"
     script.write_text("set -euo pipefail\nLAUNCHER=l ENGINE=e CALLER_DIR=/ PROJECT_ROOT=/\n"
-                      "python3() { shift 5; echo \"$@\"; }\n" + routing)
+                      "python3() { shift 6; echo \"$@\"; }\n" + routing)
     out = subprocess.run(["/bin/bash", str(script), *given.split()], text=True, capture_output=True, timeout=20)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == sent
@@ -537,7 +537,7 @@ def test_review_sh_leaves_arguments_alone_and_says_where_a_file_is_read_from(tmp
         (tmp_path / name).write_text("")
     script = tmp_path / "route.sh"
     script.write_text(f"set -euo pipefail\nLAUNCHER=l ENGINE=e CALLER_DIR={tmp_path} PROJECT_ROOT=/elsewhere\n"
-                      "python3() { shift 5; echo \"$@\"; }\n" + routing)
+                      "python3() { shift 6; echo \"$@\"; }\n" + routing)
     given = ["record", "--emit", "notes.md", "--reviewer-name", "codex"]
     out = subprocess.run(["/bin/bash", str(script), *given], text=True, capture_output=True, timeout=20)
     assert out.stdout.strip() == " ".join(given)
