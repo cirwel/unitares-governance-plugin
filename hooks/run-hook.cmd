@@ -19,6 +19,22 @@ if "%EVAL_UNITARES_OFFLINE%"=="1" (
     set "UNITARES_FILE_LEASES_ENABLED=0"
     set "UNITARES_FILE_LEASES_REQUIRED=0"
 )
+REM Grok has no host row, so it cannot take a lease. A required lease still
+REM refuses the edit. Every other hook stands down. One substitution removes
+REM every space, and one removes every tab, so a padded truthy value matches
+REM the Unix branch. No goto: this file is LF-only, and cmd can miss a label.
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_FILE_LEASES_REQUIRED: =%"
+set "UNITARES_LEASES_REQUIRED_NORM=%UNITARES_LEASES_REQUIRED_NORM:	=%"
+if defined GROK_HOOK_EVENT (
+    if /I "%~1"=="pre-edit" (
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="1" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="true" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="on" goto grok_required_lease
+        if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="yes" goto grok_required_lease
+    )
+    echo unitares hooks: standing down on Grok; this client has no host row >&2
+    exit /b 0
+)
 if exist "C:\Program Files\Git\bin\bash.exe" (
     "C:\Program Files\Git\bin\bash.exe" "%HOOK_DIR%run-hook.cmd" "%~1" %2 %3 %4 %5 %6 %7 %8 %9
     exit /b !ERRORLEVEL!
@@ -29,14 +45,17 @@ if exist "C:\Program Files (x86)\Git\bin\bash.exe" (
 )
 echo run-hook.cmd: Git Bash is required to run UNITARES hooks >&2
 if /I "%~1"=="pre-edit" (
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="1" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="on" goto required_lease_bash
-    if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="yes" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="1" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="true" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="on" goto required_lease_bash
+    if /I "%UNITARES_LEASES_REQUIRED_NORM%"=="yes" goto required_lease_bash
 )
 exit /b 1
 :required_lease_bash
 echo {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases need Git Bash on Windows."}}
+exit /b 0
+:grok_required_lease
+echo {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases cannot run on Grok; this client has no host row."}}
 exit /b 0
 CMDBLOCK
 
@@ -82,6 +101,25 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT_NAME="$1"
 shift
+# Grok Build loads this Claude plugin and passes --host claude. Grok has no
+# host row, and an unlisted client must not take a Claude identity or lease.
+# GROK_HOOK_EVENT is set on the hook process only. Drain stdin so the runner
+# does not see a closed pipe. A required lease still refuses pre-edit, because
+# standing down would otherwise let the edit through with no lease check.
+if [ -n "${GROK_HOOK_EVENT:-}" ]; then
+    cat >/dev/null || true
+    if [ "$SCRIPT_NAME" = "pre-edit" ]; then
+        case "$(printf '%s' "${UNITARES_FILE_LEASES_REQUIRED:-0}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            1|true|on|yes)
+                echo "BLOCKED: file lease required but unavailable: Grok has no host row" >&2
+                printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"UNITARES required file leases cannot run on Grok; this client has no host row."}}'
+                exit 2
+                ;;
+        esac
+    fi
+    echo "unitares hooks: standing down on Grok; this client has no host row" >&2
+    exit 0
+fi
 # Dispatch sets this to the PID of the CLI it launches. A nested CLI inherits
 # the thread anchor but has a different hook host PID; it must not resume the
 # dispatch turn's identity. Keep the check here so SessionStart, PreToolUse and

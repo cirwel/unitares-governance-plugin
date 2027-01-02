@@ -53,6 +53,84 @@ def test_eval_offline_redirects_every_endpoint_and_disables_onboard(tmp_path: Pa
     assert seen["UNITARES_DISABLE_AUTO_ONBOARD"] == "1"
 
 
+def test_grok_hook_stands_down_before_the_claude_host_runs(tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(WRAPPER, hooks / "run-hook.cmd")
+    probe = hooks / "env-probe"
+    probe.write_text("#!/bin/bash\necho ran\n")
+    env = {k: v for k, v in os.environ.items() if k != "GROK_HOOK_EVENT"}
+    env["GROK_HOOK_EVENT"] = "pre_tool_use"
+    result = subprocess.run(
+        ["sh", str(hooks / "run-hook.cmd"), "env-probe"],
+        input="{}",
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == ""
+    assert "standing down on Grok" in result.stderr
+
+
+def test_grok_required_lease_refuses_pre_edit(tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(WRAPPER, hooks / "run-hook.cmd")
+    env = {k: v for k, v in os.environ.items() if k not in {"GROK_HOOK_EVENT", "UNITARES_FILE_LEASES_REQUIRED", "EVAL_UNITARES_OFFLINE"}}
+    env["GROK_HOOK_EVENT"] = "pre_tool_use"
+    env["UNITARES_FILE_LEASES_REQUIRED"] = " true "
+    result = subprocess.run(
+        ["sh", str(hooks / "run-hook.cmd"), "pre-edit", "--host", "claude"],
+        input="{}",
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 2
+    reply = json.loads(result.stdout)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "no host row" in result.stderr
+
+
+def test_grok_required_lease_still_stands_down_other_hooks(tmp_path: Path) -> None:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    shutil.copy(WRAPPER, hooks / "run-hook.cmd")
+    probe = hooks / "env-probe"
+    probe.write_text("#!/bin/bash\necho ran\n")
+    env = {k: v for k, v in os.environ.items() if k not in {"GROK_HOOK_EVENT", "UNITARES_FILE_LEASES_REQUIRED", "EVAL_UNITARES_OFFLINE"}}
+    env["GROK_HOOK_EVENT"] = "session_start"
+    env["UNITARES_FILE_LEASES_REQUIRED"] = "1"
+    result = subprocess.run(
+        ["sh", str(hooks / "run-hook.cmd"), "env-probe"],
+        input="{}",
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == ""
+    assert "standing down on Grok" in result.stderr
+
+
+def test_windows_branch_refuses_grok_pre_edit_when_leases_are_required() -> None:
+    text = WRAPPER.read_text()
+    cmd_half = text.split("CMDBLOCK", 2)[1]
+    assert "grok_required_lease" in cmd_half
+    assert "UNITARES_LEASES_REQUIRED_NORM" in cmd_half
+    assert cmd_half.index("EVAL_UNITARES_OFFLINE") < cmd_half.index("UNITARES_LEASES_REQUIRED_NORM")
+    assert cmd_half.index("UNITARES_LEASES_REQUIRED_NORM") < cmd_half.index("GROK_HOOK_EVENT")
+    assert cmd_half.index("grok_required_lease") < cmd_half.index("bash.exe")
+    assert 'if /I "%UNITARES_FILE_LEASES_REQUIRED%"=="true"' not in cmd_half
+    assert "goto strip_leases_required" not in cmd_half
+    assert ":strip_leases_required" not in cmd_half
+
+
 def test_without_eval_flag_environment_passes_through(tmp_path: Path) -> None:
     seen = _run_env_probe(tmp_path, {"UNITARES_SERVER_URL": "http://localhost:8767"})
 
