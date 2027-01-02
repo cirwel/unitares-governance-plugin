@@ -334,6 +334,7 @@ NUDGE_ALREADY_SHOWN=0
 SHOULD_WRITE_NUDGE_MARKER=0
 KG_RECALL_ALREADY_SHOWN=0
 SHOULD_WRITE_KG_RECALL_MARKER=0
+SHOULD_WRITE_ORIENTATION_MARKER=0
 if [[ -n "${HOST_SESSION_ID}" ]]; then
   # Match session_cache.py _slot_suffix: alnum + [-_], cap at 64 chars.
   SAFE_SLOT=$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" - "${HOST_SESSION_ID}" <<'PY' 2>/dev/null || true
@@ -1168,6 +1169,30 @@ ${SKILL_CONTENT}"
       CONTEXT="${CONTEXT}
 Governance Fundamentals: ${SKILL_POINTER}"
     fi
+    # Optional <=10-line progressive capability orientation map (default off to
+    # preserve the 2026-11-28 "quiet everywhere" SessionStart banner). Pure bash
+    # trim + case match adds zero subprocess overhead when off; a slot-scoped
+    # marker suppresses repeat injection even when eager-bind/resume clears
+    # NUDGE_ALREADY_SHOWN or COMPACT_MODE.
+    _OM_VAL="${UNITARES_HOOK_ORIENTATION_MAP:-off}"
+    _OM_VAL="${_OM_VAL#"${_OM_VAL%%[![:space:]]*}"}"
+    _OM_VAL="${_OM_VAL%"${_OM_VAL##*[![:space:]]}"}"
+    case "${_OM_VAL}" in
+      1|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])
+        ORIENTATION_MAP_HELPER="${PLUGIN_ROOT}/scripts/orientation_map.py"
+        if [[ -f "${ORIENTATION_MAP_HELPER}" ]]; then
+          ORIENTATION_MAP_TEXT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${ORIENTATION_MAP_HELPER}" render --host="${HOOK_HOST}" --slot="${HOST_SESSION_ID}" </dev/null 2>/dev/null || true)"
+          if [[ -n "${ORIENTATION_MAP_TEXT}" ]]; then
+            CONTEXT="${CONTEXT}
+
+${ORIENTATION_MAP_TEXT}"
+            if [[ -n "${HOST_SESSION_ID}" ]]; then
+              SHOULD_WRITE_ORIENTATION_MARKER=1
+            fi
+          fi
+        fi
+        ;;
+    esac
   fi
 fi
 
@@ -1444,5 +1469,9 @@ then
     mkdir -p "$(dirname "${KG_RECALL_MARKER}")" 2>/dev/null || true
     ensure_workspace_cache_ignored "$(dirname "${KG_RECALL_MARKER}")"
     printf '{"shown_at":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${KG_RECALL_MARKER}" 2>/dev/null || true
+  fi
+  if [[ "${SHOULD_WRITE_ORIENTATION_MARKER}" == "1" && -n "${HOST_SESSION_ID}" && -f "${PLUGIN_ROOT}/scripts/orientation_map.py" ]]; then
+    python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+      mark-shown --host="${HOOK_HOST}" --slot="${HOST_SESSION_ID}" </dev/null >/dev/null 2>&1 || true
   fi
 fi

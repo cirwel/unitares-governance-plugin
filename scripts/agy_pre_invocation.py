@@ -787,7 +787,9 @@ def has_brain_session_mismatch(raw_stdin: str) -> bool:
     return False
 
 
-def session_start_allows_injection(*, slot: str = "", raw_stdin: str = "") -> bool:
+def session_start_allows_injection(
+    *, slot: str = "", raw_stdin: str = "", clear_pending: bool = True
+) -> bool:
     """Return True iff an Antigravity SessionStart payload is a non-subagent driver invocation.
 
     When allowed and a raw ``conversationId`` is present, atomically clears any
@@ -819,7 +821,7 @@ def session_start_allows_injection(*, slot: str = "", raw_stdin: str = "") -> bo
         return False
     if _payload_is_subagent(payload, effective_id):
         return False
-    if conv_clean:
+    if clear_pending and conv_clean:
         clear_pending_notice(slot, conversation_id=conv_clean)
     return True
 
@@ -986,6 +988,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 0 (and clear any pending notice) iff stdin is a non-subagent SessionStart payload.",
     )
     mode.add_argument(
+        "--session-start-unbound-guard",
+        action="store_true",
+        help="Exit 0 iff stdin is a non-subagent SessionStart payload, without clearing pending notices.",
+    )
+    mode.add_argument(
         "--has-brain-mismatch",
         action="store_true",
         help="Exit 0 iff stdin carries a brain/<id> path mismatched with conversationId.",
@@ -1028,6 +1035,15 @@ def main(argv: list[str] | None = None) -> int:
         return (
             0
             if session_start_allows_injection(slot=args.slot, raw_stdin=stdin_text)
+            else 1
+        )
+    if args.session_start_unbound_guard:
+        stdin_text = sys.stdin.read() if args.stdin else ""
+        return (
+            0
+            if session_start_allows_injection(
+                slot=args.slot, raw_stdin=stdin_text, clear_pending=False
+            )
             else 1
         )
     if args.has_brain_mismatch:

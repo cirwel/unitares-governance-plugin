@@ -115,6 +115,7 @@ AGENT_NAME_OVERRIDE="${UNITARES_AGENT_NAME-}"
 AGENT_PREFIX_OVERRIDE="${UNITARES_AGENT_PREFIX-}"
 MODEL_TYPE_OVERRIDE="${UNITARES_MODEL_TYPE-}"
 AUTO_ONBOARD_TIMEOUT_OVERRIDE="${UNITARES_AUTO_ONBOARD_TIMEOUT-}"
+ORIENTATION_MAP_OVERRIDE="${UNITARES_HOOK_ORIENTATION_MAP-}"
 if [[ -n "${DEFAULTS_FILE}" ]]; then
   # shellcheck source=/dev/null
   source "${DEFAULTS_FILE}" 2>/dev/null || true
@@ -153,6 +154,9 @@ fi
 if [[ -n "${AUTO_ONBOARD_TIMEOUT_OVERRIDE}" ]]; then
   UNITARES_AUTO_ONBOARD_TIMEOUT="${AUTO_ONBOARD_TIMEOUT_OVERRIDE}"
 fi
+if [[ -n "${ORIENTATION_MAP_OVERRIDE}" ]]; then
+  UNITARES_HOOK_ORIENTATION_MAP="${ORIENTATION_MAP_OVERRIDE}"
+fi
 SERVER_URL="${UNITARES_SERVER_URL:-http://localhost:8767}"
 ONBOARD_TIMEOUT="${UNITARES_AUTO_ONBOARD_TIMEOUT:-20}"
 CHECKIN_TIMEOUT="${UNITARES_CHECKIN_TIMEOUT:-20}"
@@ -186,8 +190,21 @@ fi
 # Fresh interactive sessions with no existing slot cache drain stdin and exit
 # immediately in pure bash without spawning Python or touching the network,
 # preserving explicit Turn-1 start_session().
+_AGY_ORIENTATION_ON=0
+if [[ "${HOOK_MODE}" == "session_start" \
+      && "${HOOK_HOST}" == "agy" \
+      && "${ANCHOR_RESUME_ENABLED}" != "1" ]]; then
+  _OM_VAL="${UNITARES_HOOK_ORIENTATION_MAP:-off}"
+  _OM_VAL="${_OM_VAL#"${_OM_VAL%%[![:space:]]*}"}"
+  _OM_VAL="${_OM_VAL%"${_OM_VAL##*[![:space:]]}"}"
+  case "${_OM_VAL}" in
+    1|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) _AGY_ORIENTATION_ON=1 ;;
+  esac
+fi
+
 if [[ "${HOOK_MODE}" == "session_start" && "${ANCHOR_RESUME_ENABLED}" != "1" ]]; then
-  if [[ "${HOOK_HOST}" != "agy" ]] || ! compgen -G "${HOME}/.unitares/session-*.json" >/dev/null; then
+  if [[ "${HOOK_HOST}" != "agy" ]] \
+     || { [[ "${_AGY_ORIENTATION_ON}" != "1" ]] && ! compgen -G "${HOME}/.unitares/session-*.json" >/dev/null; }; then
     cat >/dev/null 2>&1 || true
     exit 0
   fi
@@ -460,19 +477,57 @@ if [[ "${HOOK_MODE}" == "session_start" ]]; then
   # bound UUID if a self-bound child attempts an unparented duplicate mint.
   if [[ "${HOOK_HOST}" == "agy" \
         && "${AGY_IS_SUBAGENT:-false}" != "True" \
-        && "${AGY_IS_SUBAGENT:-false}" != "true" \
-        && "${UUID:-}" =~ $_AGY_UUID_RE \
-        && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
-    if [[ -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
-          && ! printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
-            --session-start-guard \
-            --slot="${RAW_SLOT:-}" \
+        && "${AGY_IS_SUBAGENT:-false}" != "true" ]]; then
+    if [[ "${UUID:-}" =~ $_AGY_UUID_RE \
+          && "${CSID:-}" =~ $_AGY_CSID_RE ]]; then
+      if [[ -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]] \
+            && ! printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+              --session-start-guard \
+              --slot="${RAW_SLOT:-}" \
+              --stdin >/dev/null 2>&1; then
+        exit 0
+      fi
+      if [[ "${_AGY_ORIENTATION_ON}" == "1" \
+            && -n "${RAW_SLOT:-}" \
+            && -f "${PLUGIN_ROOT}/scripts/orientation_map.py" ]]; then
+        _AGY_INJECT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+          agy-inject --bound-uuid="${UUID}" --bound-csid="${CSID}" --slot="${RAW_SLOT}" </dev/null 2>/dev/null || true)"
+        if [[ -n "${_AGY_INJECT}" ]]; then
+          trap - EXIT
+          if printf '%s\n' "${_AGY_INJECT}"; then
+            python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+              mark-shown --slot="${RAW_SLOT}" </dev/null >/dev/null 2>&1 || true
+          fi
+          exit 0
+        fi
+      fi
+      trap - EXIT
+      printf '{"injectSteps":[{"systemMessage":{"systemMessage":"UNITARES governance session is already bound for this slot (uuid=%s, client_session_id=%s). Reuse client_session_id=%s on governance calls and do NOT call start_session(force_new=true) unless explicitly switching lineage with parent_agent_id and spawn_reason."}}]}\n' \
+        "${UUID}" "${CSID}" "${CSID}"
+    elif [[ "${_AGY_ORIENTATION_ON}" == "1" \
+          && -n "${RAW_SLOT:-}" \
+          && -f "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+          && -f "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" ]]; then
+      # Unbound top-level, non-anchored Antigravity session with opt-in
+      # orientation map: fail closed unless the guard explicitly allows the
+      # payload (non-subagent, no brain mismatch, valid slot) without clearing
+      # any pending notice, then emit the capability map once per slot.
+      if ! printf '%s' "${PAYLOAD}" | python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/agy_pre_invocation.py" \
+            --session-start-unbound-guard \
+            --slot="${RAW_SLOT}" \
             --stdin >/dev/null 2>&1; then
-      exit 0
+        exit 0
+      fi
+      _AGY_INJECT="$(python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+        agy-inject --slot="${RAW_SLOT}" </dev/null 2>/dev/null || true)"
+      if [[ -n "${_AGY_INJECT}" ]]; then
+        trap - EXIT
+        if printf '%s\n' "${_AGY_INJECT}"; then
+          python3 -I -X pycache_prefix="${UNITARES_PYCACHE_PREFIX-}" "${PLUGIN_ROOT}/scripts/orientation_map.py" \
+            mark-shown --slot="${RAW_SLOT}" </dev/null >/dev/null 2>&1 || true
+        fi
+      fi
     fi
-    trap - EXIT
-    printf '{"injectSteps":[{"systemMessage":{"systemMessage":"UNITARES governance session is already bound for this slot (uuid=%s, client_session_id=%s). Reuse client_session_id=%s on governance calls and do NOT call start_session(force_new=true) unless explicitly switching lineage with parent_agent_id and spawn_reason."}}]}\n' \
-      "${UUID}" "${CSID}" "${CSID}"
   fi
   exit 0
 fi
