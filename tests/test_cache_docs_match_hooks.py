@@ -69,7 +69,9 @@ def test_checkin_doc_states_only_what_post_checkin_keeps_exact() -> None:
     # (tests/test_post_checkin_hook.py). The doc states that rule and its
     # consequence without enumerating conditions it cannot keep exact.
     hook = (ROOT / "hooks" / "post-checkin").read_text(encoding="utf-8")
-    assert "reset-milestone" in hook and '--snapshot-id "${TOOL_USE_ID}"' in hook
+    assert "scripts/post_checkin_event.py" in hook
+    helper = (ROOT / "scripts" / "post_checkin_event.py").read_text(encoding="utf-8")
+    assert "reset-milestone" in helper and "--snapshot-id" in helper
 
     text = _flat(ROOT / "commands" / "checkin.md")
     assert (

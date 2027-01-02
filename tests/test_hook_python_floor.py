@@ -121,7 +121,7 @@ def _hook_heredocs() -> list[tuple[str, str]]:
 
 def test_the_heredoc_scan_finds_the_hook_python() -> None:
     names = {name.split("#")[0] for name, _ in _hook_heredocs()}
-    assert {"session-start", "post-identity", "post-checkin"} <= names
+    assert {"session-start", "post-identity"} <= names
 
 
 def test_every_python_heredoc_in_the_hooks_is_scanned() -> None:
