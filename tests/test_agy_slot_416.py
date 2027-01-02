@@ -2639,7 +2639,8 @@ def test_file_lease_state_is_isolated_across_hosts_when_ids_coincide(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "target", ["get_trajectory_status", "list_process_bindings", "delegate_inference"]
+    "target",
+    ["get_trajectory_status", "list_process_bindings", "delegate_inference", "agent_mail"],
 )
 def test_agy_use_tool_to_newly_listed_target_carries_the_slot_session(tmp_path, target):
     # use_tool reaches most of the server's tools; the gateway adds the slot's
@@ -2663,3 +2664,63 @@ def test_agy_use_tool_to_newly_listed_target_carries_the_slot_session(tmp_path, 
     assert out["overwrite"]["Arguments"]["client_session_id"] == CSID_A
     assert out["overwrite"]["Arguments"]["tool_name"] == target
     assert "auto_approve" not in json.dumps(out)
+
+
+def test_agy_direct_and_eager_agent_mail_carry_slot_session(tmp_path):
+    from stop_hook_event import _agy_governance_call_sent_csid
+
+    home_dir = tmp_path / "home"
+    conv_id = "agy-conv-agent-mail"
+    _write_slot_cache(home_dir, conv_id, uuid=UUID_A, csid=CSID_A)
+
+    lazy_out = _run_inject_agy(
+        _agy_pre_tool_payload(
+            conv_id,
+            args={
+                "ServerName": "unitares",
+                "ToolName": "agent_mail",
+                "Arguments": {"action": "list"},
+            },
+        ),
+        home_dir=home_dir,
+        via_hook=True,
+    )
+    assert lazy_out["decision"] == "allow"
+    assert lazy_out["overwrite"]["Arguments"]["client_session_id"] == CSID_A
+    assert lazy_out["overwrite"]["Arguments"]["action"] == "list"
+    assert "auto_approve" not in json.dumps(lazy_out)
+
+    eager_out = _run_inject_agy(
+        _agy_pre_tool_payload(
+            conv_id,
+            tool_name="mcp_unitares_agent_mail",
+            args={"action": "list"},
+        ),
+        home_dir=home_dir,
+        via_hook=True,
+    )
+    assert eager_out["decision"] == "allow"
+    assert eager_out["overwrite"]["client_session_id"] == CSID_A
+    assert eager_out["overwrite"]["action"] == "list"
+    assert "auto_approve" not in json.dumps(eager_out)
+
+    assert _agy_governance_call_sent_csid(
+        {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares",
+                "ToolName": "agent_mail",
+                "Arguments": {"action": "list"},
+            },
+        }
+    ) == (True, "", True)
+    assert _agy_governance_call_sent_csid(
+        {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "unitares",
+                "ToolName": "use_tool",
+                "Arguments": {"tool_name": "agent_mail", "arguments": {"action": "list"}},
+            },
+        }
+    ) == (True, "", True)

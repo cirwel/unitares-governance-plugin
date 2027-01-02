@@ -359,6 +359,9 @@ INJECT_SUFFIXES = frozenset(
         "call_model",
         "archive_old_test_agents",
         "set_thresholds",
+        # Read-only agent mailbox (operation="read", AgentIdentityMixin);
+        # strictly requires caller-proven identity rather than IP/UA pin.
+        "agent_mail",
     }
 )
 

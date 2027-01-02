@@ -90,7 +90,7 @@ USE_TOOL_TARGETS_2027_01 = frozenset({
     "call_model", "archive_old_test_agents", "set_thresholds",
 })
 
-# Every tool the live server advertised on 2027-01-01 (build 6c906525d) whose
+# Every tool the live server advertised on 2027-01-02 (50 tools) whose
 # schema takes client_session_id: list_tools(lite=true) minus skills,
 # dashboard and record_progress_pulse, checked with describe_tool. When the
 # server adds one, add it here and give it a group below.
@@ -99,14 +99,15 @@ SERVER_TOOLS_TAKING_CLIENT_SESSION_ID = frozenset({
     "store_finding", "update_finding", "record_result", "request_review",
     "consult", "onboard", "identity", "process_agent_update",
     "get_governance_metrics", "list_tools", "describe_tool", "agent",
-    "knowledge", "dialectic", "health_check", "search_knowledge_graph",
-    "leave_note", "get_workspace_health", "mark_response_complete",
-    "detect_stuck_agents", "archive_old_test_agents", "archive_orphan_agents",
-    "simulate_update", "get_thresholds", "set_thresholds", "outcome_event",
-    "use_tool", "list_inference_hosts", "describe_inference_host", "call_model",
-    "delegate_inference", "bind_session", "calibration", "config", "export",
-    "cirs_protocol", "file_claim", "self_recovery", "operator_resume_agent",
-    "observe", "admin", "get_trajectory_status", "verify_trajectory_identity",
+    "agent_mail", "knowledge", "dialectic", "health_check",
+    "search_knowledge_graph", "leave_note", "get_workspace_health",
+    "mark_response_complete", "detect_stuck_agents", "archive_old_test_agents",
+    "archive_orphan_agents", "simulate_update", "get_thresholds",
+    "set_thresholds", "outcome_event", "use_tool", "list_inference_hosts",
+    "describe_inference_host", "call_model", "delegate_inference",
+    "bind_session", "calibration", "config", "export", "cirs_protocol",
+    "file_claim", "self_recovery", "operator_resume_agent", "observe", "admin",
+    "get_trajectory_status", "verify_trajectory_identity",
     "list_process_bindings", "outcome_correlation",
 })
 
@@ -129,6 +130,13 @@ def test_hook_and_injector_list_the_same_injectable_tools():
     # The hook's own copy decides whether it re-checks the rewrite under the
     # slot lock and records used_cached_csid, so the two must match exactly.
     assert _hook_inject_suffixes() == INJECT_SUFFIXES
+
+
+def test_stop_hook_agy_auto_inject_tools_matches_injector():
+    from governance_call_inject import GATEWAY_SUFFIXES
+    from stop_hook_event import _AGY_AUTO_INJECT_TOOLS
+
+    assert _AGY_AUTO_INJECT_TOOLS == INJECT_SUFFIXES - GATEWAY_SUFFIXES
 
 
 def test_new_use_tool_targets_are_injectable():
@@ -319,6 +327,89 @@ class TestInjection:
         assert result.returncode == 0
         # No output at all: no rewrite, no approval, no denial.
         assert result.stdout.strip() == ""
+
+    def test_injects_into_agent_mail_direct_and_via_use_tool(self, tmp_path):
+        _write_cache(tmp_path)
+        direct = _run(
+            _hook_input("mcp__unitares-governance__agent_mail", {"action": "list"}),
+            tmp_path,
+            host="claude",
+        )
+        direct_updated = _updated_input(direct)
+        assert direct_updated is not None
+        assert direct_updated["client_session_id"] == SID
+        assert direct_updated["action"] == "list"
+        assert "permissionDecision" not in json.loads(direct.stdout)["hookSpecificOutput"]
+
+        via_gateway = _run(
+            _hook_input(
+                "mcp__unitares-governance__use_tool",
+                {"tool_name": "agent_mail", "arguments": {"action": "list"}},
+            ),
+            tmp_path,
+            host="claude",
+        )
+        gw_updated = _updated_input(via_gateway)
+        assert gw_updated is not None
+        assert gw_updated["client_session_id"] == SID
+        assert gw_updated["tool_name"] == "agent_mail"
+        assert "permissionDecision" not in json.loads(via_gateway.stdout)["hookSpecificOutput"]
+
+    @pytest.mark.parametrize(
+        "tool_name,tool_input,entry_server",
+        [
+            ("mcp__unitares-governance__agent_mail", {"action": "list"}, None),
+            ("mcp__unitares__agent_mail", {"action": "list"}, "unitares"),
+            (
+                "mcp__unitares-governance__use_tool",
+                {"tool_name": "agent_mail", "arguments": {"action": "list"}},
+                None,
+            ),
+            (
+                "mcp__unitares__use_tool",
+                {"tool_name": "agent_mail", "arguments": {"action": "list"}},
+                "unitares",
+            ),
+        ],
+    )
+    def test_codex_agent_mail_is_neither_rewritten_nor_approved(
+        self, tmp_path, monkeypatch, tool_name, tool_input, entry_server
+    ):
+        # Codex couples updatedInput with permissionDecision=allow; reading the
+        # operator's mailbox stays outside CODEX_REWRITE_SUFFIXES.
+        _write_cache(tmp_path)
+        if entry_server is not None:
+            monkeypatch.setenv("UNITARES_CODEX_ENTRY_SERVER", entry_server)
+        result = _run(_hook_input(tool_name, tool_input), tmp_path, host="codex")
+        assert result.returncode == 0
+        assert result.stdout.strip() == ""
+
+    @pytest.mark.parametrize(
+        "tool_name,tool_input",
+        [
+            (
+                "mcp__unitares-governance__agent_mail",
+                {"action": "list", "client_session_id": "agent-foreign"},
+            ),
+            (
+                "mcp__unitares-governance__use_tool",
+                {
+                    "tool_name": "agent_mail",
+                    "arguments": {
+                        "action": "list",
+                        "client_session_id": "agent-foreign",
+                    },
+                },
+            ),
+        ],
+    )
+    def test_agent_mail_denies_foreign_client_session_id(
+        self, tmp_path, tool_name, tool_input
+    ):
+        _write_cache(tmp_path)
+        result = _run(_hook_input(tool_name, tool_input), tmp_path, host="claude")
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
 
     def test_gateway_denies_foreign_proof_nested_in_kwargs(self, tmp_path):
         _write_cache(tmp_path)
