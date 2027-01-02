@@ -173,5 +173,6 @@ if [[ "$CALLER_DIR" != "$PROJECT_ROOT" ]]; then
 fi
 
 # Not exec: the scratch copy of the launcher is removed on exit.
-python3 -I "$LAUNCHER" --engine-checkout "$ENGINE" --local \
+# -u keeps stdout unbuffered through pipes even under -I (which ignores PYTHONUNBUFFERED).
+python3 -I -u "$LAUNCHER" --engine-checkout "$ENGINE" --local \
     ${GLOBALS[@]+"${GLOBALS[@]}"} "${CMD[@]}"
